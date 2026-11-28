@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { motion } from 'motion/react';
 import { RouteType } from './SmartGridNav';
 import { useInstitutionalData, institutionalStore } from '../data/store';
 import { computeAcademicScheduleConfig, isUserAdminRole } from '../types/institutional';
@@ -19,7 +20,8 @@ import {
   GraduationCap,
   FlaskConical,
   Download,
-  UserCheck
+  UserCheck,
+  FileCheck2
 } from 'lucide-react';
 import { exportTimetableToGoogleSheetsWorkbook } from '../utils/googleSheetsExport';
 import {
@@ -28,6 +30,8 @@ import {
   fetchInstitutionWorkspace
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
+
+const APPLE_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
 interface HomeScreenProps {
   onNavigate: (route: RouteType) => void;
@@ -185,7 +189,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   return (
     <div className="space-y-8">
       {/* 1. HERO WORKSPACE PANEL */}
-      <section className="sf-card-white bg-white border border-[#E4E2DA] rounded-2xl p-6 sm:p-8 relative overflow-hidden">
+      <motion.section
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.32, ease: APPLE_EASE }}
+        className="sf-card-white bg-white border border-[#E4E2DA] rounded-2xl p-6 sm:p-8 relative overflow-hidden"
+      >
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
           <div className="lg:col-span-7 space-y-4">
             <h1 className="font-serif-editorial text-3xl sm:text-4xl leading-[1.12] text-[#171717] tracking-tight">
@@ -204,7 +213,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               >
                 <Sparkles className="w-4 h-4" />
                 <span>
-                  {isQuickSolving ? 'Solving Timetable...' : 'Generate Full Timetable'}
+                  {isQuickSolving ? 'Generating Timetable...' : 'Generate Timetable'}
                 </span>
               </button>
 
@@ -221,7 +230,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 className="btn-secondary h-10 px-4 text-xs sm:text-sm"
               >
                 <Calendar className="w-4 h-4" />
-                <span>View Weekly Matrix</span>
+                <span>Timetable Matrix</span>
+              </button>
+
+              <button
+                onClick={() => onNavigate('validation-reports')}
+                className="btn-secondary h-10 px-4 text-xs sm:text-sm"
+              >
+                <FileCheck2 className="w-4 h-4" />
+                <span>Validation &amp; Reports</span>
               </button>
             </div>
           </div>
@@ -308,16 +325,34 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </div>
           </div>
         </div>
-      </section>
+      </motion.section>
 
       {/* 2. CORE WORKFLOWS */}
-      <section className="space-y-3">
-        <h2 className="font-serif-editorial text-2xl text-[#171717]">Core Workflows</h2>
+      <motion.section
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.34, delay: 0.05, ease: APPLE_EASE }}
+        className="space-y-3"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-serif-editorial text-2xl text-[#171717]">Core Workflows</h2>
+          <button
+            onClick={() => onNavigate('validation-reports')}
+            className="text-xs font-semibold text-[#171717] hover:underline inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <FileCheck2 className="w-3.5 h-3.5" />
+            <span>Open Validation Audit History</span>
+            <ArrowRight className="w-3 h-3" />
+          </button>
+        </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div
+          <motion.div
+            whileHover={{ y: -3 }}
+            whileTap={{ scale: 0.985 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
             onClick={() => onNavigate('setup')}
-            className="sf-pastel-cyan rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-all group"
+            className="sf-pastel-cyan rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-shadow group"
           >
             <div className="space-y-3">
               <div className="w-9 h-9 rounded-xl bg-[#171717] text-white flex items-center justify-center">
@@ -333,14 +368,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
             </div>
             <div className="pt-3 mt-3 flex items-center justify-between text-xs font-semibold text-[#171717]">
-              <span>Manage Records</span>
+              <span>Manage Data</span>
               <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
             </div>
-          </div>
+          </motion.div>
 
-          <div
+          <motion.div
+            whileHover={{ y: -3 }}
+            whileTap={{ scale: 0.985 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
             onClick={() => onNavigate('academic-config')}
-            className="sf-pastel-lavender rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-all group"
+            className="sf-pastel-lavender rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-shadow group"
           >
             <div className="space-y-3">
               <div className="w-9 h-9 rounded-xl bg-[#171717] text-white flex items-center justify-center">
@@ -356,14 +394,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
             </div>
             <div className="pt-3 mt-3 flex items-center justify-between text-xs font-semibold text-[#171717]">
-              <span>Configure Timings</span>
+              <span>Configure</span>
               <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
             </div>
-          </div>
+          </motion.div>
 
-          <div
+          <motion.div
+            whileHover={{ y: -3 }}
+            whileTap={{ scale: 0.985 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
             onClick={() => onNavigate('generate')}
-            className="sf-pastel-mint rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-all group"
+            className="sf-pastel-mint rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-shadow group"
           >
             <div className="space-y-3">
               <div className="w-9 h-9 rounded-xl bg-[#171717] text-white flex items-center justify-center">
@@ -373,20 +414,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <h3 className="font-serif-editorial text-xl text-[#171717]">
                   Generate Schedule
                 </h3>
-                <p className="text-xs text-[#171717]/75 mt-1">
-                  Department scope &amp; solver synthesis
-                </p>
               </div>
             </div>
             <div className="pt-3 mt-3 flex items-center justify-between text-xs font-semibold text-[#171717]">
-              <span>Configure &amp; Run</span>
+              <span>Generate Timetable</span>
               <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
             </div>
-          </div>
+          </motion.div>
 
-          <div
+          <motion.div
+            whileHover={{ y: -3 }}
+            whileTap={{ scale: 0.985 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
             onClick={() => onNavigate('timetables')}
-            className="sf-pastel-lime rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-all group"
+            className="sf-pastel-lime rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-shadow group"
           >
             <div className="space-y-3">
               <div className="w-9 h-9 rounded-xl bg-[#171717] text-white flex items-center justify-center">
@@ -396,18 +437,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <h3 className="font-serif-editorial text-xl text-[#171717]">
                   Timetables &amp; Export
                 </h3>
-                <p className="text-xs text-[#171717]/75 mt-1">
-                  Weekly matrix &amp; Google Sheets
-                </p>
               </div>
             </div>
             <div className="pt-3 mt-3 flex items-center justify-between text-xs font-semibold text-[#171717]">
-              <span>Open Grid</span>
+              <span>View Timetable</span>
               <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
             </div>
-          </div>
+          </motion.div>
         </div>
-      </section>
+      </motion.section>
 
       {/* 3. UNIVERSITY DATASET INVENTORY */}
       <section className="sf-card-white overflow-hidden">
@@ -419,7 +457,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             onClick={() => onNavigate('setup')}
             className="btn-secondary text-xs h-8 px-3.5 shrink-0"
           >
-            Open Catalog Setup
+            Manage Data
           </button>
         </div>
 

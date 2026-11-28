@@ -574,17 +574,9 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
       <div className="space-y-8">
         <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-[#E4E2DA]">
           <div className="space-y-2">
-            <div className="flex items-center gap-2 text-xs font-medium text-[#77766F]">
-              <span>Academic Administration</span>
-              <span>·</span>
-              <span>{institutionName}</span>
-            </div>
             <h1 className="font-serif-editorial text-3xl sm:text-4xl text-[#171717] tracking-tight">
               Academic Configuration
             </h1>
-            <p className="text-sm text-[#77766F] max-w-2xl">
-              University-wide operating hours, lecture durations, break rules, and laboratory session timing.
-            </p>
           </div>
           <button
             type="button"
@@ -662,7 +654,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
             className="btn-primary text-xs h-9 px-4 whitespace-nowrap shrink-0 disabled:opacity-50"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>Save Configuration</span>
+            <span>Save Changes</span>
           </button>
         </div>
       </header>
@@ -887,11 +879,6 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                       <h2 className="font-serif-editorial text-xl text-[#171717]">
                         Inter-Class Break
                       </h2>
-                      <p className="text-xs text-[#77766F] mt-0.5">
-                        {shortBreakEnabled
-                          ? `${shortBreakMinutes}-minute transition buffer between lecture slots`
-                          : `Disabled — ${periodLengthMinutes}-minute lectures run back-to-back`}
-                      </p>
                     </div>
                     <button
                       type="button"
@@ -1186,8 +1173,8 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                       </div>
                       <p className="text-[11px] text-[#77766F] mt-0.5">
                         {labSplitAllowed
-                          ? 'Enabled — labs may split into two non-break blocks when courses allow split mode.'
-                          : 'Disabled (Recommended) — every 1 CR Lab runs as one continuous 3-hour uninterrupted block.'}
+                          ? 'Splits labs when allowed by course'
+                          : 'Single continuous lab block'}
                       </p>
                     </div>
                     <button
@@ -1253,7 +1240,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
 
                 {!fridayEnabled ? (
                   <div className="px-6 py-4 text-xs text-[#77766F]">
-                    Friday scheduling is disabled. Toggle above to enable Friday classes and Jummah break rules.
+                    Friday classes disabled.
                   </div>
                 ) : (
                   <div className="p-6 space-y-5">
@@ -1639,7 +1626,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                     className="btn-primary text-xs h-9 px-4 whitespace-nowrap disabled:opacity-50"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>Save Configuration</span>
+                    <span>Save Changes</span>
                   </button>
                 </div>
               </div>
@@ -1930,9 +1917,6 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
               <h2 className="font-serif-editorial text-xl text-[#171717]">
                 Add Semester
               </h2>
-              <p className="text-xs text-[#77766F] mt-0.5">
-                Create an upcoming or active academic term.
-              </p>
             </div>
 
             <form onSubmit={handleAddSemester} className="space-y-4">
@@ -2107,7 +2091,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                     currentPolicy === 'whole_university' ? 'text-white/75' : 'text-[#77766F]'
                   }`}
                 >
-                  Schedules all {store.departments.length} departments ({store.studentGroups.length} sections) together in one conflict-free matrix to prevent shared room and faculty collisions.
+                  All departments ({store.studentGroups.length} sections) in one shared matrix.
                 </p>
               </button>
 
@@ -2158,7 +2142,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                     currentPolicy === 'department_wise' ? 'text-white/75' : 'text-[#77766F]'
                   }`}
                 >
-                  Each department generates and manages its own timetable independently using department-assigned faculty, rooms, and batches.
+                  Separate schedule per department.
                 </p>
               </button>
             </div>
@@ -2183,48 +2167,33 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
               <h2 className="font-serif-editorial text-xl text-[#171717]">
                 Institutional Setup &amp; Data
               </h2>
-              <p className="text-xs text-[#77766F] mt-0.5">
-                Configure institutional structure or import bulk records.
-              </p>
             </div>
 
-            <div className="p-6 space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div className="space-y-1">
-                  <div className="text-xs font-semibold text-[#171717]">
-                    University Setup Wizard
-                  </div>
-                  <p className="text-xs text-[#77766F] leading-relaxed">
-                    Step-by-step configuration for campus details, academic calendar, daily hours, and break rules.
-                  </p>
-                </div>
+            <div className="p-6 flex items-center justify-between gap-3">
+              <div className="text-xs font-semibold text-[#171717]">
+                University Setup Wizard
               </div>
               <button
                 type="button"
                 onClick={() => setShowOnboardingModal(true)}
-                className="btn-secondary text-xs h-9 px-4"
+                className="btn-secondary text-xs h-9 px-4 shrink-0"
               >
                 <Sliders className="w-3.5 h-3.5" />
-                <span>Launch Setup Wizard</span>
+                <span>Configure</span>
               </button>
             </div>
 
-            <div className="p-6 space-y-3">
-              <div className="space-y-1">
-                <div className="text-xs font-semibold text-[#171717]">
-                  Bulk CSV Data Import
-                </div>
-                <p className="text-xs text-[#77766F] leading-relaxed">
-                  Import courses, faculty members, classrooms, and student batches from CSV spreadsheets.
-                </p>
+            <div className="p-6 flex items-center justify-between gap-3">
+              <div className="text-xs font-semibold text-[#171717]">
+                Bulk CSV Data Import
               </div>
               <button
                 type="button"
                 onClick={() => setShowImportWizard(true)}
-                className="btn-secondary text-xs h-9 px-4"
+                className="btn-secondary text-xs h-9 px-4 shrink-0"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>Import CSV Data</span>
+                <span>Import Data</span>
               </button>
             </div>
           </section>

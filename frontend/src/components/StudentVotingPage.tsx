@@ -7,7 +7,6 @@ import {
   Filter,
   Calendar,
   AlertCircle,
-  Sparkles,
   BarChart3,
   RefreshCw,
   EyeOff
@@ -261,14 +260,11 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
 
       {/* Non-student preview notice */}
       {!isStudentRole && (
-        <div className="p-4 rounded-2xl bg-[#F2D8FA]/40 border border-[#D8B4E2] text-[#171717] text-xs flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Sparkles className="w-4 h-4 text-[#171717] shrink-0" />
-            <span>
-              You are viewing the Student Voting Portal as <strong>{syncedUser.role}</strong> (
-              {syncedUser.name}). Only accounts with the <strong>Student</strong> role can submit ballots. Use the Persona Switcher in the bottom-left profile menu to switch to a Student account to test live voting.
-            </span>
-          </div>
+        <div className="p-3.5 rounded-2xl bg-[#F2D8FA]/40 border border-[#D8B4E2] text-[#171717] text-xs flex items-center gap-2.5">
+          <AlertCircle className="w-4 h-4 text-[#171717] shrink-0" />
+          <span>
+            Viewing as <strong>{syncedUser.role}</strong>. Only Student accounts can submit ballots.
+          </span>
         </div>
       )}
 
@@ -294,15 +290,6 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
           <h3 className="text-base font-bold text-[#171717]">
             No polls match this view
           </h3>
-          <p className="text-xs text-[#77766F] max-w-md mx-auto">
-            {activeTab === 'active'
-              ? 'There are currently no active polls open for voting in this filter.'
-              : activeTab === 'upcoming'
-              ? 'No upcoming scheduled polls are queued at this moment.'
-              : activeTab === 'participated'
-              ? 'You have not cast a vote in any polls matching this filter yet.'
-              : 'No closed polls found for this filter.'}
-          </p>
         </div>
       ) : (
         <div className="space-y-6">

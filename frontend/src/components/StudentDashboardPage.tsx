@@ -270,33 +270,26 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
               {[
                 {
                   key: 'showInstructorNames' as const,
-                  title: 'Display Course Instructor Names on Timetable Cells',
-                  desc: 'Show the assigned faculty member inside each lecture and laboratory block.'
+                  title: 'Display Course Instructor Names on Timetable Cells'
                 },
                 {
                   key: 'showRoomCodes' as const,
-                  title: 'Display Lecture Hall & Laboratory Room Codes',
-                  desc: 'Show building and room identifiers on your weekly schedule.'
+                  title: 'Display Lecture Hall & Laboratory Room Codes'
                 },
                 {
                   key: 'highlightLabSessions' as const,
-                  title: `Highlight Continuous ${labHoursLabel}-Hour Laboratory Sessions`,
-                  desc: 'Apply distinct visual emphasis to multi-slot continuous laboratory sessions.'
+                  title: `Highlight Continuous ${labHoursLabel}-Hour Laboratory Sessions`
                 },
                 {
                   key: 'votingDeadlineAlerts' as const,
-                  title: 'Batch Representative Poll & Deadline Reminders',
-                  desc: 'Show reminders on your dashboard when active batch questions are awaiting your vote.'
+                  title: 'Batch Representative Poll & Deadline Reminders'
                 }
               ].map(item => (
                 <label
                   key={item.key}
                   className="flex items-center justify-between gap-4 px-4 py-3.5 cursor-pointer hover:bg-[#F7F6EF]/50 transition-colors"
                 >
-                  <div>
-                    <div className="text-xs font-semibold text-[#171717]">{item.title}</div>
-                    <div className="text-[11px] text-[#77766F] mt-0.5">{item.desc}</div>
-                  </div>
+                  <span className="text-xs font-semibold text-[#171717]">{item.title}</span>
                   <input
                     type="checkbox"
                     checked={prefs[item.key]}
@@ -313,7 +306,7 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
           <div className="flex justify-end pt-4 border-t border-[#E4E2DA]">
             <button type="submit" className="btn-primary py-2.5 px-5 text-xs font-semibold">
               <Sliders className="w-4 h-4" />
-              <span>Save Preferences</span>
+              <span>Save Changes</span>
             </button>
           </div>
         </form>
@@ -388,7 +381,7 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
                 className="h-9 px-3.5 rounded-xl bg-[#B7F77C] hover:bg-[#a5eb68] border border-[#98DF58] text-[#171717] font-semibold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>Download Schedule (.xlsx)</span>
+                <span>Export (.xlsx)</span>
               </button>
             </div>
           </div>

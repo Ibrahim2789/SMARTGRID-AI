@@ -44,8 +44,10 @@ import {
   GripVertical,
   Printer,
   Clock,
-  X
+  X,
+  FileCheck2
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { ClassDetailsModal, ClassItem } from './ClassDetailsModal';
 import { jsPDF } from 'jspdf';
 import {
@@ -1266,15 +1268,15 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
           <div className="w-12 h-12 rounded-2xl bg-[#F7F6EF] border border-[#E4E2DA] flex items-center justify-center mx-auto text-[#171717]">
             <Layers className="w-6 h-6" />
           </div>
-          <div className="space-y-2 max-w-lg mx-auto">
+          <div className="space-y-1.5 max-w-lg mx-auto">
             <h2 className="font-serif-editorial text-2xl text-[#171717]">
               No Timetable Generated Yet
             </h2>
-            <p className="text-xs sm:text-sm text-[#77766F] leading-relaxed">
-              {isAdmin
-                ? 'Your academic catalog and campus rules can be imported or configured first. A timetable will only appear here once you generate it.'
-                : 'Your university timetable has not been generated or published by the administration yet.'}
-            </p>
+            {!isAdmin && (
+              <p className="text-xs text-[#77766F]">
+                Not yet published by administration.
+              </p>
+            )}
           </div>
 
           {isAdmin && (
@@ -1323,7 +1325,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                   className="btn-primary h-10 px-5 text-xs font-semibold bg-[#E8D36B] text-[#171717] hover:bg-[#D4BC4C] border border-[#D4BC4C]"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>Load Sample University Data &amp; Generate</span>
+                  <span>Load Sample Data</span>
                 </button>
                 {onNavigate && (
                   <button
@@ -1331,7 +1333,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                     onClick={() => onNavigate('generate')}
                     className="btn-secondary h-10 px-4 text-xs font-semibold"
                   >
-                    <span>Go to Generate Timetable</span>
+                    <span>Generate Timetable</span>
                   </button>
                 )}
                 {onNavigate && (
@@ -1340,7 +1342,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                     onClick={() => onNavigate('setup')}
                     className="btn-secondary h-10 px-4 text-xs font-semibold"
                   >
-                    <span>Configure Catalog</span>
+                    <span>Manage Data</span>
                   </button>
                 )}
               </div>
@@ -1410,95 +1412,115 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
             >
               <Download className="w-3.5 h-3.5" />
               <span>{isExportingSheets ? 'Exporting...' : 'Export'}</span>
-              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showExportMenu ? 'rotate-180' : ''}`} />
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${showExportMenu ? 'rotate-180' : ''}`} />
             </button>
 
-            {showExportMenu && (
-              <div className="absolute right-0 mt-2 w-80 bg-white border border-[#E4E2DA] rounded-2xl shadow-xl z-50 py-2">
-                <div className="px-4 py-2 border-b border-[#E4E2DA]">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                    Excel Workbook (.xlsx)
+            <AnimatePresence>
+              {showExportMenu && (
+                <motion.div
+                  initial={{ opacity: 0, y: -6, scale: 0.97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -4, scale: 0.97 }}
+                  transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                  className="absolute right-0 mt-2 w-80 bg-white border border-[#E4E2DA] rounded-2xl shadow-xl z-50 py-2 origin-top-right"
+                >
+                  <div className="px-4 py-2 border-b border-[#E4E2DA]">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                      Excel Workbook (.xlsx)
+                    </div>
+                    <div className="text-xs text-[#171717] mt-0.5">
+                      {isAdmin
+                        ? 'Weekly Overview + 1 Worksheet per Class/Section'
+                        : 'Compact Personal Weekly Schedule'}
+                    </div>
                   </div>
-                  <div className="text-xs text-[#171717] mt-0.5">
-                    {isAdmin
-                      ? 'Weekly Overview + 1 Worksheet per Class/Section'
-                      : 'Compact Personal Weekly Schedule'}
-                  </div>
-                </div>
 
-                <div className="p-2 space-y-1">
-                  {isAdmin && (
+                  <div className="p-2 space-y-1">
+                    {isAdmin && (
+                      <button
+                        onClick={() => handleExportGoogleSheets('all')}
+                        className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-start gap-2.5 hover:bg-[#F7F6EF] transition-colors cursor-pointer text-[#171717]"
+                      >
+                        <FileSpreadsheet className="w-4 h-4 text-[#171717] mt-0.5 shrink-0" />
+                        <div>
+                          <div className="font-semibold">All Classes Workbook (.xlsx)</div>
+                          <div className="text-[11px] text-[#77766F]">
+                            Weekly Overview + {store.studentGroups.length} Class/Section tabs
+                          </div>
+                        </div>
+                      </button>
+                    )}
+
                     <button
-                      onClick={() => handleExportGoogleSheets('all')}
+                      onClick={() => handleExportGoogleSheets('filtered')}
                       className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-start gap-2.5 hover:bg-[#F7F6EF] transition-colors cursor-pointer text-[#171717]"
                     >
                       <FileSpreadsheet className="w-4 h-4 text-[#171717] mt-0.5 shrink-0" />
                       <div>
-                        <div className="font-semibold">All Classes Workbook (.xlsx)</div>
+                        <div className="font-semibold">
+                          {isAdmin ? 'Active Class / Filter (.xlsx)' : 'My Timetable (.xlsx)'}
+                        </div>
                         <div className="text-[11px] text-[#77766F]">
-                          Weekly Overview + {store.studentGroups.length} Class/Section tabs
+                          Scope: {getActiveScopeLabel().replace(/_/g, ' ')}
                         </div>
                       </div>
                     </button>
-                  )}
+                  </div>
 
-                  <button
-                    onClick={() => handleExportGoogleSheets('filtered')}
-                    className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-start gap-2.5 hover:bg-[#F7F6EF] transition-colors cursor-pointer text-[#171717]"
-                  >
-                    <FileSpreadsheet className="w-4 h-4 text-[#171717] mt-0.5 shrink-0" />
-                    <div>
-                      <div className="font-semibold">
-                        {isAdmin ? 'Active Class / Filter (.xlsx)' : 'My Timetable (.xlsx)'}
-                      </div>
-                      <div className="text-[11px] text-[#77766F]">
-                        Scope: {getActiveScopeLabel().replace(/_/g, ' ')}
-                      </div>
-                    </div>
-                  </button>
-                </div>
+                  <div className="mx-2 my-1 border-t border-[#E4E2DA]" />
 
-                <div className="mx-2 my-1 border-t border-[#E4E2DA]" />
+                  <div className="p-2 space-y-1">
+                    {isAdmin && (
+                      <button
+                        onClick={() => handleExportPDF('all')}
+                        className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-[#F7F6EF] transition-colors cursor-pointer text-[#171717]"
+                      >
+                        <span className="flex items-center gap-2 font-medium">
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>All Sections Pack (.pdf)</span>
+                        </span>
+                        <span className="text-[10px] font-mono-tabular text-[#77766F]">Multi-Page</span>
+                      </button>
+                    )}
 
-                <div className="p-2 space-y-1">
-                  {isAdmin && (
                     <button
-                      onClick={() => handleExportPDF('all')}
+                      onClick={() => handleExportPDF('filtered')}
                       className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-[#F7F6EF] transition-colors cursor-pointer text-[#171717]"
                     >
                       <span className="flex items-center gap-2 font-medium">
                         <FileText className="w-3.5 h-3.5" />
-                        <span>All Sections Pack (.pdf)</span>
+                        <span>{isAdmin ? 'Export Active View (.pdf)' : 'Export My Timetable (.pdf)'}</span>
                       </span>
-                      <span className="text-[10px] font-mono-tabular text-[#77766F]">Multi-Page</span>
+                      <span className="text-[10px] font-mono-tabular text-[#77766F]">Landscape</span>
                     </button>
-                  )}
 
-                  <button
-                    onClick={() => handleExportPDF('filtered')}
-                    className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-[#F7F6EF] transition-colors cursor-pointer text-[#171717]"
-                  >
-                    <span className="flex items-center gap-2 font-medium">
-                      <FileText className="w-3.5 h-3.5" />
-                      <span>{isAdmin ? 'Export Active View (.pdf)' : 'Export My Timetable (.pdf)'}</span>
-                    </span>
-                    <span className="text-[10px] font-mono-tabular text-[#77766F]">Landscape</span>
-                  </button>
-
-                  <button
-                    onClick={() => handleExportCSV('filtered')}
-                    className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-[#F7F6EF] transition-colors cursor-pointer text-[#171717]"
-                  >
-                    <span className="flex items-center gap-2 font-medium">
-                      <Layers className="w-3.5 h-3.5" />
-                      <span>{isAdmin ? 'Export Active View (.csv)' : 'Export My Timetable (.csv)'}</span>
-                    </span>
-                    <span className="text-[10px] font-mono-tabular text-[#77766F]">CSV</span>
-                  </button>
-                </div>
-              </div>
-            )}
+                    <button
+                      onClick={() => handleExportCSV('filtered')}
+                      className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-[#F7F6EF] transition-colors cursor-pointer text-[#171717]"
+                    >
+                      <span className="flex items-center gap-2 font-medium">
+                        <Layers className="w-3.5 h-3.5" />
+                        <span>{isAdmin ? 'Export Active View (.csv)' : 'Export My Timetable (.csv)'}</span>
+                      </span>
+                      <span className="text-[10px] font-mono-tabular text-[#77766F]">CSV</span>
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
+
+          {isAdmin && onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('validation-reports')}
+              className="btn-secondary text-xs h-9 px-3.5"
+              title="Open Timetable Validation & Quality Reports"
+            >
+              <FileCheck2 className="w-3.5 h-3.5" />
+              <span>View Report</span>
+            </button>
+          )}
 
           {isAdmin && Boolean(currentUser) && (
             <button
@@ -1514,80 +1536,96 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       </header>
 
       {/* Draft / Conflict Notice Banner */}
-      {isDraftOrConflicted && (
-        <div
-          className={`px-4 py-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
-            conflicts.length > 0
-              ? 'bg-[#FDE8E8] border-[#F5B5B5] text-[#8B1E1E]'
-              : 'bg-[#FFF6D6] border-[#F0D98C] text-[#171717]'
-          }`}
-        >
-          <div className="flex items-center gap-2 font-medium">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>
-              {conflicts.length > 0
-                ? `${conflicts.length} hard clash${conflicts.length > 1 ? 'es' : ''} detected (${conflicts[0]?.description}). Publishing is blocked until resolved.`
-                : 'Active timetable is currently saved as a Draft awaiting publication.'}
-            </span>
-          </div>
-          {isAdmin && (
-            <div className="flex items-center gap-2 no-print">
-              {conflicts.length === 0 && latestScenario?.status === 'draft' && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const user = currentUser || getStoredUser();
-                    if (!user?.token) {
-                      showAppPopup({
-                        title: 'Sign-In Required',
-                        message: 'Sign in as an administrator to publish timetables in Supabase.',
-                        variant: 'error'
-                      });
-                      return;
-                    }
-                    try {
-                      const instId =
-                        store.institutionProfile?.id ||
-                        user.institutionId ||
-                        institutionalStore.getCurrentInstitutionId();
-                      await publishTimetableBackend(user, latestScenario.id);
-                      const freshWorkspace = await fetchInstitutionWorkspace(user, instId);
-                      institutionalStore.hydrateFromWorkspacePayload(instId, freshWorkspace, user.id);
-                      showAppPopup({
-                        title: 'Timetable Published',
-                        message: `"${latestScenario.name}" is now published in Supabase.`,
-                        variant: 'success'
-                      });
-                    } catch (err) {
-                      showAppPopup({
-                        title: 'Publish Blocked',
-                        message:
-                          err instanceof Error
-                            ? err.message
-                            : 'Unable to publish timetable draft in Supabase.',
-                        variant: 'error'
-                      });
-                    }
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-[#16A34A] text-white text-[11px] font-semibold cursor-pointer"
-                >
-                  Publish Draft
-                </button>
-              )}
-              {conflicts.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleRunSweep}
-                  disabled={isSweeping}
-                  className="px-2.5 py-1 rounded-lg bg-[#171717] text-white text-[11px] font-semibold cursor-pointer"
-                >
-                  Auto-Resolve Conflicts
-                </button>
-              )}
+      <AnimatePresence>
+        {isDraftOrConflicted && (
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+            className={`px-4 py-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+              conflicts.length > 0
+                ? 'bg-[#FDE8E8] border-[#F5B5B5] text-[#8B1E1E]'
+                : 'bg-[#FFF6D6] border-[#F0D98C] text-[#171717]'
+            }`}
+          >
+            <div className="flex items-center gap-2 font-medium">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>
+                {conflicts.length > 0
+                  ? `${conflicts.length} hard clash${conflicts.length > 1 ? 'es' : ''} detected (${conflicts[0]?.description}). Publishing is blocked until resolved.`
+                  : 'Active timetable is currently saved as a Draft awaiting publication.'}
+              </span>
             </div>
-          )}
-        </div>
-      )}
+            {isAdmin && (
+              <div className="flex items-center gap-2 no-print">
+                {onNavigate && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('validation-reports')}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-[#E4E2DA] text-[#171717] text-[11px] font-semibold inline-flex items-center gap-1 hover:bg-[#F7F6EF] transition-colors cursor-pointer"
+                  >
+                    <FileCheck2 className="w-3 h-3" />
+                    <span>View Report</span>
+                  </button>
+                )}
+                {conflicts.length === 0 && latestScenario?.status === 'draft' && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const user = currentUser || getStoredUser();
+                      if (!user?.token) {
+                        showAppPopup({
+                          title: 'Sign-In Required',
+                          message: 'Sign in as an administrator to publish timetables in Supabase.',
+                          variant: 'error'
+                        });
+                        return;
+                      }
+                      try {
+                        const instId =
+                          store.institutionProfile?.id ||
+                          user.institutionId ||
+                          institutionalStore.getCurrentInstitutionId();
+                        await publishTimetableBackend(user, latestScenario.id);
+                        const freshWorkspace = await fetchInstitutionWorkspace(user, instId);
+                        institutionalStore.hydrateFromWorkspacePayload(instId, freshWorkspace, user.id);
+                        showAppPopup({
+                          title: 'Timetable Published',
+                          message: `"${latestScenario.name}" is now published in Supabase.`,
+                          variant: 'success'
+                        });
+                      } catch (err) {
+                        showAppPopup({
+                          title: 'Publish Blocked',
+                          message:
+                            err instanceof Error
+                              ? err.message
+                              : 'Unable to publish timetable draft in Supabase.',
+                          variant: 'error'
+                        });
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[#16A34A] text-white text-[11px] font-semibold cursor-pointer active:scale-[0.97] transition-transform"
+                  >
+                    Publish
+                  </button>
+                )}
+                {conflicts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleRunSweep}
+                    disabled={isSweeping}
+                    className="px-2.5 py-1 rounded-lg bg-[#171717] text-white text-[11px] font-semibold cursor-pointer active:scale-[0.97] transition-transform"
+                  >
+                    Auto-Resolve Conflicts
+                  </button>
+                )}
+              </div>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* =========================================================
           2. FIXED-DIMENSION SCOPE & VIEW SELECTOR
@@ -2326,7 +2364,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                             backgroundColor: pastel.bg,
                             borderColor: cls.hasConflict ? '#C62828' : pastel.border
                           }}
-                          className={`absolute z-20 rounded-xl border text-[#171717] flex flex-col justify-between transition-all hover:z-30 hover:-translate-y-0.5 hover:shadow-md overflow-hidden ${
+                          className={`absolute z-20 rounded-xl border text-[#171717] flex flex-col justify-between transition-[transform,box-shadow,filter] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:z-30 hover:-translate-y-0.5 hover:shadow-md active:scale-[0.98] overflow-hidden ${
                             isNarrowLane ? 'px-1.5 py-1' : 'px-2.5 py-1.5'
                           } ${cls.hasConflict ? 'ring-2 ring-[#C62828]' : ''} ${
                             isAdmin ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
@@ -2408,182 +2446,210 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       />
 
       {/* Conflict Inspector & Resolution Modal */}
-      {conflictDialogData && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs no-print">
-          <div className="bg-white border border-[#E4E2DA] rounded-2xl shadow-xl max-w-lg w-full overflow-hidden p-6 space-y-4">
-            <div className="flex items-start justify-between border-b border-[#E4E2DA] pb-3">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-[#8B6B00] shrink-0" />
-                <h3 className="font-serif-editorial text-xl text-[#171717]">
-                  Timetable Conflict Inspector
-                </h3>
+      <AnimatePresence>
+        {conflictDialogData && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs no-print"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 6 }}
+              transition={{ type: 'spring', stiffness: 380, damping: 32, mass: 0.85 }}
+              className="bg-white border border-[#E4E2DA] rounded-2xl shadow-xl max-w-lg w-full overflow-hidden p-6 space-y-4"
+            >
+              <div className="flex items-start justify-between border-b border-[#E4E2DA] pb-3">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-[#8B6B00] shrink-0" />
+                  <h3 className="font-serif-editorial text-xl text-[#171717]">
+                    Timetable Conflict Inspector
+                  </h3>
+                </div>
+                <button
+                  onClick={() => setConflictDialogData(null)}
+                  className="text-[#77766F] hover:text-[#171717] p-1.5 rounded-lg hover:bg-[#F7F6EF] transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                onClick={() => setConflictDialogData(null)}
-                className="text-[#77766F] hover:text-[#171717] p-1.5 rounded-lg hover:bg-[#F7F6EF] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
 
-            <div className="border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] text-xs">
-              <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-                <span className="text-[#77766F]">Dragged Session</span>
-                <span className="font-mono-tabular font-semibold text-[#171717] text-right">
-                  {conflictDialogData.sourceItem.code} · {conflictDialogData.sourceItem.title}
-                </span>
+              <div className="border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] text-xs">
+                <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <span className="text-[#77766F]">Dragged Session</span>
+                  <span className="font-mono-tabular font-semibold text-[#171717] text-right">
+                    {conflictDialogData.sourceItem.code} · {conflictDialogData.sourceItem.title}
+                  </span>
+                </div>
+                <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <span className="text-[#77766F]">Target Slot</span>
+                  <span className="font-mono-tabular font-semibold text-[#171717]">
+                    {conflictDialogData.targetDay} · {conflictDialogData.targetPeriod}
+                  </span>
+                </div>
               </div>
-              <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-                <span className="text-[#77766F]">Target Slot</span>
-                <span className="font-mono-tabular font-semibold text-[#171717]">
-                  {conflictDialogData.targetDay} · {conflictDialogData.targetPeriod}
-                </span>
-              </div>
-            </div>
 
-            <div className="space-y-2">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                Constraints &amp; Collisions ({conflictDialogData.conflicts.length})
-              </div>
-              <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                {conflictDialogData.conflicts.map((c, idx) => (
-                  <div
-                    key={idx}
-                    className={`p-2.5 rounded-xl text-xs flex items-start gap-2 border ${
-                      c.severity === 'hard'
-                        ? 'bg-[#FDE8E8] border-[#F5B5B5] text-[#8B1E1E]'
-                        : 'bg-[#FFF6D6] border-[#F0D98C] text-[#171717]'
-                    }`}
-                  >
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <div className="leading-snug">
-                      <span className="font-semibold uppercase text-[10px]">[{c.type}]</span> {c.message}
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                  Constraints &amp; Collisions ({conflictDialogData.conflicts.length})
+                </div>
+                <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                  {conflictDialogData.conflicts.map((c, idx) => (
+                    <div
+                      key={idx}
+                      className={`p-2.5 rounded-xl text-xs flex items-start gap-2 border ${
+                        c.severity === 'hard'
+                          ? 'bg-[#FDE8E8] border-[#F5B5B5] text-[#8B1E1E]'
+                          : 'bg-[#FFF6D6] border-[#F0D98C] text-[#171717]'
+                      }`}
+                    >
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div className="leading-snug">
+                        <span className="font-semibold uppercase text-[10px]">[{c.type}]</span> {c.message}
+                      </div>
                     </div>
-                  </div>
-                ))}
-                {conflictDialogData.conflictingItem && (
-                  <div className="p-2.5 rounded-xl text-xs flex items-start gap-2 border border-[#E4E2DA] bg-[#F7F6EF] text-[#171717]">
-                    <ArrowRightLeft className="w-4 h-4 shrink-0 mt-0.5 text-[#77766F]" />
-                    <div className="leading-snug">
-                      Occupied by <strong>{conflictDialogData.conflictingItem.code} · {conflictDialogData.conflictingItem.title}</strong> ({conflictDialogData.conflictingItem.prof}).
+                  ))}
+                  {conflictDialogData.conflictingItem && (
+                    <div className="p-2.5 rounded-xl text-xs flex items-start gap-2 border border-[#E4E2DA] bg-[#F7F6EF] text-[#171717]">
+                      <ArrowRightLeft className="w-4 h-4 shrink-0 mt-0.5 text-[#77766F]" />
+                      <div className="leading-snug">
+                        Occupied by <strong>{conflictDialogData.conflictingItem.code} · {conflictDialogData.conflictingItem.title}</strong> ({conflictDialogData.conflictingItem.prof}).
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
-            </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#E4E2DA]">
-              <button
-                type="button"
-                onClick={() => setConflictDialogData(null)}
-                className="btn-secondary h-9 text-xs"
-              >
-                Cancel
-              </button>
-              {conflictDialogData.conflictingItem && (
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#E4E2DA]">
                 <button
                   type="button"
-                  onClick={handleSwapConflictingClass}
-                  className="btn-primary h-9 text-xs bg-[#171717]"
+                  onClick={() => setConflictDialogData(null)}
+                  className="btn-secondary h-9 text-xs"
                 >
-                  <ArrowRightLeft className="w-3.5 h-3.5" />
-                  <span>Swap With Existing</span>
+                  Cancel
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={handleConfirmOverrideMove}
-                className="px-3 py-2 rounded-xl text-xs font-semibold bg-[#8B1E1E] text-white hover:bg-[#6D1717] cursor-pointer"
-              >
-                Override &amp; Move
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+                {conflictDialogData.conflictingItem && (
+                  <button
+                    type="button"
+                    onClick={handleSwapConflictingClass}
+                    className="btn-primary h-9 text-xs bg-[#171717]"
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                    <span>Swap With Existing</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleConfirmOverrideMove}
+                  className="px-3 py-2 rounded-xl text-xs font-semibold bg-[#8B1E1E] text-white hover:bg-[#6D1717] transition-colors active:scale-[0.97] cursor-pointer"
+                >
+                  Override &amp; Move
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Swap Confirmation Modal */}
-      {swapDialogData && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs no-print">
-          <div className="bg-white border border-[#E4E2DA] rounded-2xl shadow-xl max-w-lg w-full overflow-hidden p-6 space-y-4">
-            <div className="flex items-start justify-between border-b border-[#E4E2DA] pb-3">
-              <div className="flex items-center gap-2">
-                <ArrowRightLeft className="w-4 h-4 text-[#171717] shrink-0" />
-                <h3 className="font-serif-editorial text-xl text-[#171717]">
-                  Confirm Position Swap
-                </h3>
+      <AnimatePresence>
+        {swapDialogData && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs no-print"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 6 }}
+              transition={{ type: 'spring', stiffness: 380, damping: 32, mass: 0.85 }}
+              className="bg-white border border-[#E4E2DA] rounded-2xl shadow-xl max-w-lg w-full overflow-hidden p-6 space-y-4"
+            >
+              <div className="flex items-start justify-between border-b border-[#E4E2DA] pb-3">
+                <div className="flex items-center gap-2">
+                  <ArrowRightLeft className="w-4 h-4 text-[#171717] shrink-0" />
+                  <h3 className="font-serif-editorial text-xl text-[#171717]">
+                    Confirm Position Swap
+                  </h3>
+                </div>
+                <button
+                  onClick={() => setSwapDialogData(null)}
+                  className="text-[#77766F] hover:text-[#171717] p-1.5 rounded-lg hover:bg-[#F7F6EF] transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                onClick={() => setSwapDialogData(null)}
-                className="text-[#77766F] hover:text-[#171717] p-1.5 rounded-lg hover:bg-[#F7F6EF] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
 
-            <div className="border border-[#E4E2DA] rounded-xl grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA] text-xs">
-              <div className="p-3.5 space-y-1">
-                <div className="text-[10px] uppercase font-semibold text-[#77766F]">Session A</div>
-                <div className="font-mono-tabular font-bold text-[#171717]">{swapDialogData.itemA.code}</div>
-                <div className="font-medium text-[#171717]">{swapDialogData.itemA.title}</div>
-                <div className="text-[11px] text-[#77766F]">
-                  From: {swapDialogData.itemA.day} · {swapDialogData.itemA.time}
+              <div className="border border-[#E4E2DA] rounded-xl grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA] text-xs">
+                <div className="p-3.5 space-y-1">
+                  <div className="text-[10px] uppercase font-semibold text-[#77766F]">Session A</div>
+                  <div className="font-mono-tabular font-bold text-[#171717]">{swapDialogData.itemA.code}</div>
+                  <div className="font-medium text-[#171717]">{swapDialogData.itemA.title}</div>
+                  <div className="text-[11px] text-[#77766F]">
+                    From: {swapDialogData.itemA.day} · {swapDialogData.itemA.time}
+                  </div>
+                  <div className="text-[11px] font-semibold text-[#171717]">
+                    To: {swapDialogData.itemB.day} · {swapDialogData.itemB.time}
+                  </div>
                 </div>
-                <div className="text-[11px] font-semibold text-[#171717]">
-                  To: {swapDialogData.itemB.day} · {swapDialogData.itemB.time}
+
+                <div className="p-3.5 space-y-1">
+                  <div className="text-[10px] uppercase font-semibold text-[#77766F]">Session B</div>
+                  <div className="font-mono-tabular font-bold text-[#171717]">{swapDialogData.itemB.code}</div>
+                  <div className="font-medium text-[#171717]">{swapDialogData.itemB.title}</div>
+                  <div className="text-[11px] text-[#77766F]">
+                    From: {swapDialogData.itemB.day} · {swapDialogData.itemB.time}
+                  </div>
+                  <div className="text-[11px] font-semibold text-[#171717]">
+                    To: {swapDialogData.itemA.day} · {swapDialogData.itemA.time}
+                  </div>
                 </div>
               </div>
 
-              <div className="p-3.5 space-y-1">
-                <div className="text-[10px] uppercase font-semibold text-[#77766F]">Session B</div>
-                <div className="font-mono-tabular font-bold text-[#171717]">{swapDialogData.itemB.code}</div>
-                <div className="font-medium text-[#171717]">{swapDialogData.itemB.title}</div>
-                <div className="text-[11px] text-[#77766F]">
-                  From: {swapDialogData.itemB.day} · {swapDialogData.itemB.time}
+              {(swapDialogData.conflictsA.length > 0 || swapDialogData.conflictsB.length > 0) && (
+                <div className="p-3 rounded-xl bg-[#FFF6D6] border border-[#F0D98C] text-xs text-[#171717] space-y-1">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-[#171717]" />
+                    <span>Validation Warnings</span>
+                  </div>
+                  <ul className="list-disc list-inside text-[11px] text-[#57564F] space-y-0.5">
+                    {swapDialogData.conflictsA.map((c, i) => (
+                      <li key={`a-${i}`}>[Session A] {c.message}</li>
+                    ))}
+                    {swapDialogData.conflictsB.map((c, i) => (
+                      <li key={`b-${i}`}>[Session B] {c.message}</li>
+                    ))}
+                  </ul>
                 </div>
-                <div className="text-[11px] font-semibold text-[#171717]">
-                  To: {swapDialogData.itemA.day} · {swapDialogData.itemA.time}
-                </div>
-              </div>
-            </div>
+              )}
 
-            {(swapDialogData.conflictsA.length > 0 || swapDialogData.conflictsB.length > 0) && (
-              <div className="p-3 rounded-xl bg-[#FFF6D6] border border-[#F0D98C] text-xs text-[#171717] space-y-1">
-                <div className="font-semibold flex items-center gap-1.5">
-                  <AlertTriangle className="w-3.5 h-3.5 text-[#171717]" />
-                  <span>Validation Warnings</span>
-                </div>
-                <ul className="list-disc list-inside text-[11px] text-[#57564F] space-y-0.5">
-                  {swapDialogData.conflictsA.map((c, i) => (
-                    <li key={`a-${i}`}>[Session A] {c.message}</li>
-                  ))}
-                  {swapDialogData.conflictsB.map((c, i) => (
-                    <li key={`b-${i}`}>[Session B] {c.message}</li>
-                  ))}
-                </ul>
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E4E2DA]">
+                <button
+                  type="button"
+                  onClick={() => setSwapDialogData(null)}
+                  className="btn-secondary h-9 text-xs"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmSwap}
+                  className="btn-primary h-9 text-xs"
+                >
+                  <ArrowRightLeft className="w-3.5 h-3.5" />
+                  <span>Confirm Swap</span>
+                </button>
               </div>
-            )}
-
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E4E2DA]">
-              <button
-                type="button"
-                onClick={() => setSwapDialogData(null)}
-                className="btn-secondary h-9 text-xs"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmSwap}
-                className="btn-primary h-9 text-xs"
-              >
-                <ArrowRightLeft className="w-3.5 h-3.5" />
-                <span>Confirm Swap</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

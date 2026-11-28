@@ -1540,9 +1540,104 @@ class SmartGridBackendTests(unittest.TestCase):
         self.assertFalse(v_report.is_valid)
         self.assertTrue(any(v.violation_type == "assigned_lab_mismatch" or "lab-2" in v.message.lower() for v in v_report.violations))
 
+    def test_26_validation_reports_generation_backfill_and_publish_blocking(self) -> None:
+        from unittest.mock import patch
+        from app.routers.timetables import (
+            list_validation_reports,
+            publish_timetable_version,
+            run_timetable_validation,
+        )
+        from fastapi_compat import HTTPException
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "name": "Registrar", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+
+        # Single 3-credit lecture course (expands to 3 weekly meetings: m0, m1, m2) for batch b-cs-a
+        client.tables["courses"] = [client.tables["courses"][2]]  # crs-os (CS-301, 3-credit lecture)
+        client.tables["courses"][0]["assigned_instructor_id"] = "inst-fac2"
+        client.tables["batches"] = [client.tables["batches"][0]]  # b-cs-a
+        client.tables["course_sessions"] = [
+            {
+                "id": "sec-os-a",
+                "institution_id": "uni-1",
+                "course_id": "crs-os",
+                "batch_id": "b-cs-a",
+                "section_code": "A",
+                "session_type": "Theory",
+                "component_type": "lecture",
+                "sessions_per_week": 3,
+                "instructor_id": "inst-fac2",
+            }
+        ]
+
+        # Version 1: Valid schedule with all 3 meetings on Mon, Tue, Wed 09:00 (no pre-existing validation report row)
+        client.tables["timetable_versions"] = [
+            {
+                "id": "ttv-valid-1",
+                "institution_id": "uni-1",
+                "name": "Clean Fall 2026 Draft",
+                "status": "draft",
+                "hard_violations_count": 0,
+                "overall_fitness_score": 96.5,
+                "created_at": "2026-10-01T10:00:00Z",
+            },
+            {
+                "id": "ttv-incomp-2",
+                "institution_id": "uni-1",
+                "name": "Incomplete Draft",
+                "status": "draft",
+                "hard_violations_count": 0,
+                "overall_fitness_score": 70.0,
+                "created_at": "2026-10-01T09:00:00Z",
+            },
+        ]
+        client.tables["timetable_entries"] = [
+            {"id": "e1", "institution_id": "uni-1", "timetable_version_id": "ttv-valid-1", "course_session_id": "sec-os-a", "course_code": "CS-301", "batch_id": "b-cs-a", "instructor_id": "inst-fac2", "day_of_week": "Mon", "start_time": "09:00", "end_time": "09:50", "room_id": "rm-lh1"},
+            {"id": "e2", "institution_id": "uni-1", "timetable_version_id": "ttv-valid-1", "course_session_id": "sec-os-a", "course_code": "CS-301", "batch_id": "b-cs-a", "instructor_id": "inst-fac2", "day_of_week": "Tue", "start_time": "09:00", "end_time": "09:50", "room_id": "rm-lh1"},
+            {"id": "e3", "institution_id": "uni-1", "timetable_version_id": "ttv-valid-1", "course_session_id": "sec-os-a", "course_code": "CS-301", "batch_id": "b-cs-a", "instructor_id": "inst-fac2", "day_of_week": "Wed", "start_time": "09:00", "end_time": "09:50", "room_id": "rm-lh1"},
+            # Incomplete draft only has 1 of 3 required weekly sessions
+            {"id": "e4", "institution_id": "uni-1", "timetable_version_id": "ttv-incomp-2", "course_session_id": "sec-os-a", "course_code": "CS-301", "batch_id": "b-cs-a", "instructor_id": "inst-fac2", "day_of_week": "Mon", "start_time": "10:00", "end_time": "10:50", "room_id": "rm-lh1"},
+        ]
+
+        with (
+            patch("app.routers.timetables.require_auth_user", return_value=admin_auth),
+            patch("app.routers.timetables.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+        ):
+            # 1. Backfill generates reports for both existing versions automatically
+            listed = list_validation_reports(make_req("GET", query={"universityId": "uni-1"}))
+            self.assertEqual(listed["summary"]["totalGenerated"], 2)
+            self.assertEqual(listed["summary"]["fullyValid"], 1)
+            self.assertEqual(listed["summary"]["incomplete"], 1)
+
+            by_ver = {r["timetable_version_id"]: r for r in listed["reports"]}
+            self.assertEqual(by_ver["ttv-valid-1"]["validation_status"], "VALID")
+            self.assertEqual(by_ver["ttv-valid-1"]["total_required_sessions"], 3)
+            self.assertEqual(by_ver["ttv-valid-1"]["total_scheduled_sessions"], 3)
+            self.assertEqual(by_ver["ttv-valid-1"]["total_unscheduled_sessions"], 0)
+
+            self.assertEqual(by_ver["ttv-incomp-2"]["validation_status"], "INCOMPLETE")
+            self.assertEqual(by_ver["ttv-incomp-2"]["total_unscheduled_sessions"], 2)
+
+            # 2. Publishing incomplete version is rejected (422) even if hard_violations_count was 0
+            with self.assertRaises(HTTPException) as pub_err:
+                publish_timetable_version("ttv-incomp-2", make_req("POST"))
+            self.assertEqual(pub_err.exception.status_code, 422)
+
+            # 3. Publishing valid version succeeds
+            pub_ok = publish_timetable_version("ttv-valid-1", make_req("POST"))
+            self.assertEqual(pub_ok["version"]["status"], "published")
+
+            # 4. Re-validate endpoint persists updated report and audit log
+            reval = run_timetable_validation("ttv-valid-1", make_req("POST"))
+            self.assertEqual(reval["report"]["validation_status"], "VALID")
+            self.assertTrue(any(a["action"] == "validate" for a in client.tables["audit_logs"]))
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { MotionConfig, AnimatePresence, motion } from 'motion/react';
 import { RouteType } from './components/SmartGridNav';
 import { PublicLandingPage } from './components/PublicLandingPage';
 import { AuthPage } from './components/AuthPage';
@@ -395,18 +396,36 @@ export default function App() {
   // 1. If user is NOT logged in:
   if (!currentUser) {
     return (
-      <>
-        {showAuthPage ? (
-          <AuthPage
-            initialMode={authMode}
-            onLogin={handleLogin}
-            onCancel={() => setShowAuthPage(false)}
-          />
-        ) : (
-          <PublicLandingPage onOpenAuth={handleOpenAuth} />
-        )}
+      <MotionConfig reducedMotion="user">
+        <AnimatePresence mode="wait" initial={false}>
+          {showAuthPage ? (
+            <motion.div
+              key="auth-view"
+              initial={{ opacity: 0, y: 10, scale: 0.99 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -8, scale: 0.99 }}
+              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <AuthPage
+                initialMode={authMode}
+                onLogin={handleLogin}
+                onCancel={() => setShowAuthPage(false)}
+              />
+            </motion.div>
+          ) : (
+            <motion.div
+              key="landing-view"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <PublicLandingPage onOpenAuth={handleOpenAuth} />
+            </motion.div>
+          )}
+        </AnimatePresence>
         <ToastPopupHost />
-      </>
+      </MotionConfig>
     );
   }
 
@@ -421,7 +440,7 @@ export default function App() {
 
   // 2. Authenticated App Workspace with Role-Isolated Dashboards & Navigation
   return (
-    <>
+    <MotionConfig reducedMotion="user">
     <AuthenticatedLayout
       activeRoute={effectiveRoute}
       setupStep={setupStep}
@@ -597,6 +616,6 @@ export default function App() {
       )}
     </AuthenticatedLayout>
     <ToastPopupHost />
-    </>
+    </MotionConfig>
   );
 }

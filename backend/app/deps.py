@@ -660,6 +660,7 @@ def resolve_matching_batches_for_course(
 def load_university_optimization_inputs(
     university_id: str,
     override_body: Optional[Dict[str, Any]] = None,
+    client: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Loads courses, course_sessions, classrooms, laboratories, room_equipment_capacities,
@@ -670,7 +671,8 @@ def load_university_optimization_inputs(
     from app.optimization.fitness import OptimizationWeights
 
     body = override_body or {}
-    client = require_supabase_client()
+    if client is None:
+        client = require_supabase_client()
 
     def _select_for_uni(table: str, filters: Dict[str, str], order: Optional[str] = None) -> List[Dict[str, Any]]:
         if not university_id:
@@ -777,7 +779,7 @@ def load_university_optimization_inputs(
 
     if use_voting and university_id and inf_weight > 0.0:
         from app.optimization.preference_aggregator import aggregate_approved_voting_preferences
-        agg_res = aggregate_approved_voting_preferences(university_id, inf_weight, low_thresh)
+        agg_res = aggregate_approved_voting_preferences(university_id, inf_weight, low_thresh, client=client)
         batch_prefs_map = agg_res.get("batchPreferences", {})
         voting_traceability = list(agg_res.get("traceability") or [])
         voting_excluded = list(agg_res.get("excluded") or [])

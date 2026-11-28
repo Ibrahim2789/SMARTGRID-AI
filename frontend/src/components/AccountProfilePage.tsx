@@ -259,7 +259,7 @@ export const AccountProfilePage: React.FC<AccountProfilePageProps> = ({
             disabled={saving}
             className="btn-primary py-2.5 px-6 text-xs font-semibold"
           >
-            <span>{saving ? 'Saving...' : 'Save Account Changes'}</span>
+            <span>{saving ? 'Saving...' : 'Save Changes'}</span>
           </button>
         </div>
       </form>

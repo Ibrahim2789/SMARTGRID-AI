@@ -821,15 +821,9 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
         {/* Header Bar */}
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[#E4E2DA] pb-5">
           <div>
-            <p className="text-[11px] uppercase tracking-[0.14em] text-[#737373] font-medium">
-              Academic Management · Staff & Laboratory Allocation
-            </p>
-            <h1 className="serif-editorial text-3xl text-[#171717] mt-1">
-              Course, Instructor &amp; Lab Engineer Assignments
+            <h1 className="serif-editorial text-3xl text-[#171717]">
+              Course Assignments
             </h1>
-            <p className="text-sm text-[#525252] mt-1">
-              Explicitly assign qualified faculty, dedicated lab engineers, and pinned laboratories per section before timetable optimization.
-            </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
             <button
@@ -864,7 +858,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#171717] hover:bg-[#2E2E2E] text-white rounded-md transition-colors"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>Open Timetable Solver</span>
+              <span>Generate Timetable</span>
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -907,7 +901,6 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
               >
                 {summary.missingInstructorCount}
               </div>
-              <div className="text-[11px] text-[#737373] mt-0.5">Click to filter</div>
             </button>
             <button
               type="button"
@@ -925,7 +918,6 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
               >
                 {summary.missingLabEngineerCount}
               </div>
-              <div className="text-[11px] text-[#737373] mt-0.5">Required for labs</div>
             </button>
             <button
               type="button"
@@ -939,7 +931,6 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
               <div className="font-mono-tabular text-2xl font-semibold text-[#171717] mt-1">
                 {summary.missingLaboratoryCount}
               </div>
-              <div className="text-[11px] text-[#737373] mt-0.5">Auto-selects unless pinned</div>
             </button>
             <button
               type="button"
@@ -957,7 +948,6 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
               >
                 {summary.invalidCount}
               </div>
-              <div className="text-[11px] text-[#737373] mt-0.5">Blocks timetable generation</div>
             </button>
           </div>
         )}
@@ -1006,7 +996,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
             <div className="hidden md:flex items-center gap-2 text-xs text-amber-800 pb-2">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
               <span>
-                {summary.totalOfferings - summary.generationReadyCount} offering(s) still require staff/conflict resolution before optimization
+                {summary.totalOfferings - summary.generationReadyCount} incomplete offering(s)
               </span>
             </div>
           )}
@@ -1199,7 +1189,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                     className="px-3 py-1.5 text-xs font-medium bg-white text-[#171717] hover:bg-[#F7F6EF] rounded transition-colors inline-flex items-center gap-1.5"
                   >
                     <UserCheck className="w-3.5 h-3.5" />
-                    <span>Bulk Assign Staff / Lab</span>
+                    <span>Bulk Assign</span>
                   </button>
                   <button
                     type="button"
@@ -1233,7 +1223,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                     No course offerings match the active filters.
                   </p>
                   <p className="text-xs text-[#737373] max-w-md mx-auto">
-                    If you recently added courses or sections in Setup, synchronize offerings to materialize section-specific lecture &amp; lab assignment records.
+                    Sync offerings to load section-specific assignments.
                   </p>
                   <button
                     type="button"
@@ -1821,7 +1811,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                   </>
                 ) : (
                   <p className="text-xs text-[#737373]">
-                    This is a Lab-only offering; no Theory instructor is required.
+                    Lab-only course
                   </p>
                 )}
               </div>
@@ -1961,13 +1951,13 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                         ))}
                       </select>
                       <p className="text-[11px] text-[#737373]">
-                        When pinned, DSatur, Genetic Algorithm, Simulated Annealing, and Validator strictly lock lab blocks to this room.
+                        Locks lab sessions to this room during generation.
                       </p>
                     </div>
                   </>
                 ) : (
                   <p className="text-xs text-[#737373]">
-                    This course has zero lab hours; no Lab Engineer or Laboratory is required.
+                    No lab component
                   </p>
                 )}
               </div>
@@ -2022,7 +2012,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                   (!liveValidation.warnings || liveValidation.warnings.length === 0) &&
                   liveValidation.staffReady && (
                     <p className="text-xs text-emerald-700">
-                      All role, qualification, workload, and room rules satisfied for timetable optimization.
+                      Ready for timetable generation
                     </p>
                   )}
 
@@ -2078,7 +2068,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                   ) : (
                     <Check className="w-3.5 h-3.5" />
                   )}
-                  <span>Save Assignment</span>
+                  <span>Save Changes</span>
                 </button>
               </div>
             </div>
@@ -2163,9 +2153,6 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                 <h3 className="serif-editorial text-xl text-[#171717]">
                   Bulk Assign Across {selectedIds.length} Offering(s)
                 </h3>
-                <p className="text-xs text-[#737373]">
-                  Select any combination of Faculty Instructor, Lab Engineer, and Pinned Lab, then preview cumulative load before applying.
-                </p>
               </div>
               <button
                 type="button"
@@ -2359,9 +2346,6 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                 <h3 className="serif-editorial text-xl text-[#171717]">
                   Copy Assignments Between Sections
                 </h3>
-                <p className="text-xs text-[#737373]">
-                  Copy matching course instructors, lab engineers, and pinned labs from one section onto sibling sections with full workload validation.
-                </p>
               </div>
               <button
                 type="button"

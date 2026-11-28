@@ -532,7 +532,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
           SHARED PAGE HEADER WITH SCREEN-SPECIFIC TITLE, PURPOSE & ACTIONS
          ===================================================================== */}
       <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-[#E4E2DA]">
-        <div className="space-y-1">
+        <div>
           <h1 className="font-serif-editorial text-3xl sm:text-4xl text-[#171717] tracking-tight">
             {activeTab === 'analytics'
               ? 'Schedule Analytics'
@@ -540,14 +540,6 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
               ? 'Optimization Results'
               : 'Schedule History'}
           </h1>
-
-          <p className="text-xs sm:text-sm text-[#77766F]">
-            {activeTab === 'analytics'
-              ? 'University-wide timetable coverage, daily workload, and facility occupancy.'
-              : activeTab === 'optimization'
-              ? 'Hard constraint verification, soft preference weights, and solver metrics.'
-              : 'Saved timetable baselines and stakeholder adjustment proposals.'}
-          </p>
         </div>
 
         {/* Right Controls: Direct Screen Switcher + Primary Screen Actions */}
@@ -1004,14 +996,9 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
           {/* 4. Course Staff & Laboratory Assignment Readiness + Staff Workload Overview */}
           <section className="sf-card-white overflow-hidden">
             <div className="px-5 py-4 border-b border-[#E4E2DA] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h2 className="font-serif-editorial text-xl text-[#171717]">
-                  Course Assignment Readiness &amp; Staff Workload
-                </h2>
-                <p className="text-xs text-[#77766F]">
-                  Live offering coverage and weekly teaching caps across Faculty &amp; Lab Engineers.
-                </p>
-              </div>
+              <h2 className="font-serif-editorial text-xl text-[#171717]">
+                Course Assignment Readiness &amp; Staff Workload
+              </h2>
               {(!currentUser?.systemRole ||
                 ['admin', 'registrar', 'coordinator', 'university_admin', 'super_admin', 'timetable_manager'].includes(
                   String(currentUser.systemRole).toLowerCase()
@@ -1468,10 +1455,6 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                       </div>
                     </div>
 
-                    <p className="text-[11px] text-[#77766F] leading-relaxed">
-                      {rule.description}
-                    </p>
-
                     {rule.enabled && (
                       <div className="flex items-center gap-2 pt-0.5">
                         <span className="text-[10px] font-mono-tabular text-[#77766F]">10%</span>
@@ -1622,30 +1605,26 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
 
             {showSolverTelemetry && (
               <div className="p-5 bg-[#F7F6EF] border-t border-[#E4E2DA] grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-                <div className="space-y-1">
-                  <div className="font-semibold text-[#171717]">Solver Architecture</div>
-                  <p className="text-[#57564F] leading-relaxed">
-                    Constraint-tightness heuristic + CP-SAT combinatorial verification. Prioritizes continuous 3-hour labs first, followed by high-enrollment lectures.
-                  </p>
+                <div>
+                  <div className="text-[#77766F]">Scheduling Engine</div>
+                  <div className="font-semibold text-[#171717] mt-0.5">
+                    Automatic Hybrid Scheduler
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <div className="font-semibold text-[#171717]">University Policy Scope</div>
-                  <p className="text-[#57564F] leading-relaxed">
-                    Policy Mode:{' '}
-                    <strong className="text-[#171717]">
-                      {store.institutionProfile?.timetableManagementPolicy === 'department_wise'
-                        ? 'Department-Wise Scheduling'
-                        : 'Whole-University Integrated'}
-                    </strong>
-                    . Prevents cross-department shared room and faculty collisions.
-                  </p>
+                <div>
+                  <div className="text-[#77766F]">Policy Mode</div>
+                  <div className="font-semibold text-[#171717] mt-0.5">
+                    {store.institutionProfile?.timetableManagementPolicy === 'department_wise'
+                      ? 'Department-Wise'
+                      : 'Whole-University Integrated'}
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <div className="font-semibold text-[#171717]">Operating Grid Parameters</div>
-                  <p className="text-[#57564F] font-mono-tabular leading-relaxed">
-                    Hours: {computedTiming.operatingHoursLabel} · {periods.length} slots/day ·{' '}
-                    {computedTiming.periodLengthMinutes}m lectures · {computedTiming.labDurationHoursLabel} labs.
-                  </p>
+                <div>
+                  <div className="text-[#77766F]">Grid</div>
+                  <div className="font-semibold text-[#171717] font-mono-tabular mt-0.5">
+                    {computedTiming.operatingHoursLabel} · {periods.length} slots/day ·{' '}
+                    {computedTiming.periodLengthMinutes}m lectures · {computedTiming.labDurationHoursLabel} labs
+                  </div>
                 </div>
               </div>
             )}

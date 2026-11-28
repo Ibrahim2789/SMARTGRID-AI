@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { jsPDF } from 'jspdf';
 import {
-  ShieldCheck,
   CheckCircle2,
   AlertTriangle,
   XCircle,
@@ -11,12 +12,7 @@ import {
   FileSpreadsheet,
   FileText,
   Eye,
-  Check,
-  Calendar,
-  Layers,
-  Award,
-  Users,
-  Building2,
+  X,
   AlertCircle
 } from 'lucide-react';
 import {
@@ -27,6 +23,8 @@ import {
   runTimetableValidationApi
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
+
+const APPLE_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
 interface ValidationReportsPageProps {
   currentUser: AuthenticatedVotingUser;
@@ -130,6 +128,114 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({ cu
     document.body.removeChild(link);
   };
 
+  const exportReportPDF = (report: ValidationReportDTO) => {
+    const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+    const margin = 16;
+    const pageWidth = 210;
+    const contentW = pageWidth - margin * 2;
+    let y = 18;
+
+    doc.setFillColor(23, 23, 23);
+    doc.rect(margin, 12, contentW, 2, 'F');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(16);
+    doc.setTextColor(23, 23, 23);
+    doc.text('SmartGrid AI — Timetable Validation & Quality Report', margin, y + 4);
+    y += 11;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(87, 86, 79);
+    doc.text(`Version: ${report.versionName || report.timetable_version_id}   |   Report ID: ${report.id}`, margin, y);
+    y += 5.5;
+    doc.text(`Status: ${report.validation_status}   |   Validated: ${new Date(report.validation_timestamp).toLocaleString()}`, margin, y);
+    y += 10;
+
+    // Summary Box
+    doc.setDrawColor(228, 226, 218);
+    doc.setFillColor(247, 246, 239);
+    doc.roundedRect(margin, y, contentW, 26, 2, 2, 'FD');
+
+    const metrics = [
+      ['Required Sessions', String(report.total_required_sessions)],
+      ['Scheduled Sessions', String(report.total_scheduled_sessions)],
+      ['Unscheduled', String(report.total_unscheduled_sessions)],
+      ['Hard Conflicts', String(report.total_hard_violations)],
+      ['Warnings', String(report.total_warnings)],
+    ];
+    const colW = contentW / metrics.length;
+    metrics.forEach(([label, val], idx) => {
+      const mx = margin + idx * colW + 4;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(119, 118, 111);
+      doc.text(label.toUpperCase(), mx, y + 8);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(14);
+      doc.setTextColor(23, 23, 23);
+      doc.text(val, mx, y + 18);
+    });
+    y += 34;
+
+    // Conflict Categories
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(23, 23, 23);
+    doc.text('Conflict Category Breakdown', margin, y);
+    y += 6;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(55, 55, 50);
+    doc.text(
+      `Section: ${report.section_conflict_count}   |   Instructor: ${report.instructor_conflict_count}   |   Lab Engineer: ${report.lab_engineer_conflict_count}   |   Room/Lab: ${report.room_conflict_count}   |   Duration/Hours: ${report.invalid_duration_count}`,
+      margin,
+      y
+    );
+    y += 11;
+
+    // Violations List
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(23, 23, 23);
+    doc.text('Constraint Violations & Warnings Log', margin, y);
+    y += 7;
+
+    const violations = report.report_data?.violations || [];
+    if (violations.length === 0) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9.5);
+      doc.setTextColor(22, 101, 52);
+      doc.text('No constraint violations or warnings detected. This timetable is 100% conflict-free.', margin, y);
+    } else {
+      violations.forEach((v, idx) => {
+        if (y > 272) {
+          doc.addPage();
+          y = 18;
+        }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.5);
+        doc.setTextColor(153, 27, 27);
+        doc.text(`${idx + 1}. [${String(v.severity || 'hard').toUpperCase()}] ${v.type}`, margin, y);
+        y += 4.5;
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(65, 65, 60);
+        const lines = doc.splitTextToSize(v.message || '', contentW - 4);
+        lines.forEach((ln: string) => {
+          if (y > 276) {
+            doc.addPage();
+            y = 18;
+          }
+          doc.text(ln, margin + 3, y);
+          y += 4.2;
+        });
+        y += 2;
+      });
+    }
+
+    doc.save(`SmartGrid_Validation_Report_${report.timetable_version_id}.pdf`);
+  };
+
   const filteredReports = reports.filter(r => {
     const matchesStatus = selectedStatusFilter === 'ALL' || r.validation_status === selectedStatusFilter;
     const matchesSearch = (r.versionName || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -178,27 +284,18 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({ cu
   };
 
   return (
-    <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8 animate-fadeIn">
+    <div className="max-w-[1440px] mx-auto space-y-6">
       {/* Page Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[#E4E2DA] pb-6">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#77766F] mb-1">
-            <ShieldCheck className="w-4 h-4 text-[#171717]" />
-            <span>Quality Governance & Compliance</span>
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-[#171717] tracking-tight">
-            Timetable Validation & Quality Reports
-          </h1>
-          <p className="text-sm text-[#77766F] mt-1 max-w-2xl">
-            Permanent compliance records, hard and soft constraint audits, credit-hour fulfillment tracking, and conflict prevention for every generated schedule version.
-          </p>
-        </div>
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[#E4E2DA] pb-5">
+        <h1 className="font-serif-editorial text-2xl sm:text-3xl text-[#171717] tracking-tight">
+          Timetable Validation &amp; Quality Reports
+        </h1>
         <div className="flex items-center gap-3">
           <button
             onClick={loadReports}
-            className="flex items-center gap-2 px-4 py-2.5 bg-white border border-[#E4E2DA] hover:bg-[#EDEAE0] text-[#171717] text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+            className="btn-secondary h-9 px-4 text-xs"
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>Refresh Reports</span>
           </button>
         </div>
@@ -206,36 +303,31 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({ cu
 
       {/* Overview KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-        <div className="bg-white border border-[#E4E2DA] rounded-2xl p-5 shadow-sm">
-          <div className="text-xs font-medium text-[#77766F] uppercase tracking-wider">Total Generated</div>
-          <div className="text-3xl font-extrabold text-[#171717] mt-2">{summary.totalGenerated}</div>
-          <div className="text-xs text-[#77766F] mt-1">All audit runs</div>
+        <div className="sf-card-white p-5">
+          <div className="text-[11px] font-medium text-[#77766F] uppercase tracking-wider">Total Generated</div>
+          <div className="font-serif-editorial font-mono-tabular text-3xl text-[#171717] mt-1.5">{summary.totalGenerated}</div>
         </div>
 
-        <div className="bg-white border border-[#E4E2DA] rounded-2xl p-5 shadow-sm">
-          <div className="text-xs font-medium text-[#166534] uppercase tracking-wider">Fully Valid</div>
-          <div className="text-3xl font-extrabold text-[#166534] mt-2">{summary.fullyValid}</div>
-          <div className="text-xs text-[#77766F] mt-1">Zero conflict schedules</div>
+        <div className="sf-card-white p-5">
+          <div className="text-[11px] font-medium text-[#166534] uppercase tracking-wider">Fully Valid</div>
+          <div className="font-serif-editorial font-mono-tabular text-3xl text-[#166534] mt-1.5">{summary.fullyValid}</div>
         </div>
 
-        <div className="bg-white border border-[#E4E2DA] rounded-2xl p-5 shadow-sm">
-          <div className="text-xs font-medium text-[#854D0E] uppercase tracking-wider">With Issues</div>
-          <div className="text-3xl font-extrabold text-[#854D0E] mt-2">{summary.withIssues}</div>
-          <div className="text-xs text-[#77766F] mt-1">Conflicts or warnings</div>
+        <div className="sf-card-white p-5">
+          <div className="text-[11px] font-medium text-[#854D0E] uppercase tracking-wider">With Issues</div>
+          <div className="font-serif-editorial font-mono-tabular text-3xl text-[#854D0E] mt-1.5">{summary.withIssues}</div>
         </div>
 
-        <div className="bg-white border border-[#E4E2DA] rounded-2xl p-5 shadow-sm">
-          <div className="text-xs font-medium text-[#6B21A8] uppercase tracking-wider">Incomplete</div>
-          <div className="text-3xl font-extrabold text-[#6B21A8] mt-2">{summary.incomplete}</div>
-          <div className="text-xs text-[#77766F] mt-1">Unscheduled sessions</div>
+        <div className="sf-card-white p-5">
+          <div className="text-[11px] font-medium text-[#6B21A8] uppercase tracking-wider">Incomplete</div>
+          <div className="font-serif-editorial font-mono-tabular text-3xl text-[#6B21A8] mt-1.5">{summary.incomplete}</div>
         </div>
 
-        <div className="bg-white border border-[#E4E2DA] rounded-2xl p-5 shadow-sm">
-          <div className="text-xs font-medium text-[#77766F] uppercase tracking-wider">Latest Audit Time</div>
-          <div className="text-xs font-bold text-[#171717] mt-3">
+        <div className="sf-card-white p-5">
+          <div className="text-[11px] font-medium text-[#77766F] uppercase tracking-wider">Latest Audit Time</div>
+          <div className="text-xs font-mono-tabular font-semibold text-[#171717] mt-2.5">
             {summary.latestTimestamp ? new Date(summary.latestTimestamp).toLocaleString() : 'No audits yet'}
           </div>
-          <div className="text-[11px] text-[#77766F] mt-1">Real-time sync</div>
         </div>
       </div>
 
@@ -333,19 +425,19 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({ cu
                       <button
                         onClick={() => setSelectedReport(rep)}
                         className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#EDEAE0] hover:bg-[#E4E2DA] text-[#171717] font-semibold rounded-lg transition-colors cursor-pointer"
-                        title="View Detailed Breakdown"
+                        title="View Report"
                       >
                         <Eye className="w-3.5 h-3.5" />
-                        <span>Details</span>
+                        <span>View Report</span>
                       </button>
                       <button
                         onClick={() => handleRevalidate(rep.timetable_version_id)}
                         disabled={validatingId === rep.timetable_version_id}
                         className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#171717] hover:bg-[#333333] text-white font-semibold rounded-lg transition-colors cursor-pointer disabled:opacity-50"
-                        title="Re-run Validation Check"
+                        title="Validate Timetable"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${validatingId === rep.timetable_version_id ? 'animate-spin' : ''}`} />
-                        <span>Re-Verify</span>
+                        <span>Validate Timetable</span>
                       </button>
                     </td>
                   </tr>
@@ -357,122 +449,148 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({ cu
       </div>
 
       {/* Detailed Report Modal */}
-      {selectedReport && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white border border-[#E4E2DA] rounded-3xl max-w-4xl w-full max-h-[90vh] overflow-y-auto shadow-2xl p-6 sm:p-8 space-y-6 animate-scaleUp">
-            <div className="flex items-start justify-between border-b border-[#E4E2DA] pb-4">
-              <div>
-                <div className="flex items-center gap-2 mb-1">
-                  {getStatusBadge(selectedReport.validation_status)}
-                  <span className="text-xs font-mono text-[#77766F]">Report ID: {selectedReport.id}</span>
+      <AnimatePresence>
+        {selectedReport && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.22, ease: APPLE_EASE }}
+            onClick={() => setSelectedReport(null)}
+            className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 10 }}
+              transition={{ type: 'spring', stiffness: 380, damping: 32, mass: 0.85 }}
+              onClick={e => e.stopPropagation()}
+              className="bg-white border border-[#E4E2DA] rounded-3xl max-w-4xl w-full max-h-[90vh] overflow-y-auto shadow-2xl p-6 sm:p-8 space-y-6"
+            >
+              <div className="flex items-start justify-between border-b border-[#E4E2DA] pb-4">
+                <div>
+                  <div className="flex items-center gap-2 mb-1">
+                    {getStatusBadge(selectedReport.validation_status)}
+                    <span className="text-xs font-mono-tabular text-[#77766F]">Report ID: {selectedReport.id}</span>
+                  </div>
+                  <h2 className="font-serif-editorial text-xl sm:text-2xl text-[#171717]">
+                    Quality Report: {selectedReport.versionName || selectedReport.timetable_version_id}
+                  </h2>
                 </div>
-                <h2 className="text-xl sm:text-2xl font-bold text-[#171717]">
-                  Quality Report: {selectedReport.versionName || selectedReport.timetable_version_id}
-                </h2>
+                <button
+                  onClick={() => setSelectedReport(null)}
+                  className="p-2 rounded-xl text-[#77766F] hover:bg-[#EDEAE0] hover:text-[#171717] transition-colors cursor-pointer"
+                  aria-label="Close report details"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                onClick={() => setSelectedReport(null)}
-                className="p-2 rounded-xl text-[#77766F] hover:bg-[#EDEAE0] hover:text-[#171717] cursor-pointer"
-              >
-                ✕
-              </button>
-            </div>
 
-            {/* Quick Metrics Grid */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-              <div className="bg-[#F7F6EF] p-4 rounded-2xl border border-[#E4E2DA]">
-                <div className="text-xs text-[#77766F]">Required Sessions</div>
-                <div className="text-xl font-bold text-[#171717] mt-1">{selectedReport.total_required_sessions}</div>
-              </div>
-              <div className="bg-[#F7F6EF] p-4 rounded-2xl border border-[#E4E2DA]">
-                <div className="text-xs text-[#77766F]">Scheduled Sessions</div>
-                <div className="text-xl font-bold text-[#171717] mt-1">{selectedReport.total_scheduled_sessions}</div>
-              </div>
-              <div className="bg-[#F7F6EF] p-4 rounded-2xl border border-[#E4E2DA]">
-                <div className="text-xs text-[#77766F]">Hard Violations</div>
-                <div className={`text-xl font-bold mt-1 ${selectedReport.total_hard_violations > 0 ? 'text-[#991B1B]' : 'text-[#166534]'}`}>
-                  {selectedReport.total_hard_violations}
+              {/* Quick Metrics Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <div className="bg-[#F7F6EF] p-4 rounded-2xl border border-[#E4E2DA]">
+                  <div className="text-xs text-[#77766F]">Required Sessions</div>
+                  <div className="font-serif-editorial font-mono-tabular text-2xl text-[#171717] mt-1">{selectedReport.total_required_sessions}</div>
+                </div>
+                <div className="bg-[#F7F6EF] p-4 rounded-2xl border border-[#E4E2DA]">
+                  <div className="text-xs text-[#77766F]">Scheduled Sessions</div>
+                  <div className="font-serif-editorial font-mono-tabular text-2xl text-[#171717] mt-1">{selectedReport.total_scheduled_sessions}</div>
+                </div>
+                <div className="bg-[#F7F6EF] p-4 rounded-2xl border border-[#E4E2DA]">
+                  <div className="text-xs text-[#77766F]">Hard Violations</div>
+                  <div className={`font-serif-editorial font-mono-tabular text-2xl mt-1 ${selectedReport.total_hard_violations > 0 ? 'text-[#991B1B]' : 'text-[#166534]'}`}>
+                    {selectedReport.total_hard_violations}
+                  </div>
+                </div>
+                <div className="bg-[#F7F6EF] p-4 rounded-2xl border border-[#E4E2DA]">
+                  <div className="text-xs text-[#77766F]">Unscheduled</div>
+                  <div className="font-serif-editorial font-mono-tabular text-2xl text-[#6B21A8] mt-1">{selectedReport.total_unscheduled_sessions}</div>
                 </div>
               </div>
-              <div className="bg-[#F7F6EF] p-4 rounded-2xl border border-[#E4E2DA]">
-                <div className="text-xs text-[#77766F]">Unscheduled</div>
-                <div className="text-xl font-bold text-[#6B21A8] mt-1">{selectedReport.total_unscheduled_sessions}</div>
-              </div>
-            </div>
 
-            {/* Conflict Categories Breakdown */}
-            <div className="space-y-3">
-              <h3 className="text-sm font-bold text-[#171717] flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-[#171717]" />
-                <span>Conflict Category Breakdown</span>
-              </h3>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                <div className="bg-white border border-[#E4E2DA] p-3 rounded-xl text-center">
-                  <div className="text-[11px] text-[#77766F]">Section Conflicts</div>
-                  <div className="text-lg font-bold text-[#171717] mt-1">{selectedReport.section_conflict_count}</div>
-                </div>
-                <div className="bg-white border border-[#E4E2DA] p-3 rounded-xl text-center">
-                  <div className="text-[11px] text-[#77766F]">Instructor Conflicts</div>
-                  <div className="text-lg font-bold text-[#171717] mt-1">{selectedReport.instructor_conflict_count}</div>
-                </div>
-                <div className="bg-white border border-[#E4E2DA] p-3 rounded-xl text-center">
-                  <div className="text-[11px] text-[#77766F]">Lab Engineer Conflicts</div>
-                  <div className="text-lg font-bold text-[#171717] mt-1">{selectedReport.lab_engineer_conflict_count}</div>
-                </div>
-                <div className="bg-white border border-[#E4E2DA] p-3 rounded-xl text-center">
-                  <div className="text-[11px] text-[#77766F]">Room Conflicts</div>
-                  <div className="text-lg font-bold text-[#171717] mt-1">{selectedReport.room_conflict_count}</div>
-                </div>
-                <div className="bg-white border border-[#E4E2DA] p-3 rounded-xl text-center">
-                  <div className="text-[11px] text-[#77766F]">Invalid Durations</div>
-                  <div className="text-lg font-bold text-[#171717] mt-1">{selectedReport.invalid_duration_count}</div>
+              {/* Conflict Categories Breakdown */}
+              <div className="space-y-3">
+                <h3 className="text-sm font-bold text-[#171717] flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-[#171717]" />
+                  <span>Conflict Category Breakdown</span>
+                </h3>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                  <div className="bg-white border border-[#E4E2DA] p-3 rounded-xl text-center">
+                    <div className="text-[11px] text-[#77766F]">Section Conflicts</div>
+                    <div className="font-mono-tabular text-lg font-bold text-[#171717] mt-1">{selectedReport.section_conflict_count}</div>
+                  </div>
+                  <div className="bg-white border border-[#E4E2DA] p-3 rounded-xl text-center">
+                    <div className="text-[11px] text-[#77766F]">Instructor Conflicts</div>
+                    <div className="font-mono-tabular text-lg font-bold text-[#171717] mt-1">{selectedReport.instructor_conflict_count}</div>
+                  </div>
+                  <div className="bg-white border border-[#E4E2DA] p-3 rounded-xl text-center">
+                    <div className="text-[11px] text-[#77766F]">Lab Engineer Conflicts</div>
+                    <div className="font-mono-tabular text-lg font-bold text-[#171717] mt-1">{selectedReport.lab_engineer_conflict_count}</div>
+                  </div>
+                  <div className="bg-white border border-[#E4E2DA] p-3 rounded-xl text-center">
+                    <div className="text-[11px] text-[#77766F]">Room Conflicts</div>
+                    <div className="font-mono-tabular text-lg font-bold text-[#171717] mt-1">{selectedReport.room_conflict_count}</div>
+                  </div>
+                  <div className="bg-white border border-[#E4E2DA] p-3 rounded-xl text-center">
+                    <div className="text-[11px] text-[#77766F]">Invalid Durations</div>
+                    <div className="font-mono-tabular text-lg font-bold text-[#171717] mt-1">{selectedReport.invalid_duration_count}</div>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            {/* Detailed Violation Log */}
-            <div className="space-y-3">
-              <h3 className="text-sm font-bold text-[#171717]">Constraint Violations & Warnings Log</h3>
-              {(!selectedReport.report_data?.violations || selectedReport.report_data.violations.length === 0) ? (
-                <div className="p-6 bg-[#DCFCE7]/40 border border-[#DCFCE7] rounded-2xl text-center text-[#166534] text-xs font-semibold">
-                  No constraint violations or warnings detected. This schedule is 100% conflict-free.
-                </div>
-              ) : (
-                <div className="space-y-2 max-h-60 overflow-y-auto pr-2">
-                  {selectedReport.report_data.violations.map((v, idx) => (
-                    <div key={idx} className="p-3 bg-[#FEE2E2]/30 border border-[#FEE2E2] rounded-xl flex items-start gap-3">
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-[#991B1B] text-white shrink-0 mt-0.5">
-                        {v.severity}
-                      </span>
-                      <div className="flex-1 text-xs">
-                        <div className="font-bold text-[#171717]">{v.type}</div>
-                        <div className="text-[#525252] mt-0.5">{v.message}</div>
+              {/* Detailed Violation Log */}
+              <div className="space-y-3">
+                <h3 className="text-sm font-bold text-[#171717]">Constraint Violations &amp; Warnings Log</h3>
+                {(!selectedReport.report_data?.violations || selectedReport.report_data.violations.length === 0) ? (
+                  <div className="p-6 bg-[#DCFCE7]/40 border border-[#DCFCE7] rounded-2xl text-center text-[#166534] text-xs font-semibold">
+                    No constraint violations or warnings detected. This schedule is 100% conflict-free.
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-60 overflow-y-auto pr-2">
+                    {selectedReport.report_data.violations.map((v, idx) => (
+                      <div key={idx} className="p-3 bg-[#FEE2E2]/30 border border-[#FEE2E2] rounded-xl flex items-start gap-3">
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-[#991B1B] text-white shrink-0 mt-0.5">
+                          {v.severity}
+                        </span>
+                        <div className="flex-1 text-xs">
+                          <div className="font-bold text-[#171717]">{v.type}</div>
+                          <div className="text-[#525252] mt-0.5">{v.message}</div>
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+                    ))}
+                  </div>
+                )}
+              </div>
 
-            {/* Modal Footer Actions */}
-            <div className="flex items-center justify-between pt-4 border-t border-[#E4E2DA]">
-              <button
-                onClick={() => exportReportCSV(selectedReport)}
-                className="flex items-center gap-2 px-4 py-2 bg-white border border-[#E4E2DA] hover:bg-[#EDEAE0] text-[#171717] text-xs font-semibold rounded-xl transition-colors cursor-pointer"
-              >
-                <FileSpreadsheet className="w-4 h-4 text-[#166534]" />
-                <span>Export Report CSV</span>
-              </button>
-              <button
-                onClick={() => setSelectedReport(null)}
-                className="px-5 py-2 bg-[#171717] hover:bg-[#333333] text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer"
-              >
-                Close Report
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+              {/* Modal Footer Actions */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-[#E4E2DA]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={() => exportReportCSV(selectedReport)}
+                    className="btn-secondary h-9 px-4 text-xs"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-[#166534]" />
+                    <span>Export CSV</span>
+                  </button>
+                  <button
+                    onClick={() => exportReportPDF(selectedReport)}
+                    className="btn-secondary h-9 px-4 text-xs"
+                  >
+                    <FileText className="w-4 h-4 text-[#171717]" />
+                    <span>Export PDF</span>
+                  </button>
+                </div>
+                <button
+                  onClick={() => setSelectedReport(null)}
+                  className="btn-primary h-9 px-5 text-xs"
+                >
+                  Close Report
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

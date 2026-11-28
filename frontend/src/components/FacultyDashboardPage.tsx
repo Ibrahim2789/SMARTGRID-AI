@@ -362,14 +362,9 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
           {myLoadData && myLoadData.offerings.length > 0 && (
             <div className="sf-card-white overflow-hidden">
               <div className="px-5 py-4 border-b border-[#E4E2DA] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <h2 className="font-serif-editorial text-xl text-[#171717]">
-                    Assigned Course Offerings
-                  </h2>
-                  <p className="text-xs text-[#77766F]">
-                    Read-only semester allocation summary across Lecture Instructor &amp; Lab Engineer roles.
-                  </p>
-                </div>
+                <h2 className="font-serif-editorial text-xl text-[#171717]">
+                  Assigned Course Offerings
+                </h2>
                 <span className="text-xs font-mono-tabular text-[#57564F]">
                   {myLoadData.offerings.length} course{myLoadData.offerings.length === 1 ? '' : 's'} · {totalWeeklyTeachingHours} hrs/wk
                 </span>
@@ -459,10 +454,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
             {filteredSessions.length === 0 ? (
               <div className="p-8 text-center space-y-2">
                 <BookOpen className="w-8 h-8 text-[#77766F] mx-auto opacity-50" />
-                <div className="text-sm font-semibold text-[#171717]">No matching sessions found</div>
-                <p className="text-xs text-[#77766F] max-w-md mx-auto">
-                  No teaching sections match your current filter or the automatic solver has not allocated sections yet.
-                </p>
+                <div className="text-sm font-semibold text-[#171717]">No matching sessions</div>
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -728,7 +720,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
                 className="btn-primary h-10 px-5 text-xs font-semibold"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>Save &amp; Submit Preferences</span>
+                <span>Save Changes</span>
               </button>
             </div>
           </div>

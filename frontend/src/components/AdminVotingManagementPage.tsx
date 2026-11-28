@@ -458,13 +458,6 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
               ? 'Voting Analytics'
               : 'Batch & BR Management'}
           </h1>
-          <p className="text-xs sm:text-sm text-[#77766F]">
-            {subView === 'voting'
-              ? 'Review BR poll submissions, set voting windows, and control result visibility.'
-              : subView === 'analytics'
-              ? 'Student turnout across batches and representative submission parity.'
-              : 'Assign Male and Female Batch Representatives and manage credentials.'}
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -869,7 +862,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                 onClick={handleSaveOptimizerConfig}
                 className="btn-primary py-1.5 px-3.5 text-xs font-semibold disabled:opacity-50"
               >
-                {savingOptConfig ? 'Saving...' : 'Save Optimizer Policy'}
+                {savingOptConfig ? 'Saving...' : 'Save Changes'}
               </button>
             </div>
           </div>
@@ -1010,7 +1003,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                       className="btn-secondary py-2 px-3.5 text-xs font-semibold"
                     >
                       <Eye className="w-3.5 h-3.5" />
-                      <span>Preview & Configure Publishing</span>
+                      <span>Configure</span>
                     </button>
 
                     {poll.status === 'Pending' && (
@@ -1031,7 +1024,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#B7F77C] hover:bg-[#a6ec68] text-[#171717] text-xs font-bold cursor-pointer"
                       >
                         <Globe className="w-3.5 h-3.5" />
-                        <span>Publish for Voting</span>
+                        <span>Publish</span>
                       </button>
                     )}
 
@@ -1451,7 +1444,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                     className="w-full btn-primary py-2.5 text-xs font-semibold justify-center"
                   >
                     <KeyRound className="w-4 h-4" />
-                    <span>Create BR Account &amp; Issue Credentials</span>
+                    <span>Create Account</span>
                   </button>
                 </form>
               </div>
@@ -1657,7 +1650,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                 className="btn-primary py-2.5 px-5 text-xs font-semibold"
               >
                 <Globe className="w-4 h-4" />
-                <span>Publish & Open Student Voting</span>
+                <span>Publish</span>
               </button>
             </div>
           </div>

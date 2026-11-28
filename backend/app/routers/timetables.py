@@ -164,6 +164,25 @@ def publish_timetable_version(versionId: str, request: Request) -> Dict[str, Any
                 },
             )
 
+        entries = client.select("timetable_entries", filters={"timetable_version_id": f"eq.{versionId}"})
+        if entries:
+            val_rep = _generate_and_store_validation_report(client, target_uni_id, versionId)
+            val_status = str(val_rep.get("validation_status") or "").upper()
+            if val_status in ("INVALID", "INCOMPLETE", "VALIDATION FAILED"):
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "error": (
+                            f"Cannot publish timetable '{existing['name']}': validation status is {val_status} "
+                            f"({val_rep.get('total_hard_violations', 0)} conflict(s), "
+                            f"{val_rep.get('total_unscheduled_sessions', 0)} unscheduled session(s))."
+                        ),
+                        "validationStatus": val_status,
+                        "hardViolations": val_rep.get("total_hard_violations", 0),
+                        "unscheduledSessions": val_rep.get("total_unscheduled_sessions", 0),
+                    },
+                )
+
         client.update(
             "timetable_versions",
             {"institution_id": f"eq.{target_uni_id}", "status": "eq.published"},
@@ -179,7 +198,6 @@ def publish_timetable_version(versionId: str, request: Request) -> Dict[str, Any
                 "updated_at": current_iso,
             },
         )
-        entries = client.select("timetable_entries", filters={"timetable_version_id": f"eq.{versionId}"})
         _sync_sections_from_version_entries(client, target_uni_id, entries)
 
         client.insert(
@@ -381,7 +399,7 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
         return {}
 
     entries = client.select("timetable_entries", filters={"timetable_version_id": f"eq.{version_id}"})
-    inputs = load_university_optimization_inputs(uni_id, {})
+    inputs = load_university_optimization_inputs(uni_id, {}, client=client)
     norm_rooms = normalize_rooms_input(inputs["rooms_raw"])
     sessions = expand_sections_to_sessions(
         courses=inputs["courses"],
@@ -391,11 +409,44 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
         time_config=inputs["time_config"],
     )
 
-    candidate_assignments = {}
+    # Group persisted timetable_entries by course_session_id (section_id) in chronological order
+    # so multi-meeting lecture sections (sec_id_m0, sec_id_m1, ...) map 1-to-1 to their entries.
+    entries_by_sid: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for e in entries:
-        sid = str(e.get("course_session_id") or "")
+        sid = str(e.get("course_session_id") or "").strip()
         if sid:
-            candidate_assignments[sid] = (e.get("day_of_week"), e.get("start_time"), e.get("room_id"))
+            entries_by_sid[sid].append(e)
+    for sid_entries in entries_by_sid.values():
+        sid_entries.sort(key=lambda item: (str(item.get("day_of_week") or ""), str(item.get("start_time") or "")))
+
+    sessions_by_section: Dict[str, List[Any]] = defaultdict(list)
+    for sess in sessions:
+        sessions_by_section[str(sess.section_id)].append(sess)
+    for sec_sessions in sessions_by_section.values():
+        sec_sessions.sort(key=lambda s: int(getattr(s, "meeting_index", 0)))
+
+    candidate_assignments: Dict[str, Any] = {}
+    for sec_id, sec_sessions in sessions_by_section.items():
+        matched_entries = list(entries_by_sid.get(sec_id, []))
+        if matched_entries:
+            for idx, sess in enumerate(sec_sessions):
+                if idx < len(matched_entries):
+                    e = matched_entries[idx]
+                    candidate_assignments[sess.session_id] = (
+                        e.get("day_of_week"),
+                        e.get("start_time"),
+                        e.get("room_id"),
+                    )
+        else:
+            for sess in sec_sessions:
+                direct = entries_by_sid.get(sess.session_id)
+                if direct:
+                    e = direct[0]
+                    candidate_assignments[sess.session_id] = (
+                        e.get("day_of_week"),
+                        e.get("start_time"),
+                        e.get("room_id"),
+                    )
 
     report = validate_timetable_assignments(
         candidate_assignments,
@@ -407,16 +458,25 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
         unavailable_room_slots=_coerce_slot_dict(inputs["unavailable_room_slots"]),
     )
 
-    total_req = len(sessions)
-    total_sch = len(entries)
+    total_req = len(sessions) if sessions else len(entries)
+    total_sch = len(candidate_assignments) if sessions else len(entries)
     total_unsched = max(0, total_req - total_sch)
     hard_count = report.hard_violation_count
 
-    sec_conf = sum(1 for v in report.violations if "group" in v.violation_type or "section" in v.violation_type)
+    sec_conf = sum(
+        1 for v in report.violations
+        if "group" in v.violation_type or "section" in v.violation_type or "same_course" in v.violation_type
+    )
     inst_conf = sum(1 for v in report.violations if "instructor" in v.violation_type)
     le_conf = sum(1 for v in report.violations if "lab_engineer" in v.violation_type)
-    room_conf = sum(1 for v in report.violations if "room" in v.violation_type)
-    dur_conf = sum(1 for v in report.violations if "duration" in v.violation_type or "operating" in v.violation_type)
+    room_conf = sum(
+        1 for v in report.violations
+        if "room" in v.violation_type or "lab" in v.violation_type and "lab_engineer" not in v.violation_type
+    )
+    dur_conf = sum(
+        1 for v in report.violations
+        if "duration" in v.violation_type or "operating" in v.violation_type or "break" in v.violation_type or "friday" in v.violation_type
+    )
 
     status = "VALID"
     if total_unsched > 0:
@@ -428,6 +488,23 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
 
     current_iso = now_iso()
     report_id = f"tvr-{uuid.uuid4().hex[:10]}"
+
+    assigned_staff_sessions = sum(
+        1 for s in sessions
+        if s.instructor_id and (not s.is_lab or s.lab_engineer_id or s.instructor_id)
+    )
+    credit_fulfillment = {
+        "requiredSessions": total_req,
+        "scheduledSessions": total_sch,
+        "fulfillmentPct": round((100.0 * total_sch / max(1, total_req)), 1),
+        "totalCourses": len({s.course_id for s in sessions}),
+    }
+    staff_integrity = {
+        "totalInstructors": len(inputs["instructors"]),
+        "assignedSessions": assigned_staff_sessions,
+        "unassignedSessions": max(0, len(sessions) - assigned_staff_sessions),
+        "scheduledSessions": total_sch,
+    }
 
     report_dict = report.to_dict()
     db_row = {
@@ -443,8 +520,8 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
         "lab_engineer_conflict_count": le_conf,
         "room_conflict_count": room_conf,
         "invalid_duration_count": dur_conf,
-        "credit_hour_fulfillment": report_dict.get("creditSummary", {}),
-        "staff_assignment_integrity": {"assignedInstructors": len(inputs["instructors"]), "scheduledSessions": total_sch},
+        "credit_hour_fulfillment": credit_fulfillment,
+        "staff_assignment_integrity": staff_integrity,
         "total_hard_violations": hard_count,
         "total_warnings": len(report.violations),
         "validation_timestamp": current_iso,
@@ -452,12 +529,15 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
         "created_at": current_iso,
     }
 
-    existing_rep = client.select_one("timetable_validation_reports", filters={"timetable_version_id": f"eq.{version_id}"})
-    if existing_rep:
-        client.update("timetable_validation_reports", {"id": f"eq.{existing_rep['id']}"}, db_row)
-        db_row["id"] = existing_rep["id"]
-    else:
-        client.insert("timetable_validation_reports", [db_row])
+    try:
+        existing_rep = client.select_one("timetable_validation_reports", filters={"timetable_version_id": f"eq.{version_id}"})
+        if existing_rep:
+            client.update("timetable_validation_reports", {"id": f"eq.{existing_rep['id']}"}, db_row)
+            db_row["id"] = existing_rep["id"]
+        else:
+            client.insert("timetable_validation_reports", [db_row])
+    except SupabaseQueryError:
+        pass
 
     return db_row
 
@@ -468,16 +548,39 @@ def list_validation_reports(request: Request) -> Dict[str, Any]:
     uni_id = scoped_uni_id(auth_user, get_query_param(request, "universityId", ""))
     client = require_supabase_client()
     try:
+        versions = client.select(
+            "timetable_versions",
+            filters={"institution_id": f"eq.{uni_id}"},
+            select="id,name,status,overall_fitness_score,hard_violations_count,created_at",
+            order="created_at.desc",
+            limit=50,
+        )
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    try:
         reports = client.select(
             "timetable_validation_reports",
             filters={"institution_id": f"eq.{uni_id}"},
             order="validation_timestamp.desc",
             limit=50,
         )
-        versions = client.select("timetable_versions", filters={"institution_id": f"eq.{uni_id}"}, select="id,name,status,overall_fitness_score,hard_violations_count,created_at")
-    except SupabaseQueryError as err:
-        raise_supabase_http_error(err)
+    except SupabaseQueryError:
+        reports = []
 
+    reported_version_ids = {str(r.get("timetable_version_id") or "") for r in reports}
+    for v in versions:
+        vid = str(v.get("id") or "")
+        if vid and vid not in reported_version_ids:
+            try:
+                generated = _generate_and_store_validation_report(client, uni_id, vid)
+                if generated:
+                    reports.append(generated)
+                    reported_version_ids.add(vid)
+            except Exception:
+                pass
+
+    reports.sort(key=lambda r: str(r.get("validation_timestamp") or r.get("created_at") or ""), reverse=True)
     version_map = {v["id"]: v for v in versions}
 
     enriched = []

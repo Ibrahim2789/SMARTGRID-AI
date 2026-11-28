@@ -99,32 +99,30 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
     }
   }, [classItem, store.rooms, store.timeStructure]);
 
-  if (!classItem) return null;
-
-  const isStoreBacked = store.sections.some(s => s.id === classItem.id);
-  const currentSec = store.sections.find(s => s.id === classItem.id);
-  const isLocked = currentSec ? Boolean(currentSec.isLocked) : Boolean(classItem.isLocked);
-  const isLab = classItem.sessionType === 'Lab' || Boolean(classItem.spanSlots && classItem.spanSlots > 1);
+  const isStoreBacked = classItem ? store.sections.some(s => s.id === classItem.id) : false;
+  const currentSec = classItem ? store.sections.find(s => s.id === classItem.id) : undefined;
+  const isLocked = currentSec ? Boolean(currentSec.isLocked) : Boolean(classItem?.isLocked);
+  const isLab = classItem ? (classItem.sessionType === 'Lab' || Boolean(classItem.spanSlots && classItem.spanSlots > 1)) : false;
   const effectiveSlotInfo = getEffectiveSlotDisplayForDay(
-    classItem.day || 'Mon',
-    classItem.time || '',
+    classItem?.day || 'Mon',
+    classItem?.time || '',
     computedTiming
   );
   const displayTimeWindow = isLab
-    ? (classItem.continuousTimeLabel ||
-       getLabBlockByStartPeriod(classItem.time || '', store.timeStructure, classItem.day)?.continuousLabel ||
-       (classItem.startTime24 && classItem.endTime24 ? `${classItem.startTime24} – ${classItem.endTime24}` : classItem.time))
-    : (classItem.effectiveTime ||
-       (effectiveSlotInfo.isOpen ? effectiveSlotInfo.period : classItem.time) ||
+    ? (classItem?.continuousTimeLabel ||
+       getLabBlockByStartPeriod(classItem?.time || '', store.timeStructure, classItem?.day)?.continuousLabel ||
+       (classItem?.startTime24 && classItem?.endTime24 ? `${classItem.startTime24} – ${classItem.endTime24}` : classItem?.time))
+    : (classItem?.effectiveTime ||
+       (effectiveSlotInfo.isOpen ? effectiveSlotInfo.period : classItem?.time) ||
        computedTiming.periods[0] ||
        '9:00 – 9:50 AM');
   const displayDurationMinutes = isLab
-    ? (classItem.durationMinutes || computedTiming.labDurationMinutes)
-    : (classItem.durationMinutes || (effectiveSlotInfo.isOpen ? effectiveSlotInfo.durationMinutes : computedTiming.periodLengthMinutes));
+    ? (classItem?.durationMinutes || computedTiming.labDurationMinutes)
+    : (classItem?.durationMinutes || (effectiveSlotInfo.isOpen ? effectiveSlotInfo.durationMinutes : computedTiming.periodLengthMinutes));
   const resolvedCourse = currentSec ? store.courses.find(c => c.id === currentSec.courseId) : undefined;
-  const resolvedLabEngId = classItem.labEngineerId || currentSec?.labEngineerId || resolvedCourse?.assignedLabEngineerId;
+  const resolvedLabEngId = classItem?.labEngineerId || currentSec?.labEngineerId || resolvedCourse?.assignedLabEngineerId;
   const resolvedLabEngName =
-    classItem.labEngineerName ||
+    classItem?.labEngineerName ||
     (resolvedLabEngId ? store.instructors.find(i => i.id === resolvedLabEngId)?.name : undefined);
 
   const dayLabBlocks =
@@ -137,7 +135,7 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
       : computedTiming.periods;
 
   const handleSaveSlotChange = async () => {
-    if (!isStoreBacked) return;
+    if (!classItem || !isStoreBacked) return;
     const storedUser = getStoredUser();
     if (!storedUser?.token) {
       showAppPopup({
@@ -191,15 +189,17 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
     }
   };
 
-  const otherSections = store.sections.filter(
-    s =>
-      s.id !== classItem.id &&
-      Boolean(s.assignedSlot) &&
-      (s.studentGroupId === classItem.studentGroupId || !classItem.studentGroupId)
-  );
+  const otherSections = classItem
+    ? store.sections.filter(
+        s =>
+          s.id !== classItem.id &&
+          Boolean(s.assignedSlot) &&
+          (s.studentGroupId === classItem.studentGroupId || !classItem.studentGroupId)
+      )
+    : [];
 
   const handleExecuteSwap = async () => {
-    if (!selectedSwapSectionId) return;
+    if (!classItem || !selectedSwapSectionId) return;
     const storedUser = getStoredUser();
     if (!storedUser?.token) {
       showAppPopup({
@@ -229,7 +229,7 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
   };
 
   const handleToggleLock = async () => {
-    if (!isStoreBacked) return;
+    if (!classItem || !isStoreBacked) return;
     const storedUser = getStoredUser();
     if (!storedUser?.token) {
       showAppPopup({
@@ -267,23 +267,26 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
       : 'Back-to-back (no short break)';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }}
-        onClick={onClose}
-        className="fixed inset-0 bg-black/40 backdrop-blur-xs"
-      />
+    <AnimatePresence>
+      {classItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            onClick={onClose}
+            className="fixed inset-0 bg-black/40 backdrop-blur-xs"
+          />
 
-      <motion.div
-        initial={{ opacity: 0, scale: 0.98, y: 8 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.98, y: 8 }}
-        transition={{ duration: 0.15, ease: 'easeOut' }}
-        className="relative bg-white border border-[#E4E2DA] rounded-2xl shadow-xl max-w-lg w-full overflow-hidden z-10"
-        onClick={e => e.stopPropagation()}
-      >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 10 }}
+            transition={{ type: 'spring', stiffness: 380, damping: 32, mass: 0.85 }}
+            className="relative bg-white border border-[#E4E2DA] rounded-2xl shadow-xl max-w-lg w-full overflow-hidden z-10"
+            onClick={e => e.stopPropagation()}
+          >
         {/* Header */}
         <div className="px-6 py-5 border-b border-[#E4E2DA] flex items-start justify-between bg-[#F7F6EF]">
           <div className="space-y-1.5">
@@ -388,14 +391,16 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
           </div>
 
           {/* Interactive Slot Reassignment Panel */}
-          <AnimatePresence>
+          <AnimatePresence initial={false}>
             {canEdit && isReassigning && isStoreBacked && (
               <motion.div
                 initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: 'auto' }}
                 exit={{ opacity: 0, height: 0 }}
-                className="p-4 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] space-y-3"
+                transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                className="overflow-hidden"
               >
+                <div className="p-4 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] space-y-3">
                 <div className="text-xs font-semibold text-[#171717] flex items-center justify-between">
                   <span>Slot &amp; Room Reassignment</span>
                   <button
@@ -488,8 +493,9 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
                     onClick={handleSaveSlotChange}
                     className="btn-primary h-8 text-xs"
                   >
-                    Apply Assignment
+                    Save Changes
                   </button>
+                </div>
                 </div>
               </motion.div>
             )}
@@ -499,8 +505,10 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
                 initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: 'auto' }}
                 exit={{ opacity: 0, height: 0 }}
-                className="p-4 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] space-y-3"
+                transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                className="overflow-hidden"
               >
+                <div className="p-4 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] space-y-3">
                 <div className="text-xs font-semibold text-[#171717] flex items-center justify-between">
                   <span>Swap Timetable Slot</span>
                   <button
@@ -544,18 +552,21 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
                     <span>Execute Swap</span>
                   </button>
                 </div>
+                </div>
               </motion.div>
             )}
           </AnimatePresence>
 
-          {/* Subtle Validation Footer Line */}
           <div className="flex items-center gap-2 text-xs text-[#57564F]">
             <CheckCircle className={`w-3.5 h-3.5 shrink-0 ${classItem.hasConflict ? 'text-[#8B1E1E]' : 'text-[#1B5E20]'}`} />
             <span>
-              <strong className="text-[#171717] font-semibold">
-                {classItem.hasConflict ? 'Conflict Detected' : classItem.constraintStatus || 'Optimal'}
-              </strong>{' '}
-              · {classItem.hasConflict ? 'Overlapping resource assignment needs resolution' : 'Conflict-free'} &amp; within room capacity ({classItem.enrolled || 38}/{classItem.capacity || 45})
+              {classItem.hasConflict ? (
+                <>
+                  <strong className="text-[#171717] font-semibold">Conflict Detected</strong> · Overlapping resource assignment needs resolution ({classItem.enrolled || 38}/{classItem.capacity || 45} seats)
+                </>
+              ) : (
+                <>Conflict-free · {classItem.enrolled || 38}/{classItem.capacity || 45} seats</>
+              )}
             </span>
           </div>
         </div>
@@ -623,6 +634,8 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
           </div>
         </div>
       </motion.div>
-    </div>
+        </div>
+      )}
+    </AnimatePresence>
   );
 };

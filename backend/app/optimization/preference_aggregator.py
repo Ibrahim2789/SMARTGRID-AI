@@ -276,6 +276,7 @@ def aggregate_approved_voting_preferences(
     institution_id: str,
     weights_influence: float = 0.65,
     low_participation_threshold: float = 25.0,
+    client: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Fetches institution polls, computes participation confidence, option vote shares,
@@ -284,7 +285,8 @@ def aggregate_approved_voting_preferences(
     if not institution_id:
         return {"batchPreferences": {}, "traceability": [], "excluded": []}
 
-    client = require_supabase_client()
+    if client is None:
+        client = require_supabase_client()
     try:
         polls = client.select(
             "polls",

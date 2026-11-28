@@ -365,18 +365,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </div>
 
             <div className="pt-4 border-t border-[#E4E2DA] flex items-center justify-between gap-4">
-              <div>
-                <div className="text-xs font-semibold text-[#171717]">
-                  Auto-Sweep on Slot Edit
-                </div>
-                <div className="text-[11px] text-[#77766F]">
-                  Validate room and instructor parity when manually moving classes
-                </div>
+              <div className="text-xs font-semibold text-[#171717]">
+                Auto-Sweep on Slot Edit
               </div>
               <button
                 type="button"
                 disabled={!isAdmin}
                 onClick={() => setAutoConflictSweep(!autoConflictSweep)}
+                aria-label="Auto-Sweep on Slot Edit"
                 className={`w-10 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer shrink-0 disabled:opacity-60 ${
                   autoConflictSweep ? 'bg-[#171717]' : 'bg-[#D6D3C9]'
                 }`}
@@ -396,7 +392,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 className="btn-secondary text-xs h-9 px-3.5"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>Export JSON</span>
+                <span>Export</span>
               </button>
 
               <button
@@ -405,7 +401,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 className="btn-primary text-xs h-9 px-4 disabled:opacity-50"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Save Profile</span>
+                <span>Save Changes</span>
               </button>
             </div>
           </form>
@@ -417,12 +413,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </h3>
             <div className="divide-y divide-[#E4E2DA]">
               <div className="py-3 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <div className="text-xs font-semibold text-[#171717]">Clean Workspace Reset</div>
-                  <div className="text-[11px] text-[#77766F]">
-                    Clear all rooms, courses, instructors, and generated schedules
-                  </div>
-                </div>
+                <div className="text-xs font-semibold text-[#171717]">Clean Workspace Reset</div>
                 <button
                   type="button"
                   disabled={!isAdmin}

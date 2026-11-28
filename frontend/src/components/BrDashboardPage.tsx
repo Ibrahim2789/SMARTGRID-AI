@@ -266,9 +266,6 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
               <h2 className="font-serif-editorial text-2xl text-[#171717]">
                 Submit a Batch Question
               </h2>
-              <p className="text-xs text-[#77766F] mt-0.5">
-                Reviewed by Registrar before opening to student voting.
-              </p>
             </div>
 
             {submitBanner && (
@@ -420,9 +417,7 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
               >
                 <Send className="w-4 h-4" />
                 <span>
-                  {isSubmitting
-                    ? 'Submitting Question...'
-                    : 'Submit Question for Admin Approval'}
+                  {isSubmitting ? 'Submitting...' : 'Submit Question'}
                 </span>
               </button>
             </form>

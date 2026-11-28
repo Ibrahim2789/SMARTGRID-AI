@@ -1370,7 +1370,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
             onClick={() => onNavigate('generate')}
             className="btn-primary text-xs h-9"
           >
-            <span>Generate Schedule</span>
+            <span>Generate Timetable</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -2265,26 +2265,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         {activeStep === 3 && (
           <div className="sf-card-white p-6 space-y-5">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#E4E2DA] pb-4">
-              <div>
-                <h2 className="font-serif-editorial text-2xl text-[#171717]">
-                  Instructors &amp; Lab Engineers ({filteredInstructors.length})
-                </h2>
-                <p className="text-xs text-[#77766F] mt-0.5">
-                  Assign teachers to their appropriate subjects via the <strong>Qualified Subjects</strong> checklist in each staff profile.
-                </p>
-              </div>
+              <h2 className="font-serif-editorial text-2xl text-[#171717]">
+                Instructors &amp; Lab Engineers ({filteredInstructors.length})
+              </h2>
               <button onClick={() => handleOpenAddInstructor()} className="btn-primary text-xs h-9 self-start lg:self-auto">
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Instructor</span>
               </button>
-            </div>
-
-            {/* How to assign teachers to subjects info banner */}
-            <div className="p-3.5 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] text-xs text-[#57564F] flex items-start gap-2.5">
-              <Sparkles className="w-4 h-4 text-[#171717] mt-0.5 shrink-0" />
-              <div>
-                <span className="font-semibold text-[#171717]">How to assign each teacher to its appropriate subject:</span> Click <strong className="text-[#171717]">Edit</strong> on any instructor or lab engineer to open their profile. Under <strong className="text-[#171717]">Qualified Subjects</strong>, check the boxes for the exact courses they are authorized to teach. Faculty are automatically assigned to lectures and Lab Engineers to 3-hour labs matching these qualifications.
-              </div>
             </div>
 
             {/* Search & Compact Filters Bar */}
@@ -2591,14 +2578,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         {activeStep === 4 && (
           <div className="sf-card-white p-6 space-y-5">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#E4E2DA] pb-4">
-              <div>
-                <h2 className="font-serif-editorial text-2xl text-[#171717]">
-                  Batches, Fields &amp; Sections ({filteredGroups.length})
-                </h2>
-                <p className="text-xs text-[#77766F] mt-0.5">
-                  Organize students by Batch (e.g. 2K24) → Field (e.g. BSCS) → Sections (A, B, C). Each section receives its own separate timetable.
-                </p>
-              </div>
+              <h2 className="font-serif-editorial text-2xl text-[#171717]">
+                Batches, Fields &amp; Sections ({filteredGroups.length})
+              </h2>
               <div className="flex flex-wrap items-center gap-2">
                 <button onClick={() => handleOpenAddGroup()} className="btn-primary text-xs h-9">
                   <Plus className="w-3.5 h-3.5" />
@@ -3581,9 +3563,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     <label className="block text-xs font-semibold text-[#171717]">
                       Teacher Sub-Departments / Wings (Staff Only)
                     </label>
-                    <p className="text-[11px] text-[#77766F]">
-                      Organizes faculty and lab engineers inside this department for administration. Has no effect on courses or timetable scheduling.
-                    </p>
                     <div className="flex gap-2">
                       <input
                         type="text"
@@ -4146,9 +4125,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         </button>
                       )}
                     </div>
-                    <p className="text-[11px] text-[#77766F]">
-                      Select specific subjects this {instructorForm.staffRole === 'lab_engineer' ? 'lab engineer can supervise' : 'teacher can instruct'}. Internal sub-departments only organize staff and do not restrict subjects or timetables.
-                    </p>
                     <div className="max-h-48 overflow-y-auto border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] bg-[#F7F6EF]/40">
                       {store.courses
                         .filter(c => !instructorForm.departmentId || c.departmentId === instructorForm.departmentId || instructorForm.qualifiedCourseIds.includes(c.id))
@@ -4398,9 +4374,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     <label className="block text-xs font-semibold text-[#171717]">
                       Enrolled Elective Courses ({groupForm.sharedCourseIds.length})
                     </label>
-                    <p className="text-[11px] text-[#77766F]">
-                      Select elective subjects this batch is taking. Multiple batches picking the same elective are merged into one clash-free shared class.
-                    </p>
                     <div className="max-h-44 overflow-y-auto border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] bg-[#F7F6EF]/40">
                       {(() => {
                         const electiveCourses = store.courses.filter(c => c.isElective);
@@ -4460,7 +4433,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 Cancel
               </button>
               <button type="submit" form="drawerForm" className="btn-primary text-xs h-9">
-                Save Record
+                Save Changes
               </button>
             </div>
           </div>
@@ -4472,14 +4445,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs">
           <div className="bg-white rounded-2xl border border-[#E4E2DA] max-w-2xl w-full p-6 space-y-5 shadow-xl">
             <div className="flex items-center justify-between pb-3 border-b border-[#E4E2DA]">
-              <div>
-                <h3 className="font-serif-editorial text-2xl text-[#171717]">
-                  Availability Grid · {selectedInstructorForGrid.name}
-                </h3>
-                <p className="text-xs text-[#77766F]">
-                  Click any period cell to toggle between Available and Unavailable.
-                </p>
-              </div>
+              <h3 className="font-serif-editorial text-2xl text-[#171717]">
+                Availability Grid · {selectedInstructorForGrid.name}
+              </h3>
               <button
                 onClick={() => setSelectedInstructorForGrid(null)}
                 className="text-[#77766F] hover:text-[#171717] cursor-pointer"

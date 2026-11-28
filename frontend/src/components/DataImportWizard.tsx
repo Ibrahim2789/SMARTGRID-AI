@@ -1171,10 +1171,6 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                         <p className="text-sm font-semibold text-[#171717]">
                           No imports recorded yet
                         </p>
-                        <p className="text-xs text-[#57564F]">
-                          Completed CSV or Excel imports will appear here with row counts, duplicate
-                          mode, and duration.
-                        </p>
                       </div>
                     ) : (
                       <div className="border border-[#E4E2DA] rounded-xl overflow-x-auto bg-white">

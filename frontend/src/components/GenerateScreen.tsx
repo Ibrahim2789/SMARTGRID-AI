@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { SmartGridNav, RouteType } from './SmartGridNav';
 import {
   useInstitutionalData,
@@ -40,6 +41,7 @@ import {
   Coffee,
   FlaskConical,
   FileSpreadsheet,
+  FileCheck2,
   ChevronDown,
   ChevronUp,
   Layers,
@@ -609,7 +611,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     setTimeout(() => {
       setProgress(42);
       setSolverStepText(
-        `Submitting ${freshSections.length} sessions across ${scopedDepartments.length} department(s) to Python ${backendStrategy.toUpperCase()} solver...`
+        `Optimizing ${freshSections.length} sessions across ${scopedDepartments.length} department(s)...`
       );
     }, 250);
 
@@ -708,7 +710,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
             variant: isFullyValid ? 'success' : 'error',
             actions: [
               {
-                label: 'Inspect Timetables',
+                label: 'View Timetable',
                 onClick: () => onNavigate('timetables'),
                 variant: 'primary'
               }
@@ -841,7 +843,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
             className="btn-secondary text-xs h-9 px-3.5"
           >
             <Calendar className="w-3.5 h-3.5" />
-            <span>Inspect Timetables ({totalScheduled}/{store.sections.length})</span>
+            <span>View Timetable ({totalScheduled}/{store.sections.length})</span>
           </button>
         </div>
       </header>
@@ -938,18 +940,15 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
           {[
             {
               id: 'whole_university' as const,
-              title: 'Whole-University',
-              desc: 'All departments and sections in one conflict-free run'
+              title: 'Whole-University'
             },
             {
               id: 'department_wise' as const,
-              title: 'Department-Wise',
-              desc: 'Single department faculty, rooms, courses, and batches'
+              title: 'Department-Wise'
             },
             {
               id: 'custom_cohorts' as const,
-              title: 'Custom Cohort Scope',
-              desc: 'Selected sections while keeping other classes fixed'
+              title: 'Custom Cohort Scope'
             }
           ].map(opt => {
             const active = scopeMode === opt.id;
@@ -958,7 +957,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                 key={opt.id}
                 type="button"
                 onClick={() => setScopeMode(opt.id)}
-                className={`p-4 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-between ${
+                className={`p-4 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between ${
                   active
                     ? 'bg-[#171717] text-white border-[#171717]'
                     : 'bg-white text-[#171717] border-[#E4E2DA] hover:bg-[#F7F6EF]'
@@ -967,13 +966,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                 <span className="font-serif-editorial text-base font-medium block">
                   {opt.title}
                 </span>
-                <p
-                  className={`text-xs mt-1 ${
-                    active ? 'text-white/75' : 'text-[#77766F]'
-                  }`}
-                >
-                  {opt.desc}
-                </p>
+                {active && <Check className="w-4 h-4 text-[#B7F77C] shrink-0" />}
               </button>
             );
           })}
@@ -1149,71 +1142,81 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
         </div>
 
         {/* Progressive Disclosure: Full Department -> Semester -> Batch -> Section Tree */}
-        {showHierarchyDrawer && (
-          <div className="pt-2 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#171717]">
-                Department Hierarchy
-              </span>
-              <button
-                type="button"
-                onClick={() => onNavigate('setup')}
-                className="text-xs font-semibold text-[#171717] underline cursor-pointer"
-              >
-                Edit Entities →
-              </button>
-            </div>
+        <AnimatePresence initial={false}>
+          {showHierarchyDrawer && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+              className="overflow-hidden"
+            >
+              <div className="pt-2 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[#171717]">
+                    Department Hierarchy
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('setup')}
+                    className="text-xs font-semibold text-[#171717] underline cursor-pointer"
+                  >
+                    Edit Entities →
+                  </button>
+                </div>
 
-            <div className="overflow-x-auto rounded-xl border border-[#E4E2DA]">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                    <th className="py-2.5 px-4">Department</th>
-                    <th className="py-2.5 px-4">Programs</th>
-                    <th className="py-2.5 px-4">Courses</th>
-                    <th className="py-2.5 px-4">Faculty</th>
-                    <th className="py-2.5 px-4">Batches &amp; Sections</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E4E2DA] bg-white text-xs">
-                  {scopedDepartments.map(dept => {
-                    const deptPrograms = store.programs.filter(p => p.departmentId === dept.id);
-                    const deptGroups = scopedGroups.filter(g =>
-                      doesGroupMatchDepartment(g, dept, store.programs, store.departments)
-                    );
-                    const deptCourses = store.courses.filter(c =>
-                      doesCourseMatchDepartment(c, dept.id, store.departments)
-                    );
-                    const deptFaculty = store.instructors.filter(i => i.departmentId === dept.id);
-
-                    return (
-                      <tr key={dept.id} className="hover:bg-[#F7F6EF]/60 transition-colors">
-                        <td className="py-3 px-4 whitespace-nowrap">
-                          <span className="font-mono-tabular font-bold text-[#171717] mr-2">
-                            {dept.code}
-                          </span>
-                          <span className="font-medium text-[#57564F]">{dept.name}</span>
-                        </td>
-                        <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
-                          {deptPrograms.length}
-                        </td>
-                        <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
-                          {deptCourses.length}
-                        </td>
-                        <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
-                          {deptFaculty.length}
-                        </td>
-                        <td className="py-3 px-4 font-mono-tabular text-[11px] text-[#57564F]">
-                          {deptGroups.map(g => g.code).join(' · ') || '—'}
-                        </td>
+                <div className="overflow-x-auto rounded-xl border border-[#E4E2DA]">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                        <th className="py-2.5 px-4">Department</th>
+                        <th className="py-2.5 px-4">Programs</th>
+                        <th className="py-2.5 px-4">Courses</th>
+                        <th className="py-2.5 px-4">Faculty</th>
+                        <th className="py-2.5 px-4">Batches &amp; Sections</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
+                    </thead>
+                    <tbody className="divide-y divide-[#E4E2DA] bg-white text-xs">
+                      {scopedDepartments.map(dept => {
+                        const deptPrograms = store.programs.filter(p => p.departmentId === dept.id);
+                        const deptGroups = scopedGroups.filter(g =>
+                          doesGroupMatchDepartment(g, dept, store.programs, store.departments)
+                        );
+                        const deptCourses = store.courses.filter(c =>
+                          doesCourseMatchDepartment(c, dept.id, store.departments)
+                        );
+                        const deptFaculty = store.instructors.filter(i => i.departmentId === dept.id);
+
+                        return (
+                          <tr key={dept.id} className="hover:bg-[#F7F6EF]/60 transition-colors">
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <span className="font-mono-tabular font-bold text-[#171717] mr-2">
+                                {dept.code}
+                              </span>
+                              <span className="font-medium text-[#57564F]">{dept.name}</span>
+                            </td>
+                            <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
+                              {deptPrograms.length}
+                            </td>
+                            <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
+                              {deptCourses.length}
+                            </td>
+                            <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
+                              {deptFaculty.length}
+                            </td>
+                            <td className="py-3 px-4 font-mono-tabular text-[11px] text-[#57564F]">
+                              {deptGroups.map(g => g.code).join(' · ') || '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </section>
 
       {/* 4. CONSTRAINTS & EXECUTION */}
@@ -1270,8 +1273,16 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
           </div>
 
           {/* Progressive Disclosure: Advanced Solver Engine & Soft Constraint Weights */}
-          {showAdvancedDrawer && (
-            <div className="pt-4 border-t border-[#E4E2DA] space-y-4">
+          <AnimatePresence initial={false}>
+            {showAdvancedDrawer && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+                className="overflow-hidden"
+              >
+                <div className="pt-4 border-t border-[#E4E2DA] space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label className="block text-xs font-semibold text-[#171717] mb-1.5">
@@ -1379,8 +1390,10 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                   </div>
                 ))}
               </div>
-            </div>
-          )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </section>
 
         {/* Right 5 Cols: Execution & Conflict Analysis */}
@@ -1452,7 +1465,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
             {effectiveBlockers.length > 0 ? (
               <>
                 <p className="text-[11.5px] text-[#57564F] leading-snug">
-                  <strong className="text-[#171717]">{effectiveBlockers.length}</strong> session blocker(s) must be assigned or fixed before optimization can run (no fake default instructors are substituted):
+                  <strong className="text-[#171717]">{effectiveBlockers.length}</strong> session blocker(s) must be resolved before generating:
                 </p>
                 <ul className="space-y-1 max-h-28 overflow-y-auto text-[11px] text-[#171717] font-mono-tabular">
                   {effectiveBlockers.slice(0, 6).map((b, i) => (
@@ -1472,12 +1485,12 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                   className="w-full py-2 px-3 rounded-lg bg-[#171717] hover:bg-black text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <UserCheck className="w-3.5 h-3.5" />
-                  <span>Open Course Assignments Workspace</span>
+                  <span>Course Assignments</span>
                 </button>
               </>
             ) : (
               <div className="flex items-center justify-between gap-2 text-[11px] text-[#57564F]">
-                <span>All scoped courses have valid instructors, lab engineers &amp; pinned lab constraints.</span>
+                <span>All assignments ready</span>
                 <button
                   type="button"
                   onClick={() => onNavigate('assignments')}
@@ -1526,14 +1539,19 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
           )}
 
           {/* Conflict Analysis & Results */}
-          {solverCompleted && lastSolverStats && (
-            <div
-              className={`p-4 rounded-xl space-y-3.5 border ${
-                lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0 || lastSolverStats.status === 'draft'
-                  ? 'bg-[#FFF6D6] border-[#E8D36B]'
-                  : 'sf-pastel-lime border-transparent'
-              }`}
-            >
+          <AnimatePresence>
+            {solverCompleted && lastSolverStats && (
+              <motion.div
+                initial={{ opacity: 0, y: 10, scale: 0.985 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -6, scale: 0.985 }}
+                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                className={`p-4 rounded-xl space-y-3.5 border ${
+                  lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0 || lastSolverStats.status === 'draft'
+                    ? 'bg-[#FFF6D6] border-[#E8D36B]'
+                    : 'sf-pastel-lime border-transparent'
+                }`}
+              >
               <div className="flex items-center gap-2.5">
                 <div className="w-6 h-6 rounded-full bg-[#171717] text-white flex items-center justify-center shrink-0">
                   {lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0 ? (
@@ -1619,28 +1637,38 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('timetables')}
-                  className="w-full h-9 rounded-xl bg-[#171717] text-white text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-black transition-colors cursor-pointer"
+                  className="w-full h-9 rounded-xl bg-[#171717] text-white text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-black transition-all active:scale-[0.98] cursor-pointer"
                 >
-                  <span>Inspect Generated Timetables</span>
+                  <span>View Timetable</span>
                   <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onNavigate('validation-reports')}
+                  className="w-full h-9 rounded-xl bg-white hover:bg-[#F7F6EF] text-[#171717] border border-[#171717]/25 text-xs font-semibold flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
+                >
+                  <FileCheck2 className="w-4 h-4 text-[#171717]" />
+                  <span>View Report</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleQuickExportGoogleSheets}
                   disabled={isExportingSheets}
-                  className="w-full h-9 rounded-xl bg-white hover:bg-[#F7F6EF] text-[#171717] border border-[#171717]/20 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  className="w-full h-9 rounded-xl bg-white hover:bg-[#F7F6EF] text-[#171717] border border-[#171717]/20 text-xs font-semibold flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
                 >
                   <FileSpreadsheet className="w-4 h-4 text-[#171717]" />
                   <span>
                     {isExportingSheets
                       ? 'Exporting (.xlsx)...'
-                      : 'Download Google Sheets (.xlsx)'}
+                      : 'Export (.xlsx)'}
                   </span>
                 </button>
               </div>
-            </div>
-          )}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </section>
       </div>
     </div>

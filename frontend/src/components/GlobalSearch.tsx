@@ -10,7 +10,7 @@ interface GlobalSearchProps {
   variant?: 'topbar' | 'compact';
 }
 
-type SearchCategory = 'cohorts' | 'departments' | 'courses' | 'faculty' | 'rooms';
+type SearchCategory = 'pages' | 'cohorts' | 'departments' | 'courses' | 'faculty' | 'rooms';
 
 interface SearchResultItem {
   id: string;
@@ -81,10 +81,51 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [isOpen]);
 
-  // Live filtered results across cohorts, departments, courses, faculty, and rooms
+  // Live filtered results across workspace pages, cohorts, departments, courses, faculty, and rooms
   const searchResults: SearchResultItem[] = useMemo(() => {
     const q = query.trim().toLowerCase();
     const items: SearchResultItem[] = [];
+
+    // 0. Quick Workspace Destinations (Validation Reports, Generate, Timetable)
+    const quickDestinations = [
+      {
+        id: 'page-validation-reports',
+        title: 'Timetable Validation & Quality Reports',
+        subtitle: 'Audit history & exports',
+        keywords: 'validation quality report audit clash conflict compliance pdf csv',
+        route: 'validation-reports' as RouteType
+      },
+      {
+        id: 'page-generate',
+        title: 'Generate Schedule',
+        subtitle: 'Automatic scheduling',
+        keywords: 'generate optimize solver schedule automatic',
+        route: 'generate' as RouteType
+      }
+    ];
+    quickDestinations.forEach(dest => {
+      if (
+        !q ||
+        dest.title.toLowerCase().includes(q) ||
+        dest.subtitle.toLowerCase().includes(q) ||
+        dest.keywords.includes(q)
+      ) {
+        if (q || dest.id === 'page-validation-reports') {
+          items.push({
+            id: dest.id,
+            category: 'pages',
+            categoryLabel: 'Workspace',
+            title: dest.title,
+            subtitle: dest.subtitle,
+            onSelect: () => {
+              onNavigate(dest.route);
+              setIsOpen(false);
+              inputRef.current?.blur();
+            }
+          });
+        }
+      }
+    });
 
     // 1. Batches & Sections
     store.studentGroups.forEach(group => {
@@ -342,8 +383,8 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
                 </div>
                 <div className="text-[11px] text-[#77766F] mt-1">
                   {query.trim()
-                    ? 'Try a department code, cohort, course, instructor, or room.'
-                    : 'Add or import departments, courses, rooms, faculty, or cohorts to search them here.'}
+                    ? 'Try a department, cohort, course, instructor, or room.'
+                    : 'Add or import academic data to search.'}
                 </div>
               </div>
             )}
