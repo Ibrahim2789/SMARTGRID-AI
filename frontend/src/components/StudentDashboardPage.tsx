@@ -7,8 +7,7 @@ import {
   GraduationCap,
   CheckCircle2,
   ArrowRight,
-  Download,
-  Check
+  Download
 } from 'lucide-react';
 import { RouteType } from './SmartGridNav';
 import { useInstitutionalData } from '../data/store';

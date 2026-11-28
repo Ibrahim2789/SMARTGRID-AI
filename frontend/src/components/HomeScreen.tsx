@@ -3,7 +3,6 @@ import { motion } from 'motion/react';
 import { RouteType } from './SmartGridNav';
 import { useInstitutionalData, institutionalStore } from '../data/store';
 import { computeAcademicScheduleConfig, isUserAdminRole } from '../types/institutional';
-import { buildMatrixSchedule } from '../data/solverAdapter';
 import {
   Sparkles,
   Calendar,
@@ -15,15 +14,12 @@ import {
   Users,
   BookOpen,
   DoorOpen,
-  Sliders,
   Layers,
   GraduationCap,
   FlaskConical,
-  Download,
   UserCheck,
   FileCheck2
 } from 'lucide-react';
-import { exportTimetableToGoogleSheetsWorkbook } from '../utils/googleSheetsExport';
 import {
   AuthenticatedVotingUser,
   solveOptimizationApi,
@@ -172,18 +168,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         variant: 'error'
       });
     }
-  };
-
-  const handleQuickExportSheets = async () => {
-    const { scheduleData } = buildMatrixSchedule(store);
-    await exportTimetableToGoogleSheetsWorkbook({
-      store,
-      scheduleData,
-      filterClass: () => true,
-      scope: 'all',
-      scopeLabel: activeTerm?.name || 'Full_University',
-      studentOrUserName: currentUser.name
-    });
   };
 
   return (

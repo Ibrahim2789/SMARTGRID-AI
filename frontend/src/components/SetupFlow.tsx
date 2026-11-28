@@ -21,7 +21,6 @@ import {
   AlertCircle,
   Download,
   Trash2,
-  Edit2,
   ArrowRight,
   ArrowLeft,
   Layers,
@@ -34,8 +33,6 @@ import {
   Building2,
   Search,
   ArrowUpDown,
-  ChevronDown,
-  ChevronUp,
   Sparkles
 } from 'lucide-react';
 import { showAppPopup } from './ToastPopupHost';
@@ -1316,15 +1313,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       : isInstructorsGroup
       ? 'Instructors & Availability'
       : 'Batches, Sections & Departments';
-
-  const currentSectionSubtitle =
-    activeStep === 1
-      ? 'Manage campus lecture halls, specialized laboratories, seating capacities, and room availability.'
-      : activeStep === 2
-      ? 'Manage the university course catalog, assigned instructors, semester sections, and lecture/laboratory types.'
-      : isInstructorsGroup
-      ? 'Manage faculty members, department assignments, availability status, and weekly teaching loads.'
-      : 'Manage student batches, sections, academic semesters, and university departments.';
 
   return (
     <div className="space-y-6">
@@ -4286,8 +4274,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                           .map(s => s.trim().toUpperCase())
                           .filter(Boolean)
                           .map(sec => `${groupForm.batchCode || '2K24'}-${groupForm.departmentCode || 'BSCS'}-${sec}`)
-                          .join(' · ') || '—'}{' '}
-                        (each section gets its own timetable)
+                          .join(' · ') || '—'}
                       </p>
                     </div>
                   ) : (

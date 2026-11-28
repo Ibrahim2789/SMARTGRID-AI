@@ -17,7 +17,6 @@ import {
   Check,
   RefreshCw,
   LogIn,
-  AlertCircle,
   TrendingUp,
   PieChart as PieChartIcon
 } from 'lucide-react';
@@ -367,12 +366,6 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
   const activeQuestionsCount = polls.filter(p => p.status === 'Published').length;
   const closedQuestionsCount = polls.filter(p => p.status === 'Closed').length;
   const pendingApprovalCount = polls.filter(p => p.status === 'Pending').length;
-
-  // Build Recharts dataset for Batch Participation Rates
-  const publishedOrClosedPollsCount = Math.max(
-    1,
-    polls.filter(p => p.status === 'Published' || p.status === 'Closed').length
-  );
 
   const batchParticipationChartData = batches.map(batch => {
     const votesCast = batch.totalVotesCast || 0;

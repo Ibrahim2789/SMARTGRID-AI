@@ -6,7 +6,6 @@ import {
   Plus,
   Trash2,
   Sliders,
-  Check,
   Send
 } from 'lucide-react';
 import { useInstitutionalData, institutionalStore } from '../data/store';

@@ -261,11 +261,6 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
     }
   };
 
-  const shortBreakSummary =
-    computedTiming.shortBreakEnabled && computedTiming.shortBreakMinutes > 0
-      ? `+ ${computedTiming.shortBreakMinutes}-min short break`
-      : 'Back-to-back (no short break)';
-
   return (
     <AnimatePresence>
       {classItem && (

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { SmartGridNav, RouteType } from './SmartGridNav';
+import { RouteType } from './SmartGridNav';
 import {
   useInstitutionalData,
   institutionalStore,
@@ -20,10 +20,8 @@ import {
   AssignmentApiError,
   fetchAssignmentWorkspaceApi,
   solveOptimizationApi,
-  compareOptimizationAlgorithmsBackend,
   fetchInstitutionWorkspace,
-  updateConstraintBackend,
-  BackendAlgorithmBenchmarkItem
+  updateConstraintBackend
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
 import {
@@ -34,9 +32,6 @@ import {
   ArrowRight,
   Lock,
   Building2,
-  Users,
-  BookOpen,
-  DoorOpen,
   Clock,
   Coffee,
   FlaskConical,
@@ -45,9 +40,7 @@ import {
   ChevronDown,
   ChevronUp,
   Layers,
-  Cpu,
   Calendar,
-  ShieldCheck,
   CheckCircle2,
   AlertTriangle,
   UserCheck
@@ -150,14 +143,9 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
   const [showAdvancedDrawer, setShowAdvancedDrawer] = useState<boolean>(false);
 
   // 4. Solver Engine & Execution State
-  const [solverEngineMode] = useState<'backend_cpsat'>('backend_cpsat');
-  const [backendStrategy, setBackendStrategy] = useState<
-    'hybrid_dsatur_ga_sa' | 'dsatur_only' | 'ga_only' | 'ga_sa'
-  >('hybrid_dsatur_ga_sa');
+  const backendStrategy = 'hybrid_dsatur_ga_sa' as const;
   const [scenarioName, setScenarioName] = useState<string>('');
   const [forceRescheduleAll, setForceRescheduleAll] = useState<boolean>(true);
-  const [isComparingAlgos, setIsComparingAlgos] = useState(false);
-  const [benchmarkResults, setBenchmarkResults] = useState<BackendAlgorithmBenchmarkItem[] | null>(null);
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -741,48 +729,6 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
       });
   };
 
-  const handleRunAlgorithmBenchmark = async () => {
-    if (!currentUser?.token) {
-      showAppPopup({
-        title: 'Sign-In Required',
-        message: 'Sign in with an active institutional session to benchmark backend optimization algorithms.',
-        variant: 'info'
-      });
-      return;
-    }
-    setIsComparingAlgos(true);
-    try {
-      institutionalStore.autoGenerateMissingSections();
-      const freshStore = institutionalStore.get();
-      const res = await compareOptimizationAlgorithmsBackend(
-        currentUser,
-        buildFullBackendPayload(
-          freshStore,
-          scopedGroups,
-          scopedCourses,
-          scopedSections,
-          'Algorithm Benchmark',
-          backendStrategy
-        )
-      );
-      const list = Array.isArray(res.comparison) ? res.comparison : [];
-      setBenchmarkResults(list);
-      showAppPopup({
-        title: 'Algorithm Benchmark Complete',
-        message: `Compared ${list.length} optimization pipelines across ${scopedSections.length} sections.`,
-        variant: 'success'
-      });
-    } catch (err) {
-      showAppPopup({
-        title: 'Benchmark Unavailable',
-        message: err instanceof Error ? err.message : 'Unable to reach Python optimization benchmark endpoint.',
-        variant: 'error'
-      });
-    } finally {
-      setIsComparingAlgos(false);
-    }
-  };
-
   const handleQuickExportGoogleSheets = async () => {
     try {
       setIsExportingSheets(true);
@@ -806,13 +752,6 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
   };
 
   const totalScheduled = store.sections.filter(s => s.assignedSlot).length;
-  const totalLabs = store.sections.filter(
-    s =>
-      s.sessionType === 'Lab' ||
-      (s.spanSlots && s.spanSlots > 1) ||
-      s.assignedSlot?.sessionType === 'Lab'
-  ).length;
-  const totalLectures = store.sections.length - totalLabs;
   const softConstraints = store.constraints.filter(c => c.kind === 'soft');
 
   return (

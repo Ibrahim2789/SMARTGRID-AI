@@ -7,12 +7,8 @@ import {
   ThumbsUp,
   MessageSquarePlus,
   Check,
-  Clock,
   ArrowRight,
   ShieldCheck,
-  Sparkles,
-  Building2,
-  Lock,
   Calendar,
   Search,
   ChevronDown,
@@ -52,7 +48,7 @@ type InsightTab = 'analytics' | 'optimization' | 'history';
 export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, currentUser }) => {
   const store = useInstitutionalData();
   const computedTiming = computeAcademicScheduleConfig(store.timeStructure);
-  const { scheduleData, conflicts } = buildMatrixSchedule(store);
+  const { conflicts } = buildMatrixSchedule(store);
   const polls = store.feedbackPolls || [];
 
   const [activeTab, setActiveTab] = useState<InsightTab>(() => {

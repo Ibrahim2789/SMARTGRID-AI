@@ -11,7 +11,6 @@ import {
   UNIVERSITY_SLOTS,
   DayOfWeek,
   computeAcademicScheduleConfig,
-  getLabBlockByStartPeriod,
   getEffectiveSlotDisplayForDay,
   orderWorkingDaysFridayRightmost,
   parseTime24ToMinutes,
@@ -1428,42 +1427,29 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                     <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
                       Excel Workbook (.xlsx)
                     </div>
-                    <div className="text-xs text-[#171717] mt-0.5">
-                      {isAdmin
-                        ? 'Weekly Overview + 1 Worksheet per Class/Section'
-                        : 'Compact Personal Weekly Schedule'}
-                    </div>
                   </div>
 
                   <div className="p-2 space-y-1">
                     {isAdmin && (
                       <button
                         onClick={() => handleExportGoogleSheets('all')}
-                        className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-start gap-2.5 hover:bg-[#F7F6EF] transition-colors cursor-pointer text-[#171717]"
+                        className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-[#F7F6EF] transition-colors cursor-pointer text-[#171717]"
                       >
-                        <FileSpreadsheet className="w-4 h-4 text-[#171717] mt-0.5 shrink-0" />
-                        <div>
-                          <div className="font-semibold">All Classes Workbook (.xlsx)</div>
-                          <div className="text-[11px] text-[#77766F]">
-                            Weekly Overview + {store.studentGroups.length} Class/Section tabs
-                          </div>
-                        </div>
+                        <span className="flex items-center gap-2 font-medium">
+                          <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                          <span>All Classes Workbook (.xlsx)</span>
+                        </span>
                       </button>
                     )}
 
                     <button
                       onClick={() => handleExportGoogleSheets('filtered')}
-                      className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-start gap-2.5 hover:bg-[#F7F6EF] transition-colors cursor-pointer text-[#171717]"
+                      className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-[#F7F6EF] transition-colors cursor-pointer text-[#171717]"
                     >
-                      <FileSpreadsheet className="w-4 h-4 text-[#171717] mt-0.5 shrink-0" />
-                      <div>
-                        <div className="font-semibold">
-                          {isAdmin ? 'Active Class / Filter (.xlsx)' : 'My Timetable (.xlsx)'}
-                        </div>
-                        <div className="text-[11px] text-[#77766F]">
-                          Scope: {getActiveScopeLabel().replace(/_/g, ' ')}
-                        </div>
-                      </div>
+                      <span className="flex items-center gap-2 font-medium">
+                        <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                        <span>{isAdmin ? 'Active View (.xlsx)' : 'My Timetable (.xlsx)'}</span>
+                      </span>
                     </button>
                   </div>
 

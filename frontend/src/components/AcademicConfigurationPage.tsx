@@ -15,7 +15,6 @@ import {
 import {
   RotateCcw,
   Check,
-  ArrowRight,
   Clock,
   Coffee,
   FlaskConical,
@@ -25,7 +24,6 @@ import {
   Lock,
   Sparkles,
   Sliders,
-  ShieldCheck,
   Upload,
   Plus,
   Trash2,
@@ -2086,13 +2084,6 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                     <Check className="w-4 h-4 text-[#B7F77C]" />
                   )}
                 </div>
-                <p
-                  className={`text-xs mt-1 leading-relaxed ${
-                    currentPolicy === 'whole_university' ? 'text-white/75' : 'text-[#77766F]'
-                  }`}
-                >
-                  All departments ({store.studentGroups.length} sections) in one shared matrix.
-                </p>
               </button>
 
               <button
@@ -2137,13 +2128,6 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                     <Check className="w-4 h-4 text-[#B7F77C]" />
                   )}
                 </div>
-                <p
-                  className={`text-xs mt-1 leading-relaxed ${
-                    currentPolicy === 'department_wise' ? 'text-white/75' : 'text-[#77766F]'
-                  }`}
-                >
-                  Separate schedule per department.
-                </p>
               </button>
             </div>
 

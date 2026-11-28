@@ -1,16 +1,13 @@
 import React, { useState } from 'react';
 import { RouteType } from './SmartGridNav';
 import { useInstitutionalData, institutionalStore } from '../data/store';
-import { computeAcademicScheduleConfig, isUserAdminRole } from '../types/institutional';
+import { isUserAdminRole } from '../types/institutional';
 import {
   RotateCcw,
-  Check,
   Download,
-  Database,
   Building2,
   ShieldCheck,
   Search,
-  ArrowRight,
   X,
   Clock,
   Calendar,
@@ -51,7 +48,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 }) => {
   const store = useInstitutionalData();
   const profile = store.institutionProfile;
-  const activeTiming = computeAcademicScheduleConfig(store.timeStructure);
 
   const isAdmin = isUserAdminRole(currentUser?.role || 'Registrar');
 

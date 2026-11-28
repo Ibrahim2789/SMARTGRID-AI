@@ -26,12 +26,9 @@ import {
   History,
   RotateCcw,
   Vote,
-  FileText,
   FileCheck2,
   ShieldCheck,
-  Send,
   User,
-  PlusCircle,
   Upload,
   Check
 } from 'lucide-react';
@@ -159,22 +156,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
     fromBackend?: boolean;
   }
 
-  const [notifications, setNotifications] = useState<UiNotificationItem[]>([
-    {
-      id: 'n1',
-      title: 'Timetable Verified',
-      detail: 'All lectures & continuous labs respect the configured university operating hours and breaks.',
-      time: 'Just now',
-      unread: true
-    },
-    {
-      id: 'n2',
-      title: 'Batch Voting Active',
-      detail: 'Published cohort referendums are open for student participation.',
-      time: '12m ago',
-      unread: true
-    }
-  ]);
+  const [notifications, setNotifications] = useState<UiNotificationItem[]>([]);
 
   const loadNotifications = React.useCallback(async () => {
     if (!currentUser?.token) return;
@@ -193,7 +175,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
         );
       }
     } catch {
-      // Retain default notifications if backend is offline
+      // Keep current notification state if backend is offline
     }
   }, [currentUser]);
 
@@ -589,7 +571,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           id: 'nav-optimization',
           label: 'Optimization Results',
           icon: Activity,
-          meta: '96.4%',
           isActive: activeRoute === 'feedback' && activeInsightSubView === 'optimization',
           onClick: () => openInsightSection('optimization', 'insights-optimization')
         },
@@ -946,31 +927,39 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                     <Bell className="w-4 h-4 text-[#B8EEEE]" />
                     <span className="text-xs font-semibold text-white">Notifications</span>
                   </div>
-                  <button
-                    onClick={handleMarkAllNotificationsRead}
-                    className="text-[11px] text-[#B8EEEE] hover:underline cursor-pointer"
-                  >
-                    Mark all read
-                  </button>
+                  {notifications.some(n => n.unread) && (
+                    <button
+                      onClick={handleMarkAllNotificationsRead}
+                      className="text-[11px] text-[#B8EEEE] hover:underline cursor-pointer"
+                    >
+                      Mark all read
+                    </button>
+                  )}
                 </div>
                 <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                  {notifications.map(n => (
-                    <div
-                      key={n.id}
-                      onClick={() => handleMarkNotificationRead(n.id, n.fromBackend)}
-                      className={`p-2.5 rounded-xl border text-xs space-y-1 transition-colors cursor-pointer ${
-                        n.unread
-                          ? 'bg-[#292929] border-[#3E3E3E] hover:border-[#B8EEEE]/40'
-                          : 'bg-[#222222] border-[#2E2E2E] opacity-80'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between font-medium text-white gap-2">
-                        <span className="truncate">{n.title}</span>
-                        <span className="text-[10px] text-[#8E8C84] shrink-0">{n.time}</span>
-                      </div>
-                      <p className="text-[11px] text-[#B5B3AB] leading-relaxed">{n.detail}</p>
+                  {notifications.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-[#8E8C84]">
+                      No notifications
                     </div>
-                  ))}
+                  ) : (
+                    notifications.map(n => (
+                      <div
+                        key={n.id}
+                        onClick={() => handleMarkNotificationRead(n.id, n.fromBackend)}
+                        className={`p-2.5 rounded-xl border text-xs space-y-1 transition-colors cursor-pointer ${
+                          n.unread
+                            ? 'bg-[#292929] border-[#3E3E3E] hover:border-[#B8EEEE]/40'
+                            : 'bg-[#222222] border-[#2E2E2E] opacity-80'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between font-medium text-white gap-2">
+                          <span className="truncate">{n.title}</span>
+                          <span className="text-[10px] text-[#8E8C84] shrink-0">{n.time}</span>
+                        </div>
+                        <p className="text-[11px] text-[#B5B3AB] leading-relaxed">{n.detail}</p>
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
             )}
