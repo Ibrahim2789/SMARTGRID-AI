@@ -111,7 +111,7 @@ def _student_slot_heuristic_score(
     score = 0.0
 
     # 1. Strictly avoid scheduling multiple single-period lectures of the exact same course section on the same day
-    sec_key = f"{session.batch_id}::{session.course_id}::{session.section_code}"
+    sec_key = f"{session.batch_id}::{session.course_id}::{session.base_section_code}"
     same_course_count = course_day_used.get((sec_key, day), 0)
     if same_course_count > 0:
         if not session.is_lab and session.duration_minutes < 95 and session.meetings_total <= max(1, eligible_days_count):
@@ -309,7 +309,8 @@ def dsatur_construct_schedule(
         # Also penalize idle gaps created on same day for the cohort
         breaks = time_config.get_day_breaks(day)
         trans_b = time_config.friday_short_break if day == "Fri" else time_config.short_break_minutes
-        existing = group_busy.get((sess_obj.batch_id, day), [])
+        primary_gk = sess_obj.student_group_keys[0] if sess_obj.student_group_keys else sess_obj.batch_id
+        existing = group_busy.get((primary_gk, day), [])
         if existing:
             min_d = min(min(abs(st_m - ex_e), abs(ex_s - en_m)) for ex_s, ex_e in existing)
             in_b = any(
@@ -356,12 +357,12 @@ def dsatur_construct_schedule(
                     for gk in sess.student_group_keys:
                         group_busy[(gk, p_day)].append((st_m, en_m))
                         group_days_active[gk].add(p_day)
-                    sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.section_code}"
+                    sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
                     course_day_used[(sec_key, p_day)] += 1
                     continue
         remaining_ids.add(sess.session_id)
 
-    # Pre-filter compatible rooms
+    # Pre-filter compatible rooms strictly (never fall back to wrong room type, small capacity, or missing equipment)
     if comp_map_override is not None:
         compatible_rooms_by_session = comp_map_override
     else:
@@ -369,22 +370,12 @@ def dsatur_construct_schedule(
         for sid in sorted(remaining_ids, key=lambda x: session_order[x]):
             sess = sess_by_id[sid]
             comp = [r for r in rooms if _is_room_compatible(sess, r)]
-            if not comp:
-                if sess.is_lab and sess.assigned_lab_id:
-                    comp = [r for r in rooms if r.get("id") == sess.assigned_lab_id]
-                else:
-                    same_kind = [
-                        r for r in rooms
-                        if r.get("is_available", r.get("isAvailable", True))
-                        and (("lab" in str(r.get("type") or r.get("room_type") or "").lower()) == sess.is_lab)
-                    ]
-                    comp = same_kind or [r for r in rooms if r.get("is_available", r.get("isAvailable", True))] or list(rooms)
             comp.sort(key=lambda rm: (max(0, int(rm.get("capacity") or 50) - sess.expected_students), str(rm.get("code") or rm["id"])))
             compatible_rooms_by_session[sid] = comp
 
     saturation: Dict[str, int] = {sid: 0 for sid in remaining_ids}
     for sid in remaining_ids:
-        for nb in graph[sid]:
+        for nb in sorted(graph[sid]):
             if nb in chromo.genes:
                 saturation[sid] += 1
 
@@ -467,7 +458,12 @@ def dsatur_construct_schedule(
         if remaining_batch_counts[sess.batch_id] <= 0:
             active_batches.discard(sess.batch_id)
 
-        candidate_rooms = list(compatible_rooms_by_session.get(next_sid, rooms))
+        candidate_rooms = list(compatible_rooms_by_session.get(next_sid, []))
+        if not candidate_rooms:
+            for nb in sorted(graph[next_sid]):
+                if nb in remaining_ids:
+                    saturation[nb] += 1
+            continue
         if randomize_ties:
             rng.shuffle(candidate_rooms)
 
@@ -571,10 +567,10 @@ def dsatur_construct_schedule(
             for gk in sess.student_group_keys:
                 group_busy[(gk, b_day)].append((st_m, en_m))
                 group_days_active[gk].add(b_day)
-            sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.section_code}"
+            sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
             course_day_used[(sec_key, b_day)] += 1
 
-        for nb in graph[next_sid]:
+        for nb in sorted(graph[next_sid]):
             if nb in remaining_ids:
                 saturation[nb] += 1
                 nb_obj = sess_by_id[nb]
@@ -585,7 +581,7 @@ def dsatur_construct_schedule(
                         -(1 if nb_obj.is_lab else 0),
                         -nb_obj.duration_minutes,
                         -len(graph[nb]),
-                        len(compatible_rooms_by_session.get(nb, rooms)),
+                        len(compatible_rooms_by_session.get(nb, [])),
                         session_order[nb],
                         nb,
                     ),

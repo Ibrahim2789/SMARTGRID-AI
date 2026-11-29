@@ -3,9 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 STANDARD_WEEKDAY_ORDER = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def normalize_base_section_code(section_code: Optional[str]) -> str:
+    """Normalize split section variants like 'A-M1', 'A-Lab' back to canonical section code 'A'."""
+    raw = str(section_code or "A").strip().upper()
+    raw = re.sub(r"-M\d+$", "", raw)
+    raw = re.sub(r"-LAB$", "", raw)
+    return raw or "A"
 
 
 def canonicalize_working_days(days: Optional[List[str]], friday_enabled: bool = True) -> List[str]:
@@ -429,6 +438,13 @@ class TimeSlotConfig:
         start_min = anchor.start_min
         breaks = self.get_day_breaks(day)
         day_close = max(s.cycle_end_min for s in day_slots) if day_slots else self.day_end_min
+        if day == "Fri":
+            if self.friday_mode == "morning_only":
+                day_close = min(day_close, self.friday_end_min, parse_time_to_minutes(self.friday_closing_time))
+            else:
+                day_close = min(day_close, self.friday_end_min)
+        else:
+            day_close = min(day_close, self.day_end_min)
 
         # Multi-hour / continuous Lab or 2h Lecture span
         if is_lab or duration_minutes > anchor.end_min - anchor.start_min + 15:
@@ -444,8 +460,10 @@ class TimeSlotConfig:
                 if is_lab and duration_minutes >= 165 and not is_compressed_fri:
                     # Preserve full configured lab end (e.g., 12:00 for 09:00 3h lab when step is 60m)
                     end_min = max(end_min, start_min + duration_minutes)
-                    if end_min > day_close + 10:
+                    if end_min > day_close:
                         return None
+                elif end_min > day_close:
+                    return None
                 # Ensure no break intersection
                 for b_start, b_end in breaks:
                     if start_min < b_end and end_min > b_start:
@@ -454,7 +472,7 @@ class TimeSlotConfig:
 
             # What if duration fits by clock time inside a continuous morning/afternoon block without breaking?
             end_min = start_min + duration_minutes
-            if end_min > day_close + 5:
+            if end_min > day_close:
                 return None
             for b_start, b_end in breaks:
                 if start_min < b_end and end_min > b_start:
@@ -465,6 +483,8 @@ class TimeSlotConfig:
             return (start_min, end_min, covered_indices or [slot_index])
 
         # Standard single-period lecture (uses day's exact lecture slot duration)
+        if anchor.end_min > day_close:
+            return None
         return (anchor.start_min, anchor.end_min, [slot_index])
 
     def generate_daily_lecture_slots(self, day: str = "Mon") -> List[str]:
@@ -509,7 +529,7 @@ class TimeSlotConfig:
         cache_key = (day, session.duration_minutes, bool(session.is_lab))
         cached = self._valid_slots_cache.get(cache_key)
         if cached is not None:
-            return cached
+            return list(cached)
         day_slots = self.get_day_slots(day)
         if not day_slots:
             self._valid_slots_cache[cache_key] = []
@@ -519,7 +539,7 @@ class TimeSlotConfig:
             if self.compute_session_window(day, idx, session.duration_minutes, session.is_lab) is not None:
                 valid.append(idx)
         self._valid_slots_cache[cache_key] = valid
-        return valid
+        return list(valid)
 
     def to_metadata(self) -> Dict[str, Any]:
         return {
@@ -607,6 +627,11 @@ class ScheduleSession:
     friday_eligible: bool = True
     is_locked: bool = False
     pinned_slot: Optional[Tuple[str, int, str]] = None
+    cohort_keys: List[str] = field(default_factory=list)
+
+    @property
+    def base_section_code(self) -> str:
+        return normalize_base_section_code(self.section_code)
 
     @property
     def student_group_id(self) -> str:
@@ -614,6 +639,8 @@ class ScheduleSession:
 
     @property
     def student_group_keys(self) -> List[str]:
+        if self.cohort_keys:
+            return list(self.cohort_keys)
         keys = [self.batch_id]
         for sg in self.shared_group_ids:
             if sg and sg not in keys:
@@ -741,24 +768,6 @@ def get_compatible_rooms(session: ScheduleSession, rooms: List[Any]) -> List[Roo
                 assigned_lab_engineer_id=r.get("assignedLabEngineerId") or r.get("assigned_lab_engineer_id"),
             )
         )
-    if not compat:
-        for r in dicts:
-            if not r.get("is_available", True):
-                continue
-            r_type = str(r.get("type") or "lecture").lower()
-            if (session.is_lab and "lab" in r_type) or (not session.is_lab and "lab" not in r_type):
-                compat.append(
-                    RoomResource(
-                        room_id=r["id"],
-                        code=r["code"],
-                        name=r["name"],
-                        capacity=int(r["capacity"]),
-                        room_type=r["type"],
-                        equipment=list(r.get("equipment") or []),
-                        is_available=bool(r["is_available"]),
-                        assigned_lab_engineer_id=r.get("assignedLabEngineerId") or r.get("assigned_lab_engineer_id"),
-                    )
-                )
     compat.sort(key=lambda rm: (abs(rm.capacity - session.expected_students), rm.code))
     return compat
 
@@ -888,6 +897,25 @@ def expand_sections_to_sessions(
                     }
                 )
 
+    # Pre-scan batches to detect multi-section generic cohorts (e.g., batch '2K23' split by section_code A..E)
+    batch_single_sections: Dict[str, set[str]] = {}
+    for sec in raw_sections:
+        c_id = sec.get("courseId") or sec.get("course_id") or ""
+        course_obj = course_by_id.get(c_id, {})
+        b_id = str(
+            sec.get("studentGroupId")
+            or sec.get("batchId")
+            or sec.get("batch_id")
+            or course_obj.get("assignedBatchId")
+            or course_obj.get("assigned_batch_id")
+            or "cohort-default"
+        )
+        raw_sc = str(sec.get("sectionCode") or sec.get("sectionNumber") or "A")
+        if "+" not in raw_sc and "/" not in raw_sc and raw_sc.strip().upper() != "ALL":
+            base_sc = normalize_base_section_code(raw_sc)
+            if base_sc:
+                batch_single_sections.setdefault(b_id, set()).add(base_sc)
+
     expanded: List[ScheduleSession] = []
     for sec in raw_sections:
         sec_id = sec.get("id") or f"sec-{len(expanded)}"
@@ -897,11 +925,12 @@ def expand_sections_to_sessions(
         ctype, lec_cr, lab_cr = _infer_course_components(course)
         sec_type_raw = str(sec.get("sessionType") or sec.get("session_type") or "").strip().lower()
         comp_raw = str(sec.get("componentType") or sec.get("component_type") or "").strip().lower()
+        pure_lab_course = ctype == "lab" and lec_cr == 0 and lab_cr > 0
         is_lab = (
             comp_raw == "lab"
             or "lab" in sec_type_raw
             or str(sec.get("requiredRoomType") or sec.get("required_room_type") or "").lower() == "lab"
-            or (ctype == "lab" and comp_raw != "lecture" and sec_type_raw != "theory" and sec_type_raw != "lecture")
+            or pure_lab_course
         )
         component_type = "lab" if is_lab else ("tutorial" if "tutorial" in sec_type_raw else "lecture")
 
@@ -1047,6 +1076,32 @@ def expand_sections_to_sessions(
                 or None
             )
 
+            sec_code_str = str(sec.get("sectionCode") or sec.get("sectionNumber") or "A")
+            shared_raw = list(sec.get("sharedGroupIds") or sec.get("shared_group_ids") or [])
+            distinct_secs = batch_single_sections.get(batch_id, set())
+            if len(distinct_secs) > 1:
+                upper_sc = sec_code_str.strip().upper()
+                if upper_sc == "ALL":
+                    cohort_keys = [f"{batch_id}::sec::{s_tok}" for s_tok in sorted(distinct_secs)]
+                elif "+" in upper_sc or "/" in upper_sc:
+                    parts = [
+                        normalize_base_section_code(p)
+                        for p in upper_sc.replace("/", "+").split("+")
+                        if normalize_base_section_code(p)
+                    ]
+                    cohort_keys = [f"{batch_id}::sec::{p}" for p in parts] or [batch_id]
+                else:
+                    base_sc = normalize_base_section_code(sec_code_str)
+                    cohort_keys = [f"{batch_id}::sec::{base_sc}"]
+                for sg in shared_raw:
+                    if sg and sg not in cohort_keys:
+                        cohort_keys.append(sg)
+            else:
+                cohort_keys = [batch_id]
+                for sg in shared_raw:
+                    if sg and sg not in cohort_keys:
+                        cohort_keys.append(sg)
+
             expanded.append(
                 ScheduleSession(
                     session_id=sess_id,
@@ -1067,7 +1122,7 @@ def expand_sections_to_sessions(
                     batch_code=batch_code,
                     department_id=dept_id,
                     department_code=dept_code,
-                    section_code=str(sec.get("sectionCode") or sec.get("sectionNumber") or "A"),
+                    section_code=sec_code_str,
                     expected_students=max(1, int(sec.get("expectedStudents") or sec.get("expected_students") or sec.get("expectedEnrollment") or 45)),
                     required_room_type="lab" if is_lab else str(sec.get("requiredRoomType") or sec.get("required_room_type") or course.get("requiredRoomType") or "lecture").lower(),
                     required_equipment=list(
@@ -1076,7 +1131,7 @@ def expand_sections_to_sessions(
                         or ((course.get("requiredEquipment") or course.get("required_equipment")) if (is_lab or ctype == "lab") else [])
                         or []
                     ),
-                    shared_group_ids=list(sec.get("sharedGroupIds") or sec.get("shared_group_ids") or []),
+                    shared_group_ids=shared_raw,
                     lab_engineer_id=lab_eng_id,
                     lab_engineer_name=lab_eng_name,
                     assigned_lab_id=assigned_lab_raw if is_lab else None,
@@ -1088,6 +1143,7 @@ def expand_sections_to_sessions(
                     friday_eligible=friday_ok,
                     is_locked=locked_flag,
                     pinned_slot=pinned_tuple,
+                    cohort_keys=cohort_keys,
                 )
             )
 

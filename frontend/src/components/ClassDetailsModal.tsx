@@ -1,7 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { X, Clock, MapPin, User, Users, CheckCircle, Lock, Unlock, ArrowRightLeft, Check } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { institutionalStore, useInstitutionalData } from '../data/store';
+import {
+  institutionalStore,
+  useInstitutionalData,
+  buildEntrySlotUpdatePayload
+} from '../data/store';
 import {
   DayOfWeek,
   VALID_CONTINUOUS_LAB_BLOCKS,
@@ -153,19 +157,15 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
     };
 
     try {
-      await updateSectionSlotBackend(storedUser, classItem.id, nextSlot);
-      const activeVersionId = store.scenarios[0]?.id;
+      const fresh = institutionalStore.get();
+      const activeVersionId = fresh.scenarios[0]?.id;
+      const entryUpdate = buildEntrySlotUpdatePayload(classItem.id, fresh.sections, nextSlot, fresh.timeStructure);
       if (activeVersionId) {
         await patchTimetableEntriesBackend(storedUser, activeVersionId, {
-          updates: [
-            {
-              sectionId: classItem.id,
-              day: selectedDay,
-              startTime: selectedPeriod,
-              roomId: selectedRoomId
-            }
-          ]
+          updates: [entryUpdate]
         });
+      } else {
+        await updateSectionSlotBackend(storedUser, String(entryUpdate.sectionId || classItem.id), nextSlot);
       }
       institutionalStore.updateSectionSlot(classItem.id, nextSlot);
       const newRoom = store.rooms.find(r => r.id === selectedRoomId);
@@ -211,7 +211,25 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
     }
 
     try {
-      await swapSectionsBackend(storedUser, classItem.id, selectedSwapSectionId);
+      const fresh = institutionalStore.get();
+      const activeVersionId = fresh.scenarios[0]?.id;
+      const secA = fresh.sections.find(s => s.id === classItem.id);
+      const secB = fresh.sections.find(s => s.id === selectedSwapSectionId);
+      if (activeVersionId && secA?.assignedSlot && secB?.assignedSlot) {
+        const upA = buildEntrySlotUpdatePayload(classItem.id, fresh.sections, {
+          day: secB.assignedSlot.day,
+          timeSlot: secB.assignedSlot.timeSlot,
+          roomId: secB.assignedSlot.roomId
+        }, fresh.timeStructure);
+        const upB = buildEntrySlotUpdatePayload(selectedSwapSectionId, fresh.sections, {
+          day: secA.assignedSlot.day,
+          timeSlot: secA.assignedSlot.timeSlot,
+          roomId: secA.assignedSlot.roomId
+        }, fresh.timeStructure);
+        await patchTimetableEntriesBackend(storedUser, activeVersionId, { updates: [upA, upB] });
+      } else {
+        await swapSectionsBackend(storedUser, classItem.id, selectedSwapSectionId);
+      }
       const res = institutionalStore.swapSectionSlots(classItem.id, selectedSwapSectionId);
       setSavedNotice(res.message);
       showAppPopup({ title: 'Sessions Swapped', message: res.message, variant: 'success' });

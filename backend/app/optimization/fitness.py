@@ -389,6 +389,11 @@ def evaluate_timetable_fitness(
                 violation_reasons.append(
                     f"{sess.course_code} ({sess.expected_students} students) exceeds room capacity ({cap})."
                 )
+            if sess.is_lab and sess.assigned_lab_id and gene.room_id != sess.assigned_lab_id:
+                hard_violations += 1
+                violation_reasons.append(
+                    f"Lab {sess.course_code} ({sess.batch_code}) must use pinned lab {sess.assigned_lab_id}."
+                )
             if sess.required_equipment:
                 room_eq = {str(e).lower() for e in (room.get("equipment") or [])}
                 req_eq = {str(e).lower() for e in sess.required_equipment if e}
@@ -413,7 +418,7 @@ def evaluate_timetable_fitness(
         if not sess.is_lab and sess.duration_minutes < 95:
             eligible_days = all_days_cnt if sess.friday_eligible else non_fri_days_cnt
             if sess.meetings_total <= max(1, eligible_days):
-                sec_day_key = (f"{sess.batch_id}::{sess.course_id}::{sess.section_code}", gene.day)
+                sec_day_key = (f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}", gene.day)
                 if sec_day_key in lecture_section_days and lecture_section_days[sec_day_key] != sess.session_id:
                     hard_violations += 1
                     violation_reasons.append(

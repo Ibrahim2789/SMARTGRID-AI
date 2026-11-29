@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections import defaultdict
 from typing import Any, Dict, List, Optional
@@ -1412,8 +1413,9 @@ async def update_section_slot(sectionId: str, request: Request) -> Dict[str, Any
     auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
     body = await parse_json_body(request)
     client = require_supabase_client()
+    canonical_sec_id = re.sub(r"__(?:m\d+|syn_\d+)$", "", str(sectionId or "").strip())
     try:
-        existing = _fetch_owned_row(client, "course_sessions", sectionId, auth_user, "Section")
+        existing = _fetch_owned_row(client, "course_sessions", canonical_sec_id, auth_user, "Section")
         slot = body.get("assignedSlot") or body.get("slot")
         if slot is None:
             raise HTTPException(status_code=400, detail={"error": "assignedSlot object is required."})
@@ -1423,8 +1425,8 @@ async def update_section_slot(sectionId: str, request: Request) -> Dict[str, Any
             "assigned_room_id": str(slot.get("roomId") or "") or None,
             "assigned_slot_json": slot,
         }
-        updated = client.update("course_sessions", {"id": f"eq.{sectionId}"}, patch)
-        write_audit_log(client, existing["institution_id"], auth_user, "update", "section", sectionId, f"Updated slot for section {sectionId}")
+        updated = client.update("course_sessions", {"id": f"eq.{canonical_sec_id}"}, patch)
+        write_audit_log(client, existing["institution_id"], auth_user, "update", "section", canonical_sec_id, f"Updated slot for section {canonical_sec_id}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
     return {"message": "Section slot updated.", "section": updated[0] if updated else existing}
@@ -1435,11 +1437,12 @@ async def toggle_section_lock(sectionId: str, request: Request) -> Dict[str, Any
     auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
     body = await parse_json_body(request)
     client = require_supabase_client()
+    canonical_sec_id = re.sub(r"__(?:m\d+|syn_\d+)$", "", str(sectionId or "").strip())
     try:
-        existing = _fetch_owned_row(client, "course_sessions", sectionId, auth_user, "Section")
+        existing = _fetch_owned_row(client, "course_sessions", canonical_sec_id, auth_user, "Section")
         next_locked = bool(body["isLocked"]) if "isLocked" in body else (not bool(existing.get("is_locked", False)))
-        updated = client.update("course_sessions", {"id": f"eq.{sectionId}"}, {"is_locked": next_locked})
-        write_audit_log(client, existing["institution_id"], auth_user, "update", "section", sectionId, f"{'Locked' if next_locked else 'Unlocked'} section {sectionId}")
+        updated = client.update("course_sessions", {"id": f"eq.{canonical_sec_id}"}, {"is_locked": next_locked})
+        write_audit_log(client, existing["institution_id"], auth_user, "update", "section", canonical_sec_id, f"{'Locked' if next_locked else 'Unlocked'} section {canonical_sec_id}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
     return {"message": "Section lock state updated.", "isLocked": next_locked, "section": updated[0] if updated else existing}
@@ -1449,8 +1452,8 @@ async def toggle_section_lock(sectionId: str, request: Request) -> Dict[str, Any
 async def swap_section_slots(request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
     body = await parse_json_body(request)
-    sec_a_id = str(body.get("sectionAId") or "").strip()
-    sec_b_id = str(body.get("sectionBId") or "").strip()
+    sec_a_id = re.sub(r"__(?:m\d+|syn_\d+)$", "", str(body.get("sectionAId") or "").strip())
+    sec_b_id = re.sub(r"__(?:m\d+|syn_\d+)$", "", str(body.get("sectionBId") or "").strip())
     if not sec_a_id or not sec_b_id:
         raise HTTPException(status_code=400, detail={"error": "sectionAId and sectionBId are required."})
     client = require_supabase_client()

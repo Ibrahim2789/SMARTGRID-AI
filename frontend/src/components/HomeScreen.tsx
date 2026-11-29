@@ -1,7 +1,12 @@
 import React, { useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { RouteType } from './SmartGridNav';
-import { useInstitutionalData, institutionalStore, useWorkspaceLoadState } from '../data/store';
+import {
+  useInstitutionalData,
+  institutionalStore,
+  useWorkspaceLoadState,
+  collapseSplitSectionsForSolver
+} from '../data/store';
 import { computeAcademicScheduleConfig, isUserAdminRole } from '../types/institutional';
 import {
   Sparkles,
@@ -128,17 +133,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             unavailableSlots: i.unavailableSlots || []
           })),
           timeStructure: store.timeStructure as unknown as Record<string, unknown>,
-          sections: store.sections.map(s => ({
-            id: s.id,
-            courseId: s.courseId,
-            instructorId: s.instructorId,
-            labEngineerId: s.labEngineerId,
-            assignedLabId: s.assignedLabId,
-            studentGroupId: s.studentGroupId,
-            sectionCode: s.sectionNumber || 'A',
-            sessionType: s.sessionType === 'Lab' ? 'Lab' : 'Theory',
-            enrollment: s.expectedEnrollment || 45
-          }))
+          sections: collapseSplitSectionsForSolver(store.sections, store.courses)
         },
         currentUser
       );

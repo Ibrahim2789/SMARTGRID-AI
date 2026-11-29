@@ -844,6 +844,12 @@ def load_university_optimization_inputs(
 
     default_batch_id = db_batches[0]["id"] if db_batches else ""
 
+    from app.optimization.constraints import normalize_base_section_code
+
+    ts_override = body.get("timeStructure") or body.get("timeConfig") or {}
+    lab_dur_cfg = int(ts_override.get("labDurationMinutes") or inst_row.get("lab_duration_minutes") or 180)
+    period_len_cfg = int(ts_override.get("periodLengthMinutes") or inst_row.get("period_length_minutes") or 50)
+
     normalized_courses: List[Dict[str, Any]] = []
     default_sections: List[Dict[str, Any]] = []
 
@@ -887,13 +893,46 @@ def load_university_optimization_inputs(
             }
         )
         c_sessions = sessions_by_course.get(c["id"], [])
-        covered_pairs: set[tuple[str, str]] = set()
+        covered_pairs: set[tuple[str, str, str]] = set()
+        existing_batch_secs: Dict[tuple[str, str], Dict[str, Any]] = {}
         for s in c_sessions:
-            s_type = str(s.get("session_type") or legacy_ctype)
-            s_is_lab = s_type.lower() == "lab" or str(s.get("component_type") or "").lower() == "lab"
+            raw_s_type = str(s.get("session_type") or legacy_ctype)
+            raw_comp_type = str(s.get("component_type") or "").lower()
+            s_is_lab = raw_s_type.lower() == "lab" or raw_comp_type == "lab"
+            raw_spw = s.get("sessions_per_week")
+            raw_dur = s.get("duration_minutes")
+            req_room_type = s.get("required_room_type")
+
+            # Reconcile stale imported course_sessions rows against authoritative parent course metadata
+            if is_pure_lab and lec_cr == 0 and lab_cr > 0 and not s_is_lab:
+                s_is_lab = True
+                raw_s_type = "Lab"
+                raw_comp_type = "lab"
+                raw_spw = lab_cr
+                raw_dur = lab_dur_cfg
+                req_room_type = "lab"
+            elif (not s_is_lab) and lec_cr in (1, 2) and raw_spw == 3 and (raw_dur is None or int(raw_dur) <= 60):
+                raw_spw = lec_cr
+                if raw_dur is None:
+                    raw_dur = period_len_cfg
+
             comp_key = "lab" if s_is_lab else "lecture"
             s_batch_id = str(s.get("batch_id") or default_batch_id)
-            covered_pairs.add((s_batch_id, comp_key))
+            s_sec_code = str(s.get("section_code") or "A")
+            base_sec = normalize_base_section_code(s_sec_code)
+            covered_pairs.add((s_batch_id, base_sec, comp_key))
+            existing_batch_secs.setdefault(
+                (s_batch_id, base_sec),
+                {
+                    "sectionCode": base_sec,
+                    "enrollment": int(s.get("expected_students") or 60),
+                    "termId": s.get("term_id") or "",
+                    "programId": s.get("program_id") or "",
+                    "instructorId": s.get("instructor_id") or assigned_inst_id or "",
+                    "labEngineerId": s.get("lab_engineer_id") or assigned_lab_eng_id or "",
+                    "assignedLabId": s.get("assigned_lab_id") or None,
+                },
+            )
             default_sections.append(
                 {
                     "id": s["id"],
@@ -906,11 +945,13 @@ def load_university_optimization_inputs(
                     "assignedLabId": s.get("assigned_lab_id") or None,
                     "assignmentStatus": s.get("assignment_status") or "unassigned",
                     "studentGroupId": s_batch_id,
-                    "sectionCode": s.get("section_code") or "A",
-                    "sessionType": s_type,
-                    "componentType": s.get("component_type") or comp_key,
-                    "sessionsPerWeek": s.get("sessions_per_week"),
-                    "durationMinutes": s.get("duration_minutes"),
+                    "sharedGroupIds": s.get("shared_group_ids") if isinstance(s.get("shared_group_ids"), list) else [],
+                    "sectionCode": s_sec_code,
+                    "sessionType": raw_s_type,
+                    "componentType": raw_comp_type or comp_key,
+                    "requiredRoomType": req_room_type or ("lab" if s_is_lab else "lecture"),
+                    "sessionsPerWeek": raw_spw,
+                    "durationMinutes": raw_dur,
                     "enrollment": int(s.get("expected_students") or 60),
                 }
             )
@@ -918,8 +959,51 @@ def load_university_optimization_inputs(
         is_elective = bool(c.get("is_elective", not c.get("is_compulsory", True)))
         if not is_elective:
             if c_sessions:
-                mapped_bids = {str(s.get("batch_id") or "") for s in c_sessions if s.get("batch_id")}
-                target_batches = [b for b in db_batches if b["id"] in mapped_bids]
+                batch_by_id = {b["id"]: b for b in db_batches}
+                for (b_id, base_sec), meta in existing_batch_secs.items():
+                    b_obj = batch_by_id.get(b_id, {})
+                    b_size = int(meta.get("enrollment") or b_obj.get("student_count") or 60)
+                    if lec_cr > 0 and (b_id, base_sec, "lecture") not in covered_pairs:
+                        covered_pairs.add((b_id, base_sec, "lecture"))
+                        default_sections.append(
+                            {
+                                "id": f"sec-{c['id']}-{b_id}-{base_sec}-lec",
+                                "courseId": c["id"],
+                                "courseCode": c["code"],
+                                "termId": meta.get("termId") or "",
+                                "programId": meta.get("programId") or "",
+                                "instructorId": meta.get("instructorId") or assigned_inst_id or "",
+                                "studentGroupId": b_id,
+                                "sectionCode": base_sec,
+                                "sessionType": "Theory",
+                                "componentType": "lecture",
+                                "sessionsPerWeek": lec_cr,
+                                "durationMinutes": period_len_cfg,
+                                "enrollment": b_size,
+                            }
+                        )
+                    if lab_cr > 0 and (b_id, base_sec, "lab") not in covered_pairs:
+                        covered_pairs.add((b_id, base_sec, "lab"))
+                        default_sections.append(
+                            {
+                                "id": f"sec-{c['id']}-{b_id}-{base_sec}-lab",
+                                "courseId": c["id"],
+                                "courseCode": c["code"],
+                                "termId": meta.get("termId") or "",
+                                "programId": meta.get("programId") or "",
+                                "instructorId": meta.get("instructorId") or assigned_inst_id or "",
+                                "labEngineerId": meta.get("labEngineerId") or assigned_lab_eng_id or "",
+                                "assignedLabId": meta.get("assignedLabId") or None,
+                                "studentGroupId": b_id,
+                                "sectionCode": base_sec,
+                                "sessionType": "Lab",
+                                "componentType": "lab",
+                                "requiredRoomType": "lab",
+                                "sessionsPerWeek": lab_cr,
+                                "durationMinutes": lab_dur_cfg,
+                                "enrollment": b_size,
+                            }
+                        )
             else:
                 target_batches = resolve_matching_batches_for_course(
                     c,
@@ -928,44 +1012,47 @@ def load_university_optimization_inputs(
                     db_programs,
                     enrolled_batch_ids=enrolled_batches_by_course.get(c["id"]),
                 )
-            for b_obj in target_batches:
-                b_id = b_obj["id"]
-                b_sec = str(b_obj.get("section") or "A")
-                b_size = int(b_obj.get("student_count") or 60)
-                if lec_cr > 0 and (b_id, "lecture") not in covered_pairs:
-                    covered_pairs.add((b_id, "lecture"))
-                    default_sections.append(
-                        {
-                            "id": f"sec-{c['id']}-{b_id}-lec",
-                            "courseId": c["id"],
-                            "courseCode": c["code"],
-                            "instructorId": assigned_inst_id or "",
-                            "studentGroupId": b_id,
-                            "sectionCode": b_sec,
-                            "sessionType": "Theory",
-                            "componentType": "lecture",
-                            "sessionsPerWeek": lec_cr,
-                            "enrollment": b_size,
-                        }
-                    )
-                if lab_cr > 0 and (b_id, "lab") not in covered_pairs:
-                    covered_pairs.add((b_id, "lab"))
-                    default_sections.append(
-                        {
-                            "id": f"sec-{c['id']}-{b_id}-lab",
-                            "courseId": c["id"],
-                            "courseCode": c["code"],
-                            "instructorId": assigned_inst_id or "",
-                            "labEngineerId": assigned_lab_eng_id or "",
-                            "assignedLabId": None,
-                            "studentGroupId": b_id,
-                            "sectionCode": b_sec,
-                            "sessionType": "Lab",
-                            "componentType": "lab",
-                            "sessionsPerWeek": lab_cr,
-                            "enrollment": b_size,
-                        }
-                    )
+                for b_obj in target_batches:
+                    b_id = b_obj["id"]
+                    b_sec = normalize_base_section_code(str(b_obj.get("section") or "A"))
+                    b_size = int(b_obj.get("student_count") or 60)
+                    if lec_cr > 0 and (b_id, b_sec, "lecture") not in covered_pairs:
+                        covered_pairs.add((b_id, b_sec, "lecture"))
+                        default_sections.append(
+                            {
+                                "id": f"sec-{c['id']}-{b_id}-lec",
+                                "courseId": c["id"],
+                                "courseCode": c["code"],
+                                "instructorId": assigned_inst_id or "",
+                                "studentGroupId": b_id,
+                                "sectionCode": b_sec,
+                                "sessionType": "Theory",
+                                "componentType": "lecture",
+                                "sessionsPerWeek": lec_cr,
+                                "durationMinutes": period_len_cfg,
+                                "enrollment": b_size,
+                            }
+                        )
+                    if lab_cr > 0 and (b_id, b_sec, "lab") not in covered_pairs:
+                        covered_pairs.add((b_id, b_sec, "lab"))
+                        default_sections.append(
+                            {
+                                "id": f"sec-{c['id']}-{b_id}-lab",
+                                "courseId": c["id"],
+                                "courseCode": c["code"],
+                                "instructorId": assigned_inst_id or "",
+                                "labEngineerId": assigned_lab_eng_id or "",
+                                "assignedLabId": None,
+                                "studentGroupId": b_id,
+                                "sectionCode": b_sec,
+                                "sessionType": "Lab",
+                                "componentType": "lab",
+                                "requiredRoomType": "lab",
+                                "sessionsPerWeek": lab_cr,
+                                "durationMinutes": lab_dur_cfg,
+                                "enrollment": b_size,
+                            }
+                        )
 
     normalized_rooms: List[Dict[str, Any]] = []
     for r in db_classrooms:

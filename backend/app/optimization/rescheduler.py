@@ -258,29 +258,30 @@ def generate_rescheduling_proposal(
         elif sess.meeting_index == 1:
             sec_entry["secondDay"] = after_val[0]
             sec_entry["secondStartTime"] = after_val[1]
-        else:
+        elif sess.meeting_index == 2:
             sec_entry["thirdDay"] = after_val[0]
             sec_entry["thirdStartTime"] = after_val[1]
 
-        if isinstance(sec_entry.get("meetings"), list):
-            updated_m = False
-            for m in sec_entry["meetings"]:
-                if isinstance(m, dict) and (m.get("sessionId") == sess.session_id or m.get("meetingIndex") == sess.meeting_index):
-                    m["day"] = after_val[0]
-                    m["startTime"] = after_val[1]
-                    m["roomId"] = after_val[2]
-                    updated_m = True
-                    break
-            if not updated_m:
-                sec_entry["meetings"].append(
-                    {
-                        "sessionId": sess.session_id,
-                        "meetingIndex": sess.meeting_index,
-                        "day": after_val[0],
-                        "startTime": after_val[1],
-                        "roomId": after_val[2],
-                    }
-                )
+        if not isinstance(sec_entry.get("meetings"), list):
+            sec_entry["meetings"] = []
+        updated_m = False
+        for m in sec_entry["meetings"]:
+            if isinstance(m, dict) and (m.get("sessionId") == sess.session_id or m.get("meetingIndex") == sess.meeting_index):
+                m["day"] = after_val[0]
+                m["startTime"] = after_val[1]
+                m["roomId"] = after_val[2]
+                updated_m = True
+                break
+        if not updated_m:
+            sec_entry["meetings"].append(
+                {
+                    "sessionId": sess.session_id,
+                    "meetingIndex": sess.meeting_index,
+                    "day": after_val[0],
+                    "startTime": after_val[1],
+                    "roomId": after_val[2],
+                }
+            )
 
         if before_val != after_val:
             affected_students_total += sess.expected_students

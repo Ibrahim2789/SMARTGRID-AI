@@ -1634,6 +1634,284 @@ class SmartGridBackendTests(unittest.TestCase):
             self.assertEqual(reval["report"]["validation_status"], "VALID")
             self.assertTrue(any(a["action"] == "validate" for a in client.tables["audit_logs"]))
 
+    def test_27_credit_hours_cohort_isolation_and_pure_lab_reconciliation(self) -> None:
+        from unittest.mock import patch
+        from app.deps import load_university_optimization_inputs
+
+        class _ReconcileStub:
+            def select_one(self, table, filters=None, select="*", order=None):
+                if table == "institutions":
+                    return {"id": "inst-r", "name": "Test U", "working_days": ["Mon", "Tue", "Wed", "Thu", "Fri"], "lab_duration_minutes": 180, "period_length_minutes": 50}
+                return None
+
+            def select(self, table, filters=None, select="*", order=None):
+                mapping = {
+                    "courses": [
+                        {"id": "c-lab", "code": "ME-109", "title": "Workshop Practice", "course_type": "lab", "lecture_credit_hours": 0, "lab_credit_hours": 1, "credit_hours": 1, "assigned_instructor_id": "i1", "assigned_lab_engineer_id": "le1"},
+                        {"id": "c-2cr", "code": "CS-117", "title": "App ICT", "course_type": "lecture", "lecture_credit_hours": 2, "lab_credit_hours": 0, "credit_hours": 2, "assigned_instructor_id": "i1"},
+                        {"id": "c-mix", "code": "CS-212", "title": "OOP", "course_type": "lecture_lab", "lecture_credit_hours": 3, "lab_credit_hours": 1, "credit_hours": 4, "assigned_instructor_id": "i1", "assigned_lab_engineer_id": "le1"},
+                    ],
+                    "course_sessions": [
+                        # Stale pure-lab & stale 2CR rows + multi-section batch 2K23 (sections A & B sharing one batch_id)
+                        {"id": "s-lab-a", "course_id": "c-lab", "batch_id": "b-2k23", "section_code": "A", "session_type": "Theory", "component_type": "lecture", "sessions_per_week": 3, "duration_minutes": 50, "expected_students": 40, "instructor_id": "i1", "lab_engineer_id": "le1"},
+                        {"id": "s-2cr-a", "course_id": "c-2cr", "batch_id": "b-2k23", "section_code": "A", "session_type": "Theory", "component_type": "lecture", "sessions_per_week": 3, "duration_minutes": 50, "expected_students": 40, "instructor_id": "i1"},
+                        {"id": "s-mix-a", "course_id": "c-mix", "batch_id": "b-2k23", "section_code": "A", "session_type": "Theory", "component_type": "lecture", "sessions_per_week": 3, "duration_minutes": 50, "expected_students": 40, "instructor_id": "i1", "lab_engineer_id": "le1"},
+                        {"id": "s-mix-b", "course_id": "c-mix", "batch_id": "b-2k23", "section_code": "B", "session_type": "Theory", "component_type": "lecture", "sessions_per_week": 3, "duration_minutes": 50, "expected_students": 40, "instructor_id": "i2", "lab_engineer_id": "le1"},
+                    ],
+                    "batches": [{"id": "b-2k23", "code": "2K23", "name": "CS 2K23", "department_id": "d-cs", "semester": 3, "section": "A", "student_count": 40}],
+                    "instructors": [
+                        {"id": "i1", "name": "Prof A", "staff_role": "faculty", "is_active": True},
+                        {"id": "i2", "name": "Prof B", "staff_role": "faculty", "is_active": True},
+                        {"id": "le1", "name": "Eng C", "staff_role": "lab_engineer", "is_active": True},
+                    ],
+                    "classrooms": [{"id": "r1", "code": "CR-1", "name": "CR-1", "room_type": "lecture", "capacity": 60, "is_available": True}],
+                    "laboratories": [{"id": "l1", "code": "LAB-1", "name": "LAB-1", "capacity": 50, "is_available": True}],
+                }
+                return mapping.get(table, [])
+
+        with patch("app.deps.require_supabase_client", return_value=_ReconcileStub()):
+            inputs = load_university_optimization_inputs("inst-r", {})
+
+        sessions = expand_sections_to_sessions(
+            courses=inputs["courses"],
+            sections=inputs["sections"],
+            rooms=inputs["rooms_raw"],
+            instructors=inputs["instructors"],
+            time_config=inputs["time_config"],
+        )
+        lab_sessions = [s for s in sessions if s.course_id == "c-lab"]
+        cr2_sessions = [s for s in sessions if s.course_id == "c-2cr"]
+        mix_lab_secs = {(s.section_code, s.is_lab) for s in sessions if s.course_id == "c-mix" and s.is_lab}
+
+        self.assertEqual(len(lab_sessions), 1)
+        self.assertTrue(lab_sessions[0].is_lab)
+        self.assertEqual(lab_sessions[0].duration_minutes, 180)
+        self.assertEqual(len(cr2_sessions), 2)
+        self.assertEqual(mix_lab_secs, {("A", True), ("B", True)})
+
+        # Multi-section cohort keys isolate Section A vs Section B inside shared batch b-2k23
+        mix_a_keys = next(s.student_group_keys for s in sessions if s.course_id == "c-mix" and not s.is_lab and s.base_section_code == "A")
+        mix_b_keys = next(s.student_group_keys for s in sessions if s.course_id == "c-mix" and not s.is_lab and s.base_section_code == "B")
+        self.assertEqual(mix_a_keys, ["b-2k23::sec::A"])
+        self.assertEqual(mix_b_keys, ["b-2k23::sec::B"])
+        self.assertNotEqual(mix_a_keys, mix_b_keys)
+
+    def test_28_validator_off_grid_break_capacity_equipment_and_pinned_lab(self) -> None:
+        from app.optimization.constraints import get_compatible_rooms
+
+        cfg = TimeSlotConfig()
+        courses = [
+            {"id": "c1", "code": "CS-401", "title": "GPU Computing", "courseType": "lab", "labCredits": 1, "creditHours": 1, "requiredEquipment": ["GPU"]},
+            {"id": "c2", "code": "CS-402", "title": "Ethics", "courseType": "lecture", "lectureCredits": 1, "creditHours": 1},
+        ]
+        sections = [
+            {"id": "s-gpu", "courseId": "c1", "studentGroupId": "b1", "instructorId": "i1", "labEngineerId": "le1", "assignedLabId": "lab-gpu", "sessionType": "Lab", "sessionsPerWeek": 1, "enrollment": 40},
+            {"id": "s-eth", "courseId": "c2", "studentGroupId": "b1", "instructorId": "i2", "sessionType": "Theory", "sessionsPerWeek": 1, "enrollment": 40},
+        ]
+        rooms = [
+            {"id": "rm-small", "code": "CR-S", "type": "lecture", "capacity": 15, "equipment": [], "isAvailable": True},
+            {"id": "lab-plain", "code": "LAB-P", "type": "lab", "capacity": 50, "equipment": ["PC"], "isAvailable": True},
+            {"id": "lab-gpu", "code": "LAB-GPU", "type": "lab", "capacity": 50, "equipment": ["PC", "GPU"], "isAvailable": True},
+        ]
+        sessions = expand_sections_to_sessions(courses=courses, sections=sections, rooms=rooms, time_config=cfg)
+        eth_sess = next(s for s in sessions if s.course_id == "c2")
+        gpu_sess = next(s for s in sessions if s.course_id == "c1")
+
+        # Undersized classroom returns empty compatible room list (no silent fallback)
+        self.assertEqual(get_compatible_rooms(eth_sess, [rooms[0]]), [])
+        # Off-grid break timestamp 13:15 must NOT snap to a valid slot
+        rep = validate_timetable_assignments(
+            {eth_sess.session_id: ("Mon", "13:15", "rm-small"), gpu_sess.session_id: ("Mon", "09:00", "lab-plain")},
+            sessions,
+            rooms,
+            cfg,
+            entry_metadata={eth_sess.session_id: {"instructor_id": "wrong-inst", "component_type": "lecture", "duration_minutes": 50}},
+        )
+        v_types = {v.violation_type for v in rep.violations}
+        self.assertFalse(rep.is_valid)
+        self.assertIn("outside_operating_hours_or_break", v_types)
+        self.assertIn("capacity_exceeded", v_types)
+        self.assertIn("assigned_lab_mismatch", v_types)
+        self.assertIn("missing_required_equipment", v_types)
+        self.assertIn("staff_metadata_mismatch", v_types)
+
+    def test_29_draft_preserves_live_sessions_patch_entry_revalidates_and_empty_publish_blocked(self) -> None:
+        from unittest.mock import patch
+        from app.routers.optimization import run_optimization
+        from app.routers.timetables import (
+            publish_timetable_version,
+            restore_timetable_version,
+            update_timetable_version_entries,
+        )
+        from fastapi_compat import HTTPException
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "name": "Registrar", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+
+        client.tables["courses"] = [client.tables["courses"][2]]
+        client.tables["courses"][0]["assigned_instructor_id"] = "inst-fac2"
+        client.tables["batches"] = [client.tables["batches"][0]]
+        client.tables["course_sessions"] = [
+            {
+                "id": "sec-os-a",
+                "institution_id": "uni-1",
+                "course_id": "crs-os",
+                "batch_id": "b-cs-a",
+                "section_code": "A",
+                "session_type": "Theory",
+                "component_type": "lecture",
+                "sessions_per_week": 3,
+                "expected_students": 40,
+                "instructor_id": "inst-fac2",
+                "assigned_day": "Fri",
+                "assigned_start_time": "11:00",
+                "assigned_room_id": "rm-lh1",
+            }
+        ]
+        # Empty timetable version must be blocked on publish & restore with 422
+        client.tables["timetable_versions"] = [
+            {"id": "ttv-empty", "institution_id": "uni-1", "name": "Empty Draft", "status": "draft", "hard_violations_count": 0}
+        ]
+
+        with (
+            patch("app.routers.optimization.require_auth_user", return_value=admin_auth),
+            patch("app.routers.optimization.require_supabase_client", return_value=client),
+            patch("app.routers.timetables.require_auth_user", return_value=admin_auth),
+            patch("app.routers.timetables.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+        ):
+            with self.assertRaises(HTTPException) as pub_empty:
+                publish_timetable_version("ttv-empty", make_req("POST"))
+            self.assertEqual(pub_empty.exception.status_code, 422)
+
+            with self.assertRaises(HTTPException) as rest_empty:
+                restore_timetable_version("ttv-empty", make_req("POST"))
+            self.assertEqual(rest_empty.exception.status_code, 422)
+
+            # Generate draft while injecting a synthetic __syn_99 section id; live course_sessions assigned_* must stay untouched
+            res = run_async(
+                run_optimization(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "versionName": "Draft Protection Check",
+                            "algorithm": "dsatur_only",
+                        },
+                    )
+                )
+            )
+            vid = res["timetableVersionId"]
+            live_sec = client.tables["course_sessions"][0]
+            self.assertEqual(live_sec["assigned_day"], "Fri")
+            self.assertEqual(live_sec["assigned_start_time"], "11:00")
+
+            # Assign ids to fake entries so PATCH updates only the targeted meeting
+            v_entries = [e for e in client.tables["timetable_entries"] if e["timetable_version_id"] == vid]
+            for idx, e in enumerate(v_entries):
+                e.setdefault("id", f"tte-gen-{idx}")
+            self.assertEqual(len(v_entries), 3)
+            target_entry = v_entries[0]
+            other_entries_before = [(e["id"], e["day_of_week"], e["start_time"]) for e in v_entries[1:]]
+
+            patched = run_async(
+                update_timetable_version_entries(
+                    vid,
+                    make_req(
+                        "PATCH",
+                        body={
+                            "updates": [
+                                {
+                                    "entryId": target_entry["id"],
+                                    "sectionId": f"{target_entry['course_session_id']}__m0",
+                                    "previousDay": target_entry["day_of_week"],
+                                    "previousStartTime": target_entry["start_time"],
+                                    "day": "Thu",
+                                    "startTime": "2:00 – 2:50 PM",
+                                    "durationMinutes": 50,
+                                    "roomId": target_entry["room_id"],
+                                }
+                            ]
+                        },
+                    ),
+                )
+            )
+            self.assertIn("validationReport", patched)
+            updated_target = next(e for e in patched["timetableEntries"] if e["id"] == target_entry["id"])
+            self.assertEqual(updated_target["day_of_week"], "Thu")
+            self.assertEqual(updated_target["start_time"], "14:00")
+            other_entries_after = [(e["id"], e["day_of_week"], e["start_time"]) for e in patched["timetableEntries"] if e["id"] != target_entry["id"]]
+            self.assertEqual(other_entries_before, other_entries_after)
+
+    def test_30_validation_reports_institution_data_fallback_on_missing_table(self) -> None:
+        from unittest.mock import patch
+        from app.database.supabase import SupabaseQueryError
+        from app.routers.timetables import (
+            get_timetable_validation_report,
+            list_validation_reports,
+        )
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+
+        class _MissingReportTableClient(FakeClient):
+            def select(self, table, filters=None, select="*", order=None, limit=None):
+                if table == "timetable_validation_reports":
+                    raise SupabaseQueryError(404, "Could not find the table 'public.timetable_validation_reports' (PGRST205)")
+                return super().select(table, filters=filters, select=select, order=order, limit=limit)
+
+            def select_one(self, table, filters=None, select="*", order=None):
+                if table == "timetable_validation_reports":
+                    raise SupabaseQueryError(404, "Could not find the table 'public.timetable_validation_reports' (PGRST205)")
+                return super().select_one(table, filters=filters, select=select, order=order)
+
+            def insert(self, table, payload, chunk_size=250, upsert=False, on_conflict=None):
+                if table == "timetable_validation_reports":
+                    raise SupabaseQueryError(404, "Could not find the table 'public.timetable_validation_reports' (PGRST205)")
+                return super().insert(table, payload, chunk_size=chunk_size, upsert=upsert, on_conflict=on_conflict)
+
+        client = _MissingReportTableClient()
+        admin_auth = {"userId": "u-admin", "name": "Registrar", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+        client.tables["institution_data"] = [{"institution_id": "uni-1", "payload": {}}]
+        client.tables["courses"] = [client.tables["courses"][2]]
+        client.tables["courses"][0]["assigned_instructor_id"] = "inst-fac2"
+        client.tables["batches"] = [client.tables["batches"][0]]
+        client.tables["course_sessions"] = [
+            {
+                "id": "sec-os-a",
+                "institution_id": "uni-1",
+                "course_id": "crs-os",
+                "batch_id": "b-cs-a",
+                "section_code": "A",
+                "session_type": "Theory",
+                "component_type": "lecture",
+                "sessions_per_week": 3,
+                "instructor_id": "inst-fac2",
+            }
+        ]
+        client.tables["timetable_versions"] = [
+            {"id": "ttv-fb-1", "institution_id": "uni-1", "name": "Fallback Version", "status": "draft", "hard_violations_count": 0, "overall_fitness_score": 94.0}
+        ]
+        client.tables["timetable_entries"] = [
+            {"id": "ef1", "institution_id": "uni-1", "timetable_version_id": "ttv-fb-1", "course_session_id": "sec-os-a", "course_code": "CS-301", "batch_id": "b-cs-a", "instructor_id": "inst-fac2", "day_of_week": "Mon", "start_time": "09:00", "end_time": "09:50", "room_id": "rm-lh1"},
+            {"id": "ef2", "institution_id": "uni-1", "timetable_version_id": "ttv-fb-1", "course_session_id": "sec-os-a", "course_code": "CS-301", "batch_id": "b-cs-a", "instructor_id": "inst-fac2", "day_of_week": "Tue", "start_time": "09:00", "end_time": "09:50", "room_id": "rm-lh1"},
+            {"id": "ef3", "institution_id": "uni-1", "timetable_version_id": "ttv-fb-1", "course_session_id": "sec-os-a", "course_code": "CS-301", "batch_id": "b-cs-a", "instructor_id": "inst-fac2", "day_of_week": "Wed", "start_time": "09:00", "end_time": "09:50", "room_id": "rm-lh1"},
+        ]
+
+        with (
+            patch("app.routers.timetables.require_auth_user", return_value=admin_auth),
+            patch("app.routers.timetables.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+        ):
+            listed = list_validation_reports(make_req("GET", query={"universityId": "uni-1"}))
+            self.assertEqual(listed["summary"]["totalGenerated"], 1)
+            self.assertEqual(listed["summary"]["fullyValid"], 1)
+            stored_map = client.tables["institution_data"][0]["payload"].get("validationReports") or {}
+            self.assertIn("ttv-fb-1", stored_map)
+            fetched = get_timetable_validation_report("ttv-fb-1", make_req("GET"))
+            self.assertEqual(fetched["report"]["validation_status"], "VALID")
+            self.assertEqual(fetched["report"]["id"], stored_map["ttv-fb-1"]["id"])
+
 
 if __name__ == "__main__":
     unittest.main()

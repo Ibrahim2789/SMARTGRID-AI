@@ -4,6 +4,8 @@ import {
   useInstitutionalData,
   useWorkspaceLoadState,
   institutionalStore,
+  collapseSplitSectionsForSolver,
+  buildEntrySlotUpdatePayload,
   doesGroupMatchDepartment,
   doesCourseMatchDepartment
 } from '../data/store';
@@ -472,27 +474,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
           semester: g.semester,
           section: g.section
         })),
-        sections: fresh.sections.map(s => {
-          const isLab = s.sessionType === 'Lab' || Boolean(s.spanSlots && s.spanSlots > 1) || s.componentType === 'lab';
-          return {
-            id: s.id,
-            courseId: s.courseId,
-            programId: s.programId,
-            instructorId: s.instructorId,
-            labEngineerId: s.labEngineerId,
-            assignedLabId: s.assignedLabId,
-            studentGroupId: s.studentGroupId,
-            sharedGroupIds: s.sharedGroupIds || [],
-            sectionCode: s.sectionNumber || 'A',
-            sessionType: isLab ? 'Lab' : 'Theory',
-            componentType: s.componentType || (isLab ? 'lab' : 'lecture'),
-            isAtomicSession: s.isAtomicSession ?? true,
-            spanSlots: s.spanSlots || (isLab ? 3 : 1),
-            sessionsPerWeek: s.isAtomicSession ? 1 : s.sessionsPerWeek,
-            enrollment: s.expectedEnrollment || 45,
-            isLocked: Boolean(s.isLocked)
-          };
-        })
+        sections: collapseSplitSectionsForSolver(fresh.sections, fresh.courses)
       };
 
       const res = await solveOptimizationApi(payload, user);
@@ -553,19 +535,15 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
     if (!user?.token) {
       throw new Error('Sign in as an administrator to persist slot edits to Supabase.');
     }
-    await updateSectionSlotBackend(user, sectionId, slot);
-    const activeVersionId = store.scenarios[0]?.id;
+    const fresh = institutionalStore.get();
+    const activeVersionId = fresh.scenarios[0]?.id;
+    const entryUpdate = buildEntrySlotUpdatePayload(sectionId, fresh.sections, slot, fresh.timeStructure);
     if (activeVersionId) {
       await patchTimetableEntriesBackend(user, activeVersionId, {
-        updates: [
-          {
-            sectionId,
-            day: slot.day,
-            startTime: slot.timeSlot,
-            roomId: slot.roomId
-          }
-        ]
+        updates: [entryUpdate]
       });
+    } else {
+      await updateSectionSlotBackend(user, String(entryUpdate.sectionId || sectionId), slot);
     }
   };
 
@@ -671,7 +649,25 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
     isMutatingSlotRef.current = true;
     setIsMutatingSlot(true);
     try {
-      await swapSectionsBackend(user, itemA.id, itemB.id);
+      const fresh = institutionalStore.get();
+      const activeVersionId = fresh.scenarios[0]?.id;
+      const secA = fresh.sections.find(s => s.id === itemA.id);
+      const secB = fresh.sections.find(s => s.id === itemB.id);
+      if (activeVersionId && secA?.assignedSlot && secB?.assignedSlot) {
+        const upA = buildEntrySlotUpdatePayload(itemA.id, fresh.sections, {
+          day: secB.assignedSlot.day,
+          timeSlot: secB.assignedSlot.timeSlot,
+          roomId: secB.assignedSlot.roomId
+        }, fresh.timeStructure);
+        const upB = buildEntrySlotUpdatePayload(itemB.id, fresh.sections, {
+          day: secA.assignedSlot.day,
+          timeSlot: secA.assignedSlot.timeSlot,
+          roomId: secA.assignedSlot.roomId
+        }, fresh.timeStructure);
+        await patchTimetableEntriesBackend(user, activeVersionId, { updates: [upA, upB] });
+      } else {
+        await swapSectionsBackend(user, itemA.id, itemB.id);
+      }
       const res = institutionalStore.swapSectionSlots(itemA.id, itemB.id);
       setSwapDialogData(null);
       showAppPopup({ title: 'Sessions Swapped', message: res.message, variant: 'success' });
@@ -733,7 +729,25 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
     isMutatingSlotRef.current = true;
     setIsMutatingSlot(true);
     try {
-      await swapSectionsBackend(user, sourceItem.id, conflictingItem.id);
+      const fresh = institutionalStore.get();
+      const activeVersionId = fresh.scenarios[0]?.id;
+      const secA = fresh.sections.find(s => s.id === sourceItem.id);
+      const secB = fresh.sections.find(s => s.id === conflictingItem.id);
+      if (activeVersionId && secA?.assignedSlot && secB?.assignedSlot) {
+        const upA = buildEntrySlotUpdatePayload(sourceItem.id, fresh.sections, {
+          day: secB.assignedSlot.day,
+          timeSlot: secB.assignedSlot.timeSlot,
+          roomId: secB.assignedSlot.roomId
+        }, fresh.timeStructure);
+        const upB = buildEntrySlotUpdatePayload(conflictingItem.id, fresh.sections, {
+          day: secA.assignedSlot.day,
+          timeSlot: secA.assignedSlot.timeSlot,
+          roomId: secA.assignedSlot.roomId
+        }, fresh.timeStructure);
+        await patchTimetableEntriesBackend(user, activeVersionId, { updates: [upA, upB] });
+      } else {
+        await swapSectionsBackend(user, sourceItem.id, conflictingItem.id);
+      }
       institutionalStore.swapSectionSlots(sourceItem.id, conflictingItem.id);
       setConflictDialogData(null);
       showAppPopup({

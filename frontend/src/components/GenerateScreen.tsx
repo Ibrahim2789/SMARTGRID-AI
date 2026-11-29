@@ -6,6 +6,7 @@ import {
   useWorkspaceLoadState,
   institutionalStore,
   InstitutionalDataStore,
+  collapseSplitSectionsForSolver,
   doesGroupMatchDepartment,
   doesCourseMatchDepartment
 } from '../data/store';
@@ -512,27 +513,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
       semester: g.semester,
       section: g.section
     })),
-    sections: targetSections.map(s => {
-      const isLab = s.sessionType === 'Lab' || Boolean(s.spanSlots && s.spanSlots > 1) || s.componentType === 'lab';
-      return {
-        id: s.id,
-        courseId: s.courseId,
-        instructorId: s.instructorId,
-        labEngineerId: s.labEngineerId,
-        assignedLabId: s.assignedLabId,
-        programId: s.programId,
-        studentGroupId: s.studentGroupId,
-        sharedGroupIds: s.sharedGroupIds || [],
-        sectionCode: s.sectionNumber || 'A',
-        sessionType: isLab ? 'Lab' : 'Theory',
-        componentType: s.componentType || (isLab ? 'lab' : 'lecture'),
-        isAtomicSession: s.isAtomicSession ?? true,
-        spanSlots: s.spanSlots || (isLab ? 3 : 1),
-        sessionsPerWeek: s.isAtomicSession ? 1 : s.sessionsPerWeek,
-        enrollment: s.expectedEnrollment || 45,
-        isLocked: Boolean(s.isLocked)
-      };
-    })
+    sections: collapseSplitSectionsForSolver(targetSections, targetStore.courses)
   });
 
   const stopGenerationTimer = () => {
@@ -764,8 +745,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
 
       updateStageState('save', 'completed', 'Timetable saved as draft');
 
-      const isFullyValid =
-        res.conflictCount === 0 && res.unplacedCount === 0 && res.scenario.status === 'published';
+      const isFullyValid = res.conflictCount === 0 && res.unplacedCount === 0;
       const warningsList = [
         ...(apiRes.preValidation?.errors || []),
         ...(apiRes.preValidation?.warnings || [])
@@ -1634,7 +1614,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                 exit={{ opacity: 0, y: -6, scale: 0.985 }}
                 transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
                 className={`p-4 rounded-xl space-y-3.5 border ${
-                  lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0 || lastSolverStats.status === 'draft'
+                  lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0
                     ? 'bg-[#FFF6D6] border-[#E8D36B]'
                     : 'sf-pastel-lime border-transparent'
                 }`}
@@ -1649,9 +1629,9 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs font-bold text-[#171717]">
-                    {lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0 || lastSolverStats.status === 'draft'
+                    {lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0
                       ? 'Draft Saved (Needs Review)'
-                      : 'Timetable Synthesized & Published'}
+                      : 'Draft Saved (Ready to Publish)'}
                   </div>
                   <div className="text-[11px] text-[#171717]/75 truncate">
                     {lastSolverStats.scheduledSemestersLabel} · {lastSolverStats.engineLabel || 'SmartGrid Solver'}

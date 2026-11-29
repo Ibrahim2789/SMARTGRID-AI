@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import sys
 import uuid
 from datetime import datetime, timedelta
 from typing import Any, Dict, List
@@ -258,7 +260,8 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
                         e["lab_engineer_id"] = None
             client.insert("timetable_entries", entries)
 
-        # Persist auto-generated course_sessions rows and batch-upsert assigned slots (no N+1 PATCHes!)
+        # Persist only genuinely new canonical course_sessions rows (skipping synthetic __m/__syn split IDs).
+        # Do NOT overwrite existing course_sessions assigned_* slots on draft generation; live slots update on publish/restore.
         try:
             first_entry_by_sec: Dict[str, Dict[str, Any]] = {}
             for e in entries:
@@ -266,103 +269,61 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
                 if cs_id and cs_id not in first_entry_by_sec:
                     first_entry_by_sec[cs_id] = e
 
-            upsert_session_rows: List[Dict[str, Any]] = []
+            insert_session_rows: List[Dict[str, Any]] = []
             seen_sec_ids: set[str] = set()
             for sec in inputs.get("sections") or []:
                 sec_id = str(sec.get("id") or "").strip()
-                if not sec_id or sec_id in seen_sec_ids:
+                if not sec_id or re.search(r"__(?:m\d+|syn_\d+)$", sec_id) or sec_id in seen_sec_ids:
                     continue
                 seen_sec_ids.add(sec_id)
-                matched_entry = first_entry_by_sec.get(sec_id)
-                slot_json = None
-                if matched_entry:
-                    e_is_lab = str(matched_entry.get("session_type") or "").lower() == "lab" or str(matched_entry.get("component_type") or "").lower() == "lab"
-                    slot_json = {
-                        "day": matched_entry.get("day_of_week"),
-                        "startTime24": matched_entry.get("start_time"),
-                        "endTime24": matched_entry.get("end_time"),
-                        "timeSlot": matched_entry.get("start_time"),
-                        "roomId": matched_entry.get("room_id"),
-                        "durationMinutes": int(matched_entry.get("duration_minutes") or (180 if e_is_lab else 50)),
-                        "sessionType": "Lab" if e_is_lab else "Lecture",
-                        "spanSlots": 3 if e_is_lab else 1,
-                        "slotSource": matched_entry.get("slot_source") or "regular",
-                    }
-
                 existing_row = existing_sessions_by_id.get(sec_id)
-                if existing_row is None:
-                    c_id = str(sec.get("courseId") or sec.get("course_id") or "")
-                    b_id = str(sec.get("studentGroupId") or sec.get("batchId") or sec.get("batch_id") or "")
-                    if c_id in valid_course_ids and b_id in valid_batch_ids:
-                        s_type_raw = str(sec.get("sessionType") or sec.get("session_type") or "Theory").strip()
-                        is_lab = s_type_raw.lower() == "lab" or str(sec.get("componentType") or "").lower() == "lab"
-                        sess_type = "Lab" if is_lab else ("Tutorial" if s_type_raw.lower() == "tutorial" else "Theory")
-                        comp_type = "lab" if is_lab else ("tutorial" if sess_type == "Tutorial" else "lecture")
-                        raw_req_room = str(sec.get("requiredRoomType") or course_req_room.get(c_id) or ("lab" if is_lab else "lecture")).lower()
-                        req_room = "lab" if is_lab else (raw_req_room if raw_req_room in ("lecture", "lab", "seminar") else "lecture")
-                        inst_id = sec.get("instructorId") or sec.get("instructor_id")
-                        lab_eng_id = sec.get("labEngineerId") or sec.get("lab_engineer_id")
-                        dur_min = max(30, min(300, int(sec.get("durationMinutes") or (180 if is_lab else 50))))
-                        spw_val = max(1, min(6, int(sec.get("sessionsPerWeek") or 1)))
-                        exp_stu = max(1, int(sec.get("enrollment") or sec.get("expectedEnrollment") or 45))
-                        upsert_session_rows.append(
-                            {
-                                "id": sec_id,
-                                "institution_id": uni_id,
-                                "term_id": sec.get("termId") or body.get("termId") or None,
-                                "program_id": sec.get("programId") or None,
-                                "course_id": c_id,
-                                "instructor_id": inst_id if inst_id in valid_instructor_ids else None,
-                                "lab_engineer_id": lab_eng_id if lab_eng_id in valid_instructor_ids else None,
-                                "assigned_lab_id": sec.get("assignedLabId") or None,
-                                "batch_id": b_id,
-                                "shared_group_ids": sec.get("sharedGroupIds") if isinstance(sec.get("sharedGroupIds"), list) else [],
-                                "section_code": str(sec.get("sectionCode") or sec.get("sectionNumber") or "A"),
-                                "session_type": sess_type,
-                                "component_type": comp_type,
-                                "is_atomic_session": bool(sec.get("isAtomicSession", True)),
-                                "span_slots": max(1, int(sec.get("spanSlots") or (3 if is_lab else 1))),
-                                "sessions_per_week": spw_val,
-                                "duration_minutes": dur_min,
-                                "expected_students": exp_stu,
-                                "required_room_type": req_room,
-                                "assignment_status": "assigned",
-                                "assigned_day": matched_entry.get("day_of_week") if matched_entry else None,
-                                "assigned_start_time": matched_entry.get("start_time") if matched_entry else None,
-                                "assigned_room_id": matched_entry.get("room_id") if matched_entry else None,
-                                "assigned_slot_json": slot_json,
-                                "is_locked": bool(sec.get("isLocked", False)),
-                                "created_at": current_iso,
-                            }
-                        )
-                elif matched_entry and slot_json:
-                    upsert_session_rows.append(
+                if existing_row is not None:
+                    continue
+
+                c_id = str(sec.get("courseId") or sec.get("course_id") or "")
+                b_id = str(sec.get("studentGroupId") or sec.get("batchId") or sec.get("batch_id") or "")
+                if c_id in valid_course_ids and b_id in valid_batch_ids:
+                    s_type_raw = str(sec.get("sessionType") or sec.get("session_type") or "Theory").strip()
+                    is_lab = s_type_raw.lower() == "lab" or str(sec.get("componentType") or "").lower() == "lab"
+                    sess_type = "Lab" if is_lab else ("Tutorial" if s_type_raw.lower() == "tutorial" else "Theory")
+                    comp_type = "lab" if is_lab else ("tutorial" if sess_type == "Tutorial" else "lecture")
+                    raw_req_room = str(sec.get("requiredRoomType") or course_req_room.get(c_id) or ("lab" if is_lab else "lecture")).lower()
+                    req_room = "lab" if is_lab else (raw_req_room if raw_req_room in ("lecture", "lab", "seminar") else "lecture")
+                    inst_id = sec.get("instructorId") or sec.get("instructor_id")
+                    lab_eng_id = sec.get("labEngineerId") or sec.get("lab_engineer_id")
+                    dur_min = max(30, min(300, int(sec.get("durationMinutes") or (180 if is_lab else 50))))
+                    spw_val = max(1, min(6, int(sec.get("sessionsPerWeek") or 1)))
+                    exp_stu = max(1, int(sec.get("enrollment") or sec.get("expectedEnrollment") or 45))
+                    insert_session_rows.append(
                         {
                             "id": sec_id,
                             "institution_id": uni_id,
-                            "course_id": existing_row["course_id"],
-                            "batch_id": existing_row["batch_id"],
-                            "instructor_id": existing_row.get("instructor_id"),
-                            "lab_engineer_id": existing_row.get("lab_engineer_id"),
-                            "assigned_lab_id": existing_row.get("assigned_lab_id"),
-                            "section_code": existing_row.get("section_code") or "A",
-                            "session_type": existing_row.get("session_type") or "Theory",
-                            "component_type": existing_row.get("component_type") or "lecture",
-                            "sessions_per_week": int(existing_row.get("sessions_per_week") or 1),
-                            "duration_minutes": int(existing_row.get("duration_minutes") or 50),
-                            "expected_students": int(existing_row.get("expected_students") or 45),
-                            "required_room_type": existing_row.get("required_room_type") or "lecture",
-                            "assigned_day": matched_entry.get("day_of_week"),
-                            "assigned_start_time": matched_entry.get("start_time"),
-                            "assigned_room_id": matched_entry.get("room_id"),
-                            "assigned_slot_json": slot_json,
+                            "term_id": sec.get("termId") or body.get("termId") or None,
+                            "program_id": sec.get("programId") or None,
+                            "course_id": c_id,
+                            "instructor_id": inst_id if inst_id in valid_instructor_ids else None,
+                            "lab_engineer_id": lab_eng_id if lab_eng_id in valid_instructor_ids else None,
+                            "assigned_lab_id": sec.get("assignedLabId") or None,
+                            "batch_id": b_id,
+                            "shared_group_ids": sec.get("sharedGroupIds") if isinstance(sec.get("sharedGroupIds"), list) else [],
+                            "section_code": str(sec.get("sectionCode") or sec.get("sectionNumber") or "A"),
+                            "session_type": sess_type,
+                            "component_type": comp_type,
+                            "is_atomic_session": bool(sec.get("isAtomicSession", True)),
+                            "span_slots": max(1, int(sec.get("spanSlots") or (3 if is_lab else 1))),
+                            "sessions_per_week": spw_val,
+                            "duration_minutes": dur_min,
+                            "expected_students": exp_stu,
+                            "required_room_type": req_room,
+                            "assignment_status": "assigned" if inst_id in valid_instructor_ids else "unassigned",
+                            "is_locked": bool(sec.get("isLocked", False)),
+                            "created_at": current_iso,
                         }
                     )
-            if upsert_session_rows:
-                client.insert("course_sessions", upsert_session_rows, upsert=True, on_conflict="id")
-        except Exception:
-            # Never block optimization persistence if optional session sync hits a legacy schema mismatch
-            pass
+            if insert_session_rows:
+                client.insert("course_sessions", insert_session_rows, upsert=True, on_conflict="id")
+        except Exception as exc:
+            print(f"[optimization] Optional course_sessions sync skipped: {exc}", file=sys.stderr)
 
         # 4. Insert optimization_runs
         db_run_status = "completed" if (is_feasible or not getattr(client, "has_column", lambda t, c: True)("timetable_entries", "slot_source")) else "needs_review"
@@ -456,8 +417,8 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
         )
         try:
             _generate_and_store_validation_report(client, uni_id, version_id)
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[optimization] Failed to generate validation report for {version_id}: {exc}", file=sys.stderr)
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
