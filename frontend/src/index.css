@@ -399,6 +399,45 @@
   animation: appleScaleIn 260ms var(--ease-apple) both;
 }
 
+@keyframes sgSkeletonShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.sg-skeleton {
+  background-color: #EDEAE0;
+  background-image: linear-gradient(
+    90deg,
+    #EDEAE0 0%,
+    #F6F4EC 48%,
+    #EDEAE0 100%
+  );
+  background-size: 200% 100%;
+  animation: sgSkeletonShimmer 1.85s ease-in-out infinite;
+}
+
+@keyframes sgIndeterminateBar {
+  0% {
+    transform: translateX(-100%);
+  }
+  50% {
+    transform: translateX(45%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.sg-indeterminate-bar {
+  width: 42%;
+  animation: sgIndeterminateBar 1.65s var(--ease-apple) infinite;
+  will-change: transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -414,7 +453,9 @@
   .sg-flow-particle,
   .sg-step-icon-active,
   .animate-fadeIn,
-  .animate-scaleUp {
+  .animate-scaleUp,
+  .sg-skeleton,
+  .sg-indeterminate-bar {
     animation: none !important;
     transform: none !important;
   }

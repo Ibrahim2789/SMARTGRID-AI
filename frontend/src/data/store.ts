@@ -440,8 +440,19 @@ function loadDataForInstitution(instId: string): InstitutionalDataStore {
   return getBlankInitialData();
 }
 
+export interface WorkspaceLoadState {
+  isLoading: boolean;
+  error: string | null;
+  hydratedInstitutionId: string | null;
+}
+
 let currentInstitutionId = '';
 let currentStore: InstitutionalDataStore = getBlankInitialData();
+let workspaceLoadState: WorkspaceLoadState = {
+  isLoading: false,
+  error: null,
+  hydratedInstitutionId: null
+};
 const listeners = new Set<() => void>();
 
 function notifyListeners() {
@@ -483,6 +494,18 @@ export const institutionalStore = {
     return currentInstitutionId;
   },
 
+  getWorkspaceLoadState(): WorkspaceLoadState {
+    return workspaceLoadState;
+  },
+
+  setWorkspaceLoadState(partial: Partial<WorkspaceLoadState>) {
+    workspaceLoadState = {
+      ...workspaceLoadState,
+      ...partial
+    };
+    listeners.forEach(fn => fn());
+  },
+
   getAvailableInstitutions(): InstitutionSummary[] {
     return Array.from(registeredInstitutionsMap.values()).filter(
       p =>
@@ -510,6 +533,11 @@ export const institutionalStore = {
     registeredInstitutionsMap.clear();
     currentInstitutionId = '';
     currentStore = getBlankInitialData();
+    workspaceLoadState = {
+      isLoading: false,
+      error: null,
+      hydratedInstitutionId: null
+    };
     listeners.forEach(fn => fn());
   },
 
@@ -3757,6 +3785,11 @@ export const institutionalStore = {
 
     currentInstitutionId = instId;
     currentStore = hydrated;
+    workspaceLoadState = {
+      isLoading: false,
+      error: null,
+      hydratedInstitutionId: instId
+    };
     listeners.forEach(fn => fn());
   },
 
@@ -4251,4 +4284,16 @@ export function useInstitutionalData(): InstitutionalDataStore {
   }, []);
 
   return data;
+}
+
+export function useWorkspaceLoadState(): WorkspaceLoadState {
+  const [state, setState] = useState<WorkspaceLoadState>(institutionalStore.getWorkspaceLoadState());
+
+  useEffect(() => {
+    return institutionalStore.subscribe(() => {
+      setState(institutionalStore.getWorkspaceLoadState());
+    });
+  }, []);
+
+  return state;
 }

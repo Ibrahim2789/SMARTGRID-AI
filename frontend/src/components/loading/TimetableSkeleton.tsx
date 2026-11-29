@@ -1,0 +1,91 @@
+import React from 'react';
+import { SkeletonBlock } from './SkeletonPrimitives';
+
+export const TimetableSkeleton: React.FC = () => {
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+  const rows = [0, 1, 2, 3, 4, 5];
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      aria-label="Loading timetable grid"
+      className="space-y-6 animate-fadeIn"
+    >
+      {/* Header */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-[#E4E2DA]">
+        <div className="space-y-2">
+          <SkeletonBlock className="h-8 w-64 rounded-xl" />
+          <SkeletonBlock className="h-3.5 w-48 rounded-md" />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <SkeletonBlock className="h-9 w-28 rounded-[10px]" />
+          <SkeletonBlock className="h-9 w-28 rounded-[10px]" />
+          <SkeletonBlock className="h-9 w-36 rounded-[10px]" />
+        </div>
+      </div>
+
+      {/* Filter Toolbar */}
+      <div className="sf-card-white p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <SkeletonBlock className="h-8 w-24 rounded-lg" />
+          <SkeletonBlock className="h-8 w-24 rounded-lg" />
+          <SkeletonBlock className="h-8 w-24 rounded-lg" />
+        </div>
+        <div className="flex items-center gap-2">
+          <SkeletonBlock className="h-9 w-44 rounded-[10px]" />
+          <SkeletonBlock className="h-9 w-44 rounded-[10px]" />
+        </div>
+      </div>
+
+      {/* Matrix Grid */}
+      <div className="sf-card-white overflow-hidden">
+        <div className="overflow-x-auto">
+          <div className="min-w-[720px]">
+            {/* Column Headers */}
+            <div className="grid grid-cols-6 border-b border-[#E4E2DA] bg-[#F7F6EF]">
+              <div className="p-3 border-r border-[#E4E2DA]">
+                <SkeletonBlock className="h-3.5 w-16 rounded" />
+              </div>
+              {days.map(day => (
+                <div key={day} className="p-3 border-r last:border-r-0 border-[#E4E2DA]">
+                  <SkeletonBlock className="h-3.5 w-12 rounded mx-auto" />
+                </div>
+              ))}
+            </div>
+
+            {/* Period Rows */}
+            {rows.map(rowIdx => (
+              <div
+                key={rowIdx}
+                className="grid grid-cols-6 border-b last:border-b-0 border-[#E4E2DA]"
+              >
+                <div className="p-3 border-r border-[#E4E2DA] bg-[#F7F6EF]/40 space-y-1.5">
+                  <SkeletonBlock className="h-3.5 w-14 rounded" />
+                  <SkeletonBlock className="h-2.5 w-20 rounded" />
+                </div>
+                {days.map((day, colIdx) => {
+                  const hasBlock = (rowIdx + colIdx) % 2 === 0;
+                  return (
+                    <div
+                      key={`${rowIdx}-${day}`}
+                      className="p-2 border-r last:border-r-0 border-[#E4E2DA] min-h-[76px]"
+                    >
+                      {hasBlock ? (
+                        <div className="h-full rounded-xl border border-[#E4E2DA] bg-[#F7F6EF]/80 p-2.5 space-y-1.5">
+                          <SkeletonBlock className="h-3 w-16 rounded" />
+                          <SkeletonBlock className="h-3.5 w-24 rounded" />
+                          <SkeletonBlock className="h-2.5 w-20 rounded" />
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { RouteType } from './SmartGridNav';
-import { useInstitutionalData, institutionalStore } from '../data/store';
+import { useInstitutionalData, institutionalStore, useWorkspaceLoadState } from '../data/store';
 import { buildMatrixSchedule } from '../data/solverAdapter';
 import { computeAcademicScheduleConfig, getCoveredPeriodsForAssignment } from '../types/institutional';
 import {
@@ -26,6 +26,7 @@ import {
   UserCheck
 } from 'lucide-react';
 import { showAppPopup } from './ToastPopupHost';
+import { DashboardSkeleton, TableSkeleton, InlineButtonLoader } from './loading';
 import {
   getStoredUser,
   AuthenticatedVotingUser,
@@ -47,6 +48,7 @@ type InsightTab = 'analytics' | 'optimization' | 'history';
 
 export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, currentUser }) => {
   const store = useInstitutionalData();
+  const workspaceLoad = useWorkspaceLoadState();
   const computedTiming = computeAcademicScheduleConfig(store.timeStructure);
   const { conflicts } = buildMatrixSchedule(store);
   const polls = store.feedbackPolls || [];
@@ -90,6 +92,11 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
   const [roomSortBy, setRoomSortBy] = useState<'occupancy' | 'code' | 'capacity'>('occupancy');
   const [expandedRoomId, setExpandedRoomId] = useState<string | null>(null);
   const [backendAnalytics, setBackendAnalytics] = useState<BackendAnalyticsOverviewDTO | null>(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+  const [isSubmittingProposal, setIsSubmittingProposal] = useState(false);
+  const [votingPollKey, setVotingPollKey] = useState<string | null>(null);
+  const [restoringScenarioId, setRestoringScenarioId] = useState<string | null>(null);
+  const [togglingRuleId, setTogglingRuleId] = useState<string | null>(null);
 
   useEffect(() => {
     if (activeTab !== 'analytics') return;
@@ -99,9 +106,19 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
       store.institutionProfile?.id ||
       authUser.institutionId ||
       institutionalStore.getCurrentInstitutionId();
+    let cancelled = false;
+    setLoadingAnalytics(true);
     fetchAnalyticsOverviewBackend(authUser, instId)
-      .then(setBackendAnalytics)
-      .catch(() => {});
+      .then(data => {
+        if (!cancelled) setBackendAnalytics(data);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingAnalytics(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [activeTab, currentUser?.token, store.institutionProfile?.id]);
 
   // =========================================================================
@@ -143,6 +160,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
 
   const handleSubmitProposal = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingProposal) return;
     if (!title.trim() || !description.trim()) return;
     const authUser = resolveAuthUser();
     const instId =
@@ -159,6 +177,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
       return;
     }
 
+    setIsSubmittingProposal(true);
     try {
       const res = await createFeedbackProposalBackend(authUser, {
         universityId: instId,
@@ -192,10 +211,13 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
         message: err?.message || 'Unable to save schedule proposal to Supabase.',
         variant: 'error'
       });
+    } finally {
+      setIsSubmittingProposal(false);
     }
   };
 
   const handleRestoreVersion = async (scenarioId: string, scenarioName: string, version: string) => {
+    if (restoringScenarioId) return;
     const authUser = resolveAuthUser();
     const instId =
       store.institutionProfile?.id ||
@@ -210,6 +232,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
       return;
     }
 
+    setRestoringScenarioId(scenarioId);
     try {
       await restoreTimetableBackend(authUser, scenarioId);
       const workspace = await fetchInstitutionWorkspace(authUser, instId);
@@ -221,6 +244,8 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
         message: err?.message || 'Unable to restore timetable baseline in Supabase.',
         variant: 'error'
       });
+    } finally {
+      setRestoringScenarioId(null);
     }
   };
 
@@ -620,6 +645,15 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
         </div>
       </header>
 
+      {(workspaceLoad.isLoading && store.sections.length === 0 && store.scenarios.length === 0) ||
+      (activeTab === 'analytics' && loadingAnalytics && !backendAnalytics && store.rooms.length === 0) ? (
+        activeTab === 'history' ? (
+          <TableSkeleton showHeader={true} rows={5} columns={5} />
+        ) : (
+          <DashboardSkeleton showHero={false} metricCount={4} cardCount={2} />
+        )
+      ) : (
+        <>
       {/* =====================================================================
           SCREEN 1: SCHEDULE ANALYTICS
           Focus: Compact KPI strip, Daily Workload Table, Full Room Utilization Table
@@ -1418,11 +1452,14 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                         <input
                           type="checkbox"
                           checked={rule.enabled}
+                          disabled={togglingRuleId === rule.id}
                           onChange={async e => {
+                            if (togglingRuleId) return;
                             const nextEnabled = e.target.checked;
                             const authUser = resolveAuthUser();
                             institutionalStore.toggleConstraint(rule.id, nextEnabled);
                             if (authUser?.token) {
+                              setTogglingRuleId(rule.id);
                               try {
                                 await updateConstraintBackend(authUser, rule.id, { enabled: nextEnabled });
                               } catch (err: any) {
@@ -1432,10 +1469,12 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                   message: err?.message || 'Unable to update constraint in Supabase.',
                                   variant: 'error'
                                 });
+                              } finally {
+                                setTogglingRuleId(null);
                               }
                             }
                           }}
-                          className="rounded border-[#D5D3CB] text-[#171717]"
+                          className="rounded border-[#D5D3CB] text-[#171717] disabled:opacity-50"
                         />
                         <span>{rule.name}</span>
                       </label>
@@ -1838,15 +1877,17 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                               {!isPublished && (
                                 <button
                                   type="button"
-                                  disabled={(sc.metrics?.clashCount ?? 0) > 0}
+                                  disabled={(sc.metrics?.clashCount ?? 0) > 0 || restoringScenarioId !== null}
                                   title={(sc.metrics?.clashCount ?? 0) > 0 ? 'Resolve hard clashes before publishing' : 'Restore & Publish this version'}
                                   onClick={() =>
                                     handleRestoreVersion(sc.id, sc.name, sc.version)
                                   }
                                   className="px-2.5 py-1 rounded-lg bg-[#F7F6EF] border border-[#E4E2DA] hover:bg-[#EDEAE0] disabled:opacity-45 disabled:cursor-not-allowed text-[11px] font-semibold text-[#171717] inline-flex items-center gap-1 cursor-pointer"
                                 >
-                                  <RotateCcw className="w-3 h-3" />
-                                  <span>{(sc.metrics?.clashCount ?? 0) > 0 ? 'Invalid Draft' : 'Restore'}</span>
+                                  <InlineButtonLoader loading={restoringScenarioId === sc.id} loadingText="Restoring...">
+                                    <RotateCcw className="w-3 h-3" />
+                                    <span>{(sc.metrics?.clashCount ?? 0) > 0 ? 'Invalid Draft' : 'Restore'}</span>
+                                  </InlineButtonLoader>
                                 </button>
                               )}
                             </div>
@@ -2030,7 +2071,9 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                 <div className="flex items-center gap-2 shrink-0">
                                   <button
                                     type="button"
+                                    disabled={votingPollKey?.startsWith(`${poll.id}:`)}
                                     onClick={async () => {
+                                      if (votingPollKey) return;
                                       const authUser = resolveAuthUser();
                                       if (!authUser?.token) {
                                         showAppPopup({
@@ -2040,6 +2083,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                         });
                                         return;
                                       }
+                                      setVotingPollKey(`${poll.id}:approve`);
                                       try {
                                         const res = await voteFeedbackProposalBackend(authUser, poll.id, 'approve');
                                         const updated = (res.proposal || {}) as Record<string, unknown>;
@@ -2055,21 +2099,30 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                           message: err?.message || 'Unable to record vote in Supabase.',
                                           variant: 'error'
                                         });
+                                      } finally {
+                                        setVotingPollKey(null);
                                       }
                                     }}
-                                    className={
+                                    className={`${
                                       poll.userVote === 'approve'
                                         ? 'btn-primary h-8 text-xs'
                                         : 'btn-secondary h-8 text-xs'
-                                    }
+                                    } disabled:opacity-60 disabled:cursor-not-allowed`}
                                   >
-                                    <ThumbsUp className="w-3.5 h-3.5" />
-                                    <span>Endorse ({poll.votesApprove})</span>
+                                    <InlineButtonLoader
+                                      loading={votingPollKey === `${poll.id}:approve`}
+                                      loadingText="Endorsing..."
+                                    >
+                                      <ThumbsUp className="w-3.5 h-3.5" />
+                                      <span>Endorse ({poll.votesApprove})</span>
+                                    </InlineButtonLoader>
                                   </button>
 
                                   <button
                                     type="button"
+                                    disabled={votingPollKey?.startsWith(`${poll.id}:`)}
                                     onClick={async () => {
+                                      if (votingPollKey) return;
                                       const authUser = resolveAuthUser();
                                       if (!authUser?.token) {
                                         showAppPopup({
@@ -2079,6 +2132,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                         });
                                         return;
                                       }
+                                      setVotingPollKey(`${poll.id}:revise`);
                                       try {
                                         const res = await voteFeedbackProposalBackend(authUser, poll.id, 'revise');
                                         const updated = (res.proposal || {}) as Record<string, unknown>;
@@ -2094,15 +2148,22 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                           message: err?.message || 'Unable to record vote in Supabase.',
                                           variant: 'error'
                                         });
+                                      } finally {
+                                        setVotingPollKey(null);
                                       }
                                     }}
-                                    className={
+                                    className={`${
                                       poll.userVote === 'revise'
                                         ? 'btn-primary h-8 text-xs'
                                         : 'btn-secondary h-8 text-xs'
-                                    }
+                                    } disabled:opacity-60 disabled:cursor-not-allowed`}
                                   >
-                                    <span>Request Revision ({poll.votesRevise})</span>
+                                    <InlineButtonLoader
+                                      loading={votingPollKey === `${poll.id}:revise`}
+                                      loadingText="Submitting..."
+                                    >
+                                      <span>Request Revision ({poll.votesRevise})</span>
+                                    </InlineButtonLoader>
                                   </button>
                                 </div>
                               </div>
@@ -2117,6 +2178,8 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
             </div>
           </section>
         </div>
+      )}
+        </>
       )}
 
       {/* =====================================================================
@@ -2224,13 +2287,20 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
               <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[#E4E2DA]">
                 <button
                   type="button"
+                  disabled={isSubmittingProposal}
                   onClick={() => setShowNewProposalModal(false)}
-                  className="btn-secondary text-xs h-9 px-4"
+                  className="btn-secondary text-xs h-9 px-4 disabled:opacity-60"
                 >
                   Cancel
                 </button>
-                <button type="submit" className="btn-primary text-xs h-9 px-5">
-                  <span>Publish Proposal</span>
+                <button
+                  type="submit"
+                  disabled={isSubmittingProposal}
+                  className="btn-primary text-xs h-9 px-5 disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  <InlineButtonLoader loading={isSubmittingProposal} loadingText="Publishing...">
+                    <span>Publish Proposal</span>
+                  </InlineButtonLoader>
                 </button>
               </div>
             </form>

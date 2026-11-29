@@ -22,6 +22,7 @@ import {
 import { RouteType } from './SmartGridNav';
 import { showAppPopup } from './ToastPopupHost';
 import { institutionalStore } from '../data/store';
+import { TableSkeleton, InlineButtonLoader } from './loading';
 import {
   applyBulkAssignmentApi,
   AssignmentApiError,
@@ -164,6 +165,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
   const [copyPreview, setCopyPreview] = useState<CopySectionResponseDTO | null>(null);
   const [isLoadingCopyPreview, setIsLoadingCopyPreview] = useState(false);
   const [isApplyingCopy, setIsApplyingCopy] = useState(false);
+  const [isClearingBulk, setIsClearingBulk] = useState(false);
 
   // Timetable Impact Confirmation Modal (HTTP 409)
   const [impactConfirm, setImpactConfirm] = useState<PendingImpactConfirm | null>(null);
@@ -640,7 +642,8 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
   };
 
   const handleClearBulk = async (confirmImpact = false) => {
-    if (selectedIds.length === 0) return;
+    if (selectedIds.length === 0 || isClearingBulk) return;
+    setIsClearingBulk(true);
     try {
       const res = await clearOfferingAssignmentApi(currentUser, {
         universityId: institutionId,
@@ -672,6 +675,8 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
           variant: 'error'
         });
       }
+    } finally {
+      setIsClearingBulk(false);
     }
   };
 
@@ -830,19 +835,17 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
               type="button"
               onClick={handleSyncOfferings}
               disabled={isSyncing}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-white border border-[#E4E2DA] hover:border-[#171717] text-[#171717] rounded-md transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-white border border-[#E4E2DA] hover:border-[#171717] text-[#171717] rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {isSyncing ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
+              <InlineButtonLoader loading={isSyncing} loadingText="Syncing...">
                 <RefreshCw className="w-3.5 h-3.5" />
-              )}
-              <span>Sync Missing Offerings</span>
-              {summary && summary.unsyncedOfferingsCount > 0 && (
-                <span className="font-mono-tabular text-[11px] font-semibold text-amber-700">
-                  ({summary.unsyncedOfferingsCount})
-                </span>
-              )}
+                <span>Sync Missing Offerings</span>
+                {summary && summary.unsyncedOfferingsCount > 0 && (
+                  <span className="font-mono-tabular text-[11px] font-semibold text-amber-700">
+                    ({summary.unsyncedOfferingsCount})
+                  </span>
+                )}
+              </InlineButtonLoader>
             </button>
             <button
               type="button"
@@ -1193,11 +1196,14 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                   </button>
                   <button
                     type="button"
+                    disabled={isClearingBulk}
                     onClick={() => handleClearBulk(false)}
-                    className="px-3 py-1.5 text-xs font-medium bg-transparent border border-neutral-600 hover:border-white text-white rounded transition-colors inline-flex items-center gap-1.5"
+                    className="px-3 py-1.5 text-xs font-medium bg-transparent border border-neutral-600 hover:border-white text-white rounded transition-colors inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Clear Selected</span>
+                    <InlineButtonLoader loading={isClearingBulk} loadingText="Clearing...">
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Clear Selected</span>
+                    </InlineButtonLoader>
                   </button>
                   <button
                     type="button"
@@ -1213,10 +1219,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
             {/* Offerings Table */}
             <div className="bg-white border border-[#E4E2DA] rounded-md overflow-hidden">
               {isLoading ? (
-                <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-[#737373]">
-                  <Loader2 className="w-5 h-5 animate-spin text-[#171717]" />
-                  <span>Loading section course offerings...</span>
-                </div>
+                <TableSkeleton rows={7} columns={6} showToolbar={false} className="border-0 shadow-none" />
               ) : sortedOfferings.length === 0 ? (
                 <div className="py-16 px-6 text-center space-y-3">
                   <p className="text-sm font-medium text-[#171717]">
@@ -1227,11 +1230,14 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                   </p>
                   <button
                     type="button"
+                    disabled={isSyncing}
                     onClick={handleSyncOfferings}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#171717] text-white rounded-md"
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#171717] text-white rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Sync Course Offerings</span>
+                    <InlineButtonLoader loading={isSyncing} loadingText="Syncing...">
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Sync Course Offerings</span>
+                    </InlineButtonLoader>
                   </button>
                 </div>
               ) : (
@@ -1612,10 +1618,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
         {activeTab === 'history' && (
           <div className="bg-white border border-[#E4E2DA] rounded-md overflow-hidden">
             {isLoadingHistory ? (
-              <div className="py-16 flex items-center justify-center gap-2 text-xs text-[#737373]">
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Loading assignment audit history...</span>
-              </div>
+              <TableSkeleton rows={5} columns={5} showToolbar={false} className="border-0 shadow-none" />
             ) : historyRows.length === 0 ? (
               <div className="py-16 text-center text-xs text-[#737373]">
                 No course assignment changes recorded yet.
@@ -2045,9 +2048,11 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                 type="button"
                 onClick={() => handleClearSingle(false)}
                 disabled={isSavingSingle}
-                className="px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50 border border-red-200 rounded-md transition-colors disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50 border border-red-200 rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                Clear Assignment
+                <InlineButtonLoader loading={isSavingSingle} loadingText="Working...">
+                  <span>Clear Assignment</span>
+                </InlineButtonLoader>
               </button>
               <div className="flex items-center gap-2">
                 <button
@@ -2061,14 +2066,12 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                   type="button"
                   onClick={() => handleSaveSingle(false)}
                   disabled={isSavingSingle || (liveValidation !== null && !liveValidation.valid)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#171717] hover:bg-[#2E2E2E] text-white rounded-md transition-colors disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#171717] hover:bg-[#2E2E2E] text-white rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {isSavingSingle ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
+                  <InlineButtonLoader loading={isSavingSingle} loadingText="Saving...">
                     <Check className="w-3.5 h-3.5" />
-                  )}
-                  <span>Save Changes</span>
+                    <span>Save Changes</span>
+                  </InlineButtonLoader>
                 </button>
               </div>
             </div>
@@ -2308,11 +2311,12 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
               <button
                 type="button"
                 onClick={handlePreviewBulk}
-                disabled={isLoadingBulkPreview}
-                className="px-4 py-2 text-xs font-medium bg-white border border-[#E4E2DA] hover:border-[#171717] rounded-md inline-flex items-center gap-1.5"
+                disabled={isLoadingBulkPreview || isApplyingBulk}
+                className="px-4 py-2 text-xs font-medium bg-white border border-[#E4E2DA] hover:border-[#171717] rounded-md inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {isLoadingBulkPreview && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Preview Changes</span>
+                <InlineButtonLoader loading={isLoadingBulkPreview} loadingText="Previewing...">
+                  <span>Preview Changes</span>
+                </InlineButtonLoader>
               </button>
               <div className="flex items-center gap-2">
                 <button
@@ -2326,10 +2330,11 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                   type="button"
                   onClick={() => handleApplyBulk(false)}
                   disabled={isApplyingBulk || !bulkPreview || bulkPreview.invalidCount > 0 || bulkPreview.applicableCount === 0}
-                  className="px-4 py-2 text-xs font-medium bg-[#171717] hover:bg-[#2E2E2E] text-white rounded-md disabled:opacity-50 inline-flex items-center gap-1.5"
+                  className="px-4 py-2 text-xs font-medium bg-[#171717] hover:bg-[#2E2E2E] text-white rounded-md disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
                 >
-                  {isApplyingBulk && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>Apply Changes</span>
+                  <InlineButtonLoader loading={isApplyingBulk} loadingText="Applying...">
+                    <span>Apply Changes</span>
+                  </InlineButtonLoader>
                 </button>
               </div>
             </div>
@@ -2472,11 +2477,12 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
               <button
                 type="button"
                 onClick={handlePreviewCopy}
-                disabled={isLoadingCopyPreview}
-                className="px-4 py-2 text-xs font-medium bg-white border border-[#E4E2DA] hover:border-[#171717] rounded-md inline-flex items-center gap-1.5"
+                disabled={isLoadingCopyPreview || isApplyingCopy}
+                className="px-4 py-2 text-xs font-medium bg-white border border-[#E4E2DA] hover:border-[#171717] rounded-md inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {isLoadingCopyPreview && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Preview Copy</span>
+                <InlineButtonLoader loading={isLoadingCopyPreview} loadingText="Previewing...">
+                  <span>Preview Copy</span>
+                </InlineButtonLoader>
               </button>
               <div className="flex items-center gap-2">
                 <button
@@ -2495,10 +2501,11 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                     (copyPreview.invalidCount || 0) > 0 ||
                     (copyPreview.willApplyCount || 0) === 0
                   }
-                  className="px-4 py-2 text-xs font-medium bg-[#171717] text-white rounded-md disabled:opacity-50 inline-flex items-center gap-1.5"
+                  className="px-4 py-2 text-xs font-medium bg-[#171717] text-white rounded-md disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
                 >
-                  {isApplyingCopy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>Confirm Copy</span>
+                  <InlineButtonLoader loading={isApplyingCopy} loadingText="Copying...">
+                    <span>Confirm Copy</span>
+                  </InlineButtonLoader>
                 </button>
               </div>
             </div>
@@ -2530,16 +2537,23 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
               <button
                 type="button"
                 onClick={() => setImpactConfirm(null)}
-                className="px-3.5 py-2 text-xs font-medium bg-white border border-[#E4E2DA] rounded-md"
+                disabled={isSavingSingle || isApplyingBulk || isApplyingCopy || isClearingBulk}
+                className="px-3.5 py-2 text-xs font-medium bg-white border border-[#E4E2DA] rounded-md disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={confirmModalProceed}
-                className="px-4 py-2 text-xs font-medium bg-[#171717] text-white rounded-md"
+                disabled={isSavingSingle || isApplyingBulk || isApplyingCopy || isClearingBulk}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#171717] text-white rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                Confirm &amp; Save Change
+                <InlineButtonLoader
+                  loading={isSavingSingle || isApplyingBulk || isApplyingCopy || isClearingBulk}
+                  loadingText="Saving..."
+                >
+                  <span>Confirm &amp; Save Change</span>
+                </InlineButtonLoader>
               </button>
             </div>
           </div>

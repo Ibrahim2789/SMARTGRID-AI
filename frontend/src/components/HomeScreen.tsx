@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { RouteType } from './SmartGridNav';
-import { useInstitutionalData, institutionalStore } from '../data/store';
+import { useInstitutionalData, institutionalStore, useWorkspaceLoadState } from '../data/store';
 import { computeAcademicScheduleConfig, isUserAdminRole } from '../types/institutional';
 import {
   Sparkles,
@@ -26,6 +26,7 @@ import {
   fetchInstitutionWorkspace
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
+import { DashboardSkeleton, InlineButtonLoader } from './loading';
 
 const APPLE_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
@@ -41,9 +42,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   currentUser
 }) => {
   const store = useInstitutionalData();
+  const workspaceLoad = useWorkspaceLoadState();
   const activeTiming = computeAcademicScheduleConfig(store.timeStructure);
   const isAdmin = isUserAdminRole(currentUser.role);
   const [isQuickSolving, setIsQuickSolving] = useState(false);
+  const isQuickSolvingRef = useRef(false);
 
   const activeTerm = store.terms.find(t => t.status === 'active') || store.terms[0];
   const scheduledSections = store.sections.filter(s => s.assignedSlot);
@@ -68,6 +71,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     .replace(/\.$/, '');
 
   const handleQuickGenerate = async () => {
+    if (isQuickSolvingRef.current) return;
     if (!currentUser?.token) {
       showAppPopup({
         title: 'Authentication Required',
@@ -77,6 +81,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       return;
     }
 
+    isQuickSolvingRef.current = true;
     setIsQuickSolving(true);
     const instId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
     const runTitle = `${activeTerm?.name || 'Fall 2026'} — Full University Schedule`;
@@ -158,9 +163,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
       const workspace = await fetchInstitutionWorkspace(currentUser, instId);
       institutionalStore.hydrateFromWorkspacePayload(instId, workspace, currentUser.id);
+      isQuickSolvingRef.current = false;
       setIsQuickSolving(false);
       onNavigate('timetables');
     } catch (err: any) {
+      isQuickSolvingRef.current = false;
       setIsQuickSolving(false);
       showAppPopup({
         title: 'Optimization Failed',
@@ -169,6 +176,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       });
     }
   };
+
+  if (workspaceLoad.isLoading && store.courses.length === 0 && store.departments.length === 0) {
+    return <DashboardSkeleton />;
+  }
 
   return (
     <div className="space-y-8">
@@ -191,14 +202,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
+                type="button"
                 onClick={handleQuickGenerate}
                 disabled={isQuickSolving}
-                className="btn-primary h-10 px-5 text-xs sm:text-sm"
+                className="btn-primary h-10 px-5 text-xs sm:text-sm disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <Sparkles className="w-4 h-4" />
-                <span>
-                  {isQuickSolving ? 'Generating Timetable...' : 'Generate Timetable'}
-                </span>
+                <InlineButtonLoader loading={isQuickSolving} loadingText="Generating Timetable...">
+                  <Sparkles className="w-4 h-4" />
+                  <span>Generate Timetable</span>
+                </InlineButtonLoader>
               </button>
 
               <button

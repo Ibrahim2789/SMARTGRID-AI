@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import type { RouteType } from './SmartGridNav';
 import {
   useInstitutionalData,
+  useWorkspaceLoadState,
   institutionalStore,
   doesGroupMatchDepartment,
   doesCourseMatchDepartment
@@ -67,6 +68,7 @@ import {
   resolveBrBatchCohorts,
   resolveFacultyInstructor
 } from '../utils/userTimetableScope';
+import { TimetableSkeleton, InlineButtonLoader } from './loading';
 
 interface TimetableMatrixProps {
   onNavigate?: (route: RouteType) => void;
@@ -178,6 +180,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
   currentUser
 }) => {
   const store = useInstitutionalData();
+  const workspaceLoad = useWorkspaceLoadState();
   const { scheduleData, conflicts } = useMemo(() => buildMatrixSchedule(store), [store]);
   const hasGeneratedTimetable =
     store.scenarios.length > 0 || store.sections.some(s => Boolean(s.assignedSlot));
@@ -234,6 +237,10 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
 
   const [selectedClass, setSelectedClass] = useState<ClassItem | null>(null);
   const [isSweeping, setIsSweeping] = useState(false);
+  const [isPublishing, setIsPublishing] = useState(false);
+  const [isLoadingSample, setIsLoadingSample] = useState(false);
+  const [isMutatingSlot, setIsMutatingSlot] = useState(false);
+  const isMutatingSlotRef = useRef(false);
   const [isExportingSheets, setIsExportingSheets] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const exportDropdownRef = useRef<HTMLDivElement>(null);
@@ -564,7 +571,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
 
   // Interactive Drag-and-Drop and Slot Swap Logic (Admin-only)
   const handleDropOnSlot = async (targetDay: string, rawTargetPeriod: string) => {
-    if (!isAdmin || !draggedClassItem) return;
+    if (!isAdmin || !draggedClassItem || isMutatingSlotRef.current) return;
     setDragOverCellKey(null);
 
     const isDraggedLab =
@@ -620,6 +627,8 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
         timeSlot: targetPeriod,
         roomId: draggedClassItem.roomId || store.rooms[0]?.id || ''
       };
+      isMutatingSlotRef.current = true;
+      setIsMutatingSlot(true);
       try {
         await persistMovedSectionToSupabase(draggedClassItem.id, nextSlot);
         institutionalStore.updateSectionSlot(draggedClassItem.id, nextSlot);
@@ -635,6 +644,9 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
             err instanceof Error ? err.message : 'Unable to persist moved session to Supabase.',
           variant: 'error'
         });
+      } finally {
+        isMutatingSlotRef.current = false;
+        setIsMutatingSlot(false);
       }
     }
     setDraggedClassItem(null);
@@ -645,7 +657,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
   };
 
   const handleConfirmSwap = async () => {
-    if (!swapDialogData) return;
+    if (!swapDialogData || isMutatingSlotRef.current) return;
     const { itemA, itemB } = swapDialogData;
     const user = currentUser || getStoredUser();
     if (!user?.token) {
@@ -656,6 +668,8 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       });
       return;
     }
+    isMutatingSlotRef.current = true;
+    setIsMutatingSlot(true);
     try {
       await swapSectionsBackend(user, itemA.id, itemB.id);
       const res = institutionalStore.swapSectionSlots(itemA.id, itemB.id);
@@ -667,17 +681,22 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
         message: err instanceof Error ? err.message : 'Unable to save slot swap to Supabase.',
         variant: 'error'
       });
+    } finally {
+      isMutatingSlotRef.current = false;
+      setIsMutatingSlot(false);
     }
   };
 
   const handleConfirmOverrideMove = async () => {
-    if (!conflictDialogData) return;
+    if (!conflictDialogData || isMutatingSlotRef.current) return;
     const { sourceItem, targetDay, targetPeriod, targetRoomId } = conflictDialogData;
     const nextSlot = {
       day: targetDay as DayOfWeek,
       timeSlot: targetPeriod,
       roomId: targetRoomId || store.rooms[0]?.id || ''
     };
+    isMutatingSlotRef.current = true;
+    setIsMutatingSlot(true);
     try {
       await persistMovedSectionToSupabase(sourceItem.id, nextSlot);
       institutionalStore.updateSectionSlot(sourceItem.id, nextSlot);
@@ -693,11 +712,14 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
         message: err instanceof Error ? err.message : 'Unable to save slot move to Supabase.',
         variant: 'error'
       });
+    } finally {
+      isMutatingSlotRef.current = false;
+      setIsMutatingSlot(false);
     }
   };
 
   const handleSwapConflictingClass = async () => {
-    if (!conflictDialogData || !conflictDialogData.conflictingItem) return;
+    if (!conflictDialogData || !conflictDialogData.conflictingItem || isMutatingSlotRef.current) return;
     const { sourceItem, conflictingItem } = conflictDialogData;
     const user = currentUser || getStoredUser();
     if (!user?.token) {
@@ -708,6 +730,8 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       });
       return;
     }
+    isMutatingSlotRef.current = true;
+    setIsMutatingSlot(true);
     try {
       await swapSectionsBackend(user, sourceItem.id, conflictingItem.id);
       institutionalStore.swapSectionSlots(sourceItem.id, conflictingItem.id);
@@ -723,6 +747,9 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
         message: err instanceof Error ? err.message : 'Unable to persist swap to Supabase.',
         variant: 'error'
       });
+    } finally {
+      isMutatingSlotRef.current = false;
+      setIsMutatingSlot(false);
     }
   };
 
@@ -1249,6 +1276,10 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
   const latestScenario = store.scenarios[0];
   const isDraftOrConflicted = conflicts.length > 0 || latestScenario?.status === 'draft';
 
+  if (workspaceLoad.isLoading && !hasGeneratedTimetable) {
+    return <TimetableSkeleton />;
+  }
+
   if (!hasGeneratedTimetable) {
     return (
       <div className="space-y-4">
@@ -1288,7 +1319,9 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
               <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
                 <button
                   type="button"
+                  disabled={isLoadingSample}
                   onClick={async () => {
+                    if (isLoadingSample) return;
                     const user = currentUser || getStoredUser();
                     if (!user?.token) {
                       showAppPopup({
@@ -1298,6 +1331,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                       });
                       return;
                     }
+                    setIsLoadingSample(true);
                     try {
                       const instId =
                         store.institutionProfile?.id ||
@@ -1319,12 +1353,16 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                             : 'Unable to load sample catalog into Supabase.',
                         variant: 'error'
                       });
+                    } finally {
+                      setIsLoadingSample(false);
                     }
                   }}
-                  className="btn-primary h-10 px-5 text-xs font-semibold bg-[#E8D36B] text-[#171717] hover:bg-[#D4BC4C] border border-[#D4BC4C]"
+                  className="btn-primary h-10 px-5 text-xs font-semibold bg-[#E8D36B] text-[#171717] hover:bg-[#D4BC4C] border border-[#D4BC4C] disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Load Sample Data</span>
+                  <InlineButtonLoader loading={isLoadingSample} loadingText="Loading sample data...">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Load Sample Data</span>
+                  </InlineButtonLoader>
                 </button>
                 {onNavigate && (
                   <button
@@ -1406,12 +1444,14 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
             <button
               onClick={() => setShowExportMenu(!showExportMenu)}
               disabled={isExportingSheets}
-              className="btn-secondary text-xs h-9 px-3.5"
+              className="btn-secondary text-xs h-9 px-3.5 disabled:opacity-60"
               title="Export timetable to Excel (.xlsx), PDF, or CSV"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>{isExportingSheets ? 'Exporting...' : 'Export'}</span>
-              <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${showExportMenu ? 'rotate-180' : ''}`} />
+              <InlineButtonLoader loading={isExportingSheets} loadingText="Exporting...">
+                <Download className="w-3.5 h-3.5" />
+                <span>Export</span>
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${showExportMenu ? 'rotate-180' : ''}`} />
+              </InlineButtonLoader>
             </button>
 
             <AnimatePresence>
@@ -1512,10 +1552,12 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
             <button
               onClick={handleRunSweep}
               disabled={isSweeping}
-              className="btn-primary text-xs h-9 px-3.5"
+              className="btn-primary text-xs h-9 px-3.5 disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              <Sparkles className={`w-3.5 h-3.5 ${isSweeping ? 'animate-spin' : ''}`} />
-              <span>{isSweeping ? 'Optimizing...' : 'Re-Optimize'}</span>
+              <InlineButtonLoader loading={isSweeping} loadingText="Optimizing...">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Re-Optimize</span>
+              </InlineButtonLoader>
             </button>
           )}
         </div>
@@ -1558,7 +1600,9 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                 {conflicts.length === 0 && latestScenario?.status === 'draft' && (
                   <button
                     type="button"
+                    disabled={isPublishing}
                     onClick={async () => {
+                      if (isPublishing) return;
                       const user = currentUser || getStoredUser();
                       if (!user?.token) {
                         showAppPopup({
@@ -1568,6 +1612,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                         });
                         return;
                       }
+                      setIsPublishing(true);
                       try {
                         const instId =
                           store.institutionProfile?.id ||
@@ -1590,11 +1635,15 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                               : 'Unable to publish timetable draft in Supabase.',
                           variant: 'error'
                         });
+                      } finally {
+                        setIsPublishing(false);
                       }
                     }}
-                    className="px-2.5 py-1 rounded-lg bg-[#16A34A] text-white text-[11px] font-semibold cursor-pointer active:scale-[0.97] transition-transform"
+                    className="px-2.5 py-1 rounded-lg bg-[#16A34A] text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.97] transition-transform disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    Publish
+                    <InlineButtonLoader loading={isPublishing} loadingText="Publishing..." iconClassName="w-3 h-3">
+                      <span>Publish</span>
+                    </InlineButtonLoader>
                   </button>
                 )}
                 {conflicts.length > 0 && (
@@ -1602,9 +1651,11 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                     type="button"
                     onClick={handleRunSweep}
                     disabled={isSweeping}
-                    className="px-2.5 py-1 rounded-lg bg-[#171717] text-white text-[11px] font-semibold cursor-pointer active:scale-[0.97] transition-transform"
+                    className="px-2.5 py-1 rounded-lg bg-[#171717] text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.97] transition-transform disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    Auto-Resolve Conflicts
+                    <InlineButtonLoader loading={isSweeping} loadingText="Resolving..." iconClassName="w-3 h-3">
+                      <span>Auto-Resolve Conflicts</span>
+                    </InlineButtonLoader>
                   </button>
                 )}
               </div>
@@ -2512,27 +2563,34 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
               <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#E4E2DA]">
                 <button
                   type="button"
+                  disabled={isMutatingSlot}
                   onClick={() => setConflictDialogData(null)}
-                  className="btn-secondary h-9 text-xs"
+                  className="btn-secondary h-9 text-xs disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 {conflictDialogData.conflictingItem && (
                   <button
                     type="button"
+                    disabled={isMutatingSlot}
                     onClick={handleSwapConflictingClass}
-                    className="btn-primary h-9 text-xs bg-[#171717]"
+                    className="btn-primary h-9 text-xs bg-[#171717] disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    <ArrowRightLeft className="w-3.5 h-3.5" />
-                    <span>Swap With Existing</span>
+                    <InlineButtonLoader loading={isMutatingSlot} loadingText="Swapping...">
+                      <ArrowRightLeft className="w-3.5 h-3.5" />
+                      <span>Swap With Existing</span>
+                    </InlineButtonLoader>
                   </button>
                 )}
                 <button
                   type="button"
+                  disabled={isMutatingSlot}
                   onClick={handleConfirmOverrideMove}
-                  className="px-3 py-2 rounded-xl text-xs font-semibold bg-[#8B1E1E] text-white hover:bg-[#6D1717] transition-colors active:scale-[0.97] cursor-pointer"
+                  className="px-3 py-2 rounded-xl text-xs font-semibold bg-[#8B1E1E] text-white hover:bg-[#6D1717] transition-colors active:scale-[0.97] cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Override &amp; Move
+                  <InlineButtonLoader loading={isMutatingSlot} loadingText="Moving...">
+                    <span>Override &amp; Move</span>
+                  </InlineButtonLoader>
                 </button>
               </div>
             </motion.div>
@@ -2618,18 +2676,22 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E4E2DA]">
                 <button
                   type="button"
+                  disabled={isMutatingSlot}
                   onClick={() => setSwapDialogData(null)}
-                  className="btn-secondary h-9 text-xs"
+                  className="btn-secondary h-9 text-xs disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
+                  disabled={isMutatingSlot}
                   onClick={handleConfirmSwap}
-                  className="btn-primary h-9 text-xs"
+                  className="btn-primary h-9 text-xs disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  <ArrowRightLeft className="w-3.5 h-3.5" />
-                  <span>Confirm Swap</span>
+                  <InlineButtonLoader loading={isMutatingSlot} loadingText="Swapping...">
+                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                    <span>Confirm Swap</span>
+                  </InlineButtonLoader>
                 </button>
               </div>
             </motion.div>

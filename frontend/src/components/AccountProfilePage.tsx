@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { AuthenticatedVotingUser, updateOwnProfile } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
+import { InlineButtonLoader } from './loading';
 
 interface AccountProfilePageProps {
   currentUser: AuthenticatedVotingUser;
@@ -40,6 +41,7 @@ export const AccountProfilePage: React.FC<AccountProfilePageProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     setFeedback(null);
 
     if (newPassword && newPassword !== confirmPassword) {
@@ -257,9 +259,11 @@ export const AccountProfilePage: React.FC<AccountProfilePageProps> = ({
           <button
             type="submit"
             disabled={saving}
-            className="btn-primary py-2.5 px-6 text-xs font-semibold"
+            className="btn-primary py-2.5 px-6 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            <span>{saving ? 'Saving...' : 'Save Changes'}</span>
+            <InlineButtonLoader loading={saving} loadingText="Saving...">
+              <span>Save Changes</span>
+            </InlineButtonLoader>
           </button>
         </div>
       </form>

@@ -23,6 +23,7 @@ import {
   runTimetableValidationApi
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
+import { PageSkeleton, TableSkeleton, InlineButtonLoader } from './loading';
 
 const APPLE_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
@@ -69,6 +70,7 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({ cu
   }, [loadReports]);
 
   const handleRevalidate = async (versionId: string) => {
+    if (validatingId) return;
     try {
       setValidatingId(versionId);
       const res = await runTimetableValidationApi(currentUser, versionId);
@@ -283,6 +285,15 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({ cu
     }
   };
 
+  if (loading && reports.length === 0) {
+    return (
+      <div className="max-w-[1440px] mx-auto space-y-6">
+        <PageSkeleton cards={2} columns={2} showHeaderActions={true} />
+        <TableSkeleton rows={6} columns={6} />
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-[1440px] mx-auto space-y-6">
       {/* Page Header */}
@@ -292,11 +303,15 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({ cu
         </h1>
         <div className="flex items-center gap-3">
           <button
+            type="button"
             onClick={loadReports}
-            className="btn-secondary h-9 px-4 text-xs"
+            disabled={loading}
+            className="btn-secondary h-9 px-4 text-xs disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh Reports</span>
+            <InlineButtonLoader loading={loading} loadingText="Refreshing...">
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Refresh Reports</span>
+            </InlineButtonLoader>
           </button>
         </div>
       </div>
@@ -382,10 +397,10 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({ cu
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E4E2DA] text-xs">
-              {loading ? (
+              {loading && reports.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-[#77766F]">
-                    Loading validation reports...
+                  <td colSpan={7} className="p-0">
+                    <TableSkeleton rows={5} columns={7} showToolbar={false} />
                   </td>
                 </tr>
               ) : filteredReports.length === 0 ? (
@@ -431,13 +446,19 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({ cu
                         <span>View Report</span>
                       </button>
                       <button
+                        type="button"
                         onClick={() => handleRevalidate(rep.timetable_version_id)}
-                        disabled={validatingId === rep.timetable_version_id}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#171717] hover:bg-[#333333] text-white font-semibold rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                        disabled={validatingId !== null}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#171717] hover:bg-[#333333] text-white font-semibold rounded-lg transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         title="Validate Timetable"
                       >
-                        <RefreshCw className={`w-3.5 h-3.5 ${validatingId === rep.timetable_version_id ? 'animate-spin' : ''}`} />
-                        <span>Validate Timetable</span>
+                        <InlineButtonLoader
+                          loading={validatingId === rep.timetable_version_id}
+                          loadingText="Validating..."
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Validate Timetable</span>
+                        </InlineButtonLoader>
                       </button>
                     </td>
                   </tr>

@@ -20,6 +20,7 @@ import {
   submitBrQuestion
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
+import { DashboardSkeleton, TableSkeleton, SkeletonBlock, InlineButtonLoader } from './loading';
 
 export type BrWorkspaceTab = 'dashboard' | 'submit' | 'submissions' | 'results';
 
@@ -115,6 +116,7 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
 
   const handleSubmitQuestion = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setSubmitBanner(null);
 
     const trimmedOptions = options.map(o => o.trim()).filter(Boolean);
@@ -258,7 +260,9 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
       )}
 
       {/* VIEW 1 & 2: BR DASHBOARD OR SUBMIT A QUESTION */}
-      {(subView === 'dashboard' || subView === 'submit') && (
+      {(subView === 'dashboard' || subView === 'submit') && loading && polls.length === 0 && batches.length === 0 ? (
+        <DashboardSkeleton showHero={false} metricCount={3} cardCount={2} />
+      ) : (subView === 'dashboard' || subView === 'submit') && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           {/* Left 7 Columns: Submit New Batch Question Form */}
           <div className="lg:col-span-7 bg-white border border-[#E4E2DA] rounded-2xl p-5 sm:p-6 shadow-xs space-y-5">
@@ -413,12 +417,12 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
               <button
                 type="submit"
                 disabled={isSubmitting || syncedUser.systemRole !== 'br'}
-                className="w-full btn-primary py-3 text-xs sm:text-sm font-semibold justify-center disabled:opacity-50"
+                className="w-full btn-primary py-3 text-xs sm:text-sm font-semibold justify-center disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <Send className="w-4 h-4" />
-                <span>
-                  {isSubmitting ? 'Submitting...' : 'Submit Question'}
-                </span>
+                <InlineButtonLoader loading={isSubmitting} loadingText="Submitting...">
+                  <Send className="w-4 h-4" />
+                  <span>Submit Question</span>
+                </InlineButtonLoader>
               </button>
             </form>
           </div>
@@ -466,7 +470,17 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
 
               <div className="divide-y divide-[#E4E2DA] border-t border-[#E4E2DA]">
                 {loading ? (
-                  <div className="h-24 rounded-xl bg-[#F7F6EF] animate-pulse mt-3" />
+                  <div className="py-3 space-y-3">
+                    {[1, 2].map(n => (
+                      <div key={n} className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <SkeletonBlock className="h-3 w-20 rounded-md" />
+                          <SkeletonBlock className="h-3 w-12 rounded-md" />
+                        </div>
+                        <SkeletonBlock className="h-4 w-4/5 rounded-md" />
+                      </div>
+                    ))}
+                  </div>
                 ) : (
                   myBatchSubmissions.slice(0, 4).map(item => {
                     const st = statusTextStyle(item.status);
@@ -534,7 +548,9 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
             </button>
           </div>
 
-          {filteredSubmissions.length === 0 ? (
+          {loading && polls.length === 0 ? (
+            <TableSkeleton showHeader={true} rows={4} columns={4} />
+          ) : filteredSubmissions.length === 0 ? (
             <div className="bg-white border border-[#E4E2DA] rounded-2xl p-10 text-center space-y-2">
               <FileText className="w-7 h-7 text-[#77766F] mx-auto" />
               <div className="text-sm font-semibold text-[#171717]">No submissions found</div>
@@ -628,7 +644,9 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
       {/* VIEW 4: VOTING STATUS & PERMITTED VOTING RESULTS */}
       {subView === 'results' && (
         <div className="space-y-5">
-          {permittedResultsPolls.map(poll => {
+          {loading && polls.length === 0 ? (
+            <TableSkeleton showHeader={true} rows={4} columns={4} />
+          ) : permittedResultsPolls.map(poll => {
             const st = statusTextStyle(poll.status);
             return (
             <div

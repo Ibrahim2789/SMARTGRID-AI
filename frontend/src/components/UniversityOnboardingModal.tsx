@@ -45,6 +45,7 @@ import {
   fetchInstitutionWorkspace
 } from '../services/votingApi';
 import { DataImportWizard } from './DataImportWizard';
+import { InlineButtonLoader } from './loading';
 
 interface UniversityOnboardingModalProps {
   onClose: () => void;
@@ -236,6 +237,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
 
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const completionTimerRef = useRef<number | null>(null);
+  const isSubmittingRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -1031,6 +1033,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
   };
 
   const handleFinalizeOnboarding = async () => {
+    if (isSubmittingRef.current) return;
     if (!name.trim() || !code.trim()) {
       setDirection(-1);
       setActiveStep(0);
@@ -1055,6 +1058,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
     }
 
     setOnboardingError(null);
+    isSubmittingRef.current = true;
     setIsSubmitting(true);
 
     try {
@@ -1315,6 +1319,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
         institutionalStore.hydrateFromWorkspacePayload(targetSyncId, freshWorkspace, storedUser.id);
       }
 
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
       setCompletedInstId(targetInstId);
       setIsCompleted(true);
@@ -1325,6 +1330,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
       }, 1350);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
       setOnboardingError(`Could not save setup: ${message}`);
     }
@@ -3466,12 +3472,12 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                         whileTap={{ scale: 0.98 }}
                         disabled={isSubmitting}
                         onClick={() => void handleFinalizeOnboarding()}
-                        className="btn-primary h-10 px-6 text-xs font-semibold"
+                        className="btn-primary h-10 px-6 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
                       >
-                        <Sparkles className="w-3.5 h-3.5" />
-                        <span>
-                          {isSubmitting ? 'Saving...' : 'Save Changes'}
-                        </span>
+                        <InlineButtonLoader loading={isSubmitting} loadingText="Saving...">
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Save Changes</span>
+                        </InlineButtonLoader>
                       </motion.button>
                     )}
                   </div>

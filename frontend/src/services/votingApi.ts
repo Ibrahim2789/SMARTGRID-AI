@@ -444,7 +444,7 @@ export class AssignmentApiError extends Error {
 async function authorizedFetch<T>(
   url: string,
   currentUser: AuthenticatedVotingUser,
-  init?: RequestInit
+  init?: RequestInit & { timeoutMs?: number }
 ): Promise<T> {
   const epochAtStart = activeSessionEpoch;
   if (isSessionSignedOut) {
@@ -456,10 +456,43 @@ async function authorizedFetch<T>(
     Authorization: `Bearer ${token}`,
     ...((init?.headers as Record<string, string>) || {})
   };
-  const res = await fetch(url, {
-    ...init,
-    headers
-  });
+  const { timeoutMs, signal: externalSignal, ...restInit } = init || {};
+  const controller = new AbortController();
+  let timedOut = false;
+  let timerId: number | undefined;
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  if (timeoutMs && timeoutMs > 0) {
+    timerId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...restInit,
+      headers,
+      signal: controller.signal
+    });
+  } catch (err: any) {
+    if (timedOut) {
+      throw new Error('Request timed out. The server took too long to respond.');
+    }
+    throw err;
+  } finally {
+    if (timerId !== undefined) window.clearTimeout(timerId);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+  }
+
   const data = await res.json().catch(() => ({}));
   if (isSessionSignedOut || epochAtStart !== activeSessionEpoch) {
     throw new Error('Session changed or signed out.');
@@ -1975,7 +2008,8 @@ export async function validateTimetableBackend(
 
 export async function solveOptimizationApi(
   payload: Record<string, unknown>,
-  currentUser?: AuthenticatedVotingUser | null
+  currentUser?: AuthenticatedVotingUser | null,
+  options?: { signal?: AbortSignal; timeoutMs?: number }
 ): Promise<SolveOptimizationApiResponse> {
   const user = currentUser || getStoredUser();
   if (!user?.token) {
@@ -1997,6 +2031,8 @@ export async function solveOptimizationApi(
     user,
     {
       method: 'POST',
+      signal: options?.signal,
+      timeoutMs: options?.timeoutMs ?? 120000,
       body: JSON.stringify({
         ...payload,
         universityId: payload.universityId || payload.institutionId || user.institutionId,

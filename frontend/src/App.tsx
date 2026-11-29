@@ -21,6 +21,7 @@ import { AccountProfilePage } from './components/AccountProfilePage';
 import { ValidationReportsPage } from './components/ValidationReportsPage';
 import { UniversityOnboardingModal } from './components/UniversityOnboardingModal';
 import { ToastPopupHost, showAppPopup } from './components/ToastPopupHost';
+import { AppLoadingScreen } from './components/loading';
 import {
   AuthenticatedVotingUser,
   verifyBackendSession,
@@ -147,6 +148,8 @@ export default function App() {
   const [showAuthPage, setShowAuthPage] = useState(false);
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [setupStep, setSetupStep] = useState(0);
+  const [isBootstrapping, setIsBootstrapping] = useState<boolean>(() => Boolean(currentUser?.token));
+  const [bootstrapStatus, setBootstrapStatus] = useState<string>('Verifying session...');
   const [pendingOnboarding, setPendingOnboarding] = useState<{
     institutionId: string;
     institutionName: string;
@@ -235,6 +238,7 @@ export default function App() {
   // Hydrate institution list + full relational Supabase workspace cleanly
   const hydrateBackendWorkspace = useCallback(async (user: AuthenticatedVotingUser | null) => {
     const instId = user?.institutionId || institutionalStore.getCurrentInstitutionId();
+    institutionalStore.setWorkspaceLoadState({ isLoading: true, error: null });
     try {
       const remoteInsts = await fetchInstitutionsApi(user?.token);
       if (remoteInsts.length > 0) {
@@ -249,13 +253,17 @@ export default function App() {
       if (user?.token && instId) {
         const workspace = await fetchInstitutionWorkspace(user, instId);
         institutionalStore.hydrateFromWorkspacePayload(instId, workspace, user.id);
+      } else {
+        institutionalStore.setWorkspaceLoadState({ isLoading: false, error: null });
       }
     } catch (err: any) {
+      const errMessage = err?.message || 'Unable to load institutional workspace from Supabase.';
+      institutionalStore.setWorkspaceLoadState({ isLoading: false, error: errMessage });
       if (user?.token) {
         showAppPopup({
           variant: 'error',
           title: 'Workspace Sync Failed',
-          message: err?.message || 'Unable to load institutional workspace from Supabase.'
+          message: errMessage
         });
       }
     }
@@ -266,31 +274,42 @@ export default function App() {
 
   // Verify stored token against trusted backend on initial mount
   useEffect(() => {
-    if (!currentUser?.token) return;
+    if (!currentUser?.token) {
+      setIsBootstrapping(false);
+      return;
+    }
     let cancelled = false;
-    verifyBackendSession(currentUser.token).then(verifiedUser => {
-      if (cancelled || !isAuthenticatedRef.current || isCurrentlySignedOut()) return;
-      if (!verifiedUser) {
-        // Invalid or deactivated session -> sign out immediately
-        persistUser(null);
-        setShowAuthPage(false);
-        window.location.hash = '';
-      } else {
-        if (verifiedUser.institutionId) {
-          institutionalStore.switchInstitution(verifiedUser.institutionId);
-        }
-        handleSyncAuthenticatedUser(verifiedUser);
-        syncUserCohortInStore(verifiedUser);
-        void hydrateBackendWorkspace(verifiedUser);
-        setCurrentRoute(prev => {
-          const safeRoute = enforceRoleRoute(prev, verifiedUser);
-          if (safeRoute !== prev) {
-            window.location.hash = safeRoute;
+    setBootstrapStatus('Verifying session...');
+    verifyBackendSession(currentUser.token)
+      .then(async verifiedUser => {
+        if (cancelled || !isAuthenticatedRef.current || isCurrentlySignedOut()) return;
+        if (!verifiedUser) {
+          // Invalid or deactivated session -> sign out immediately before dashboard renders
+          persistUser(null);
+          setShowAuthPage(false);
+          window.location.hash = '';
+        } else {
+          if (verifiedUser.institutionId) {
+            institutionalStore.switchInstitution(verifiedUser.institutionId);
           }
-          return safeRoute;
-        });
-      }
-    });
+          handleSyncAuthenticatedUser(verifiedUser);
+          syncUserCohortInStore(verifiedUser);
+          setCurrentRoute(prev => {
+            const safeRoute = enforceRoleRoute(prev, verifiedUser);
+            if (safeRoute !== prev) {
+              window.location.hash = safeRoute;
+            }
+            return safeRoute;
+          });
+          setBootstrapStatus('Loading university workspace...');
+          await hydrateBackendWorkspace(verifiedUser);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsBootstrapping(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -393,6 +412,18 @@ export default function App() {
     handleNavigate('setup');
   };
 
+  // 0. Branded Initial App Loading Screen while resolving auth, role, and initial workspace
+  if (isBootstrapping) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <AnimatePresence mode="wait">
+          <AppLoadingScreen statusLabel={bootstrapStatus} />
+        </AnimatePresence>
+        <ToastPopupHost />
+      </MotionConfig>
+    );
+  }
+
   // 1. If user is NOT logged in:
   if (!currentUser) {
     return (
@@ -450,6 +481,9 @@ export default function App() {
       onOpenAuth={handleOpenAuth}
       currentUser={currentUser}
       onSwitchUser={handleSwitchUser}
+      onRetryWorkspaceSync={() => {
+        if (currentUser) void hydrateBackendWorkspace(currentUser);
+      }}
     >
       {/* =========================================================
           ADMIN-ONLY PAGES (Strictly Blocked for Students & BRs)

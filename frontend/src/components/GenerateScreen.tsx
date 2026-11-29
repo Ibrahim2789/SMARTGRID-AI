@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { RouteType } from './SmartGridNav';
 import {
   useInstitutionalData,
+  useWorkspaceLoadState,
   institutionalStore,
   InstitutionalDataStore,
   doesGroupMatchDepartment,
@@ -45,6 +46,14 @@ import {
   AlertTriangle,
   UserCheck
 } from 'lucide-react';
+import {
+  DashboardSkeleton,
+  InlineButtonLoader,
+  GenerationProgressScreen,
+  GENERATION_STAGE_LABELS,
+  type GenerationStageItem,
+  type GenerationResultSummary
+} from './loading';
 
 interface GenerateScreenProps {
   onNavigate: (route: RouteType) => void;
@@ -64,6 +73,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
   hideNav = false
 }) => {
   const store = useInstitutionalData();
+  const workspaceLoad = useWorkspaceLoadState();
   const computedTiming = computeAcademicScheduleConfig(store.timeStructure);
   const configuredPolicy: TimetableManagementPolicy =
     store.institutionProfile?.timetableManagementPolicy || 'whole_university';
@@ -148,10 +158,21 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
   const [forceRescheduleAll, setForceRescheduleAll] = useState<boolean>(true);
 
   const [isGenerating, setIsGenerating] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [solverStepText, setSolverStepText] = useState('Initializing solver...');
+  const [generationViewActive, setGenerationViewActive] = useState(false);
+  const [generationStages, setGenerationStages] = useState<GenerationStageItem[]>(() =>
+    GENERATION_STAGE_LABELS.map(item => ({ id: item.id, label: item.label, status: 'pending' }))
+  );
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [generationScopeTitle, setGenerationScopeTitle] = useState('');
+  const [generationError, setGenerationError] = useState<string | null>(null);
+  const [generationBlockers, setGenerationBlockers] = useState<string[]>([]);
+  const [generationResult, setGenerationResult] = useState<GenerationResultSummary | null>(null);
   const [solverCompleted, setSolverCompleted] = useState(false);
   const [isExportingSheets, setIsExportingSheets] = useState(false);
+  const [loadingReadiness, setLoadingReadiness] = useState(false);
+  const isGenerationInFlightRef = useRef(false);
+  const generationAbortRef = useRef<AbortController | null>(null);
+  const elapsedTimerRef = useRef<number | null>(null);
   const [backendReadinessBlockers, setBackendReadinessBlockers] = useState<
     Array<{ courseCode?: string; sectionCode?: string; reason?: string }>
   >([]);
@@ -221,10 +242,24 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     );
   }, [store.sections, scopedGroups]);
 
+  useEffect(() => {
+    return () => {
+      if (elapsedTimerRef.current !== null) {
+        window.clearInterval(elapsedTimerRef.current);
+        elapsedTimerRef.current = null;
+      }
+      if (generationAbortRef.current) {
+        generationAbortRef.current.abort();
+        generationAbortRef.current = null;
+      }
+    };
+  }, []);
+
   // Fetch live server-side readiness stats for current scope
   useEffect(() => {
     if (!currentUser?.token) return;
     let cancelled = false;
+    setLoadingReadiness(true);
     const targetInstId =
       store.institutionProfile?.id ||
       currentUser.institutionId ||
@@ -245,6 +280,9 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
       })
       .catch(() => {
         // Non-fatal; local client blockers still protect generation
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingReadiness(false);
       });
     return () => {
       cancelled = true;
@@ -497,77 +535,25 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     })
   });
 
-  const handleStartGeneration = () => {
-    institutionalStore.autoGenerateMissingSections();
-    const freshStore = institutionalStore.get();
-    const freshTiming = computeAcademicScheduleConfig(freshStore.timeStructure);
-    const timingValidation = validateAcademicTimingConfig(freshStore.timeStructure);
-
-    if (!timingValidation.valid) {
-      showAppPopup({
-        title: 'Invalid Academic Timing Configuration',
-        message: timingValidation.errors.join(' '),
-        variant: 'error'
-      });
-      return;
+  const stopGenerationTimer = () => {
+    if (elapsedTimerRef.current !== null) {
+      window.clearInterval(elapsedTimerRef.current);
+      elapsedTimerRef.current = null;
     }
+  };
 
-    const freshGroups =
-      scopeMode === 'whole_university'
-        ? freshStore.studentGroups
-        : scopeMode === 'department_wise'
-        ? freshStore.studentGroups.filter(g =>
-            doesGroupMatchDepartment(g, selectedDeptId, freshStore.programs, freshStore.departments)
-          )
-        : freshStore.studentGroups.filter(g => selectedGroupIds.includes(g.id));
-
-    const freshCourses =
-      scopeMode === 'department_wise' && selectedDeptId && selectedDeptId !== 'all'
-        ? freshStore.courses.filter(c =>
-            doesCourseMatchDepartment(c, selectedDeptId, freshStore.departments)
-          )
-        : freshStore.courses;
-
-    const freshGroupSet = new Set(freshGroups.map(g => g.id));
-    const freshSections = freshStore.sections.filter(
-      s => freshGroupSet.has(s.studentGroupId) || (s.sharedGroupIds || []).some(gid => freshGroupSet.has(gid))
+  const updateStageState = (
+    stageId: GenerationStageItem['id'],
+    status: GenerationStageItem['status'],
+    detail?: string
+  ) => {
+    setGenerationStages(prev =>
+      prev.map(s => (s.id === stageId ? { ...s, status, detail: detail ?? s.detail } : s))
     );
+  };
 
-    if (freshGroups.length === 0) {
-      const activeDeptCode = freshStore.departments.find(d => d.id === selectedDeptId)?.code || 'selected department';
-      showAppPopup({
-        title: 'No Batches or Sections in Scope',
-        message:
-          freshStore.studentGroups.length > 0 && scopeMode === 'department_wise'
-            ? `No batches/sections matched ${activeDeptCode}. Switch to Whole-University scope or assign batches to ${activeDeptCode} in Setup.`
-            : 'Add at least one student batch/section in Setup before generating a timetable.',
-        variant: 'error'
-      });
-      return;
-    }
-
-    if (freshCourses.length === 0 || freshStore.instructors.length === 0 || freshStore.rooms.length === 0) {
-      const missing: string[] = [];
-      if (freshCourses.length === 0) missing.push('courses');
-      if (freshStore.instructors.length === 0) missing.push('faculty/instructors');
-      if (freshStore.rooms.length === 0) missing.push('classrooms/labs');
-      showAppPopup({
-        title: 'Incomplete Institutional Setup',
-        message: `Cannot generate timetable because ${missing.join(', ')} are missing in this scope. Add them in Setup & Import first.`,
-        variant: 'error'
-      });
-      return;
-    }
-
-    if (freshSections.length === 0) {
-      showAppPopup({
-        title: 'No Schedulable Sessions Found',
-        message:
-          'Courses exist, but no course-section links matched the selected batches/sections. Ensure courses have non-zero credit hours and match your batches or switch to Whole-University scope.',
-        variant: 'error'
-      });
-      return;
-    }
+  const handleStartGeneration = async () => {
+    if (isGenerationInFlightRef.current) return;
 
     if (!currentUser?.token) {
       showAppPopup({
@@ -578,155 +564,305 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
       return;
     }
 
+    isGenerationInFlightRef.current = true;
     setIsGenerating(true);
     setSolverCompleted(false);
-    setProgress(12);
-    setSolverStepText(
-      `Loading university academic calendar (${selectedSemestersLabel}) & ${freshTiming.operatingHoursLabel} slot structure...`
+    setGenerationViewActive(true);
+    setGenerationError(null);
+    setGenerationBlockers([]);
+    setGenerationResult(null);
+    setBackendReadinessBlockers([]);
+    setElapsedSeconds(0);
+
+    const scopeDesc =
+      scopeMode === 'whole_university'
+        ? `${selectedSemestersLabel} · Whole-University`
+        : scopeMode === 'department_wise'
+        ? `${selectedSemestersLabel} · ${
+            store.departments.find(d => d.id === selectedDeptId)?.name || 'Department'
+          }`
+        : `${selectedSemestersLabel} · Selected Sections`;
+    setGenerationScopeTitle(scopeDesc);
+
+    setGenerationStages(
+      GENERATION_STAGE_LABELS.map((item, idx) => ({
+        id: item.id,
+        label: item.label,
+        status: idx === 0 ? 'active' : 'pending'
+      }))
     );
 
-    const targetGroupIds = freshGroups.map(g => g.id);
-    const defaultRunTitle =
-      scenarioName.trim() ||
-      (scopeMode === 'whole_university'
-        ? `${selectedSemestersLabel} — Whole-University Schedule`
-        : scopeMode === 'department_wise'
-        ? `${selectedSemestersLabel} — ${
-            freshStore.departments.find(d => d.id === selectedDeptId)?.code || 'Department'
-          } Schedule`
-        : `${selectedSemestersLabel} — Custom Cohort Schedule`);
+    stopGenerationTimer();
+    elapsedTimerRef.current = window.setInterval(() => {
+      setElapsedSeconds(prev => prev + 1);
+    }, 1000);
 
-    setTimeout(() => {
-      setProgress(42);
-      setSolverStepText(
-        `Optimizing ${freshSections.length} sessions across ${scopedDepartments.length} department(s)...`
+    const controller = new AbortController();
+    generationAbortRef.current = controller;
+
+    try {
+      // Stage 1: Preparing academic data
+      institutionalStore.autoGenerateMissingSections();
+      const freshStore = institutionalStore.get();
+      const freshTiming = computeAcademicScheduleConfig(freshStore.timeStructure);
+
+      const freshGroups =
+        scopeMode === 'whole_university'
+          ? freshStore.studentGroups
+          : scopeMode === 'department_wise'
+          ? freshStore.studentGroups.filter(g =>
+              doesGroupMatchDepartment(g, selectedDeptId, freshStore.programs, freshStore.departments)
+            )
+          : freshStore.studentGroups.filter(g => selectedGroupIds.includes(g.id));
+
+      const freshCourses =
+        scopeMode === 'department_wise' && selectedDeptId && selectedDeptId !== 'all'
+          ? freshStore.courses.filter(c =>
+              doesCourseMatchDepartment(c, selectedDeptId, freshStore.departments)
+            )
+          : freshStore.courses;
+
+      const freshGroupSet = new Set(freshGroups.map(g => g.id));
+      const freshSections = freshStore.sections.filter(
+        s => freshGroupSet.has(s.studentGroupId) || (s.sharedGroupIds || []).some(gid => freshGroupSet.has(gid))
       );
-    }, 250);
 
-    const targetInstId =
-      freshStore.institutionProfile?.id ||
-      currentUser.institutionId ||
-      institutionalStore.getCurrentInstitutionId();
+      if (freshGroups.length === 0) {
+        const activeDeptCode = freshStore.departments.find(d => d.id === selectedDeptId)?.code || 'selected department';
+        const msg =
+          freshStore.studentGroups.length > 0 && scopeMode === 'department_wise'
+            ? `No batches/sections matched ${activeDeptCode}. Switch to Whole-University scope or assign batches to ${activeDeptCode} in Setup.`
+            : 'Add at least one student batch/section in Setup before generating a timetable.';
+        throw new Error(msg);
+      }
 
-    solveOptimizationApi(
-      buildFullBackendPayload(
-        freshStore,
-        freshGroups,
-        freshCourses,
-        freshSections,
-        defaultRunTitle,
-        backendStrategy
-      ),
-      currentUser
-    )
-      .then(async apiRes => {
-        setProgress(82);
-        setSolverStepText(
-          `Applying ${apiRes.metrics.placedCount} session assignments (${apiRes.metrics.solverEngine}) & syncing Supabase...`
+      if (freshCourses.length === 0 || freshStore.instructors.length === 0 || freshStore.rooms.length === 0) {
+        const missing: string[] = [];
+        if (freshCourses.length === 0) missing.push('courses');
+        if (freshStore.instructors.length === 0) missing.push('faculty/instructors');
+        if (freshStore.rooms.length === 0) missing.push('classrooms/labs');
+        throw new Error(
+          `Cannot generate timetable because ${missing.join(', ')} are missing in this scope. Add them in Setup & Import first.`
         );
+      }
 
-        const hasEntriesOrAssignments =
-          (apiRes.entries && apiRes.entries.length > 0) ||
-          (apiRes.assignments && Object.keys(apiRes.assignments).length > 0);
-        if (!hasEntriesOrAssignments) {
-          throw new Error('Optimization engine returned zero session assignments.');
-        }
+      if (freshSections.length === 0) {
+        throw new Error(
+          'Courses exist, but no course-section links matched the selected batches/sections.'
+        );
+      }
 
-        const res = institutionalStore.applyBackendOptimizationResult({
-          assignments: apiRes.assignments || {},
-          entries: apiRes.entries,
-          strategyName: `${defaultRunTitle} (${backendStrategy})`,
-          algorithm: backendStrategy,
-          versionId: apiRes.timetableVersionId,
-          termId: selectedTermsList[0]?.id,
-          fitness: {
-            totalScore: apiRes.metrics.totalScore,
-            studentSatisfaction: apiRes.metrics.studentSatisfaction,
-            instructorSatisfaction: apiRes.metrics.instructorSatisfaction,
-            roomUtilization: apiRes.metrics.roomUtilization,
-            compactnessScore: apiRes.metrics.compactnessScore,
-            fairnessScore: apiRes.metrics.fairnessScore
-          },
-          conflictCount: apiRes.metrics.conflictCount,
-          selectedGroupIds: targetGroupIds
-        });
+      updateStageState(
+        'prepare',
+        'completed',
+        `${freshGroups.length} sections · ${freshSections.length} sessions · ${freshTiming.operatingHoursLabel}`
+      );
+      updateStageState('constraints', 'active', 'Checking academic timing and assignments...');
 
-        const freshWorkspace = await fetchInstitutionWorkspace(currentUser, targetInstId);
-        institutionalStore.hydrateFromWorkspacePayload(targetInstId, freshWorkspace, currentUser.id);
+      // Stage 2: Checking scheduling constraints
+      const timingValidation = validateAcademicTimingConfig(freshStore.timeStructure);
+      if (!timingValidation.valid) {
+        setGenerationBlockers(timingValidation.errors);
+        throw new Error('Academic timing configuration contains errors.');
+      }
 
-        const isFullyValid =
-          res.conflictCount === 0 && res.unplacedCount === 0 && res.scenario.status === 'published';
-        const warningsList = [
-          ...(apiRes.preValidation?.errors || []),
-          ...(apiRes.preValidation?.warnings || [])
-        ];
+      if (localReadinessBlockers.length > 0) {
+        setGenerationBlockers(
+          localReadinessBlockers
+            .slice(0, 8)
+            .map(b => `${b.courseCode} (${b.sectionCode}): ${b.reason}`)
+        );
+        throw new Error(
+          `${localReadinessBlockers.length} assignment blocker(s) must be resolved before generating.`
+        );
+      }
 
-        setTimeout(() => {
-          setProgress(100);
-          setIsGenerating(false);
-          setSolverCompleted(true);
-          setLastSolverStats({
-            placedCount: res.placedCount,
-            unplacedCount: res.unplacedCount,
-            conflictCount: res.conflictCount,
-            roomUtilization: res.roomUtilization,
-            scenarioName: res.scenario.name,
-            engineLabel: apiRes.metrics.solverEngine,
-            scheduledSemestersLabel: selectedSemestersLabel,
-            status: res.scenario.status,
-            studentGapMinutesAvg: apiRes.metrics.studentGapMinutesAvg,
-            compactnessScore:
-              apiRes.metrics.compactnessScore ?? res.scenario.metrics.studentTransitScore,
-            worstBatchSatisfaction: apiRes.metrics.worstBatchSatisfaction,
-            warnings: warningsList,
-            policyLabel:
-              scopeMode === 'whole_university'
-                ? 'Whole-University Integrated Policy'
-                : scopeMode === 'department_wise'
-                ? `Department-Wise Policy (${
-                    freshStore.departments.find(d => d.id === selectedDeptId)?.name || 'Department'
-                  })`
-                : `Custom Scope (${freshGroups.length} Sections)`
-          });
-          showAppPopup({
-            title: isFullyValid
-              ? 'Hybrid AI Timetable Generated & Saved'
-              : 'Timetable Saved as Draft in Supabase (Review Required)',
-            message: isFullyValid
-              ? `Placed ${res.placedCount} sessions across ${selectedSemestersLabel} (${res.roomUtilization}% utilization · 0 hard conflicts).`
-              : `Placed ${res.placedCount} sessions (${res.unplacedCount} unplaced, ${res.conflictCount} hard conflicts). Saved as Draft until conflicts are resolved.`,
-            variant: isFullyValid ? 'success' : 'error',
-            actions: [
-              {
-                label: 'View Timetable',
-                onClick: () => onNavigate('timetables'),
-                variant: 'primary'
-              }
-            ]
-          });
-        }, 220);
-      })
-      .catch(err => {
-        setProgress(0);
-        setIsGenerating(false);
-        setSolverCompleted(false);
-        if (err instanceof AssignmentApiError && err.status === 422 && err.data?.readiness) {
-          const readiness = err.data.readiness as {
-            blockers?: Array<{ courseCode?: string; sectionCode?: string; reason?: string }>;
-          };
-          if (Array.isArray(readiness.blockers)) {
-            setBackendReadinessBlockers(readiness.blockers);
-          }
-        }
-        showAppPopup({
-          title: 'Optimization Run Failed',
-          message:
-            err instanceof Error
-              ? err.message
-              : 'Unable to run or persist timetable optimization in Supabase.',
-          variant: 'error'
-        });
+      updateStageState('constraints', 'completed', 'Timing and staff constraints verified');
+      updateStageState(
+        'generate',
+        'active',
+        `Solving ${freshSections.length} sessions across ${scopedDepartments.length} department(s)...`
+      );
+
+      // Stage 3-5 execute synchronously on the optimization backend
+      const targetGroupIds = freshGroups.map(g => g.id);
+      const defaultRunTitle =
+        scenarioName.trim() ||
+        (scopeMode === 'whole_university'
+          ? `${selectedSemestersLabel} — Whole-University Schedule`
+          : scopeMode === 'department_wise'
+          ? `${selectedSemestersLabel} — ${
+              freshStore.departments.find(d => d.id === selectedDeptId)?.code || 'Department'
+            } Schedule`
+          : `${selectedSemestersLabel} — Custom Cohort Schedule`);
+
+      const targetInstId =
+        freshStore.institutionProfile?.id ||
+        currentUser.institutionId ||
+        institutionalStore.getCurrentInstitutionId();
+
+      const apiRes = await solveOptimizationApi(
+        buildFullBackendPayload(
+          freshStore,
+          freshGroups,
+          freshCourses,
+          freshSections,
+          defaultRunTitle,
+          backendStrategy
+        ),
+        currentUser,
+        { signal: controller.signal, timeoutMs: 120000 }
+      );
+
+      const hasEntriesOrAssignments =
+        (apiRes.entries && apiRes.entries.length > 0) ||
+        (apiRes.assignments && Object.keys(apiRes.assignments).length > 0);
+      if (!hasEntriesOrAssignments) {
+        throw new Error('Optimization engine returned zero session assignments.');
+      }
+
+      updateStageState(
+        'generate',
+        'completed',
+        `${apiRes.metrics.placedCount} sessions scheduled`
+      );
+      updateStageState(
+        'optimize',
+        'completed',
+        `${apiRes.metrics.solverEngine} · ${apiRes.metrics.roomUtilization}% utilization`
+      );
+
+      updateStageState('save', 'active', 'Syncing draft and validation report from server...');
+
+      const res = institutionalStore.applyBackendOptimizationResult({
+        assignments: apiRes.assignments || {},
+        entries: apiRes.entries,
+        strategyName: `${defaultRunTitle} (${backendStrategy})`,
+        algorithm: backendStrategy,
+        versionId: apiRes.timetableVersionId,
+        termId: selectedTermsList[0]?.id,
+        fitness: {
+          totalScore: apiRes.metrics.totalScore,
+          studentSatisfaction: apiRes.metrics.studentSatisfaction,
+          instructorSatisfaction: apiRes.metrics.instructorSatisfaction,
+          roomUtilization: apiRes.metrics.roomUtilization,
+          compactnessScore: apiRes.metrics.compactnessScore,
+          fairnessScore: apiRes.metrics.fairnessScore
+        },
+        conflictCount: apiRes.metrics.conflictCount,
+        selectedGroupIds: targetGroupIds
       });
+
+      updateStageState(
+        'validate',
+        'completed',
+        `${res.conflictCount} conflicts · ${res.unplacedCount} unassigned`
+      );
+
+      const freshWorkspace = await fetchInstitutionWorkspace(currentUser, targetInstId);
+      institutionalStore.hydrateFromWorkspacePayload(targetInstId, freshWorkspace, currentUser.id);
+
+      updateStageState('save', 'completed', 'Timetable saved as draft');
+
+      const isFullyValid =
+        res.conflictCount === 0 && res.unplacedCount === 0 && res.scenario.status === 'published';
+      const warningsList = [
+        ...(apiRes.preValidation?.errors || []),
+        ...(apiRes.preValidation?.warnings || [])
+      ];
+
+      setSolverCompleted(true);
+      setLastSolverStats({
+        placedCount: res.placedCount,
+        unplacedCount: res.unplacedCount,
+        conflictCount: res.conflictCount,
+        roomUtilization: res.roomUtilization,
+        scenarioName: res.scenario.name,
+        engineLabel: apiRes.metrics.solverEngine,
+        scheduledSemestersLabel: selectedSemestersLabel,
+        status: res.scenario.status,
+        studentGapMinutesAvg: apiRes.metrics.studentGapMinutesAvg,
+        compactnessScore:
+          apiRes.metrics.compactnessScore ?? res.scenario.metrics.studentTransitScore,
+        worstBatchSatisfaction: apiRes.metrics.worstBatchSatisfaction,
+        warnings: warningsList,
+        policyLabel:
+          scopeMode === 'whole_university'
+            ? 'Whole-University Integrated Policy'
+            : scopeMode === 'department_wise'
+            ? `Department-Wise Policy (${
+                freshStore.departments.find(d => d.id === selectedDeptId)?.name || 'Department'
+              })`
+            : `Custom Scope (${freshGroups.length} Sections)`
+      });
+
+      setGenerationResult({
+        version: 'Draft',
+        scenarioName: res.scenario.name,
+        clashCount: res.conflictCount,
+        unplacedCount: res.unplacedCount,
+        placedCount: res.placedCount,
+        validationStatus: res.conflictCount === 0 && res.unplacedCount === 0 ? 'passed' : 'issues',
+        statusNote:
+          res.conflictCount === 0 && res.unplacedCount === 0
+            ? 'Zero hard conflicts detected. Review draft in Timetables and publish when ready.'
+            : `${res.conflictCount} hard conflicts and ${res.unplacedCount} unassigned sessions require review before publishing.`
+      });
+
+      showAppPopup({
+        title:
+          res.conflictCount === 0 && res.unplacedCount === 0
+            ? 'Timetable Draft Generated'
+            : 'Timetable Draft Saved (Review Required)',
+        message: `Placed ${res.placedCount} sessions across ${selectedSemestersLabel} (${res.conflictCount} hard conflicts).`,
+        variant: res.conflictCount === 0 && res.unplacedCount === 0 ? 'success' : 'info',
+        actions: [
+          {
+            label: 'View Timetable',
+            onClick: () => onNavigate('timetables'),
+            variant: 'primary'
+          }
+        ]
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return;
+      }
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Unable to run or persist timetable optimization in Supabase.';
+
+      setGenerationStages(prev =>
+        prev.map(s => (s.status === 'active' ? { ...s, status: 'failed', detail: message } : s))
+      );
+      setGenerationError(message);
+
+      if (err instanceof AssignmentApiError && err.status === 422 && err.data?.readiness) {
+        const readiness = err.data.readiness as {
+          blockers?: Array<{ courseCode?: string; sectionCode?: string; reason?: string }>;
+        };
+        if (Array.isArray(readiness.blockers)) {
+          setBackendReadinessBlockers(readiness.blockers);
+          setGenerationBlockers(
+            readiness.blockers.map(
+              b => `${b.courseCode || 'Course'} (${b.sectionCode || 'A'}): ${b.reason || 'Incomplete assignment'}`
+            )
+          );
+        }
+      }
+
+      showAppPopup({
+        title: 'Optimization Run Failed',
+        message,
+        variant: 'error'
+      });
+    } finally {
+      stopGenerationTimer();
+      generationAbortRef.current = null;
+      isGenerationInFlightRef.current = false;
+      setIsGenerating(false);
+    }
   };
 
   const handleQuickExportGoogleSheets = async () => {
@@ -753,6 +889,30 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
 
   const totalScheduled = store.sections.filter(s => s.assignedSlot).length;
   const softConstraints = store.constraints.filter(c => c.kind === 'soft');
+
+  if (!generationViewActive && workspaceLoad.isLoading && store.courses.length === 0 && store.departments.length === 0) {
+    return <DashboardSkeleton />;
+  }
+
+  if (generationViewActive) {
+    return (
+      <GenerationProgressScreen
+        scopeTitle={generationScopeTitle || selectedSemestersLabel}
+        stages={generationStages}
+        isRunning={isGenerating}
+        elapsedSeconds={elapsedSeconds}
+        errorMessage={generationError}
+        blockers={generationBlockers}
+        resultSummary={generationResult}
+        onViewTimetable={() => onNavigate('timetables')}
+        onViewReport={() => onNavigate('validation-reports')}
+        onRetry={() => void handleStartGeneration()}
+        onBackToScope={() => {
+          if (!isGenerating) setGenerationViewActive(false);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -1394,11 +1554,15 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                 )}
                 <span>Staff &amp; Lab Assignment Readiness</span>
               </span>
-              {assignmentSummary && (
+              {loadingReadiness ? (
+                <span className="font-mono-tabular text-[11px] text-[#77766F]">
+                  Checking...
+                </span>
+              ) : assignmentSummary ? (
                 <span className="font-mono-tabular text-[11px] font-semibold text-[#57564F]">
                   {assignmentSummary.generationReadyCount}/{assignmentSummary.totalOfferings} Ready
                 </span>
-              )}
+              ) : null}
             </div>
 
             {effectiveBlockers.length > 0 ? (
@@ -1441,29 +1605,13 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
             )}
           </div>
 
-          {isGenerating ? (
-            <div className="space-y-2.5 py-2">
-              <div className="flex items-center justify-between text-xs font-semibold text-[#171717]">
-                <span className="flex items-center gap-2 truncate">
-                  <Sparkles className="w-4 h-4 animate-spin shrink-0" />
-                  <span className="truncate">{solverStepText}</span>
-                </span>
-                <span className="font-mono-tabular shrink-0 ml-2">{progress}%</span>
-              </div>
-              <div className="w-full h-2 bg-[#E4E2DA] rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-[#171717] transition-all duration-300 rounded-full"
-                  style={{ width: `${progress}%` }}
-                />
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={handleStartGeneration}
-              disabled={effectiveBlockers.length > 0}
-              className="btn-primary w-full h-11 text-sm font-semibold justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-            >
+          <button
+            type="button"
+            onClick={() => void handleStartGeneration()}
+            disabled={isGenerating || effectiveBlockers.length > 0}
+            className="btn-primary w-full h-11 text-sm font-semibold justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <InlineButtonLoader loading={isGenerating} loadingText="Generating timetable...">
               <Play className="w-4 h-4 fill-current" />
               <span>
                 {scopeMode === 'whole_university'
@@ -1474,8 +1622,8 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                     } (${scopedGroups.length} Sections)`
                   : `Generate Selected (${scopedGroups.length} Sections)`}
               </span>
-            </button>
-          )}
+            </InlineButtonLoader>
+          </button>
 
           {/* Conflict Analysis & Results */}
           <AnimatePresence>
@@ -1595,14 +1743,12 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                   type="button"
                   onClick={handleQuickExportGoogleSheets}
                   disabled={isExportingSheets}
-                  className="w-full h-9 rounded-xl bg-white hover:bg-[#F7F6EF] text-[#171717] border border-[#171717]/20 text-xs font-semibold flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
+                  className="w-full h-9 rounded-xl bg-white hover:bg-[#F7F6EF] text-[#171717] border border-[#171717]/20 text-xs font-semibold flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  <FileSpreadsheet className="w-4 h-4 text-[#171717]" />
-                  <span>
-                    {isExportingSheets
-                      ? 'Exporting (.xlsx)...'
-                      : 'Export (.xlsx)'}
-                  </span>
+                  <InlineButtonLoader loading={isExportingSheets} loadingText="Exporting (.xlsx)...">
+                    <FileSpreadsheet className="w-4 h-4 text-[#171717]" />
+                    <span>Export (.xlsx)</span>
+                  </InlineButtonLoader>
                 </button>
               </div>
               </motion.div>

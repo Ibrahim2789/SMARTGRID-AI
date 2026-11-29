@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { institutionalStore } from '../data/store';
 import { getStoredUser, fetchInstitutionWorkspace } from '../services/votingApi';
+import { InlineButtonLoader, TableSkeleton } from './loading';
 import {
   commitImportBackendApi,
   fetchImportHistoryBackendApi,
@@ -254,7 +255,7 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
   const [uploadProgress, setUploadProgress] = useState<{
     active: boolean;
     fileName: string;
-    pct: number;
+    readPct: number | null;
     stage: string;
   } | null>(null);
 
@@ -282,10 +283,8 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
   // Commit & Result state
   const [idempotencyKey, setIdempotencyKey] = useState<string>('');
   const [isCommitting, setIsCommitting] = useState<boolean>(false);
-  const [commitProgress, setCommitProgress] = useState<{ pct: number; label: string }>({
-    pct: 0,
-    label: ''
-  });
+  const isCommittingRef = useRef<boolean>(false);
+  const [commitStage, setCommitStage] = useState<'importing' | 'confirming' | null>(null);
   const [commitError, setCommitError] = useState<string | null>(null);
   const [commitResult, setCommitResult] = useState<{
     status: 'completed' | 'partial' | 'failed' | 'rolled_back';
@@ -378,7 +377,7 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
       reader.onprogress = evt => {
         if (evt.lengthComputable && evt.total > 0) {
           const ratio = Math.min(1, evt.loaded / evt.total);
-          onProgress(Math.round(15 + ratio * 45));
+          onProgress(Math.round(ratio * 100));
         }
       };
       reader.onerror = () => reject(new Error(`Unable to read "${file.name}".`));
@@ -387,6 +386,7 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
           reject(new Error(`"${file.name}" could not be read.`));
           return;
         }
+        onProgress(100);
         resolve(reader.result);
       };
       if (asArrayBuffer) {
@@ -430,8 +430,8 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
     setUploadProgress({
       active: true,
       fileName: file.name,
-      pct: 15,
-      stage: 'Uploading file...'
+      readPct: 0,
+      stage: 'Reading file...'
     });
 
     if (isExcel) {
@@ -440,16 +440,16 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
           setUploadProgress({
             active: true,
             fileName: file.name,
-            pct,
-            stage: 'Uploading file...'
+            readPct: pct,
+            stage: 'Reading file...'
           });
         })) as ArrayBuffer;
 
         setUploadProgress({
           active: true,
           fileName: file.name,
-          pct: 72,
-          stage: 'Processing workbook...'
+          readPct: null,
+          stage: 'Parsing workbook & detecting columns...'
         });
 
         const workbook = new ExcelJS.Workbook();
@@ -481,11 +481,9 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
         setUploadProgress({
           active: true,
           fileName: file.name,
-          pct: 100,
-          stage: 'Uploaded'
+          readPct: null,
+          stage: 'Mapping fields & preparing preview...'
         });
-        await new Promise(r => setTimeout(r, 220));
-        setUploadProgress(null);
 
         setSheetTables(tables);
         setActiveSheetName(preferred);
@@ -495,6 +493,7 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
           tables[preferred].rows,
           ''
         );
+        setUploadProgress(null);
       } catch (err) {
         setUploadProgress(null);
         setParseError(
@@ -509,28 +508,20 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
         setUploadProgress({
           active: true,
           fileName: file.name,
-          pct,
-          stage: 'Uploading file...'
+          readPct: pct,
+          stage: 'Reading file...'
         });
       })) as string;
 
       setUploadProgress({
         active: true,
         fileName: file.name,
-        pct: 78,
-        stage: 'Parsing rows...'
+        readPct: null,
+        stage: 'Parsing rows & detecting columns...'
       });
       const parsed = parseCsvTextStrict(text);
-      setUploadProgress({
-        active: true,
-        fileName: file.name,
-        pct: 100,
-        stage: 'Uploaded'
-      });
-      await new Promise(r => setTimeout(r, 220));
-      setUploadProgress(null);
-
       applyParsedTable(file.name, parsed.headers, parsed.rows, text);
+      setUploadProgress(null);
     } catch (err) {
       setUploadProgress(null);
       setParseError((err as Error).message || 'Unable to parse CSV file.');
@@ -544,20 +535,13 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
     setUploadProgress({
       active: true,
       fileName: 'pasted_data.csv',
-      pct: 45,
-      stage: 'Uploading pasted rows...'
+      readPct: null,
+      stage: 'Parsing rows & detecting columns...'
     });
     try {
       const parsed = parseCsvTextStrict(pasteInput);
-      setUploadProgress({
-        active: true,
-        fileName: 'pasted_data.csv',
-        pct: 100,
-        stage: 'Uploaded'
-      });
-      await new Promise(r => setTimeout(r, 180));
-      setUploadProgress(null);
       applyParsedTable('pasted_data.csv', parsed.headers, parsed.rows, pasteInput);
+      setUploadProgress(null);
       setShowPasteBox(false);
     } catch (err) {
       setUploadProgress(null);
@@ -675,7 +659,7 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
   };
 
   const handleCommitImport = async () => {
-    if (!validationReport || isCommitting) return;
+    if (!validationReport || isCommitting || isCommittingRef.current) return;
     if (!validationReport.canProceed) return;
     if (atomicMode && validationReport.summary.errorRows > 0) return;
     if (
@@ -686,34 +670,26 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
       return;
     }
 
+    if (!currentUser?.token) {
+      setCommitError(
+        'Sign in with an institutional administrator account to import data into Supabase.'
+      );
+      return;
+    }
+
+    isCommittingRef.current = true;
     setIsCommitting(true);
     setCommitError(null);
-    setCommitProgress({
-      pct: 15,
-      label: 'Re-validating and staging records for Supabase...'
-    });
+    setCommitStage('importing');
 
     const activeMap = mappingResult?.mapping || columnMappings;
     const effectiveKey =
       idempotencyKey || makeIdempotencyKey(category, fileName || category, rows.length);
     setIdempotencyKey(effectiveKey);
 
-    if (!currentUser?.token) {
-      setCommitError(
-        'Sign in with an institutional administrator account to import data into Supabase.'
-      );
-      setIsCommitting(false);
-      return;
-    }
-
     const instId = institutionalStore.getCurrentInstitutionId();
 
     try {
-      setCommitProgress({
-        pct: 45,
-        label: `Writing ${validationReport.summary.validRows} verified row(s) in transactional chunks...`
-      });
-
       const res = await commitImportBackendApi(currentUser, {
         category,
         duplicateMode,
@@ -728,14 +704,13 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
         columnMappings: activeMap
       });
 
-      setCommitProgress({ pct: 85, label: 'Synchronizing workspace from Supabase...' });
+      setCommitStage('confirming');
       const freshWorkspace = await fetchInstitutionWorkspace(currentUser, instId);
       institutionalStore.hydrateFromWorkspacePayload(instId, freshWorkspace, currentUser.id);
 
       const statusVal: 'completed' | 'partial' =
         res.counts.failed > 0 ? 'partial' : 'completed';
 
-      setCommitProgress({ pct: 100, label: 'Completed' });
       setCommitResult({
         status: statusVal,
         message:
@@ -755,7 +730,9 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
           'Backend import rejected or rolled back cleanly. No partial records were stored.'
       );
     } finally {
+      isCommittingRef.current = false;
       setIsCommitting(false);
+      setCommitStage(null);
     }
   };
 
@@ -1145,13 +1122,13 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                       <button
                         type="button"
                         onClick={() => void loadImportHistory()}
-                        className="btn-secondary h-8 text-xs"
+                        className="btn-secondary h-8 text-xs disabled:opacity-60 disabled:cursor-not-allowed"
                         disabled={historyLoading}
                       >
-                        <RefreshCw
-                          className={`w-3.5 h-3.5 ${historyLoading ? 'animate-spin' : ''}`}
-                        />
-                        <span>Refresh</span>
+                        <InlineButtonLoader loading={historyLoading} loadingText="Refreshing...">
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Refresh</span>
+                        </InlineButtonLoader>
                       </button>
                     </div>
 
@@ -1162,9 +1139,7 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                     )}
 
                     {historyLoading ? (
-                      <div className="border border-[#E4E2DA] rounded-xl p-10 text-center text-xs text-[#57564F]">
-                        Loading import history...
-                      </div>
+                      <TableSkeleton rows={5} columns={5} showToolbar={false} />
                     ) : historyEntries.length === 0 ? (
                       <div className="border border-[#E4E2DA] rounded-xl p-10 text-center space-y-2">
                         <History className="w-7 h-7 text-[#57564F] mx-auto" />
@@ -1361,7 +1336,7 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                       </div>
                     )}
 
-                    {/* Uploading Screen Bar */}
+                    {/* File Reading & Parsing Status */}
                     {uploadProgress?.active ? (
                       <div
                         role="status"
@@ -1371,7 +1346,7 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                         <div className="flex items-center justify-between gap-4">
                           <div className="flex items-center gap-3 min-w-0">
                             <div className="w-10 h-10 rounded-xl bg-[#171717] text-white flex items-center justify-center shrink-0">
-                              <Upload className="w-4 h-4 animate-pulse" />
+                              <Upload className="w-4 h-4" />
                             </div>
                             <div className="min-w-0">
                               <div className="text-sm font-semibold text-[#171717] truncate">
@@ -1382,15 +1357,19 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                               </div>
                             </div>
                           </div>
-                          <span className="text-sm font-mono-tabular font-semibold text-[#171717] shrink-0">
-                            {uploadProgress.pct}%
+                          <span className="text-xs font-mono-tabular font-semibold text-[#171717] shrink-0">
+                            {uploadProgress.readPct !== null ? `${uploadProgress.readPct}%` : 'Processing'}
                           </span>
                         </div>
-                        <div className="h-2.5 w-full rounded-full bg-[#E4E2DA] overflow-hidden">
-                          <div
-                            className="h-full bg-[#171717] transition-all duration-200"
-                            style={{ width: `${uploadProgress.pct}%` }}
-                          />
+                        <div className="h-2 w-full rounded-full bg-[#E4E2DA] overflow-hidden">
+                          {uploadProgress.readPct !== null ? (
+                            <div
+                              className="h-full bg-[#171717] transition-all duration-200 rounded-full"
+                              style={{ width: `${uploadProgress.readPct}%` }}
+                            />
+                          ) : (
+                            <div className="h-full bg-[#171717] rounded-full sg-indeterminate-bar" />
+                          )}
                         </div>
                       </div>
                     ) : (
@@ -1747,11 +1726,11 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                         className="border border-[#E4E2DA] rounded-xl p-6 space-y-3 bg-[#F7F6EF]/45"
                       >
                         <div className="flex items-center justify-between text-xs font-semibold text-[#171717]">
-                          <span>Uploading &amp; validating {rows.length} rows...</span>
-                          <span className="font-mono-tabular text-[#57564F]">Checking</span>
+                          <span>Validating {rows.length} rows &amp; database references...</span>
+                          <span className="font-mono-tabular text-[#57564F]">Validating</span>
                         </div>
-                        <div className="h-2 w-full rounded-full bg-[#E4E2DA] overflow-hidden">
-                          <div className="h-full w-2/3 bg-[#171717] animate-pulse rounded-full" />
+                        <div className="h-1.5 w-full rounded-full bg-[#E4E2DA] overflow-hidden">
+                          <div className="h-full bg-[#171717] sg-indeterminate-bar rounded-full" />
                         </div>
                       </div>
                     )}
@@ -1843,8 +1822,9 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                                   type="button"
                                   role="radio"
                                   aria-checked={selected}
+                                  disabled={isValidating || isCommitting}
                                   onClick={() => void handleChangeDuplicateMode(opt.mode)}
-                                  className={`w-full px-4 sm:px-5 py-3 flex items-center gap-3.5 text-left transition-colors cursor-pointer ${
+                                  className={`w-full px-4 sm:px-5 py-3 flex items-center gap-3.5 text-left transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                                     selected ? 'bg-[#F7F6EF]' : 'bg-white hover:bg-[#F7F6EF]/55'
                                   }`}
                                 >
@@ -2086,16 +2066,44 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                         </div>
 
                         {isCommitting && (
-                          <div className="border border-[#E4E2DA] rounded-xl p-4 space-y-2 bg-[#F7F6EF]/50">
-                            <div className="flex items-center justify-between text-xs font-medium text-[#171717]">
-                              <span>{commitProgress.label}</span>
-                              <span className="font-mono-tabular">{commitProgress.pct}%</span>
+                          <div
+                            role="status"
+                            aria-live="polite"
+                            className="border border-[#E4E2DA] rounded-xl p-4 space-y-3 bg-[#F7F6EF]/50"
+                          >
+                            <div className="flex items-center justify-between text-xs font-semibold text-[#171717]">
+                              <span>
+                                {commitStage === 'confirming'
+                                  ? 'Confirming import & synchronizing workspace...'
+                                  : `Importing ${validationReport.summary.validRows} verified row(s)...`}
+                              </span>
+                              <span className="font-mono-tabular text-[#57564F]">
+                                {commitStage === 'confirming' ? 'Syncing' : 'Writing'}
+                              </span>
                             </div>
-                            <div className="h-2 rounded-full bg-[#E4E2DA] overflow-hidden">
-                              <div
-                                className="h-full bg-[#171717] transition-all duration-300"
-                                style={{ width: `${commitProgress.pct}%` }}
-                              />
+                            <div className="h-1.5 rounded-full bg-[#E4E2DA] overflow-hidden">
+                              <div className="h-full bg-[#171717] sg-indeterminate-bar rounded-full" />
+                            </div>
+                            <div className="flex flex-wrap items-center gap-4 text-[11px] font-mono-tabular text-[#57564F]">
+                              <span className="text-[#1B5E20] font-semibold">✓ Validation</span>
+                              <span
+                                className={
+                                  commitStage === 'confirming'
+                                    ? 'text-[#1B5E20] font-semibold'
+                                    : 'text-[#171717] font-semibold'
+                                }
+                              >
+                                {commitStage === 'confirming' ? '✓ Import execution' : '• Import execution'}
+                              </span>
+                              <span
+                                className={
+                                  commitStage === 'confirming' ? 'text-[#171717] font-semibold' : ''
+                                }
+                              >
+                                {commitStage === 'confirming'
+                                  ? '• Database confirmation'
+                                  : '○ Database confirmation'}
+                              </span>
                             </div>
                           </div>
                         )}
@@ -2296,12 +2304,14 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={!canAdvanceFromMapping}
+                    disabled={!canAdvanceFromMapping || isValidating}
                     onClick={() => void handleProceedToValidation()}
-                    className="btn-primary h-10 px-5 text-xs"
+                    className="btn-primary h-10 px-5 text-xs disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    <span>Next: Validate &amp; Preview</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <InlineButtonLoader loading={isValidating} loadingText="Validating...">
+                      <span>Next: Validate &amp; Preview</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </InlineButtonLoader>
                   </button>
                 </>
               ) : step === 'preview' ? (
@@ -2309,8 +2319,8 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                   <button
                     type="button"
                     onClick={() => setStep('mapping')}
-                    disabled={isCommitting}
-                    className="btn-secondary h-10 px-4 text-xs"
+                    disabled={isCommitting || isValidating}
+                    className="btn-secondary h-10 px-4 text-xs disabled:opacity-50"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
                     <span>Adjust Column Mapping</span>
@@ -2319,18 +2329,18 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                     type="button"
                     disabled={!canExecuteCommit}
                     onClick={() => void handleCommitImport()}
-                    className="btn-primary h-10 px-5 text-xs"
+                    className="btn-primary h-10 px-5 text-xs disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>
-                      {isCommitting
-                        ? 'Importing...'
-                        : validationReport
-                        ? `Import ${validationReport.summary.validRows} Verified Row${
-                            validationReport.summary.validRows === 1 ? '' : 's'
-                          }`
-                        : 'Run Import'}
-                    </span>
+                    <InlineButtonLoader loading={isCommitting} loadingText="Importing...">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>
+                        {validationReport
+                          ? `Import ${validationReport.summary.validRows} Verified Row${
+                              validationReport.summary.validRows === 1 ? '' : 's'
+                            }`
+                          : 'Run Import'}
+                      </span>
+                    </InlineButtonLoader>
                   </button>
                 </>
               ) : (

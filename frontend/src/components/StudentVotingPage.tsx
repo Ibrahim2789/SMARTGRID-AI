@@ -19,6 +19,7 @@ import {
   castStudentVote
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
+import { SkeletonBlock, InlineButtonLoader } from './loading';
 
 interface StudentVotingPageProps {
   currentUser: AuthenticatedVotingUser;
@@ -35,6 +36,7 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
   const [batches, setBatches] = useState<BatchDTO[]>([]);
   const [syncedUser, setSyncedUser] = useState<AuthenticatedVotingUser>(currentUser);
   const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<PollFilterTab>('active');
@@ -56,6 +58,8 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
   const loadVotingData = useCallback(async () => {
     if (!hasLoadedOnceRef.current) {
       setLoading(true);
+    } else {
+      setRefreshing(true);
     }
     setError(null);
     try {
@@ -71,6 +75,7 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
       setError(err instanceof Error ? err.message : 'Unable to load student polls.');
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, [currentUser.id, currentUser.email]);
 
@@ -90,6 +95,7 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
   };
 
   const handleCastVote = async (poll: PollDTO) => {
+    if (submittingPollId) return;
     const chosenOptionId = selectedOptions[poll.id];
     if (!chosenOptionId) {
       const msg = 'Please select one of the answer options before casting your vote.';
@@ -179,12 +185,13 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
 
         <button
           type="button"
+          disabled={loading || refreshing}
           onClick={loadVotingData}
-          className="btn-secondary h-9 px-3.5 text-xs font-semibold shrink-0"
+          className="btn-secondary h-9 px-3.5 text-xs font-semibold shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
           title="Refresh polls"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh</span>
+          <RefreshCw className={`w-3.5 h-3.5 ${loading || refreshing ? 'animate-spin' : ''}`} />
+          <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>
         </button>
       </header>
 
@@ -274,11 +281,24 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
           {[1, 2].map(n => (
             <div
               key={n}
-              className="bg-white border border-[#E4E2DA] rounded-3xl p-6 sm:p-8 animate-pulse space-y-4"
+              className="bg-white border border-[#E4E2DA] rounded-2xl p-5 sm:p-6 space-y-5"
             >
-              <div className="h-5 w-48 bg-[#EDEAE0] rounded-lg" />
-              <div className="h-7 w-3/4 bg-[#EDEAE0] rounded-lg" />
-              <div className="h-16 w-full bg-[#F7F6EF] rounded-xl" />
+              <div className="flex items-center justify-between gap-3 pb-3.5 border-b border-[#E4E2DA]">
+                <SkeletonBlock className="h-3.5 w-48 rounded-md" />
+                <SkeletonBlock className="h-3.5 w-24 rounded-md" />
+              </div>
+              <div className="space-y-2">
+                <SkeletonBlock className="h-7 w-3/4 rounded-lg" />
+                <SkeletonBlock className="h-4 w-full rounded-md" />
+              </div>
+              <div className="space-y-2.5">
+                <SkeletonBlock className="h-12 w-full rounded-2xl" />
+                <SkeletonBlock className="h-12 w-full rounded-2xl" />
+              </div>
+              <div className="pt-4 border-t border-[#E4E2DA] flex items-center justify-between gap-4">
+                <SkeletonBlock className="h-3.5 w-44 rounded-md" />
+                <SkeletonBlock className="h-9 w-32 rounded-xl" />
+              </div>
             </div>
           ))}
         </div>
@@ -571,10 +591,12 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
                         type="button"
                         disabled={isSubmittingThis || !selectedOptions[poll.id]}
                         onClick={() => handleCastVote(poll)}
-                        className="btn-primary py-2.5 px-6 text-xs font-semibold disabled:opacity-50"
+                        className="btn-primary py-2.5 px-6 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
                       >
-                        <Vote className="w-4 h-4" />
-                        <span>{isSubmittingThis ? 'Recording Vote...' : 'Submit Vote'}</span>
+                        <InlineButtonLoader loading={isSubmittingThis} loadingText="Recording Vote...">
+                          <Vote className="w-4 h-4" />
+                          <span>Submit Vote</span>
+                        </InlineButtonLoader>
                       </button>
                     ) : (
                       <span className="text-xs text-[#77766F] italic">

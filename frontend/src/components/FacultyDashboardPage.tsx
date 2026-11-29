@@ -8,7 +8,7 @@ import {
   Sliders,
   Send
 } from 'lucide-react';
-import { useInstitutionalData, institutionalStore } from '../data/store';
+import { useInstitutionalData, institutionalStore, useWorkspaceLoadState } from '../data/store';
 import {
   AuthenticatedVotingUser,
   saveInstructorPreferenceBackend,
@@ -27,6 +27,7 @@ import {
 } from '../types/institutional';
 import { resolveFacultyInstructor } from '../utils/userTimetableScope';
 import { showAppPopup } from './ToastPopupHost';
+import { DashboardSkeleton, InlineButtonLoader } from './loading';
 
 interface FacultyDashboardPageProps {
   currentUser: AuthenticatedVotingUser;
@@ -41,6 +42,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
   onNavigate
 }) => {
   const store = useInstitutionalData();
+  const workspaceLoad = useWorkspaceLoadState();
   const computedTiming = computeAcademicScheduleConfig(store.timeStructure);
 
   const [activeTab, setActiveTab] = useState<'schedule' | 'preferences'>(
@@ -62,6 +64,8 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
     instructor: StaffWorkloadDTO | null;
     offerings: AssignmentOfferingDTO[];
   } | null>(null);
+  const [loadingLoadData, setLoadingLoadData] = useState(false);
+  const [isSavingPrefs, setIsSavingPrefs] = useState(false);
 
   // Teaching Preferences State
   const [preferredDays, setPreferredDays] = useState<DayOfWeek[]>(
@@ -86,14 +90,23 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
 
   useEffect(() => {
     if (!currentUser?.token) return;
+    let cancelled = false;
+    setLoadingLoadData(true);
     fetchMyStaffAssignmentsApi(currentUser, currentUser.institutionId)
       .then(res => {
+        if (cancelled) return;
         setMyLoadData({
           instructor: res.instructor,
           offerings: res.offerings || []
         });
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingLoadData(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [currentUser?.id, currentUser?.token, currentUser?.institutionId]);
 
   useEffect(() => {
@@ -169,7 +182,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
   };
 
   const handleSavePreferences = async () => {
-    if (!matchedInstructor) return;
+    if (!matchedInstructor || isSavingPrefs) return;
     if (!currentUser?.token) {
       showAppPopup({
         title: 'Sign-In Required',
@@ -178,6 +191,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
       });
       return;
     }
+    setIsSavingPrefs(true);
     try {
       await Promise.all([
         saveInstructorPreferenceBackend(currentUser, {
@@ -215,6 +229,8 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
             : 'Unable to save instructor preferences to Supabase.',
         variant: 'error'
       });
+    } finally {
+      setIsSavingPrefs(false);
     }
   };
 
@@ -286,8 +302,14 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
         </button>
       </header>
 
-      {/* 2. Compact Hairline Key Metrics Strip */}
-      <div className="sf-card-white overflow-hidden grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA]">
+      {(workspaceLoad.isLoading || (loadingLoadData && !myLoadData)) &&
+      !matchedInstructor &&
+      store.sections.length === 0 ? (
+        <DashboardSkeleton showHero={false} metricCount={4} cardCount={2} />
+      ) : (
+        <>
+          {/* 2. Compact Hairline Key Metrics Strip */}
+          <div className="sf-card-white overflow-hidden grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA]">
         <div className="px-4 py-3.5 space-y-0.5">
           <div className="text-[11px] font-medium text-[#77766F] flex items-center justify-between">
             <span>Weekly Workload</span>
@@ -715,15 +737,20 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
             <div className="pt-4 border-t border-[#E4E2DA] flex justify-end">
               <button
                 type="button"
+                disabled={isSavingPrefs}
                 onClick={handleSavePreferences}
-                className="btn-primary h-10 px-5 text-xs font-semibold"
+                className="btn-primary h-10 px-5 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <Send className="w-3.5 h-3.5" />
-                <span>Save Changes</span>
+                <InlineButtonLoader loading={isSavingPrefs} loadingText="Saving...">
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Save Changes</span>
+                </InlineButtonLoader>
               </button>
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

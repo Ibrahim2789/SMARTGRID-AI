@@ -30,9 +30,11 @@ import {
   ShieldCheck,
   User,
   Upload,
-  Check
+  Check,
+  AlertCircle,
+  Loader2
 } from 'lucide-react';
-import { useInstitutionalData, institutionalStore } from '../data/store';
+import { useInstitutionalData, institutionalStore, useWorkspaceLoadState } from '../data/store';
 import { computeAcademicScheduleConfig } from '../types/institutional';
 import {
   AuthenticatedVotingUser,
@@ -46,6 +48,7 @@ import { UniversityOnboardingModal } from './UniversityOnboardingModal';
 import { DataImportWizard } from './DataImportWizard';
 import { GlobalSearch } from './GlobalSearch';
 import { showAppPopup } from './ToastPopupHost';
+import { InlineButtonLoader } from './loading';
 
 interface AuthenticatedLayoutProps {
   activeRoute: RouteType;
@@ -56,6 +59,7 @@ interface AuthenticatedLayoutProps {
   onOpenAuth?: (mode?: 'signin' | 'signup') => void;
   currentUser: AuthenticatedVotingUser;
   onSwitchUser?: (user: AuthenticatedVotingUser) => void;
+  onRetryWorkspaceSync?: () => void;
   children: React.ReactNode;
 }
 
@@ -69,9 +73,13 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
   onOpenSetupStep,
   onSignOut,
   currentUser,
+  onRetryWorkspaceSync,
   children
 }) => {
   const storeSnapshot = useInstitutionalData();
+  const workspaceLoadState = useWorkspaceLoadState();
+  const [togglingTermId, setTogglingTermId] = useState<string | null>(null);
+  const [isResettingWorkspace, setIsResettingWorkspace] = useState(false);
   const activeTiming = computeAcademicScheduleConfig(storeSnapshot.timeStructure);
   const mainScrollRef = useRef<HTMLDivElement>(null);
 
@@ -233,7 +241,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
     storeSnapshot.institutionProfile?.name || currentUser.institution || 'University Workspace';
 
   const handleToggleTermActive = async (termId: string) => {
-    if (!isAdminRole) return;
+    if (!isAdminRole || togglingTermId) return;
     const term = storeSnapshot.terms.find(t => t.id === termId);
     const nextStatus = term?.status === 'active' ? 'draft' : 'active';
     if (!currentUser?.token) {
@@ -244,6 +252,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
       });
       return;
     }
+    setTogglingTermId(termId);
     try {
       await updateSemesterBackend(currentUser, termId, {
         status: nextStatus,
@@ -256,6 +265,8 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
         message: err?.message || 'Unable to update semester status in Supabase.',
         variant: 'error'
       });
+    } finally {
+      setTogglingTermId(null);
     }
   };
 
@@ -1028,8 +1039,10 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                 </div>
                 {isAdminRole && (
                   <button
+                    type="button"
+                    disabled={isResettingWorkspace}
                     onClick={async () => {
-                      setActiveUtilityPanel(null);
+                      if (isResettingWorkspace) return;
                       if (!currentUser?.token) {
                         showAppPopup({
                           title: 'Authentication Required',
@@ -1038,6 +1051,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                         });
                         return;
                       }
+                      setIsResettingWorkspace(true);
                       try {
                         const res = await resetInstitutionWorkspaceBackend(
                           currentUser,
@@ -1048,6 +1062,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                           res.workspace,
                           currentUser.id
                         );
+                        setActiveUtilityPanel(null);
                         showAppPopup({
                           title: 'Workspace Reset',
                           message: 'Institution workspace has been reset in Supabase.',
@@ -1059,12 +1074,16 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                           message: err?.message || 'Unable to reset workspace in Supabase.',
                           variant: 'error'
                         });
+                      } finally {
+                        setIsResettingWorkspace(false);
                       }
                     }}
-                    className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#292929] hover:bg-[#333333] text-xs font-medium text-[#EAE8E1] border border-[#383838] cursor-pointer"
+                    className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#292929] hover:bg-[#333333] disabled:opacity-60 text-xs font-medium text-[#EAE8E1] border border-[#383838] cursor-pointer"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Reset Workspace</span>
+                    <InlineButtonLoader loading={isResettingWorkspace} loadingText="Resetting...">
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reset Workspace</span>
+                    </InlineButtonLoader>
                   </button>
                 )}
               </div>
@@ -1194,11 +1213,13 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                     ) : (
                       storeSnapshot.terms.map(term => {
                         const isTermActive = term.status === 'active';
+                        const isToggling = togglingTermId === term.id;
                         return (
                           <button
                             key={term.id}
+                            disabled={Boolean(togglingTermId)}
                             onClick={() => handleToggleTermActive(term.id)}
-                            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors disabled:opacity-60 ${
                               isTermActive
                                 ? 'bg-[#383838] text-white'
                                 : 'text-[#C2C0B8] hover:bg-[#2C2C2C] hover:text-white'
@@ -1207,9 +1228,11 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                             <span className="text-[11.5px] truncate text-left pr-2">
                               {term.name}
                             </span>
-                            {isTermActive && (
+                            {isToggling ? (
+                              <Loader2 className="w-3.5 h-3.5 text-[#B8EEEE] animate-spin shrink-0" />
+                            ) : isTermActive ? (
                               <Check className="w-3.5 h-3.5 text-[#B7F77C] shrink-0" />
-                            )}
+                            ) : null}
                           </button>
                         );
                       })
@@ -1574,6 +1597,23 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
         </div>
 
         <main className="flex-1 w-full max-w-[1340px] mx-auto px-6 sm:px-10 lg:px-12 py-6 lg:py-8">
+          {workspaceLoadState.error && !workspaceLoadState.isLoading && (
+            <div className="mb-5 p-3.5 rounded-xl bg-[#FDE8E8] border border-[#F5B5B5] flex flex-wrap items-center justify-between gap-3 text-xs text-[#8B1E1E]">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span className="truncate font-medium">{workspaceLoadState.error}</span>
+              </div>
+              {onRetryWorkspaceSync && (
+                <button
+                  type="button"
+                  onClick={onRetryWorkspaceSync}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-[#F5B5B5] text-[#8B1E1E] font-semibold hover:bg-[#FFF5F5] cursor-pointer shrink-0"
+                >
+                  Retry Sync
+                </button>
+              )}
+            </div>
+          )}
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={`${activeRoute}-${activeRoute === 'setup' ? setupStep : activeRoute === 'feedback' ? activeInsightSubView : 'base'}`}

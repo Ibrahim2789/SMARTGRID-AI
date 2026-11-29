@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { RouteType } from './SmartGridNav';
-import { useInstitutionalData, institutionalStore } from '../data/store';
+import { useInstitutionalData, institutionalStore, useWorkspaceLoadState } from '../data/store';
 import {
   DayOfWeek,
   FridayMode,
@@ -32,6 +32,7 @@ import {
 import { DataImportWizard } from './DataImportWizard';
 import { UniversityOnboardingModal } from './UniversityOnboardingModal';
 import { showAppPopup } from './ToastPopupHost';
+import { PageSkeleton, InlineButtonLoader } from './loading';
 import {
   AuthenticatedVotingUser,
   getStoredUser,
@@ -133,6 +134,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
   onSwitchUser
 }) => {
   const store = useInstitutionalData();
+  const workspaceLoad = useWorkspaceLoadState();
   const profile = store.institutionProfile;
   const ts = store.timeStructure;
   const institutionName =
@@ -141,6 +143,14 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
   const isAdmin = isUserAdminRole(currentUser?.role || 'Registrar');
 
   const [activeTab, setActiveTab] = useState<ConfigTab>('timings');
+  const [isSavingConfig, setIsSavingConfig] = useState(false);
+  const [isResettingConfig, setIsResettingConfig] = useState(false);
+  const [isAddingSemester, setIsAddingSemester] = useState(false);
+  const [busyTermAction, setBusyTermAction] = useState<{
+    id: string;
+    type: 'toggle' | 'delete';
+  } | null>(null);
+  const [updatingPolicy, setUpdatingPolicy] = useState<TimetableManagementPolicy | null>(null);
 
   // --- Academic Configuration Form State ---
   const [dayStartTime, setDayStartTime] = useState<string>(
@@ -278,7 +288,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
 
   const handleAddSemester = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin || !newSemName.trim() || !newSemCode.trim()) return;
+    if (!isAdmin || isAddingSemester || !newSemName.trim() || !newSemCode.trim()) return;
     const authUser = resolveAuthUser();
     const targetInstId =
       store.institutionProfile?.id || authUser?.institutionId || institutionalStore.getCurrentInstitutionId();
@@ -292,6 +302,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
       return;
     }
 
+    setIsAddingSemester(true);
     try {
       const res = await createSemesterBackend(authUser, {
         universityId: targetInstId,
@@ -327,6 +338,8 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
         message: err?.message || 'Unable to save semester to Supabase.',
         variant: 'error'
       });
+    } finally {
+      setIsAddingSemester(false);
     }
   };
 
@@ -465,7 +478,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
 
   const handleSaveConfiguration = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!isAdmin) return;
+    if (!isAdmin || isSavingConfig) return;
 
     const validation = validateAcademicTimingConfig(draftTimingConfig);
     if (!validation.valid) {
@@ -490,6 +503,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
       return;
     }
 
+    setIsSavingConfig(true);
     try {
       await updateUniversitySettingsBackend(authUser, targetInstId, {
         ...draftTimingConfig,
@@ -513,11 +527,13 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
         message: err?.message || 'Unable to save academic configuration to Supabase.',
         variant: 'error'
       });
+    } finally {
+      setIsSavingConfig(false);
     }
   };
 
   const handleResetToDefaults = async () => {
-    if (!isAdmin) return;
+    if (!isAdmin || isResettingConfig) return;
     setTimingValidationErrors([]);
     const authUser = resolveAuthUser();
     const targetInstId =
@@ -531,6 +547,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
       return;
     }
 
+    setIsResettingConfig(true);
     try {
       await updateUniversitySettingsBackend(authUser, targetInstId, {
         ...DEFAULT_ACADEMIC_TIMING_CONFIG,
@@ -544,6 +561,8 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
         message: err?.message || 'Unable to reset academic timings in Supabase.',
         variant: 'error'
       });
+    } finally {
+      setIsResettingConfig(false);
     }
   };
 
@@ -618,6 +637,10 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
     );
   }
 
+  if (workspaceLoad.isLoading && store.terms.length === 0 && store.departments.length === 0) {
+    return <PageSkeleton cards={4} columns={2} />;
+  }
+
   return (
     <div className="space-y-6 pb-8">
       {/* 1. CLEAN PAGE HEADER */}
@@ -638,21 +661,26 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
         <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
+            disabled={isResettingConfig || isSavingConfig}
             onClick={handleResetToDefaults}
-            className="btn-secondary text-xs h-9 px-3.5 whitespace-nowrap shrink-0"
+            className="btn-secondary text-xs h-9 px-3.5 whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset Defaults</span>
+            <InlineButtonLoader loading={isResettingConfig} loadingText="Resetting...">
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset Defaults</span>
+            </InlineButtonLoader>
           </button>
 
           <button
             type="button"
-            disabled={!liveValidation.valid}
+            disabled={!liveValidation.valid || isSavingConfig || isResettingConfig}
             onClick={() => handleSaveConfiguration()}
-            className="btn-primary text-xs h-9 px-4 whitespace-nowrap shrink-0 disabled:opacity-50"
+            className="btn-primary text-xs h-9 px-4 whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Save Changes</span>
+            <InlineButtonLoader loading={isSavingConfig} loadingText="Saving...">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Save Changes</span>
+            </InlineButtonLoader>
           </button>
         </div>
       </header>
@@ -1611,20 +1639,25 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                 <div className="flex items-center gap-2.5 shrink-0">
                   <button
                     type="button"
+                    disabled={isResettingConfig || isSavingConfig}
                     onClick={handleResetToDefaults}
-                    className="btn-secondary text-xs h-9 px-3.5 whitespace-nowrap"
+                    className="btn-secondary text-xs h-9 px-3.5 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Reset Defaults</span>
+                    <InlineButtonLoader loading={isResettingConfig} loadingText="Resetting...">
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reset Defaults</span>
+                    </InlineButtonLoader>
                   </button>
                   <button
                     type="button"
-                    disabled={!liveValidation.valid}
+                    disabled={!liveValidation.valid || isSavingConfig || isResettingConfig}
                     onClick={() => handleSaveConfiguration()}
-                    className="btn-primary text-xs h-9 px-4 whitespace-nowrap disabled:opacity-50"
+                    className="btn-primary text-xs h-9 px-4 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Save Changes</span>
+                    <InlineButtonLoader loading={isSavingConfig} loadingText="Saving...">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Save Changes</span>
+                    </InlineButtonLoader>
                   </button>
                 </div>
               </div>
@@ -1837,7 +1870,9 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
+                        disabled={busyTermAction !== null}
                         onClick={async () => {
+                          if (busyTermAction !== null) return;
                           const authUser = resolveAuthUser();
                           if (!authUser?.token) {
                             showAppPopup({
@@ -1848,6 +1883,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                             return;
                           }
                           const nextStatus = isActive ? 'draft' : 'active';
+                          setBusyTermAction({ id: term.id, type: 'toggle' });
                           try {
                             await updateSemesterBackend(authUser, term.id, {
                               status: nextStatus,
@@ -1861,20 +1897,29 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                               message: err?.message || 'Unable to update semester status in Supabase.',
                               variant: 'error'
                             });
+                          } finally {
+                            setBusyTermAction(null);
                           }
                         }}
-                        className={`h-8 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        className={`h-8 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed ${
                           isActive
                             ? 'bg-white text-[#171717] border-[#E4E2DA] hover:bg-[#F7F6EF]'
                             : 'bg-[#171717] text-white border-[#171717]'
                         }`}
                       >
-                        {isActive ? 'Deactivate' : 'Activate'}
+                        <InlineButtonLoader
+                          loading={busyTermAction?.id === term.id && busyTermAction.type === 'toggle'}
+                          loadingText="Updating..."
+                        >
+                          <span>{isActive ? 'Deactivate' : 'Activate'}</span>
+                        </InlineButtonLoader>
                       </button>
                       {store.terms.length > 1 && (
                         <button
                           type="button"
+                          disabled={busyTermAction !== null}
                           onClick={async () => {
+                            if (busyTermAction !== null) return;
                             const authUser = resolveAuthUser();
                             if (!authUser?.token) {
                               showAppPopup({
@@ -1884,6 +1929,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                               });
                               return;
                             }
+                            setBusyTermAction({ id: term.id, type: 'delete' });
                             try {
                               await deleteSemesterBackend(authUser, term.id);
                               institutionalStore.deleteTerm(term.id);
@@ -1894,12 +1940,18 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                                 message: err?.message || 'Unable to delete semester from Supabase.',
                                 variant: 'error'
                               });
+                            } finally {
+                              setBusyTermAction(null);
                             }
                           }}
-                          className="h-8 w-8 rounded-lg border border-[#E4E2DA] bg-white hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] flex items-center justify-center transition-colors cursor-pointer"
+                          className="h-8 w-8 rounded-lg border border-[#E4E2DA] bg-white hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                           title="Delete semester"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <InlineButtonLoader
+                            loading={busyTermAction?.id === term.id && busyTermAction.type === 'delete'}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </InlineButtonLoader>
                         </button>
                       )}
                     </div>
@@ -2011,11 +2063,13 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
 
               <button
                 type="submit"
-                disabled={!newSemName.trim() || !newSemCode.trim()}
-                className="w-full btn-primary h-10 text-xs disabled:opacity-50"
+                disabled={isAddingSemester || !newSemName.trim() || !newSemCode.trim()}
+                className="w-full btn-primary h-10 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add Semester</span>
+                <InlineButtonLoader loading={isAddingSemester} loadingText="Adding Semester...">
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Semester</span>
+                </InlineButtonLoader>
               </button>
             </form>
           </section>
@@ -2044,7 +2098,9 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
             <div className="space-y-3">
               <button
                 type="button"
+                disabled={updatingPolicy !== null}
                 onClick={async () => {
+                  if (updatingPolicy !== null) return;
                   const authUser = resolveAuthUser();
                   const targetInstId =
                     store.institutionProfile?.id ||
@@ -2058,6 +2114,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                     });
                     return;
                   }
+                  setUpdatingPolicy('whole_university');
                   try {
                     await updateUniversitySettingsBackend(authUser, targetInstId, {
                       timetableManagementPolicy: 'whole_university'
@@ -2070,17 +2127,26 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                       message: err?.message || 'Unable to update policy in Supabase.',
                       variant: 'error'
                     });
+                  } finally {
+                    setUpdatingPolicy(null);
                   }
                 }}
-                className={`w-full p-4 rounded-xl border text-left transition-colors cursor-pointer ${
+                className={`w-full p-4 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                   currentPolicy === 'whole_university'
                     ? 'bg-[#171717] text-white border-[#171717]'
                     : 'bg-white text-[#171717] border-[#E4E2DA] hover:bg-[#F7F6EF]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold">Whole-University Integrated</span>
-                  {currentPolicy === 'whole_university' && (
+                  <span className="inline-flex items-center gap-2 text-xs font-semibold">
+                    <InlineButtonLoader
+                      loading={updatingPolicy === 'whole_university'}
+                      loadingText="Updating Policy..."
+                    >
+                      <span>Whole-University Integrated</span>
+                    </InlineButtonLoader>
+                  </span>
+                  {currentPolicy === 'whole_university' && updatingPolicy !== 'whole_university' && (
                     <Check className="w-4 h-4 text-[#B7F77C]" />
                   )}
                 </div>
@@ -2088,7 +2154,9 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
 
               <button
                 type="button"
+                disabled={updatingPolicy !== null}
                 onClick={async () => {
+                  if (updatingPolicy !== null) return;
                   const authUser = resolveAuthUser();
                   const targetInstId =
                     store.institutionProfile?.id ||
@@ -2102,6 +2170,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                     });
                     return;
                   }
+                  setUpdatingPolicy('department_wise');
                   try {
                     await updateUniversitySettingsBackend(authUser, targetInstId, {
                       timetableManagementPolicy: 'department_wise'
@@ -2114,17 +2183,26 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                       message: err?.message || 'Unable to update policy in Supabase.',
                       variant: 'error'
                     });
+                  } finally {
+                    setUpdatingPolicy(null);
                   }
                 }}
-                className={`w-full p-4 rounded-xl border text-left transition-colors cursor-pointer ${
+                className={`w-full p-4 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                   currentPolicy === 'department_wise'
                     ? 'bg-[#171717] text-white border-[#171717]'
                     : 'bg-white text-[#171717] border-[#E4E2DA] hover:bg-[#F7F6EF]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold">Department-Wise Isolation</span>
-                  {currentPolicy === 'department_wise' && (
+                  <span className="inline-flex items-center gap-2 text-xs font-semibold">
+                    <InlineButtonLoader
+                      loading={updatingPolicy === 'department_wise'}
+                      loadingText="Updating Policy..."
+                    >
+                      <span>Department-Wise Isolation</span>
+                    </InlineButtonLoader>
+                  </span>
+                  {currentPolicy === 'department_wise' && updatingPolicy !== 'department_wise' && (
                     <Check className="w-4 h-4 text-[#B7F77C]" />
                   )}
                 </div>
