@@ -760,6 +760,22 @@ class SmartGridBackendTests(unittest.TestCase):
         row_invalid = lines[2]
         self.assertFalse(bool(row_invalid[0].strip())) # missing code should fail validation
 
+    def test_17_startup_initialization_is_non_destructive(self) -> None:
+        """Ensure initialize_voting_database() only checks connectivity and never deletes/mutates institutions."""
+        from unittest.mock import MagicMock, patch
+
+        mock_client = MagicMock()
+        mock_client.select.return_value = [{"id": "inst-real-1"}]
+
+        with patch("database.get_supabase_client", return_value=mock_client):
+            initialize_voting_database()
+
+        mock_client.select.assert_called_once_with("institutions", select="id", limit=1)
+        mock_client.delete.assert_not_called()
+        mock_client.update.assert_not_called()
+        mock_client.upsert.assert_not_called()
+        mock_client.insert.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

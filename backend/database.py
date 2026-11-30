@@ -115,8 +115,8 @@ def verify_auth_token(token: str) -> Optional[Dict[str, Any]]:
 
 def initialize_voting_database() -> None:
     """
-    Verifies Supabase connectivity and removes any legacy sample/demo institutions
-    and test accounts without seeding sample records.
+    Verifies Supabase PostgreSQL connectivity and schema reachability at startup
+    without deleting, modifying, or seeding any institutional records.
     """
     client = get_supabase_client()
     if client is None:
@@ -124,13 +124,11 @@ def initialize_voting_database() -> None:
         return
 
     try:
-        # Remove any sample institutions (cascades to sample batches, users, courses, polls)
-        client.delete("institutions", {"is_sample": "eq.true"})
-        client.delete("institutions", {"id": "in.(inst-western-poly,inst-apex-tech)"})
+        client.select("institutions", select="id", limit=1)
     except SupabaseQueryError as err:
         if err.status_code in (401, 403):
             print(
-                "[SmartGrid] Supabase RLS blocked startup cleanup (ensure SUPABASE_SERVICE_ROLE_KEY is active): "
+                "[SmartGrid] Supabase RLS blocked startup check (ensure SUPABASE_SERVICE_ROLE_KEY is active): "
                 f"{err.message}"
             )
         else:

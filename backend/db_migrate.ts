@@ -36,7 +36,30 @@ function isLocalHostConnection(dbUrl: string): boolean {
   }
 }
 
-export async function runDatabaseMigrations(): Promise<DbMigrationStatus> {
+export interface RunDatabaseMigrationsOptions {
+  createPool?: (dbUrl: string) => Pick<Pool, 'connect' | 'end'>;
+}
+
+export async function runDatabaseMigrations(
+  options?: RunDatabaseMigrationsOptions
+): Promise<DbMigrationStatus> {
+  const runStartupMigrations =
+    (process.env.RUN_STARTUP_MIGRATIONS || '').trim().toLowerCase() === 'true';
+  if (!runStartupMigrations) {
+    lastMigrationStatus = {
+      executed: false,
+      succeeded: false,
+      skippedReason:
+        'RUN_STARTUP_MIGRATIONS is not enabled (set RUN_STARTUP_MIGRATIONS=true to run startup migrations).',
+      rlsTablesChecked: 0,
+      rlsEnabledCount: 0,
+      verifiedTablesCount: 0,
+      ranAt: new Date().toISOString()
+    };
+    console.log('[DB Migration] Skipped: RUN_STARTUP_MIGRATIONS is not enabled.');
+    return lastMigrationStatus;
+  }
+
   const dbUrl = (process.env.SUPABASE_DB_URL || '').trim();
   if (!dbUrl || dbUrl.includes('[YOUR-PASSWORD]') || dbUrl.toLowerCase().includes('placeholder')) {
     lastMigrationStatus = {
@@ -77,12 +100,14 @@ export async function runDatabaseMigrations(): Promise<DbMigrationStatus> {
     );
   }
 
-  const pool = new Pool({
-    connectionString: dbUrl,
-    ssl: isLocalHostConnection(dbUrl) ? undefined : { rejectUnauthorized: false },
-    connectionTimeoutMillis: 8000,
-    idleTimeoutMillis: 5000
-  });
+  const pool = options?.createPool
+    ? options.createPool(dbUrl)
+    : new Pool({
+        connectionString: dbUrl,
+        ssl: isLocalHostConnection(dbUrl) ? undefined : { rejectUnauthorized: false },
+        connectionTimeoutMillis: 8000,
+        idleTimeoutMillis: 5000
+      });
 
   let client: PoolClient | null = null;
   try {

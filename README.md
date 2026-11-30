@@ -75,6 +75,7 @@ No fake credentials are embedded in the repository. Follow these steps to provis
    cp .env.example .env
    ```
 2. Fill in `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_DB_URL`, and `SMARTGRID_AUTH_SECRET`.
+3. Keep `RUN_STARTUP_MIGRATIONS=false` (the default) when deploying against the authoritative `FINAL_SUPABASE_SCHEMA.sql`. Startup SQL migrations in `backend/db_migrate.ts` are **opt-in** and execute **only** when `RUN_STARTUP_MIGRATIONS=true` is explicitly set.
 
 ### Step 6: Install Dependencies & Run the Backend and Frontend
 1. Create and activate a Python virtual environment from the project root:

@@ -162,8 +162,17 @@ def _dispatch_json(method: str, url: str, token: Optional[str] = None, body: Opt
     if token:
         headers["Authorization"] = f"Bearer {token}"
     raw = json.dumps(body).encode("utf-8") if body is not None else b""
-    status, _hdrs, resp_bytes = main.app.dispatch(method, url, headers, raw)
-    return status, json.loads(resp_bytes.decode("utf-8"))
+    if hasattr(main.app, "dispatch"):
+        status, _hdrs, resp_bytes = main.app.dispatch(method, url, headers, raw)
+        return status, json.loads(resp_bytes.decode("utf-8"))
+    from fastapi.testclient import TestClient
+
+    with TestClient(main.app) as client:
+        resp = client.request(method, url, headers=headers, content=raw)
+        data = resp.json()
+        if resp.status_code >= 400 and isinstance(data, dict) and isinstance(data.get("detail"), dict):
+            data = data["detail"]
+        return resp.status_code, data
 
 
 class VotingAndValidationTests(unittest.TestCase):
