@@ -650,6 +650,7 @@ def _safe_select(client: Any, table: str, filters: Dict[str, str], select: str =
 
 def load_institution_context(client: Any, institution_id: str) -> Dict[str, Any]:
     depts = _safe_select(client, "departments", {"institution_id": f"eq.{institution_id}"})
+    programs = _safe_select(client, "academic_programs", {"institution_id": f"eq.{institution_id}"})
     rooms = _safe_select(client, "classrooms", {"institution_id": f"eq.{institution_id}"})
     labs = _safe_select(client, "laboratories", {"institution_id": f"eq.{institution_id}"})
     instructors = _safe_select(client, "instructors", {"institution_id": f"eq.{institution_id}"})
@@ -663,8 +664,9 @@ def load_institution_context(client: Any, institution_id: str) -> Dict[str, Any]
 
     equip_by_room: Dict[str, List[str]] = defaultdict(list)
     for eq in equip:
-        if eq.get("room_id") and eq.get("equipment_name"):
-            equip_by_room[eq["room_id"]].append(eq["equipment_name"])
+        eq_room_id = eq.get("classroom_id") or eq.get("laboratory_id") or eq.get("room_id")
+        if eq_room_id and eq.get("equipment_name"):
+            equip_by_room[str(eq_room_id)].append(eq["equipment_name"])
 
     dept_by_code = {str(d["code"]).strip().upper(): d for d in depts if d.get("code")}
     dept_by_name = {str(d["name"]).strip().lower(): d for d in depts if d.get("name")}
@@ -712,6 +714,7 @@ def load_institution_context(client: Any, institution_id: str) -> Dict[str, Any]
 
     return {
         "departments": depts,
+        "programs": programs,
         "dept_by_code": dept_by_code,
         "dept_by_name": dept_by_name,
         "dept_by_id": dept_by_id,
@@ -877,6 +880,22 @@ def validate_and_stage_import(
         if not k:
             return None
         return staged_depts_by_code.get(k.upper()) or ctx["dept_by_name"].get(k.lower())
+
+    def resolve_dept_and_program(dept_code_hint: str, batch_code_str: str) -> Tuple[Optional[str], Optional[str]]:
+        dept_obj = resolve_dept(dept_code_hint)
+        if not dept_obj and batch_code_str:
+            for part in batch_code_str.upper().replace("_", "-").split("-"):
+                if part:
+                    dept_obj = resolve_dept(part)
+                    if dept_obj:
+                        break
+        dept_id_val = str(dept_obj.get("id") or "") or None if dept_obj else None
+        prog_id_val = None
+        if dept_id_val:
+            prog_obj = next((p for p in (ctx.get("programs") or []) if p.get("department_id") == dept_id_val), None)
+            if prog_obj:
+                prog_id_val = prog_obj.get("id")
+        return dept_id_val, prog_id_val
 
     def resolve_instructor(key: str) -> Optional[Dict[str, Any]]:
         k = key.strip()
@@ -1515,9 +1534,12 @@ def validate_and_stage_import(
                     else:
                         action = "update"
                         eff_batch_code = batch_code or (code.split("-")[0] if "-" in code else code)
+                        dept_id_val, prog_id_val = resolve_dept_and_program(dept_raw, code)
                         payload = {
                             "name": name,
                             "batch_code": eff_batch_code,
+                            "department_id": dept_id_val,
+                            "program_id": prog_id_val or existing.get("program_id"),
                             "department_code": dept_raw,
                             "year": year_val,
                             "semester": sem_val,
@@ -1532,11 +1554,14 @@ def validate_and_stage_import(
                 elif not errors and action == "create":
                     new_id = f"batch-{uuid.uuid4().hex[:8]}"
                     eff_batch_code = batch_code or (code.split("-")[0] if "-" in code else code)
+                    dept_id_val, prog_id_val = resolve_dept_and_program(dept_raw, code)
                     payload = {
                         "id": new_id,
                         "code": code,
                         "batch_code": eff_batch_code,
                         "name": name,
+                        "department_id": dept_id_val,
+                        "program_id": prog_id_val,
                         "department_code": dept_raw,
                         "year": year_val,
                         "semester": sem_val,
@@ -2275,6 +2300,7 @@ def validate_and_stage_import(
                     existing_b = staged_batches_by_code.get(cohort_code)
                     resolved_dept_code = dept_code or (cohort_code.split("-")[1] if "-" in cohort_code and len(cohort_code.split("-")) >= 2 else "GEN")
                     resolved_b_name = cohort_name_raw or (f"{eff_batch_code} {resolved_dept_code} Section {eff_section}".strip() if eff_batch_code else f"Cohort {cohort_code}")
+                    dept_id_val, prog_id_val = resolve_dept_and_program(resolved_dept_code, cohort_code)
                     if not existing_b:
                         b_id = f"batch-{uuid.uuid4().hex[:8]}"
                         b_pay = {
@@ -2282,6 +2308,8 @@ def validate_and_stage_import(
                             "code": cohort_code,
                             "batch_code": eff_batch_code or cohort_code,
                             "name": resolved_b_name,
+                            "department_id": dept_id_val,
+                            "program_id": prog_id_val,
                             "department_code": resolved_dept_code,
                             "year": year_val,
                             "semester": sem_val,
@@ -2303,6 +2331,8 @@ def validate_and_stage_import(
                             b_upd = {
                                 "name": cohort_name_raw or existing_b.get("name") or resolved_b_name,
                                 "batch_code": eff_batch_code or existing_b.get("batch_code") or cohort_code,
+                                "department_id": dept_id_val or existing_b.get("department_id"),
+                                "program_id": prog_id_val or existing_b.get("program_id"),
                                 "department_code": dept_code or existing_b.get("department_code") or resolved_dept_code,
                                 "year": int(year_raw) if year_raw else existing_b.get("year", 1),
                                 "semester": int(sem_raw) if sem_raw else existing_b.get("semester", 1),
@@ -2536,6 +2566,8 @@ def _sync_equipment_rows(
             [
                 {
                     "institution_id": institution_id,
+                    "classroom_id": room_id if room_kind == "classroom" else None,
+                    "laboratory_id": room_id if room_kind == "laboratory" else None,
                     "room_id": room_id,
                     "room_kind": room_kind,
                     "equipment_name": item,

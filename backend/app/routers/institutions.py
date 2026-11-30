@@ -177,8 +177,9 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
 
     equip_by_room: Dict[str, List[str]] = defaultdict(list)
     for eq in room_equip:
-        if eq.get("room_id") and eq.get("equipment_name"):
-            equip_by_room[eq["room_id"]].append(eq["equipment_name"])
+        eq_room_id = eq.get("classroom_id") or eq.get("laboratory_id") or eq.get("room_id")
+        if eq_room_id and eq.get("equipment_name"):
+            equip_by_room[str(eq_room_id)].append(eq["equipment_name"])
 
     bld_by_name = {str(b.get("name") or "").lower(): b["id"] for b in buildings}
     bld_by_code = {str(b.get("code") or "").lower(): b["id"] for b in buildings}
@@ -219,7 +220,7 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
         }
         for b in buildings
     ]
-    default_bld_id = mapped_buildings[0]["id"] if mapped_buildings else f"bld-{inst_id}"
+    default_bld_id = mapped_buildings[0]["id"] if mapped_buildings else ""
 
     mapped_terms = [
         {
@@ -383,7 +384,7 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
                 "labHours": lab_h,
                 "requiredRoomType": c.get("required_room_type") or ("lab" if ct == "lab" else "lecture"),
                 "assignedInstructorId": c.get("assigned_instructor_id") or (first_lec or {}).get("instructor_id") or "",
-                "assignedLabEngineerId": c.get("assigned_lab_engineer_id") or (first_lab or {}).get("lab_engineer_id") or (first_lab or {}).get("instructor_id") or "",
+                "assignedLabEngineerId": c.get("assigned_lab_engineer_id") or (first_lab or {}).get("lab_engineer_id") or "",
                 "assignedBatchId": c.get("assigned_batch_id") or "",
                 "enrolledBatchIds": enrolled_by_course.get(c["id"], []),
                 "semester": c.get("semester_number"),
@@ -393,7 +394,7 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
             }
         )
 
-    active_term_id = mapped_terms[0]["id"] if mapped_terms else "term-default"
+    active_term_id = mapped_terms[0]["id"] if mapped_terms else ""
     mapped_groups = []
     for b in batches:
         d_code = str(b.get("department_code") or "").upper()
@@ -491,7 +492,7 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
             assignments[sec_id] = {
                 "day": e["day_of_week"],
                 "timeSlot": _format_entry_time_slot(e["start_time"], e["end_time"]),
-                "roomId": e["room_id"],
+                "roomId": e.get("classroom_id") or e.get("laboratory_id") or e.get("room_id") or "",
                 "durationMinutes": dur,
                 "sessionType": "Lab" if is_lab else "Lecture",
                 "spanSlots": 3 if is_lab else 1,

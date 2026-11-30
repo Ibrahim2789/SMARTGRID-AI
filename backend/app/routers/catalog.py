@@ -10,15 +10,20 @@ from typing import Any, Dict, List, Optional
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     CATALOG_MANAGER_ROLES,
+    FACULTY_ROLES,
     assert_institution_access,
     get_query_param,
     parse_json_body,
     raise_supabase_http_error,
     require_auth_user,
+    resolve_batch_department_id,
     resolve_matching_batches_for_course,
     safe_json_loads,
     safe_select_optional,
+    sanitize_building_id,
+    sanitize_term_id,
     scoped_uni_id,
+    strip_synthetic_session_suffix,
     write_audit_log,
 )
 from database import now_iso
@@ -531,18 +536,39 @@ async def create_batch(request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail={"error": "Batch code is required."})
 
     batch_id = str(body.get("id") or f"batch-{uuid.uuid4().hex[:8]}")
+    dept_code = str(body.get("departmentCode") or "GEN").strip().upper()
+    prog_id = str(body.get("programId") or "").strip() or None
     client = require_supabase_client()
     try:
+        depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
+        progs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
+        sems = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id")
+        valid_dept_ids = {d["id"] for d in depts if d.get("id")}
+        valid_prog_ids = {p["id"] for p in progs if p.get("id")}
+        valid_term_ids = {s["id"] for s in sems if s.get("id")}
+
+        req_dept_id = str(body.get("departmentId") or "").strip()
+        resolved_dept_id = (
+            req_dept_id
+            if req_dept_id and req_dept_id in valid_dept_ids
+            else (resolve_batch_department_id({"code": code, "department_code": dept_code, "program_id": prog_id}, depts, progs) or None)
+        )
+        if prog_id and prog_id not in valid_prog_ids:
+            prog_id = None
+        if not prog_id and resolved_dept_id:
+            prog_id = next((p["id"] for p in progs if p.get("department_id") == resolved_dept_id), None)
+
         inserted = client.insert(
             "batches",
             {
                 "id": batch_id,
                 "institution_id": uni_id,
+                "department_id": resolved_dept_id,
                 "code": code,
                 "name": name,
-                "department_code": str(body.get("departmentCode") or "GEN").strip().upper(),
-                "program_id": body.get("programId") or None,
-                "term_id": body.get("termId") or None,
+                "department_code": dept_code,
+                "program_id": prog_id,
+                "term_id": sanitize_term_id(body.get("termId"), valid_term_ids),
                 "batch_code": str(body.get("batchCode") or code.split("-")[0]).strip().upper(),
                 "section": str(body.get("section") or "A").strip().upper(),
                 "home_room": str(body.get("homeRoom") or ""),
@@ -571,6 +597,7 @@ async def update_batch(batchId: str, request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
     try:
         existing = _fetch_owned_row(client, "batches", batchId, auth_user, "Batch")
+        uni_id = existing["institution_id"]
         patch: Dict[str, Any] = {}
         if "code" in body:
             patch["code"] = str(body["code"]).strip().upper()
@@ -579,9 +606,24 @@ async def update_batch(batchId: str, request: Request) -> Dict[str, Any]:
         if "departmentCode" in body:
             patch["department_code"] = str(body["departmentCode"]).strip().upper()
         if "programId" in body:
-            patch["program_id"] = body["programId"] or None
+            patch["program_id"] = str(body["programId"] or "").strip() or None
+        if "departmentId" in body or "departmentCode" in body or "programId" in body:
+            depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
+            progs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
+            valid_dept_ids = {d["id"] for d in depts if d.get("id")}
+            req_dept = str(body.get("departmentId") or "").strip()
+            if req_dept and req_dept in valid_dept_ids:
+                patch["department_id"] = req_dept
+            else:
+                candidate = {
+                    "code": patch.get("code", existing.get("code")),
+                    "department_code": patch.get("department_code", existing.get("department_code")),
+                    "program_id": patch.get("program_id", existing.get("program_id")),
+                }
+                patch["department_id"] = resolve_batch_department_id(candidate, depts, progs) or None
         if "termId" in body:
-            patch["term_id"] = body["termId"] or None
+            sems = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id")
+            patch["term_id"] = sanitize_term_id(body["termId"], {s["id"] for s in sems if s.get("id")})
         if "batchCode" in body:
             patch["batch_code"] = str(body["batchCode"]).strip().upper()
         if "section" in body:
@@ -599,7 +641,7 @@ async def update_batch(batchId: str, request: Request) -> Dict[str, Any]:
             patch["shared_course_ids"] = body["sharedCourseIds"]
 
         updated = client.update("batches", {"id": f"eq.{batchId}"}, patch) if patch else [existing]
-        write_audit_log(client, existing["institution_id"], auth_user, "update", "group", batchId, f"Updated batch {existing.get('code')}")
+        write_audit_log(client, uni_id, auth_user, "update", "group", batchId, f"Updated batch {existing.get('code')}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
     return {"message": "Batch updated.", "batch": updated[0] if updated else existing}
@@ -1084,13 +1126,13 @@ async def update_instructor(instId: str, request: Request) -> Dict[str, Any]:
 
 @router.put("/api/instructors/{instId}/availability")
 async def replace_instructor_availability(instId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=[*CATALOG_MANAGER_ROLES, "faculty", "instructor"])
+    auth_user = require_auth_user(request, allowed_roles=[*CATALOG_MANAGER_ROLES, *FACULTY_ROLES])
     body = await parse_json_body(request)
     client = require_supabase_client()
     try:
         existing = _fetch_owned_row(client, "instructors", instId, auth_user, "Instructor")
         role = str(auth_user.get("role") or "").lower()
-        if role in ("faculty", "instructor") and existing.get("user_id") != auth_user.get("userId"):
+        if role in FACULTY_ROLES and existing.get("user_id") != auth_user.get("userId"):
             raise HTTPException(status_code=403, detail={"error": "Faculty members can only update their own availability."})
         slots = body.get("unavailableSlots")
         if not isinstance(slots, list):
@@ -1133,8 +1175,9 @@ def list_classrooms(request: Request) -> Dict[str, Any]:
 
     equip_by_room: Dict[str, List[str]] = defaultdict(list)
     for eq in equip:
-        if eq.get("room_id") and eq.get("equipment_name"):
-            equip_by_room[eq["room_id"]].append(eq["equipment_name"])
+        eq_room_id = eq.get("classroom_id") or eq.get("laboratory_id") or eq.get("room_id")
+        if eq_room_id and eq.get("equipment_name"):
+            equip_by_room[str(eq_room_id)].append(eq["equipment_name"])
 
     combined: List[Dict[str, Any]] = []
     for r in classrooms:
@@ -1179,11 +1222,15 @@ async def create_classroom(request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
 
     try:
+        buildings = safe_select_optional(client, "buildings", filters={"institution_id": f"eq.{uni_id}"}, select="id")
+        valid_building_ids = {b["id"] for b in buildings if b.get("id")}
+        clean_building_id = sanitize_building_id(body.get("buildingId"), uni_id, valid_building_ids)
+
         if "lab" in raw_type:
             lab_row = {
                 "id": room_id,
                 "institution_id": uni_id,
-                "building_id": body.get("buildingId") or None,
+                "building_id": clean_building_id,
                 "code": code,
                 "name": name,
                 "building": body.get("building") or "Engineering Lab Complex",
@@ -1207,7 +1254,7 @@ async def create_classroom(request: Request) -> Dict[str, Any]:
                 {
                     "id": room_id,
                     "institution_id": uni_id,
-                    "building_id": body.get("buildingId") or None,
+                    "building_id": clean_building_id,
                     "code": code,
                     "name": name,
                     "building": body.get("building") or "Main Academic Block",
@@ -1232,6 +1279,8 @@ async def create_classroom(request: Request) -> Dict[str, Any]:
                 [
                     {
                         "institution_id": uni_id,
+                        "classroom_id": actual_id if room_kind == "classroom" else None,
+                        "laboratory_id": actual_id if room_kind == "laboratory" else None,
                         "room_id": actual_id,
                         "room_kind": room_kind,
                         "equipment_name": item,
@@ -1265,6 +1314,7 @@ async def update_classroom(roomId: str, request: Request) -> Dict[str, Any]:
             raise HTTPException(status_code=404, detail={"error": "Room not found."})
         assert_institution_access(auth_user, existing.get("institution_id"))
 
+        uni_id = existing["institution_id"]
         patch: Dict[str, Any] = {}
         if "code" in body:
             patch["code"] = str(body["code"]).strip().upper()
@@ -1275,7 +1325,8 @@ async def update_classroom(roomId: str, request: Request) -> Dict[str, Any]:
         if "building" in body:
             patch["building"] = str(body["building"])
         if "buildingId" in body:
-            patch["building_id"] = body["buildingId"] or None
+            buildings = safe_select_optional(client, "buildings", filters={"institution_id": f"eq.{uni_id}"}, select="id")
+            patch["building_id"] = sanitize_building_id(body["buildingId"], uni_id, {b["id"] for b in buildings if b.get("id")})
         if "isAvailable" in body:
             patch["is_available"] = bool(body["isAvailable"])
         if "isAccessible" in body:
@@ -1291,7 +1342,7 @@ async def update_classroom(roomId: str, request: Request) -> Dict[str, Any]:
 
         updated = client.update(table, {"id": f"eq.{roomId}"}, patch) if patch else [existing]
         if isinstance(body.get("equipment"), list):
-            uni_id = existing["institution_id"]
+            room_kind = "laboratory" if table == "laboratories" else "classroom"
             client.delete("room_equipment_capacities", {"institution_id": f"eq.{uni_id}", "room_id": f"eq.{roomId}"})
             if body["equipment"]:
                 client.insert(
@@ -1299,8 +1350,10 @@ async def update_classroom(roomId: str, request: Request) -> Dict[str, Any]:
                     [
                         {
                             "institution_id": uni_id,
+                            "classroom_id": roomId if room_kind == "classroom" else None,
+                            "laboratory_id": roomId if room_kind == "laboratory" else None,
                             "room_id": roomId,
-                            "room_kind": "laboratory" if table == "laboratories" else "classroom",
+                            "room_kind": room_kind,
                             "equipment_name": str(item),
                             "quantity": 1,
                         }
@@ -1371,12 +1424,14 @@ async def create_section(request: Request) -> Dict[str, Any]:
     try:
         _fetch_owned_row(client, "courses", course_id, auth_user, "Course")
         _fetch_owned_row(client, "batches", batch_id, auth_user, "Batch")
+        sems = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id")
+        clean_term_id = sanitize_term_id(body.get("termId"), {s["id"] for s in sems if s.get("id")})
         inserted = client.insert(
             "course_sessions",
             {
                 "id": sec_id,
                 "institution_id": uni_id,
-                "term_id": body.get("termId") or None,
+                "term_id": clean_term_id,
                 "program_id": body.get("programId") or None,
                 "course_id": course_id,
                 "instructor_id": body.get("instructorId") or None,
@@ -1413,7 +1468,7 @@ async def update_section_slot(sectionId: str, request: Request) -> Dict[str, Any
     auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
     body = await parse_json_body(request)
     client = require_supabase_client()
-    canonical_sec_id = re.sub(r"__(?:m\d+|syn_\d+)$", "", str(sectionId or "").strip())
+    canonical_sec_id = strip_synthetic_session_suffix(sectionId)
     try:
         existing = _fetch_owned_row(client, "course_sessions", canonical_sec_id, auth_user, "Section")
         slot = body.get("assignedSlot") or body.get("slot")
@@ -1437,7 +1492,7 @@ async def toggle_section_lock(sectionId: str, request: Request) -> Dict[str, Any
     auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
     body = await parse_json_body(request)
     client = require_supabase_client()
-    canonical_sec_id = re.sub(r"__(?:m\d+|syn_\d+)$", "", str(sectionId or "").strip())
+    canonical_sec_id = strip_synthetic_session_suffix(sectionId)
     try:
         existing = _fetch_owned_row(client, "course_sessions", canonical_sec_id, auth_user, "Section")
         next_locked = bool(body["isLocked"]) if "isLocked" in body else (not bool(existing.get("is_locked", False)))
@@ -1452,8 +1507,8 @@ async def toggle_section_lock(sectionId: str, request: Request) -> Dict[str, Any
 async def swap_section_slots(request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
     body = await parse_json_body(request)
-    sec_a_id = re.sub(r"__(?:m\d+|syn_\d+)$", "", str(body.get("sectionAId") or "").strip())
-    sec_b_id = re.sub(r"__(?:m\d+|syn_\d+)$", "", str(body.get("sectionBId") or "").strip())
+    sec_a_id = strip_synthetic_session_suffix(body.get("sectionAId"))
+    sec_b_id = strip_synthetic_session_suffix(body.get("sectionBId"))
     if not sec_a_id or not sec_b_id:
         raise HTTPException(status_code=400, detail={"error": "sectionAId and sectionBId are required."})
     client = require_supabase_client()
@@ -1485,11 +1540,13 @@ async def auto_generate_sections(request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
-    term_id = body.get("termId") or None
+    raw_term_id = body.get("termId")
     client = require_supabase_client()
     now = now_iso()
 
     try:
+        sems = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id")
+        term_id = sanitize_term_id(raw_term_id, {s["id"] for s in sems if s.get("id")})
         courses = client.select("courses", filters={"institution_id": f"eq.{uni_id}"})
         batches = client.select("batches", filters={"institution_id": f"eq.{uni_id}"})
         departments = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})

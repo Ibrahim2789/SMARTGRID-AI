@@ -1151,8 +1151,8 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
       }
 
       const afterDepts = institutionalStore.get();
-      const bldId = afterDepts.buildings[0]?.id || 'bld-main';
-      const firstDeptId = afterDepts.departments[0]?.id || 'dept-gen';
+      const bldId = afterDepts.buildings[0]?.id || '';
+      const firstDeptId = afterDepts.departments[0]?.id || '';
 
       if (afterDepts.rooms.length === 0 && rooms.length > 0) {
         rooms.forEach((r, i) => {

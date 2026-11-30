@@ -14,12 +14,14 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     CATALOG_MANAGER_ROLES,
+    FACULTY_ROLES,
     assert_institution_access,
     get_query_param,
     parse_json_body,
     raise_supabase_http_error,
     require_auth_user,
     safe_json_loads,
+    sanitize_term_id,
     scoped_uni_id,
     write_audit_log,
 )
@@ -36,7 +38,7 @@ from fastapi_compat import APIRouter, HTTPException, Request
 
 router = APIRouter(tags=["assignments"])
 
-STAFF_VIEW_ROLES = [*CATALOG_MANAGER_ROLES, "faculty", "instructor"]
+STAFF_VIEW_ROLES = [*CATALOG_MANAGER_ROLES, *FACULTY_ROLES]
 
 
 def _resolve_offering_or_404(
@@ -118,7 +120,7 @@ def _persist_offering_change(
         new_lab_row = {
             "id": new_lab_id,
             "institution_id": uni_id,
-            "term_id": offering["termId"],
+            "term_id": sanitize_term_id(offering.get("termId")),
             "program_id": hier["programId"] or None,
             "course_id": crs["id"],
             "instructor_id": next_inst_id or None,
@@ -194,7 +196,7 @@ async def sync_course_offerings(request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
-    term_id = str(body.get("termId") or "").strip() or None
+    term_id = sanitize_term_id(body.get("termId"))
     dept_id = str(body.get("departmentId") or "").strip() or None
     course_ids = body.get("courseIds") if isinstance(body.get("courseIds"), list) else None
 

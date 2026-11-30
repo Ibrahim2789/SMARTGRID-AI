@@ -19,7 +19,9 @@ from app.deps import (
     raise_supabase_http_error,
     require_auth_user,
     safe_insert_optional,
+    safe_select_optional,
     scoped_uni_id,
+    strip_synthetic_session_suffix,
     write_audit_log,
 )
 from app.optimization.constraints import (
@@ -37,7 +39,7 @@ router = APIRouter(tags=["timetables"])
 
 
 def _strip_split_suffix(sec_id: str) -> str:
-    return re.sub(r"__(?:m\d+|syn_\d+)$", "", str(sec_id or "").strip())
+    return strip_synthetic_session_suffix(sec_id)
 
 
 def _normalize_time_24(raw: Any) -> str:
@@ -89,12 +91,13 @@ def _sync_sections_from_version_entries(client: Any, uni_id: str, entries: List[
             continue
         seen.add(sec_id)
         is_lab = str(e.get("session_type") or "").lower() == "lab" or str(e.get("component_type") or "").lower() == "lab"
+        resolved_room = e.get("classroom_id") or e.get("laboratory_id") or e.get("room_id")
         slot_json = {
             "day": e.get("day_of_week"),
             "startTime24": e.get("start_time"),
             "endTime24": e.get("end_time"),
             "timeSlot": e.get("start_time"),
-            "roomId": e.get("room_id"),
+            "roomId": resolved_room,
             "durationMinutes": int(e.get("duration_minutes") or (180 if is_lab else 50)),
             "sessionType": "Lab" if is_lab else "Lecture",
             "spanSlots": 3 if is_lab else 1,
@@ -106,7 +109,7 @@ def _sync_sections_from_version_entries(client: Any, uni_id: str, entries: List[
             {
                 "assigned_day": e.get("day_of_week"),
                 "assigned_start_time": e.get("start_time"),
-                "assigned_room_id": e.get("room_id"),
+                "assigned_room_id": resolved_room,
                 "assigned_slot_json": slot_json,
             },
         )
@@ -372,6 +375,16 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
             raise HTTPException(status_code=400, detail={"error": "No entry updates supplied."})
 
         version_entries = client.select("timetable_entries", filters={"timetable_version_id": f"eq.{versionId}"})
+        valid_classroom_ids = {
+            r["id"]
+            for r in safe_select_optional(client, "classrooms", filters={"institution_id": f"eq.{target_uni_id}"}, select="id")
+            if r.get("id")
+        }
+        valid_lab_ids = {
+            l["id"]
+            for l in safe_select_optional(client, "laboratories", filters={"institution_id": f"eq.{target_uni_id}"}, select="id")
+            if l.get("id")
+        }
 
         for item in updates_list:
             entry_id = str(item.get("entryId") or "").strip()
@@ -379,6 +392,17 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
             sec_id = _strip_split_suffix(raw_sec_id)
             if not sec_id and not entry_id:
                 continue
+
+            req_meeting_idx = item.get("meetingIndex")
+            if req_meeting_idx is None and raw_sec_id:
+                m_match = re.search(r"(?:__m|_m)(\d+)$", raw_sec_id)
+                if m_match:
+                    req_meeting_idx = int(m_match.group(1))
+            elif req_meeting_idx is not None:
+                try:
+                    req_meeting_idx = int(req_meeting_idx)
+                except (TypeError, ValueError):
+                    req_meeting_idx = None
 
             slot = item.get("slot") or item.get("assignedSlot") or {}
             day = str(slot.get("day") or item.get("day") or "")[:3]
@@ -397,6 +421,32 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
             )
             is_locked = item.get("isLocked")
 
+            prev_day = str(item.get("previousDay") or "")[:3]
+            prev_start = _normalize_time_24(item.get("previousStartTime"))
+            target_entry = None
+            if entry_id:
+                target_entry = next((e for e in version_entries if str(e.get("id") or "") == entry_id), None)
+            if target_entry is None and sec_id and req_meeting_idx is not None:
+                target_entry = next(
+                    (
+                        e for e in version_entries
+                        if str(e.get("course_session_id") or "") == sec_id
+                        and e.get("meeting_index") is not None
+                        and int(e.get("meeting_index")) == req_meeting_idx
+                    ),
+                    None,
+                )
+            if target_entry is None and sec_id and prev_day and prev_start:
+                target_entry = next(
+                    (
+                        e for e in version_entries
+                        if str(e.get("course_session_id") or "") == sec_id
+                        and str(e.get("day_of_week") or "")[:3] == prev_day
+                        and _normalize_time_24(e.get("start_time")) == prev_start
+                    ),
+                    None,
+                )
+
             entry_patch: Dict[str, Any] = {}
             sec_patch: Dict[str, Any] = {}
             if day:
@@ -408,7 +458,26 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
             if end_24:
                 entry_patch["end_time"] = end_24
             if room_id:
-                entry_patch["room_id"] = room_id
+                is_lab_entry = bool(
+                    target_entry and (
+                        str(target_entry.get("component_type") or "").lower() == "lab"
+                        or str(target_entry.get("session_type") or "").lower() == "lab"
+                    )
+                )
+                if room_id in valid_lab_ids and (is_lab_entry or room_id not in valid_classroom_ids):
+                    entry_patch["laboratory_id"] = room_id
+                    entry_patch["classroom_id"] = None
+                    entry_patch["room_id"] = room_id
+                elif room_id in valid_classroom_ids:
+                    entry_patch["classroom_id"] = room_id
+                    entry_patch["laboratory_id"] = None
+                    entry_patch["room_id"] = room_id
+                elif room_id in valid_lab_ids:
+                    entry_patch["laboratory_id"] = room_id
+                    entry_patch["classroom_id"] = None
+                    entry_patch["room_id"] = room_id
+                elif not valid_classroom_ids and not valid_lab_ids:
+                    entry_patch["room_id"] = room_id
                 sec_patch["assigned_room_id"] = room_id
             if slot:
                 sec_patch["assigned_slot_json"] = slot
@@ -417,21 +486,6 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
                 sec_patch["is_locked"] = bool(is_locked)
 
             if entry_patch:
-                prev_day = str(item.get("previousDay") or "")[:3]
-                prev_start = _normalize_time_24(item.get("previousStartTime"))
-                target_entry = None
-                if entry_id:
-                    target_entry = next((e for e in version_entries if str(e.get("id") or "") == entry_id), None)
-                if target_entry is None and sec_id and prev_day and prev_start:
-                    target_entry = next(
-                        (
-                            e for e in version_entries
-                            if str(e.get("course_session_id") or "") == sec_id
-                            and str(e.get("day_of_week") or "")[:3] == prev_day
-                            and _normalize_time_24(e.get("start_time")) == prev_start
-                        ),
-                        None,
-                    )
                 if target_entry is not None and target_entry.get("id"):
                     client.update(
                         "timetable_entries",
@@ -466,13 +520,15 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
                     canonical_snap = [
                         {
                             "sectionId": e.get("course_session_id"),
+                            "meetingIndex": e.get("meeting_index", 0),
+                            "meetingCode": e.get("meeting_code"),
                             "courseCode": e.get("course_code"),
                             "courseTitle": e.get("course_title"),
                             "batchId": e.get("batch_id"),
                             "sectionCode": e.get("section_code"),
                             "instructorId": e.get("instructor_id"),
                             "labEngineerId": e.get("lab_engineer_id"),
-                            "roomId": e.get("room_id"),
+                            "roomId": e.get("classroom_id") or e.get("laboratory_id") or e.get("room_id"),
                             "day": e.get("day_of_week"),
                             "startTime": e.get("start_time"),
                             "endTime": e.get("end_time"),
@@ -599,7 +655,13 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
         if sid:
             entries_by_sid[sid].append(e)
     for sid_entries in entries_by_sid.values():
-        sid_entries.sort(key=lambda item: (str(item.get("day_of_week") or ""), str(item.get("start_time") or "")))
+        sid_entries.sort(
+            key=lambda item: (
+                int(item.get("meeting_index")) if item.get("meeting_index") is not None else 9999,
+                str(item.get("day_of_week") or ""),
+                str(item.get("start_time") or ""),
+            )
+        )
 
     sessions_by_section: Dict[str, List[Any]] = defaultdict(list)
     for sess in sessions:
@@ -612,13 +674,20 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
     for sec_id, sec_sessions in sessions_by_section.items():
         matched_entries = list(entries_by_sid.get(sec_id, []))
         if matched_entries:
+            by_m_idx = {
+                int(e["meeting_index"]): e
+                for e in matched_entries
+                if e.get("meeting_index") is not None
+            }
             for idx, sess in enumerate(sec_sessions):
-                if idx < len(matched_entries):
-                    e = matched_entries[idx]
+                s_idx = int(getattr(sess, "meeting_index", idx))
+                e = by_m_idx.get(s_idx) if s_idx in by_m_idx else (matched_entries[idx] if idx < len(matched_entries) else None)
+                if e is not None:
+                    resolved_room = e.get("classroom_id") or e.get("laboratory_id") or e.get("room_id")
                     candidate_assignments[sess.session_id] = (
                         e.get("day_of_week"),
                         e.get("start_time"),
-                        e.get("room_id"),
+                        resolved_room,
                     )
                     entry_metadata[sess.session_id] = e
         else:
@@ -626,10 +695,11 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
                 direct = entries_by_sid.get(sess.session_id)
                 if direct:
                     e = direct[0]
+                    resolved_room = e.get("classroom_id") or e.get("laboratory_id") or e.get("room_id")
                     candidate_assignments[sess.session_id] = (
                         e.get("day_of_week"),
                         e.get("start_time"),
-                        e.get("room_id"),
+                        resolved_room,
                     )
                     entry_metadata[sess.session_id] = e
 

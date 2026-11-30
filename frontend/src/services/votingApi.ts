@@ -918,6 +918,8 @@ export interface BackendOptimizationEntry {
   durationMinutes?: number;
   sessionType?: string;
   componentType?: string;
+  meetingIndex?: number;
+  meetingCode?: string;
   slotSource?: string;
   isSplitLab?: boolean;
   isLocked?: boolean;
@@ -1397,6 +1399,23 @@ export async function deleteDepartmentBackend(
   });
 }
 
+const sanitizeOptionalFkId = (value?: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value.trim();
+  if (!cleaned) return undefined;
+  const low = cleaned.toLowerCase();
+  if (
+    low === 'term-default' ||
+    low === 'term-default-1' ||
+    low === 'term-spring-2026' ||
+    low === 'bld-main' ||
+    low === 'room-lh-101'
+  ) {
+    return undefined;
+  }
+  return cleaned;
+};
+
 export async function createBatchCatalogBackend(
   currentUser: AuthenticatedVotingUser,
   payload: {
@@ -1420,7 +1439,10 @@ export async function createBatchCatalogBackend(
 ): Promise<{ message: string; batch: Record<string, unknown> | null }> {
   return authorizedFetch('/api/batches', currentUser, {
     method: 'POST',
-    body: JSON.stringify(payload)
+    body: JSON.stringify({
+      ...payload,
+      termId: sanitizeOptionalFkId(payload.termId)
+    })
   });
 }
 
@@ -1429,9 +1451,13 @@ export async function updateBatchBackend(
   batchId: string,
   payload: Record<string, unknown>
 ): Promise<{ message: string; batch: Record<string, unknown> }> {
+  const sanitized = { ...payload };
+  if ('termId' in sanitized) {
+    sanitized.termId = sanitizeOptionalFkId(sanitized.termId) ?? null;
+  }
   return authorizedFetch(`/api/batches/${encodeURIComponent(batchId)}`, currentUser, {
     method: 'PATCH',
-    body: JSON.stringify(payload)
+    body: JSON.stringify(sanitized)
   });
 }
 
@@ -1620,7 +1646,10 @@ export async function createClassroomBackend(
 ): Promise<{ message: string; classroom: Record<string, unknown> | null }> {
   return authorizedFetch('/api/classrooms', currentUser, {
     method: 'POST',
-    body: JSON.stringify(payload)
+    body: JSON.stringify({
+      ...payload,
+      buildingId: sanitizeOptionalFkId(payload.buildingId)
+    })
   });
 }
 
@@ -1629,9 +1658,13 @@ export async function updateClassroomBackend(
   roomId: string,
   payload: Record<string, unknown>
 ): Promise<{ message: string; classroom: Record<string, unknown> }> {
+  const sanitized = { ...payload };
+  if ('buildingId' in sanitized) {
+    sanitized.buildingId = sanitizeOptionalFkId(sanitized.buildingId) ?? null;
+  }
   return authorizedFetch(`/api/classrooms/${encodeURIComponent(roomId)}`, currentUser, {
     method: 'PATCH',
-    body: JSON.stringify(payload)
+    body: JSON.stringify(sanitized)
   });
 }
 
@@ -1648,9 +1681,13 @@ export async function createSectionBackend(
   currentUser: AuthenticatedVotingUser,
   payload: Record<string, unknown>
 ): Promise<{ message: string; section: Record<string, unknown> | null }> {
+  const sanitized = { ...payload };
+  if ('termId' in sanitized) {
+    sanitized.termId = sanitizeOptionalFkId(sanitized.termId) ?? null;
+  }
   return authorizedFetch('/api/sections', currentUser, {
     method: 'POST',
-    body: JSON.stringify(payload)
+    body: JSON.stringify(sanitized)
   });
 }
 
@@ -1669,7 +1706,10 @@ export async function autoGenerateSectionsBackend(
 ): Promise<{ message: string; createdCount: number; sections: Array<Record<string, unknown>> }> {
   return authorizedFetch('/api/sections/auto-generate', currentUser, {
     method: 'POST',
-    body: JSON.stringify(payload || {})
+    body: JSON.stringify({
+      universityId: payload?.universityId,
+      termId: sanitizeOptionalFkId(payload?.termId)
+    })
   });
 }
 

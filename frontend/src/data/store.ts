@@ -99,7 +99,14 @@ export function buildEntrySlotUpdatePayload(
   timeStructure: TimeStructure
 ): Record<string, unknown> {
   const sec = sections.find(s => s.id === sectionId);
-  const parentId = String(sec?.parentSectionId || sectionId).replace(/__(?:m\d+|syn_\d+)$/, '') || sectionId;
+  const parentId = String(sec?.parentSectionId || sectionId).replace(/(?:__(?:m\d+|syn_\d+)|_m\d+)$/, '') || sectionId;
+  const parsedMeetingMatch = sectionId.match(/(?:__m|_m)(\d+)$/);
+  const meetingIndex =
+    typeof sec?.meetingIndex === 'number'
+      ? sec.meetingIndex
+      : parsedMeetingMatch
+      ? Number(parsedMeetingMatch[1])
+      : undefined;
   const isLab =
     sec?.sessionType === 'Lab' ||
     sec?.componentType === 'lab' ||
@@ -119,6 +126,7 @@ export function buildEntrySlotUpdatePayload(
   return {
     ...(sec?.timetableEntryId ? { entryId: sec.timetableEntryId } : {}),
     sectionId: parentId,
+    ...(meetingIndex !== undefined ? { meetingIndex } : {}),
     ...(sec?.assignedSlot?.day ? { previousDay: sec.assignedSlot.day } : {}),
     ...(sec?.assignedSlot?.startTime24 || sec?.assignedSlot?.timeSlot
       ? { previousStartTime: sec.assignedSlot.startTime24 || sec.assignedSlot.timeSlot }
@@ -1546,7 +1554,7 @@ export const institutionalStore = {
 
     const ensureBuilding = (buildingName?: string): string => {
       const targetName = (buildingName || '').trim();
-      if (!targetName) return nextBuildings[0]?.id || 'bld-main';
+      if (!targetName) return nextBuildings[0]?.id || '';
       const existing = nextBuildings.find(
         b => b.name.toLowerCase() === targetName.toLowerCase() || b.code.toLowerCase() === targetName.toLowerCase()
       );
@@ -1978,7 +1986,7 @@ export const institutionalStore = {
     // 7. Course Assignments & Section Links
     let assignmentsAdded = 0;
     const activeTerm = currentStore.terms.find(t => t.status === 'active') || currentStore.terms[0];
-    const termId = activeTerm?.id || 'term-spring-2026';
+    const termId = activeTerm?.id || '';
 
     (payload.courseAssignments || []).forEach((assign, idx) => {
       const course = nextCourses.find(c => c.code.toUpperCase() === assign.courseCode.trim().toUpperCase());
@@ -2105,22 +2113,8 @@ export const institutionalStore = {
   },
 
   autoGenerateMissingSections(): number {
-    let activeTerm = currentStore.terms.find(t => t.status === 'active') || currentStore.terms[0];
-    if (!activeTerm) {
-      activeTerm = {
-        id: `term-default-1`,
-        name: 'Fall Semester 2026',
-        code: 'TERM-2026-1',
-        startDate: '2026-09-01',
-        endDate: '2026-12-31',
-        status: 'active',
-        weeksCount: 16
-      };
-      currentStore = {
-        ...currentStore,
-        terms: [activeTerm, ...currentStore.terms]
-      };
-    }
+    const activeTerm = currentStore.terms.find(t => t.status === 'active') || currentStore.terms[0];
+    const activeTermId = activeTerm?.id || '';
     if (currentStore.courses.length === 0 || currentStore.studentGroups.length === 0) {
       return 0;
     }
@@ -2248,7 +2242,7 @@ export const institutionalStore = {
             newSections.push({
               id: `sec-auto-lec-${now}-${idx}-${lIdx}`,
               courseId: course.id,
-              termId: activeTerm.id,
+              termId: activeTermId,
               sectionNumber: lecSlots > 1 ? `01-Lec-${lIdx + 1}` : '01-Lec',
               expectedEnrollment: Math.min(totalEnrolled, 60),
               instructorId: lecInst?.id || '',
@@ -2270,7 +2264,7 @@ export const institutionalStore = {
             newSections.push({
               id: `sec-auto-lab-${now}-${idx}-${bIdx}`,
               courseId: course.id,
-              termId: activeTerm.id,
+              termId: activeTermId,
               sectionNumber: labBlocksCount > 1 ? `01-Lab-${bIdx + 1}` : '01-Lab',
               expectedEnrollment: Math.min(totalEnrolled, 40),
               instructorId: lecInst?.id || '',
@@ -2325,7 +2319,7 @@ export const institutionalStore = {
             newSections.push({
               id: `sec-auto-lec-${now}-${idx}-${gIdx}-${lIdx}`,
               courseId: course.id,
-              termId: activeTerm.id,
+              termId: activeTermId,
               sectionNumber: lecSlots > 1 ? `${secTag}-Lec-${lIdx + 1}` : `${secTag}-Lec`,
               expectedEnrollment: Math.min(group.size, 60),
               instructorId: lecInst?.id || '',
@@ -2348,7 +2342,7 @@ export const institutionalStore = {
             newSections.push({
               id: `sec-auto-lab-${now}-${idx}-${gIdx}-${bIdx}`,
               courseId: course.id,
-              termId: activeTerm.id,
+              termId: activeTermId,
               sectionNumber: labBlocksCount > 1 ? `${secTag}-Lab-${bIdx + 1}` : `${secTag}-Lab`,
               expectedEnrollment: Math.min(group.size, 40),
               instructorId: lecInst?.id || '',
@@ -2901,7 +2895,7 @@ export const institutionalStore = {
 
     const newScenario: TimetableScenario = {
       id: `scen-${Date.now()}`,
-      termId: activeTerm?.id || 'term-spring-2026',
+      termId: activeTerm?.id || '',
       name: options?.strategyName || `Master Allocation Run #${currentStore.scenarios.length + 1}`,
       version: `v${currentStore.scenarios.length + 1}.0`,
       status: 'draft',
@@ -3647,7 +3641,7 @@ export const institutionalStore = {
       const durationMinutes = Number(entry.duration_minutes ?? fallbackSlot?.durationMinutes ?? defaultDur);
       const endTime24 = String(entry.end_time || fallbackSlot?.endTime24 || minutesToTime24(startMinutes + durationMinutes));
       const endMinutes = parseTime24ToMinutes(endTime24, startMinutes + durationMinutes);
-      const roomId = String(entry.room_id || fallbackSlot?.roomId || '');
+      const roomId = String(entry.classroom_id || entry.laboratory_id || entry.room_id || fallbackSlot?.roomId || '');
       const slotSource = (String(entry.slot_source || fallbackSlot?.slotSource || (day === 'Fri' ? 'friday_compressed' : 'regular')) as SectionSlotAssignment['slotSource']);
 
       if (isLab) {
@@ -3698,6 +3692,14 @@ export const institutionalStore = {
         entriesBySessionId.set(csId, list);
       });
 
+      entriesBySessionId.forEach(list => {
+        list.sort(
+          (a, b) =>
+            Number(a.entry.meeting_index ?? a.entry.meetingIndex ?? a.idx) -
+            Number(b.entry.meeting_index ?? b.entry.meetingIndex ?? b.idx)
+        );
+      });
+
       const consumedEntryIndices = new Set<number>();
       const reconciled: Section[] = [];
 
@@ -3711,15 +3713,18 @@ export const institutionalStore = {
           consumedEntryIndices.add(idx);
           const slot = buildAssignedSlotFromDbEntry(entry, sec.assignedSlot);
           const isLab = slot.sessionType === 'Lab';
+          const resolvedRoomId = String(entry.laboratory_id || entry.classroom_id || entry.room_id || '');
+          const meetingIdx = Number(entry.meeting_index ?? entry.meetingIndex ?? mIdx);
           reconciled.push({
             ...sec,
-            id: mIdx === 0 ? sec.id : `${sec.id}__m${mIdx}`,
+            id: mIdx === 0 ? sec.id : `${sec.id}__m${meetingIdx}`,
             parentSectionId: sec.id,
             timetableEntryId: String(entry.id || '') || undefined,
-            sectionNumber: matched.length > 1 ? `${sec.sectionNumber}-M${mIdx + 1}` : sec.sectionNumber,
+            meetingIndex: meetingIdx,
+            sectionNumber: matched.length > 1 ? `${sec.sectionNumber}-M${meetingIdx + 1}` : sec.sectionNumber,
             instructorId: String(entry.instructor_id || sec.instructorId || ''),
             labEngineerId: String(entry.lab_engineer_id || sec.labEngineerId || '') || undefined,
-            assignedLabId: sec.assignedLabId || (isLab && entry.room_id ? String(entry.room_id) : undefined),
+            assignedLabId: sec.assignedLabId || (isLab && resolvedRoomId ? resolvedRoomId : undefined),
             sessionType: isLab ? 'Lab' : 'Lecture',
             componentType: isLab ? 'lab' : 'lecture',
             isAtomicSession: true,
@@ -3730,7 +3735,7 @@ export const institutionalStore = {
         });
       });
 
-      const defaultTermId = displayScenario?.termId || wsTerms[0]?.id || 'term-default';
+      const defaultTermId = displayScenario?.termId || wsTerms[0]?.id || '';
       displayEntries.forEach((entry, idx) => {
         if (consumedEntryIndices.has(idx)) return;
         const courseCodeUpper = String(entry.course_code || '').trim().toUpperCase();
@@ -3741,18 +3746,21 @@ export const institutionalStore = {
 
         const slot = buildAssignedSlotFromDbEntry(entry);
         const isLab = slot.sessionType === 'Lab';
+        const resolvedRoomId = String(entry.laboratory_id || entry.classroom_id || entry.room_id || '');
         const csId = String(entry.course_session_id || '');
+        const meetingIdx = Number(entry.meeting_index ?? entry.meetingIndex ?? 0);
         reconciled.push({
           id: csId ? `${csId}__syn_${idx}` : `sec-syn-${idx}`,
           parentSectionId: csId || undefined,
           timetableEntryId: String(entry.id || '') || undefined,
+          meetingIndex: meetingIdx,
           courseId: matchedCourse.id,
           termId: defaultTermId,
           sectionNumber: String(entry.section_code || matchedGroup.section || 'A'),
           expectedEnrollment: Math.min(matchedGroup.size || 45, 60),
           instructorId: String(entry.instructor_id || matchedCourse.assignedInstructorId || ''),
           labEngineerId: String(entry.lab_engineer_id || matchedCourse.assignedLabEngineerId || '') || undefined,
-          assignedLabId: isLab && entry.room_id ? String(entry.room_id) : undefined,
+          assignedLabId: isLab && resolvedRoomId ? resolvedRoomId : undefined,
           programId: matchedGroup.programId,
           studentGroupId: matchedGroup.id,
           sessionType: isLab ? 'Lab' : 'Lecture',
@@ -3948,6 +3956,9 @@ export const institutionalStore = {
           entriesBySectionId.set(sid, list);
         }
       });
+      entriesBySectionId.forEach(list => {
+        list.sort((a, b) => Number(a.meetingIndex ?? 9999) - Number(b.meetingIndex ?? 9999));
+      });
     }
 
     let placedCount = 0;
@@ -4047,11 +4058,13 @@ export const institutionalStore = {
           const mapped = mapSlotForEntry(sec, entry, mIdx === 0 ? assign : undefined);
           if (!mapped || !mapped.assignedSlot) return;
           placedCount++;
+          const meetingIdx = Number(entry.meetingIndex ?? mIdx);
           newSections.push({
             ...sec,
-            id: mIdx === 0 ? sec.id : `${sec.id}__m${mIdx}`,
+            id: mIdx === 0 ? sec.id : `${sec.id}__m${meetingIdx}`,
             parentSectionId: sec.parentSectionId || sec.id,
-            sectionNumber: matchedEntries.length > 1 ? `${sec.sectionNumber}-M${mIdx + 1}` : sec.sectionNumber,
+            meetingIndex: meetingIdx,
+            sectionNumber: matchedEntries.length > 1 ? `${sec.sectionNumber}-M${meetingIdx + 1}` : sec.sectionNumber,
             instructorId: mapped.instructorId,
             labEngineerId: mapped.labEngineerId,
             assignedLabId: sec.assignedLabId || (mapped.isLab ? mapped.assignedSlot.roomId : undefined),
@@ -4108,7 +4121,7 @@ export const institutionalStore = {
 
     const newScenario: TimetableScenario = {
       id: params.versionId || `scen-${Date.now()}`,
-      termId: activeTerm?.id || 'term-spring-2026',
+      termId: activeTerm?.id || '',
       name: params.strategyName,
       version: `v${currentStore.scenarios.length + 1}.0`,
       status: 'draft',

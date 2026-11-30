@@ -21,6 +21,7 @@ from app.deps import (
     resolve_matching_batches_for_course,
     safe_json_loads,
     safe_select_optional,
+    sanitize_term_id,
 )
 from app.optimization.constraints import parse_time_to_minutes
 from database import now_iso
@@ -228,7 +229,7 @@ def _build_offering_groups(
     course_by_id = {c["id"]: c for c in courses if c.get("id")}
     batch_by_id = {b["id"]: b for b in batches if b.get("id")}
     sem_by_id = {s["id"]: s for s in semesters if s.get("id")}
-    default_term = semesters[0] if semesters else {"id": "term-default", "name": "Current Term"}
+    default_term = semesters[0] if semesters else {"id": "", "name": "Current Term"}
     version_by_id = {v["id"]: v for v in versions if v.get("id")}
 
     # Index scheduled timetable_entries by course_session_id for active/published impact visibility
@@ -253,7 +254,7 @@ def _build_offering_groups(
         course = course_by_id[c_id]
         batch = batch_by_id[b_id]
         hierarchy = _infer_cohort_and_program(batch, departments, programs)
-        term_id = str(s.get("term_id") or batch.get("term_id") or default_term.get("id") or "term-default")
+        term_id = str(s.get("term_id") or batch.get("term_id") or default_term.get("id") or "")
         base_sec = strip_lab_suffix(str(s.get("section_code") or hierarchy["sectionCode"] or "A"))
 
         gkey = (term_id, c_id, b_id, base_sec)
@@ -766,7 +767,7 @@ def validate_offering_assignment(
                     for other_ent in ctx["timetable_entries"]:
                         if (
                             other_ent.get("timetable_version_id") in published_ver_ids
-                            and str(other_ent.get("room_id") or "") == lab_id
+                            and str(other_ent.get("laboratory_id") or other_ent.get("classroom_id") or other_ent.get("room_id") or "") == lab_id
                             and str(other_ent.get("course_session_id") or "") not in lab_session_ids
                             and _slots_overlap(
                                 pe["day_of_week"],
@@ -858,8 +859,9 @@ def build_assignment_workspace_payload(
     depts_by_id = {d["id"]: d for d in ctx["departments"] if d.get("id")}
     equip_by_room: Dict[str, List[str]] = defaultdict(list)
     for eq in ctx["equipment"]:
-        if eq.get("room_id") and eq.get("equipment_name"):
-            equip_by_room[eq["room_id"]].append(eq["equipment_name"])
+        eq_room_id = eq.get("classroom_id") or eq.get("laboratory_id") or eq.get("room_id")
+        if eq_room_id and eq.get("equipment_name"):
+            equip_by_room[str(eq_room_id)].append(eq["equipment_name"])
 
     enriched_offerings: List[Dict[str, Any]] = []
     # Build hierarchy filter options from ALL offerings + configured catalog so dropdowns cascade cleanly
@@ -1133,7 +1135,8 @@ def materialize_missing_offerings(
     """
     ctx = load_institution_assignment_context(client, uni_id)
     semesters = ctx["semesters"]
-    eff_term = term_id or (semesters[0]["id"] if semesters else None)
+    valid_term_ids = {s["id"] for s in semesters if s.get("id")}
+    eff_term = sanitize_term_id(term_id, valid_term_ids) or (semesters[0]["id"] if semesters else None)
     courses = ctx["courses"]
     batches = ctx["batches"]
     departments = ctx["departments"]

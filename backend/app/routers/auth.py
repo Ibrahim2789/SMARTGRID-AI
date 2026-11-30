@@ -12,6 +12,7 @@ from app.deps import (
     get_query_param,
     get_user_auth_context,
     map_role_to_display_role,
+    normalize_system_role,
     parse_json_body,
     raise_supabase_http_error,
     require_auth_user,
@@ -438,7 +439,7 @@ async def activate_faculty(request: Request) -> Dict[str, Any]:
         )
 
         if existing_user:
-            if existing_user["role"] != "faculty":
+            if normalize_system_role(existing_user.get("role")) != "faculty":
                 raise HTTPException(
                     status_code=409,
                     detail={
@@ -555,7 +556,7 @@ async def login(request: Request) -> Dict[str, Any]:
         )
 
     if expected_portal_role:
-        actual_role = user_row["role"]
+        actual_role = normalize_system_role(user_row.get("role"))
         display_actual = map_role_to_display_role(actual_role)
         if expected_portal_role == "admin" and actual_role not in ("admin", "university_admin", "super_admin", "timetable_manager"):
             raise HTTPException(

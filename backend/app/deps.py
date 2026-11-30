@@ -6,9 +6,10 @@ voting enrichment, and optimization catalog loading helpers for SmartGrid AI rou
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections import defaultdict
-from typing import Any, Dict, List, NoReturn, Optional
+from typing import Any, Dict, List, NoReturn, Optional, Set
 
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from database import now_iso, sign_auth_token, verify_auth_token
@@ -16,6 +17,47 @@ from fastapi_compat import HTTPException, Request
 
 ADMIN_ROLES: List[str] = ["admin", "university_admin", "super_admin"]
 CATALOG_MANAGER_ROLES: List[str] = ["admin", "university_admin", "super_admin", "timetable_manager"]
+FACULTY_ROLES: List[str] = ["faculty"]
+
+_PLACEHOLDER_TERM_IDS = {"term-default", "term-default-1", "term-spring-2026"}
+_PLACEHOLDER_BUILDING_IDS = {"bld-main"}
+
+
+def normalize_system_role(role: Optional[str]) -> str:
+    clean = str(role or "student").strip().lower()
+    if clean in ("instructor", "faculty"):
+        return "faculty"
+    return clean or "student"
+
+
+def sanitize_term_id(raw_term_id: Any, valid_term_ids: Optional[Set[str]] = None) -> Optional[str]:
+    val = str(raw_term_id or "").strip()
+    if not val:
+        return None
+    if valid_term_ids is not None:
+        return val if val in valid_term_ids else None
+    if val.lower() in _PLACEHOLDER_TERM_IDS:
+        return None
+    return val
+
+
+def sanitize_building_id(
+    raw_building_id: Any,
+    institution_id: str = "",
+    valid_building_ids: Optional[Set[str]] = None,
+) -> Optional[str]:
+    val = str(raw_building_id or "").strip()
+    if not val or val.lower() in _PLACEHOLDER_BUILDING_IDS:
+        return None
+    if institution_id and val == f"bld-{institution_id}":
+        return None
+    if valid_building_ids is not None:
+        return val if val in valid_building_ids else None
+    return val
+
+
+def strip_synthetic_session_suffix(session_id: Any) -> str:
+    return re.sub(r"(?:__(?:m\d+|syn_\d+)|_m\d+)$", "", str(session_id or "").strip())
 
 
 def scoped_uni_id(auth_user: Dict[str, Any], requested_uni_id: str = "") -> str:
@@ -161,15 +203,16 @@ def raise_supabase_http_error(err: SupabaseQueryError) -> NoReturn:
 
 
 def map_role_to_display_role(role: str) -> str:
-    if role in ("admin", "university_admin", "super_admin"):
+    norm = normalize_system_role(role)
+    if norm in ("admin", "university_admin", "super_admin"):
         return "Registrar"
-    if role == "timetable_manager":
+    if norm == "timetable_manager":
         return "Registrar"
-    if role == "br":
+    if norm == "br":
         return "BR"
-    if role == "student":
+    if norm == "student":
         return "Student"
-    if role in ("faculty", "instructor"):
+    if norm == "faculty":
         return "Faculty"
     return "Student"
 
@@ -248,12 +291,13 @@ def get_user_auth_context(user_id: str) -> Optional[Dict[str, Any]]:
         effective_br_gender = br_assignment["gender_role"] if br_assignment else None
         inst_id = user.get("institution_id") or ""
 
+        canonical_role = normalize_system_role(user.get("role"))
         token = sign_auth_token(
             {
                 "userId": user["id"],
                 "email": user["email"],
                 "name": user["name"],
-                "role": user["role"],
+                "role": canonical_role,
                 "institutionId": inst_id,
                 "batchId": effective_batch_id,
                 "brGenderRole": effective_br_gender,
@@ -264,8 +308,8 @@ def get_user_auth_context(user_id: str) -> Optional[Dict[str, Any]]:
             "id": user["id"],
             "name": user["name"],
             "email": user["email"],
-            "role": map_role_to_display_role(user["role"]),
-            "systemRole": user["role"],
+            "role": map_role_to_display_role(canonical_role),
+            "systemRole": canonical_role,
             "institution": user.get("institution") or "",
             "institutionId": inst_id,
             "batchId": effective_batch_id,
@@ -305,7 +349,8 @@ def require_auth_user(request: Request, allowed_roles: Optional[List[str]] = Non
                 detail={"error": "Your account has been deactivated by the Administrator. Please contact the Registrar."},
             )
 
-        if db_user["role"] == "br":
+        canonical_role = normalize_system_role(db_user.get("role"))
+        if canonical_role == "br":
             active_assign = client.select_one(
                 "br_assignments",
                 filters={"user_id": f"eq.{db_user['id']}", "is_active": "eq.true"},
@@ -316,13 +361,14 @@ def require_auth_user(request: Request, allowed_roles: Optional[List[str]] = Non
         else:
             payload["batchId"] = db_user.get("batch_id")
 
-        payload["role"] = db_user["role"]
+        payload["role"] = canonical_role
         payload["name"] = db_user["name"]
         payload["institutionId"] = db_user.get("institution_id") or payload.get("institutionId") or ""
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
-    if allowed_roles and payload["role"] not in allowed_roles:
+    normalized_allowed = {normalize_system_role(r) for r in (allowed_roles or [])}
+    if normalized_allowed and payload["role"] not in normalized_allowed:
         raise HTTPException(
             status_code=403,
             detail={
@@ -336,7 +382,7 @@ def require_auth_user(request: Request, allowed_roles: Optional[List[str]] = Non
 def build_enriched_polls_for_user(auth_user: Dict[str, Any]) -> List[Dict[str, Any]]:
     current_iso = now_iso()
     user_inst_id = auth_user.get("institutionId") or ""
-    role = auth_user.get("role")
+    role = normalize_system_role(auth_user.get("role"))
     client = require_supabase_client()
 
     try:
@@ -819,8 +865,9 @@ def load_university_optimization_inputs(
 
     equip_by_room: Dict[str, List[str]] = defaultdict(list)
     for eq in db_equip:
-        if eq.get("room_id") and eq.get("equipment_name"):
-            equip_by_room[eq["room_id"]].append(eq["equipment_name"])
+        eq_room_id = eq.get("classroom_id") or eq.get("laboratory_id") or eq.get("room_id")
+        if eq_room_id and eq.get("equipment_name"):
+            equip_by_room[str(eq_room_id)].append(eq["equipment_name"])
 
     unavail_inst: Dict[str, List[str]] = defaultdict(list)
     for av in db_inst_avails:

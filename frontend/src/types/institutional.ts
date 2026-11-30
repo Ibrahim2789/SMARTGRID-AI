@@ -151,6 +151,7 @@ export interface Section extends BaseEntity {
   id: string;
   parentSectionId?: string; // Canonical DB course_sessions.id when multi-meeting sections are split in UI
   timetableEntryId?: string; // Underlying timetable_entries.id when hydrated from a timetable version
+  meetingIndex?: number; // Explicit 0-based meeting index matching timetable_entries.meeting_index
   courseId: string;
   termId: string;
   sectionNumber: string; // e.g. '01', 'A', 'A-Lab'

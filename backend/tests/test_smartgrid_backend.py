@@ -1912,9 +1912,398 @@ class SmartGridBackendTests(unittest.TestCase):
             self.assertEqual(fetched["report"]["validation_status"], "VALID")
             self.assertEqual(fetched["report"]["id"], stored_map["ttv-fb-1"]["id"])
 
+    def test_31_canonical_course_session_order_meeting_index_and_typed_room_fks(self) -> None:
+        from unittest.mock import patch
+        from app.routers.optimization import run_optimization
+        from app.routers.timetables import update_timetable_version_entries
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {
+            "userId": "u-admin",
+            "name": "Registrar",
+            "role": "admin",
+            "systemRole": "admin",
+            "institutionId": "uni-1",
+        }
+        client.tables["semesters"] = [
+            {
+                "id": "sem-fall-2026",
+                "institution_id": "uni-1",
+                "name": "Fall 2026",
+                "code": "F26",
+                "status": "active",
+            }
+        ]
+        # Start with zero course_sessions so run_optimization must materialize canonical sessions BEFORE entries
+        client.tables["course_sessions"] = []
+        client.tables["courses"] = [
+            {
+                "id": "crs-ds",
+                "institution_id": "uni-1",
+                "department_id": "dept-cs",
+                "code": "CS-201",
+                "title": "Data Structures",
+                "credit_hours": 4,
+                "course_type": "lecture_lab",
+                "lecture_credit_hours": 3,
+                "lab_credit_hours": 1,
+                "lecture_hours_per_week": 3,
+                "lab_hours_per_week": 3,
+                "assigned_instructor_id": "inst-fac1",
+                "assigned_lab_engineer_id": "inst-lab1",
+                "assigned_batch_id": "b-cs-a",
+                "lab_session_mode": "continuous",
+                "required_room_type": "lecture",
+            }
+        ]
+        client.tables["instructors"].append(
+            {
+                "id": "inst-lab1",
+                "institution_id": "uni-1",
+                "department_id": "dept-cs",
+                "name": "Engr. Lab Supervisor",
+                "email": "lab.sup@uni.edu",
+                "designation": "Lab Engineer",
+                "staff_role": "lab_engineer",
+                "is_active": True,
+                "max_weekly_hours": 24,
+            }
+        )
+        client.tables["batches"] = [client.tables["batches"][0]]
+        client.tables["laboratories"].append(
+            {
+                "id": "rm-lab-dedicated",
+                "institution_id": "uni-1",
+                "code": "LAB-DED",
+                "name": "Dedicated Lab",
+                "capacity": 60,
+                "is_available": True,
+                "equipment": ["Computers"],
+            }
+        )
+
+        insert_order = []
+        orig_insert = client.insert
+
+        def recording_insert(table, payload, chunk_size=250, upsert=False, on_conflict=None):
+            insert_order.append(table)
+            if table == "timetable_entries":
+                # Verify parent course_sessions already exist in DB when timetable_entries are inserted!
+                existing_cs_ids = {cs["id"] for cs in client.tables["course_sessions"]}
+                rows = payload if isinstance(payload, list) else [payload]
+                for row in rows:
+                    self.assertIn(row["course_session_id"], existing_cs_ids)
+            return orig_insert(table, payload, chunk_size=chunk_size, upsert=upsert, on_conflict=on_conflict)
+
+        client.insert = recording_insert
+
+        with (
+            patch("app.routers.optimization.require_auth_user", return_value=admin_auth),
+            patch("app.routers.optimization.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+            patch("app.routers.timetables.require_auth_user", return_value=admin_auth),
+            patch("app.routers.timetables.require_supabase_client", return_value=client),
+            patch("app.routers.timetables._generate_and_store_validation_report", return_value={"validation_status": "VALID"}),
+        ):
+            res = run_async(
+                run_optimization(
+                    make_req(
+                        "POST",
+                        body={"universityId": "uni-1", "termId": "sem-fall-2026", "algorithm": "dsatur_only"},
+                    )
+                )
+            )
+            self.assertLess(insert_order.index("course_sessions"), insert_order.index("timetable_entries"))
+            vid = res["timetableVersionId"]
+            entries = [e for e in client.tables["timetable_entries"] if e["timetable_version_id"] == vid]
+            self.assertEqual(len(entries), 4)  # 3 lecture meetings + 1 continuous lab
+            cs_ids = {cs["id"] for cs in client.tables["course_sessions"]}
+            lec_entries = [e for e in entries if e["component_type"] == "lecture"]
+            lab_entries = [e for e in entries if e["component_type"] == "lab"]
+            self.assertEqual(len(lec_entries), 3)
+            self.assertEqual(len(lab_entries), 1)
+            self.assertEqual(sorted(e["meeting_index"] for e in lec_entries), [0, 1, 2])
+            self.assertEqual(
+                sorted(str(e["meeting_code"]) for e in lec_entries),
+                sorted(f"{e['course_session_id']}_m{e['meeting_index']}" for e in lec_entries),
+            )
+            for e in lec_entries:
+                self.assertIn(e["course_session_id"], cs_ids)
+                self.assertNotRegex(e["course_session_id"], r"(?:__(?:m\d+|syn_\d+)|_m\d+)$")
+                self.assertIsNotNone(e["classroom_id"])
+                self.assertIsNone(e["laboratory_id"])
+                self.assertEqual(e["room_id"], e["classroom_id"])
+                self.assertNotEqual(e["room_id"], "room-lh-101")
+            lab_e = lab_entries[0]
+            self.assertIn(lab_e["course_session_id"], cs_ids)
+            self.assertEqual(lab_e["meeting_index"], 0)
+            self.assertIn(lab_e["laboratory_id"], {"lab-1", "lab-2", "rm-lab-dedicated"})
+            self.assertIsNone(lab_e["classroom_id"])
+            self.assertEqual(lab_e["lab_engineer_id"], "inst-lab1")
+
+            # Verify PATCH update_timetable_version_entries can target exact meetingIndex without entryId and switches room FKs
+            for idx, e in enumerate(entries):
+                e.setdefault("id", f"tte-31-{idx}")
+            second_lec = next(e for e in lec_entries if e["meeting_index"] == 1)
+            patched = run_async(
+                update_timetable_version_entries(
+                    vid,
+                    make_req(
+                        "PATCH",
+                        body={
+                            "updates": [
+                                {
+                                    "sectionId": f"{second_lec['course_session_id']}__m1",
+                                    "meetingIndex": 1,
+                                    "day": "Fri",
+                                    "startTime": "09:00",
+                                    "durationMinutes": 45,
+                                    "roomId": "rm-lab-dedicated",
+                                }
+                            ]
+                        },
+                    ),
+                )
+            )
+            moved = next(e for e in patched["timetableEntries"] if e["id"] == second_lec["id"])
+            self.assertEqual(moved["day_of_week"], "Fri")
+            self.assertEqual(moved["laboratory_id"], "rm-lab-dedicated")
+            self.assertIsNone(moved["classroom_id"])
+
+    def test_32_instructor_role_normalized_to_canonical_faculty(self) -> None:
+        from unittest.mock import patch
+        from database import hash_password
+        from app.deps import normalize_system_role, require_auth_user
+        from app.routers.auth import login
+
+        self.assertEqual(normalize_system_role("instructor"), "faculty")
+        self.assertEqual(normalize_system_role("Faculty"), "faculty")
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        client.tables["users"] = [
+            {
+                "id": "u-legacy-inst",
+                "name": "Legacy Instructor",
+                "email": "legacy.inst@uni.edu",
+                "password_hash": hash_password("Secret123!"),
+                "role": "instructor",
+                "is_active": True,
+                "institution": "Test Uni",
+                "institution_id": "uni-1",
+            }
+        ]
+        with (
+            patch("app.routers.auth.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+        ):
+            res = run_async(
+                login(
+                    make_req(
+                        "POST",
+                        body={
+                            "email": "legacy.inst@uni.edu",
+                            "password": "Secret123!",
+                            "portal": "faculty",
+                            "universityId": "uni-1",
+                        },
+                    )
+                )
+            )
+            self.assertEqual(res["user"]["systemRole"], "faculty")
+            auth_req = make_req("GET")
+            auth_req.headers["authorization"] = f"Bearer {res['user']['token']}"
+            auth_ctx = require_auth_user(auth_req)
+            self.assertEqual(auth_ctx["role"], "faculty")
+
+    def test_33_batch_department_id_and_term_building_sanitization(self) -> None:
+        from unittest.mock import patch
+        from app.routers.catalog import create_batch, create_classroom
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {
+            "userId": "u-admin",
+            "name": "Registrar",
+            "role": "admin",
+            "systemRole": "admin",
+            "institutionId": "uni-1",
+        }
+        client.tables["semesters"] = [
+            {"id": "sem-real-1", "institution_id": "uni-1", "name": "Fall 2026", "code": "F26", "status": "active"}
+        ]
+        client.tables["buildings"] = [
+            {"id": "bld-real-1", "institution_id": "uni-1", "name": "SEECS Block", "code": "SEECS"}
+        ]
+        client.tables["academic_programs"] = [
+            {"id": "prog-cs", "institution_id": "uni-1", "department_id": "dept-cs", "code": "BS-CS", "name": "CS"}
+        ]
+
+        with (
+            patch("app.routers.catalog.require_auth_user", return_value=admin_auth),
+            patch("app.routers.catalog.require_supabase_client", return_value=client),
+        ):
+            batch_res = run_async(
+                create_batch(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "code": "2K25-CS-B",
+                            "departmentCode": "CS",
+                            "section": "B",
+                            "termId": "term-default",
+                            "size": 50,
+                        },
+                    )
+                )
+            )
+            created_batch = batch_res["batch"]
+            self.assertEqual(created_batch["department_id"], "dept-cs")
+            self.assertEqual(created_batch["program_id"], "prog-cs")
+            self.assertIsNone(created_batch["term_id"])
+
+            room_res = run_async(
+                create_classroom(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "code": "LH-202",
+                            "name": "Lecture Hall 202",
+                            "type": "lecture",
+                            "buildingId": "bld-main",
+                            "capacity": 60,
+                            "equipment": ["Projector"],
+                        },
+                    )
+                )
+            )
+            created_room = room_res["classroom"]
+            self.assertIsNone(created_room["building_id"])
+            eq_rows = [
+                eq for eq in client.tables["room_equipment_capacities"] if eq.get("classroom_id") == created_room["id"]
+            ]
+            self.assertEqual(len(eq_rows), 1)
+            self.assertIsNone(eq_rows[0].get("laboratory_id"))
+            self.assertEqual(eq_rows[0]["room_id"], created_room["id"])
+
+    def test_34_workspace_preserves_separate_lab_engineer_without_lecture_fallback(self) -> None:
+        from unittest.mock import patch
+        from app.routers.institutions import get_institution_workspace
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {
+            "userId": "u-admin",
+            "name": "Registrar",
+            "role": "admin",
+            "systemRole": "admin",
+            "institutionId": "uni-1",
+        }
+        client.tables["semesters"] = []
+        client.tables["buildings"] = []
+        client.tables["courses"] = [
+            {
+                "id": "crs-lab-only",
+                "institution_id": "uni-1",
+                "department_id": "dept-cs",
+                "code": "CS-202L",
+                "title": "Systems Lab",
+                "credit_hours": 1,
+                "course_type": "lab",
+                "lecture_credit_hours": 0,
+                "lab_credit_hours": 1,
+                "lecture_hours_per_week": 0,
+                "lab_hours_per_week": 3,
+                "assigned_instructor_id": "inst-fac1",
+                "assigned_lab_engineer_id": None,
+                "required_room_type": "lab",
+            }
+        ]
+        client.tables["course_sessions"] = [
+            {
+                "id": "sec-lab-202",
+                "institution_id": "uni-1",
+                "course_id": "crs-lab-only",
+                "batch_id": "b-cs-a",
+                "section_code": "A-Lab",
+                "session_type": "Lab",
+                "component_type": "lab",
+                "instructor_id": "inst-fac1",
+                "lab_engineer_id": None,
+                "sessions_per_week": 1,
+                "duration_minutes": 180,
+                "span_slots": 3,
+            }
+        ]
+
+        with (
+            patch("app.routers.institutions.require_auth_user", return_value=admin_auth),
+            patch("app.routers.institutions.require_supabase_client", return_value=client),
+        ):
+            ws_req = make_req("GET")
+            ws_req.headers["authorization"] = "Bearer test-token"
+            ws = get_institution_workspace("uni-1", ws_req)["workspace"]
+            course_dto = next(c for c in ws["courses"] if c["id"] == "crs-lab-only")
+            self.assertEqual(course_dto["assignedInstructorId"], "inst-fac1")
+            self.assertEqual(course_dto["assignedLabEngineerId"], "")
+            self.assertEqual(ws["institution"]["campusCode"], "MAIN")
+            for room in ws["rooms"]:
+                self.assertNotEqual(room.get("buildingId"), "bld-uni-1")
+
+    def test_35_csv_import_populates_batch_department_id_and_typed_room_equipment(self) -> None:
+        from app.services.csv_import import commit_staged_import
+
+        FakeClient, _, _ = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "name": "Registrar", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+        client.tables["batches"] = []
+        client.tables["academic_programs"] = [
+            {"id": "prog-cs", "institution_id": "uni-1", "department_id": "dept-cs", "code": "BS-CS", "name": "CS"}
+        ]
+        res = commit_staged_import(
+            client,
+            admin_auth,
+            "uni-1",
+            "cohorts",
+            "cohorts.csv",
+            duplicate_mode="skip",
+            headers=["code", "batch_code", "section", "department", "size"],
+            rows=[["2K25-CS-A", "2K25", "A", "CS", "48"]],
+        )
+        self.assertEqual(res["counts"]["created"], 1)
+        imported = client.tables["batches"][0]
+        self.assertEqual(imported["department_id"], "dept-cs")
+        self.assertEqual(imported["program_id"], "prog-cs")
+
+        # Also verify laboratory CSV import populates laboratory_id (and classroom_id=None) on room_equipment_capacities
+        client.tables["room_equipment_capacities"] = []
+        lab_res = commit_staged_import(
+            client,
+            admin_auth,
+            "uni-1",
+            "laboratories",
+            "labs.csv",
+            duplicate_mode="skip",
+            headers=["code", "name", "capacity", "equipment"],
+            rows=[["LAB-AI-1", "AI Compute Lab", "40", "GPUWorkstations;Projector"]],
+        )
+        self.assertEqual(lab_res["counts"]["created"], 1)
+        eq_rows = [
+            eq for eq in client.tables["room_equipment_capacities"] if eq.get("laboratory_id") is not None
+        ]
+        self.assertTrue(len(eq_rows) >= 1)
+        for eq in eq_rows:
+            self.assertIsNone(eq.get("classroom_id"))
+            self.assertEqual(eq["room_kind"], "laboratory")
+            self.assertEqual(eq["room_id"], eq["laboratory_id"])
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 
