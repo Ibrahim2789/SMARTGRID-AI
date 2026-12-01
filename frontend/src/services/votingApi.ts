@@ -1456,17 +1456,6 @@ export async function resetInstitutionWorkspaceBackend(
   );
 }
 
-export async function loadSampleInstitutionCatalogBackend(
-  currentUser: AuthenticatedVotingUser,
-  institutionId: string
-): Promise<{ message: string; workspace: Record<string, unknown> }> {
-  return authorizedFetch<{ message: string; workspace: Record<string, unknown> }>(
-    `/api/institutions/${encodeURIComponent(institutionId)}/load-sample`,
-    currentUser,
-    { method: 'POST' }
-  );
-}
-
 export async function updateUniversitySettingsBackend(
   currentUser: AuthenticatedVotingUser,
   universityId: string,

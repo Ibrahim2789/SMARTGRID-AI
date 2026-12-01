@@ -60,8 +60,7 @@ import {
   updateSectionSlotBackend,
   swapSectionsBackend,
   patchTimetableEntriesBackend,
-  publishTimetableBackend,
-  loadSampleInstitutionCatalogBackend
+  publishTimetableBackend
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
 import {
@@ -240,7 +239,6 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
   const [selectedClass, setSelectedClass] = useState<ClassItem | null>(null);
   const [isSweeping, setIsSweeping] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
-  const [isLoadingSample, setIsLoadingSample] = useState(false);
   const [isMutatingSlot, setIsMutatingSlot] = useState(false);
   const isMutatingSlotRef = useRef(false);
   const [isExportingSheets, setIsExportingSheets] = useState(false);
@@ -1331,53 +1329,6 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                 {store.studentGroups.length} Cohorts
               </div>
               <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-                <button
-                  type="button"
-                  disabled={isLoadingSample}
-                  onClick={async () => {
-                    if (isLoadingSample) return;
-                    const user = currentUser || getStoredUser();
-                    if (!user?.token) {
-                      showAppPopup({
-                        title: 'Sign-In Required',
-                        message: 'Sign in as an administrator to load sample university data into Supabase.',
-                        variant: 'error'
-                      });
-                      return;
-                    }
-                    setIsLoadingSample(true);
-                    try {
-                      const instId =
-                        store.institutionProfile?.id ||
-                        user.institutionId ||
-                        institutionalStore.getCurrentInstitutionId();
-                      const res = await loadSampleInstitutionCatalogBackend(user, instId);
-                      institutionalStore.hydrateFromWorkspacePayload(instId, res.workspace, user.id);
-                      showAppPopup({
-                        title: 'Sample University Catalog Loaded',
-                        message: 'Loaded sample university departments, courses, faculty, classrooms, and sections into Supabase. Click Re-Optimize or Generate Timetable to solve.',
-                        variant: 'success'
-                      });
-                    } catch (err) {
-                      showAppPopup({
-                        title: 'Sample Load Failed',
-                        message:
-                          err instanceof Error
-                            ? err.message
-                            : 'Unable to load sample catalog into Supabase.',
-                        variant: 'error'
-                      });
-                    } finally {
-                      setIsLoadingSample(false);
-                    }
-                  }}
-                  className="btn-primary h-10 px-5 text-xs font-semibold bg-[#E8D36B] text-[#171717] hover:bg-[#D4BC4C] border border-[#D4BC4C] disabled:opacity-60 disabled:cursor-not-allowed"
-                >
-                  <InlineButtonLoader loading={isLoadingSample} loadingText="Loading sample data...">
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Load Sample Data</span>
-                  </InlineButtonLoader>
-                </button>
                 {onNavigate && (
                   <button
                     type="button"

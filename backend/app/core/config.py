@@ -56,28 +56,43 @@ def _read_first_env(*names: str) -> str:
     return first_raw
 
 
+def _env_str(name: str, default: str) -> str:
+    val = _clean_env(os.environ.get(name, ""))
+    return val if val else default
+
+
+def _env_int(name: str, default: int) -> int:
+    val = _clean_env(os.environ.get(name, ""))
+    return int(val) if val else default
+
+
+def _env_float(name: str, default: float) -> float:
+    val = _clean_env(os.environ.get(name, ""))
+    return float(val) if val else default
+
+
 @dataclass
 class Settings:
-    app_name: str = os.environ.get("APP_NAME", "SmartGrid AI Multi-University API")
-    app_env: str = os.environ.get("APP_ENV", "development")
-    backend_host: str = os.environ.get("PYTHON_BACKEND_HOST", "127.0.0.1")
-    backend_port: int = int(os.environ.get("PYTHON_BACKEND_PORT", "8001"))
+    app_name: str = _env_str("APP_NAME", "SmartGrid AI Multi-University API")
+    app_env: str = _env_str("APP_ENV", "development")
+    backend_host: str = _env_str("PYTHON_BACKEND_HOST", "127.0.0.1")
+    backend_port: int = _env_int("PYTHON_BACKEND_PORT", 8001)
 
     # Auth / JWT configuration
-    jwt_secret_key: str = os.environ.get("SMARTGRID_AUTH_SECRET", "smartgrid-institutional-secret-key-2026")
-    jwt_algorithm: str = os.environ.get("JWT_ALGORITHM", "HS256")
-    access_token_expire_minutes: int = int(os.environ.get("ACCESS_TOKEN_EXPIRE_MINUTES", "10080"))
+    jwt_secret_key: str = _env_str("SMARTGRID_AUTH_SECRET", "smartgrid-institutional-secret-key-2026")
+    jwt_algorithm: str = _env_str("JWT_ALGORITHM", "HS256")
+    access_token_expire_minutes: int = _env_int("ACCESS_TOKEN_EXPIRE_MINUTES", 10080)
 
     # Default optimization parameters
-    ga_population_size: int = int(os.environ.get("GA_POPULATION_SIZE", "24"))
-    ga_generations: int = int(os.environ.get("GA_GENERATIONS", "40"))
-    ga_mutation_rate: float = float(os.environ.get("GA_MUTATION_RATE", "0.18"))
-    ga_crossover_rate: float = float(os.environ.get("GA_CROSSOVER_RATE", "0.85"))
-    sa_initial_temperature: float = float(os.environ.get("SA_INITIAL_TEMPERATURE", "120.0"))
-    sa_cooling_rate: float = float(os.environ.get("SA_COOLING_RATE", "0.92"))
-    sa_iterations: int = int(os.environ.get("SA_ITERATIONS", "80"))
-    tabu_tenure: int = int(os.environ.get("TABU_TENURE", "7"))
-    tabu_max_iterations: int = int(os.environ.get("TABU_MAX_ITERATIONS", "45"))
+    ga_population_size: int = _env_int("GA_POPULATION_SIZE", 24)
+    ga_generations: int = _env_int("GA_GENERATIONS", 40)
+    ga_mutation_rate: float = _env_float("GA_MUTATION_RATE", 0.18)
+    ga_crossover_rate: float = _env_float("GA_CROSSOVER_RATE", 0.85)
+    sa_initial_temperature: float = _env_float("SA_INITIAL_TEMPERATURE", 120.0)
+    sa_cooling_rate: float = _env_float("SA_COOLING_RATE", 0.92)
+    sa_iterations: int = _env_int("SA_ITERATIONS", 80)
+    tabu_tenure: int = _env_int("TABU_TENURE", 7)
+    tabu_max_iterations: int = _env_int("TABU_MAX_ITERATIONS", 45)
 
     @property
     def supabase_url(self) -> str:

@@ -32,15 +32,13 @@ import {
   DoorOpen,
   Building2,
   Search,
-  ArrowUpDown,
-  Sparkles
+  ArrowUpDown
 } from 'lucide-react';
 import { showAppPopup } from './ToastPopupHost';
 import { TableSkeleton, InlineButtonLoader } from './loading';
 import {
   AuthenticatedVotingUser,
   fetchInstitutionWorkspace,
-  loadSampleInstitutionCatalogBackend,
   createDepartmentBackend,
   updateDepartmentBackend,
   deleteDepartmentBackend,
@@ -295,7 +293,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
   });
 
   const [isMutating, setIsMutating] = useState(false);
-  const [isLoadingSample, setIsLoadingSample] = useState(false);
   const [isAutoGeneratingSections, setIsAutoGeneratingSections] = useState(false);
   const [isAddingSection, setIsAddingSection] = useState(false);
   const [isSavingPreferences, setIsSavingPreferences] = useState(false);
@@ -1342,32 +1339,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            disabled={isMutating || isLoadingSample}
-            onClick={async () => {
-              if (isLoadingSample) return;
-              const authUser = requireAuthUser();
-              if (!authUser) return;
-              const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
-              setIsLoadingSample(true);
-              try {
-                const res = await loadSampleInstitutionCatalogBackend(authUser, uniId);
-                institutionalStore.hydrateFromWorkspacePayload(uniId, res.workspace, authUser.id);
-                showToast('Loaded complete sample university catalog directly into Supabase!');
-              } catch (err) {
-                showError(err instanceof Error ? err.message : 'Unable to load sample university dataset.');
-              } finally {
-                setIsLoadingSample(false);
-              }
-            }}
-            className="btn-secondary text-xs h-9 bg-[#E8D36B]/30 hover:bg-[#E8D36B]/50 border-[#D4BC4C] text-[#171717] disabled:opacity-60 disabled:cursor-not-allowed"
-          >
-            <InlineButtonLoader loading={isLoadingSample} loadingText="Loading Sample Data...">
-              <Sparkles className="w-3.5 h-3.5 text-[#171717]" />
-              <span>Load Sample Data</span>
-            </InlineButtonLoader>
-          </button>
           <button
             type="button"
             onClick={() => onNavigate('generate')}

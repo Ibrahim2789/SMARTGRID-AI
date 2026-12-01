@@ -36,6 +36,6 @@ app.include_router(api_router)
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PYTHON_BACKEND_PORT", "8001"))
-    host = os.environ.get("PYTHON_BACKEND_HOST", "127.0.0.1")
-    run_fastapi_app(app, host=host, port=port)
+    from app.core.config import settings
+
+    run_fastapi_app(app, host=settings.backend_host, port=settings.backend_port)
