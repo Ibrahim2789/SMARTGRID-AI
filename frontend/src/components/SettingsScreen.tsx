@@ -1,22 +1,20 @@
 import React, { useState } from 'react';
 import { RouteType } from './SmartGridNav';
-import { useInstitutionalData, institutionalStore } from '../data/store';
-import { computeAcademicScheduleConfig, isUserAdminRole } from '../types/institutional';
+import { useInstitutionalData, institutionalStore, useWorkspaceLoadState } from '../data/store';
+import { isUserAdminRole } from '../types/institutional';
 import {
   RotateCcw,
-  Check,
   Download,
-  Database,
   Building2,
   ShieldCheck,
   Search,
-  ArrowRight,
   X,
   Clock,
   Calendar,
   Lock
 } from 'lucide-react';
 import { showAppPopup } from './ToastPopupHost';
+import { PageSkeleton, InlineButtonLoader } from './loading';
 import {
   AuthenticatedVotingUser,
   getStoredUser,
@@ -50,8 +48,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onSwitchUser
 }) => {
   const store = useInstitutionalData();
+  const workspaceLoad = useWorkspaceLoadState();
   const profile = store.institutionProfile;
-  const activeTiming = computeAcademicScheduleConfig(store.timeStructure);
 
   const isAdmin = isUserAdminRole(currentUser?.role || 'Registrar');
 
@@ -68,6 +66,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [autoConflictSweep, setAutoConflictSweep] = useState(profile?.autoConflictSweep ?? true);
 
   const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [isResettingWorkspace, setIsResettingWorkspace] = useState(false);
 
   // Audit Log filter
   const [logSearch, setLogSearch] = useState('');
@@ -90,7 +91,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin) return;
+    if (!isAdmin || isSavingProfile) return;
     const authUser = resolveAuthUser();
     const instId =
       profile?.id || authUser?.institutionId || institutionalStore.getCurrentInstitutionId();
@@ -104,6 +105,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       return;
     }
 
+    setIsSavingProfile(true);
     try {
       await updateUniversitySettingsBackend(authUser, instId, {
         universityName: name.trim(),
@@ -128,25 +130,33 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         message: err?.message || 'Unable to persist institutional profile in Supabase.',
         variant: 'error'
       });
+    } finally {
+      setIsSavingProfile(false);
     }
   };
 
   const handleExportJSON = () => {
-    const json = institutionalStore.exportStoreJSON();
-    const blob = new Blob([json], { type: 'application/json;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `SmartGrid_Workspace_Backup_${new Date().toISOString().split('T')[0]}.json`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    showToast('Exported complete workspace JSON backup file.');
+    if (isExporting) return;
+    setIsExporting(true);
+    try {
+      const json = institutionalStore.exportStoreJSON();
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `SmartGrid_Workspace_Backup_${new Date().toISOString().split('T')[0]}.json`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      showToast('Exported complete workspace JSON backup file.');
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   const handleConfirmReset = async () => {
-    if (!isAdmin) return;
+    if (!isAdmin || isResettingWorkspace) return;
     const authUser = resolveAuthUser();
     const instId =
       profile?.id || authUser?.institutionId || institutionalStore.getCurrentInstitutionId();
@@ -160,6 +170,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       return;
     }
 
+    setIsResettingWorkspace(true);
     try {
       const res = await resetInstitutionWorkspaceBackend(authUser, instId);
       institutionalStore.hydrateFromWorkspacePayload(instId, res.workspace, authUser.id);
@@ -171,6 +182,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         message: err?.message || 'Unable to reset institution workspace in Supabase.',
         variant: 'error'
       });
+    } finally {
+      setIsResettingWorkspace(false);
     }
   };
 
@@ -260,23 +273,30 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <div className="flex justify-end gap-2.5 pt-3 border-t border-[#E4E2DA]">
               <button
                 type="button"
+                disabled={isResettingWorkspace}
                 onClick={() => setShowResetConfirm(false)}
-                className="btn-secondary text-xs h-9"
+                className="btn-secondary text-xs h-9 disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 Cancel
               </button>
               <button
                 type="button"
+                disabled={isResettingWorkspace}
                 onClick={handleConfirmReset}
-                className="btn-primary text-xs h-9"
+                className="btn-primary text-xs h-9 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                Confirm Factory Reset
+                <InlineButtonLoader loading={isResettingWorkspace} loadingText="Resetting...">
+                  <span>Confirm Factory Reset</span>
+                </InlineButtonLoader>
               </button>
             </div>
           </div>
         </div>
       )}
 
+      {workspaceLoad.isLoading && !profile?.name && store.auditLogs.length === 0 ? (
+        <PageSkeleton cards={2} columns={2} showHeaderActions={false} />
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left (6 cols): Institutional Profile Form */}
         <div className="lg:col-span-6 space-y-6">
@@ -365,18 +385,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </div>
 
             <div className="pt-4 border-t border-[#E4E2DA] flex items-center justify-between gap-4">
-              <div>
-                <div className="text-xs font-semibold text-[#171717]">
-                  Auto-Sweep on Slot Edit
-                </div>
-                <div className="text-[11px] text-[#77766F]">
-                  Validate room and instructor parity when manually moving classes
-                </div>
+              <div className="text-xs font-semibold text-[#171717]">
+                Auto-Sweep on Slot Edit
               </div>
               <button
                 type="button"
                 disabled={!isAdmin}
                 onClick={() => setAutoConflictSweep(!autoConflictSweep)}
+                aria-label="Auto-Sweep on Slot Edit"
                 className={`w-10 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer shrink-0 disabled:opacity-60 ${
                   autoConflictSweep ? 'bg-[#171717]' : 'bg-[#D6D3C9]'
                 }`}
@@ -392,20 +408,25 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <div className="flex justify-between items-center pt-3 border-t border-[#E4E2DA]">
               <button
                 type="button"
+                disabled={isExporting}
                 onClick={handleExportJSON}
-                className="btn-secondary text-xs h-9 px-3.5"
+                className="btn-secondary text-xs h-9 px-3.5 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Export JSON</span>
+                <InlineButtonLoader loading={isExporting} loadingText="Exporting...">
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export</span>
+                </InlineButtonLoader>
               </button>
 
               <button
                 type="submit"
-                disabled={!isAdmin}
-                className="btn-primary text-xs h-9 px-4 disabled:opacity-50"
+                disabled={!isAdmin || isSavingProfile}
+                className="btn-primary text-xs h-9 px-4 disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Save Profile</span>
+                <InlineButtonLoader loading={isSavingProfile} loadingText="Saving...">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Save Changes</span>
+                </InlineButtonLoader>
               </button>
             </div>
           </form>
@@ -417,12 +438,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </h3>
             <div className="divide-y divide-[#E4E2DA]">
               <div className="py-3 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <div className="text-xs font-semibold text-[#171717]">Clean Workspace Reset</div>
-                  <div className="text-[11px] text-[#77766F]">
-                    Clear all rooms, courses, instructors, and generated schedules
-                  </div>
-                </div>
+                <div className="text-xs font-semibold text-[#171717]">Clean Workspace Reset</div>
                 <button
                   type="button"
                   disabled={!isAdmin}
@@ -509,6 +525,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };

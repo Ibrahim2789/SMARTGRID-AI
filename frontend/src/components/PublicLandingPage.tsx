@@ -19,6 +19,7 @@ import { UNIVERSITY_SLOTS, getLabBlockByStartPeriod } from '../types/institution
 import { ClassDetailsModal, ClassItem } from './ClassDetailsModal';
 import { exportTimetableToGoogleSheetsWorkbook } from '../utils/googleSheetsExport';
 import { SmartGridLogo } from './SmartGridLogo';
+import { AnimatePresence, motion } from 'motion/react';
 
 interface PublicLandingPageProps {
   onOpenAuth: (mode?: 'signin' | 'signup') => void;
@@ -488,54 +489,64 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({ onOpenAuth
         </div>
 
         {/* Mobile Dropdown */}
-        {mobileMenuOpen && (
-          <div className="md:hidden mt-2 mx-4 rounded-2xl bg-white border border-[#E4E2DA] px-5 py-4 space-y-3 shadow-lg">
-            <div className="flex flex-col space-y-1.5 text-sm font-medium text-[#171717]">
-              {NAV_LINKS.map(item => {
-                const isActive = activeSection === item.target;
-                return (
+        <AnimatePresence initial={false}>
+          {mobileMenuOpen && (
+            <motion.div
+              initial={{ opacity: 0, height: 0, y: -6 }}
+              animate={{ opacity: 1, height: 'auto', y: 0 }}
+              exit={{ opacity: 0, height: 0, y: -6 }}
+              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+              className="md:hidden mt-2 mx-4 rounded-2xl bg-white border border-[#E4E2DA] overflow-hidden shadow-lg"
+            >
+              <div className="px-5 py-4 space-y-3">
+                <div className="flex flex-col space-y-1.5 text-sm font-medium text-[#171717]">
+                  {NAV_LINKS.map(item => {
+                    const isActive = activeSection === item.target;
+                    return (
+                      <button
+                        key={item.target}
+                        type="button"
+                        aria-current={isActive ? 'location' : undefined}
+                        onClick={() => scrollToId(item.target)}
+                        className={`text-left py-2 px-3 rounded-lg transition-colors duration-200 cursor-pointer ${
+                          isActive
+                            ? 'bg-[#171717] text-white font-semibold'
+                            : 'text-[#171717] hover:bg-[#F7F6EF]'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="pt-2 border-t border-[#E4E2DA] grid grid-cols-2 gap-2">
                   <button
-                    key={item.target}
                     type="button"
-                    aria-current={isActive ? 'location' : undefined}
-                    onClick={() => scrollToId(item.target)}
-                    className={`text-left py-2 px-3 rounded-lg transition-colors cursor-pointer ${
-                      isActive
-                        ? 'bg-[#171717] text-white font-semibold'
-                        : 'text-[#171717] hover:bg-[#F7F6EF]'
-                    }`}
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onOpenAuth('signin');
+                    }}
+                    className="btn-secondary w-full h-10 text-xs sm:text-sm"
                   >
-                    {item.label}
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Log In</span>
                   </button>
-                );
-              })}
-            </div>
-            <div className="pt-2 border-t border-[#E4E2DA] grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onOpenAuth('signin');
-                }}
-                className="btn-secondary w-full h-10 text-xs sm:text-sm"
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                <span>Log In</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onOpenAuth('signup');
-                }}
-                className="btn-primary w-full h-10 text-xs sm:text-sm"
-              >
-                <span>Get Started</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onOpenAuth('signup');
+                    }}
+                    className="btn-primary w-full h-10 text-xs sm:text-sm"
+                  >
+                    <span>Get Started</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </header>
 
       <main>
@@ -766,7 +777,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({ onOpenAuth
                                         borderColor: pastel.border,
                                         minHeight: '166px'
                                       }}
-                                      className="w-full h-full rounded-xl p-2.5 border flex flex-col justify-between cursor-pointer hover:brightness-95 transition-all"
+                                      className="w-full h-full rounded-xl p-2.5 border flex flex-col justify-between cursor-pointer hover:brightness-95 hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.98] transition-[transform,filter,box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
                                     >
                                       <div className="flex items-center justify-between gap-1 text-[9.5px] font-mono-tabular font-bold text-[#171717]">
                                         <span>{labItem.code} · 3H LAB</span>
@@ -814,7 +825,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({ onOpenAuth
                                       backgroundColor: pastel.bg,
                                       borderColor: pastel.border
                                     }}
-                                    className="w-full h-full min-h-[48px] rounded-lg p-1.5 border flex flex-col justify-center cursor-pointer hover:brightness-95 transition-all"
+                                    className="w-full h-full min-h-[48px] rounded-lg p-1.5 border flex flex-col justify-center cursor-pointer hover:brightness-95 hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.98] transition-[transform,filter,box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
                                   >
                                     <div className="flex items-center justify-between gap-1">
                                       <span className="text-[10px] font-mono-tabular font-bold text-[#171717]">

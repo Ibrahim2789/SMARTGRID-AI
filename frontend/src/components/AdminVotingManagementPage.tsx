@@ -17,7 +17,6 @@ import {
   Check,
   RefreshCw,
   LogIn,
-  AlertCircle,
   TrendingUp,
   PieChart as PieChartIcon
 } from 'lucide-react';
@@ -56,6 +55,7 @@ import {
   loginWithBackend
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
+import { DashboardSkeleton, TableSkeleton, InlineButtonLoader } from './loading';
 
 interface AdminVotingManagementPageProps {
   currentUser: AuthenticatedVotingUser;
@@ -73,6 +73,12 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
   const [batches, setBatches] = useState<BatchDTO[]>([]);
   const [brAccounts, setBrAccounts] = useState<BrAccountDTO[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [busyPollId, setBusyPollId] = useState<string | null>(null);
+  const [isCreatingBatch, setIsCreatingBatch] = useState(false);
+  const [isCreatingBr, setIsCreatingBr] = useState(false);
+  const [busyBrActionId, setBusyBrActionId] = useState<string | null>(null);
+  const [switchingBrEmail, setSwitchingBrEmail] = useState<string | null>(null);
   const showAdminPopup = (type: 'success' | 'error', text: string, title?: string) => {
     showAppPopup({
       title: title || (type === 'error' ? 'Voting Action Failed' : 'Voting Updated'),
@@ -148,6 +154,8 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
   const loadAdminOverview = useCallback(async () => {
     if (!hasLoadedOnceRef.current) {
       setLoading(true);
+    } else {
+      setRefreshing(true);
     }
     try {
       const [data, cfg] = await Promise.all([
@@ -169,6 +177,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
       );
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, [currentUser.id, currentUser.email]);
 
@@ -199,6 +208,8 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
       targetScope?: 'all_batches' | 'submitting_batch';
     }
   ) => {
+    if (busyPollId) return;
+    setBusyPollId(pollId);
     try {
       const res = await updatePollStatusAdmin(currentUser, pollId, {
         status,
@@ -214,10 +225,14 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
         'error',
         err instanceof Error ? err.message : 'Failed to update status.'
       );
+    } finally {
+      setBusyPollId(null);
     }
   };
 
   const handleDeletePoll = async (pollId: string) => {
+    if (busyPollId) return;
+    setBusyPollId(pollId);
     try {
       const res = await deletePollAdmin(currentUser, pollId);
       setPolls(prev => prev.filter(p => p.id !== pollId));
@@ -227,6 +242,8 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
         'error',
         err instanceof Error ? err.message : 'Failed to remove question.'
       );
+    } finally {
+      setBusyPollId(null);
     }
   };
 
@@ -234,6 +251,8 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
     pollId: string,
     approvalStatus: OptimizerApprovalStatus
   ) => {
+    if (busyPollId) return;
+    setBusyPollId(pollId);
     try {
       const res = await updatePollOptimizerApprovalAdmin(currentUser, pollId, {
         approvalStatus,
@@ -249,10 +268,13 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
         'error',
         err instanceof Error ? err.message : 'Failed to update optimizer approval.'
       );
+    } finally {
+      setBusyPollId(null);
     }
   };
 
   const handleSaveOptimizerConfig = async () => {
+    if (savingOptConfig) return;
     setSavingOptConfig(true);
     try {
       const res = await updateOptimizerVotingConfigAdmin(currentUser, optConfig);
@@ -269,6 +291,8 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
 
   const handleCreateBatch = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCreatingBatch) return;
+    setIsCreatingBatch(true);
     try {
       const res = await createBatchAdmin(currentUser, {
         code: newBatchCode,
@@ -288,11 +312,15 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
         'error',
         err instanceof Error ? err.message : 'Failed to create batch.'
       );
+    } finally {
+      setIsCreatingBatch(false);
     }
   };
 
   const handleCreateBrAccount = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCreatingBr) return;
+    setIsCreatingBr(true);
     try {
       const res = await createBrAccountAdmin(currentUser, {
         name: brFormName,
@@ -318,6 +346,8 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
         'error',
         err instanceof Error ? err.message : 'Failed to create BR account.'
       );
+    } finally {
+      setIsCreatingBr(false);
     }
   };
 
@@ -326,6 +356,8 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
     action: 'activate' | 'deactivate' | 'reset_password',
     newPassword?: string
   ) => {
+    if (busyBrActionId) return;
+    setBusyBrActionId(userId);
     try {
       const res = await updateBrAccountAdmin(currentUser, userId, {
         action,
@@ -339,10 +371,13 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
       await loadAdminOverview();
     } catch (err) {
       showAdminPopup('error', err instanceof Error ? err.message : 'Action failed.');
+    } finally {
+      setBusyBrActionId(null);
     }
   };
 
   const handleTestLoginAsBr = async (email: string, password?: string | null) => {
+    if (switchingBrEmail) return;
     if (!password) {
       showAdminPopup(
         'error',
@@ -350,6 +385,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
       );
       return;
     }
+    setSwitchingBrEmail(email);
     try {
       const loggedInBr = await loginWithBackend(email, password, 'br');
       onSwitchUser?.(loggedInBr);
@@ -358,6 +394,8 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
         'error',
         err instanceof Error ? err.message : 'Could not switch to BR account.'
       );
+    } finally {
+      setSwitchingBrEmail(null);
     }
   };
 
@@ -367,12 +405,6 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
   const activeQuestionsCount = polls.filter(p => p.status === 'Published').length;
   const closedQuestionsCount = polls.filter(p => p.status === 'Closed').length;
   const pendingApprovalCount = polls.filter(p => p.status === 'Pending').length;
-
-  // Build Recharts dataset for Batch Participation Rates
-  const publishedOrClosedPollsCount = Math.max(
-    1,
-    polls.filter(p => p.status === 'Published' || p.status === 'Closed').length
-  );
 
   const batchParticipationChartData = batches.map(batch => {
     const votesCast = batch.totalVotesCast || 0;
@@ -458,13 +490,6 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
               ? 'Voting Analytics'
               : 'Batch & BR Management'}
           </h1>
-          <p className="text-xs sm:text-sm text-[#77766F]">
-            {subView === 'voting'
-              ? 'Review BR poll submissions, set voting windows, and control result visibility.'
-              : subView === 'analytics'
-              ? 'Student turnout across batches and representative submission parity.'
-              : 'Assign Male and Female Batch Representatives and manage credentials.'}
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -530,19 +555,28 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
 
           <button
             type="button"
+            disabled={loading || refreshing}
             onClick={loadAdminOverview}
-            className="btn-secondary h-9 px-3 text-xs"
+            className="btn-secondary h-9 px-3 text-xs disabled:opacity-60 disabled:cursor-not-allowed"
             title="Refresh data"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading || refreshing ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </header>
 
-      {/* =========================================================
-          SUB-VIEW: VOTING ANALYTICS TAB (Recharts Visualizations)
-         ========================================================= */}
-      {subView === 'analytics' && (
+      {loading && polls.length === 0 && batches.length === 0 ? (
+        subView === 'analytics' ? (
+          <DashboardSkeleton showHero={false} metricCount={3} cardCount={2} />
+        ) : (
+          <TableSkeleton showHeader={true} rows={6} columns={4} />
+        )
+      ) : (
+        <>
+          {/* =========================================================
+              SUB-VIEW: VOTING ANALYTICS TAB (Recharts Visualizations)
+             ========================================================= */}
+          {subView === 'analytics' && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Chart 1 (8 cols): Participation Rate & Votes Cast Across Batches */}
@@ -867,9 +901,11 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                 type="button"
                 disabled={savingOptConfig}
                 onClick={handleSaveOptimizerConfig}
-                className="btn-primary py-1.5 px-3.5 text-xs font-semibold disabled:opacity-50"
+                className="btn-primary py-1.5 px-3.5 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                {savingOptConfig ? 'Saving...' : 'Save Optimizer Policy'}
+                <InlineButtonLoader loading={savingOptConfig} loadingText="Saving...">
+                  <span>Save Changes</span>
+                </InlineButtonLoader>
               </button>
             </div>
           </div>
@@ -1006,43 +1042,49 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      disabled={busyPollId === poll.id}
                       onClick={() => openPublishPreviewModal(poll)}
-                      className="btn-secondary py-2 px-3.5 text-xs font-semibold"
+                      className="btn-secondary py-2 px-3.5 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
                     >
                       <Eye className="w-3.5 h-3.5" />
-                      <span>Preview & Configure Publishing</span>
+                      <span>Configure</span>
                     </button>
 
                     {poll.status === 'Pending' && (
                       <button
                         type="button"
+                        disabled={busyPollId === poll.id}
                         onClick={() => handleQuickStatusChange(poll.id, 'Approved')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#E3F2FD] hover:bg-[#BBDEFB] text-[#0D47A1] text-xs font-semibold cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#E3F2FD] hover:bg-[#BBDEFB] text-[#0D47A1] text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Approve</span>
+                        <InlineButtonLoader loading={busyPollId === poll.id} loadingText="Approving...">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Approve</span>
+                        </InlineButtonLoader>
                       </button>
                     )}
 
                     {(poll.status === 'Pending' || poll.status === 'Approved') && (
                       <button
                         type="button"
+                        disabled={busyPollId === poll.id}
                         onClick={() => openPublishPreviewModal(poll)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#B7F77C] hover:bg-[#a6ec68] text-[#171717] text-xs font-bold cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#B7F77C] hover:bg-[#a6ec68] text-[#171717] text-xs font-bold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                       >
                         <Globe className="w-3.5 h-3.5" />
-                        <span>Publish for Voting</span>
+                        <span>Publish</span>
                       </button>
                     )}
 
                     {poll.status !== 'Rejected' && poll.status !== 'Closed' && (
                       <button
                         type="button"
+                        disabled={busyPollId === poll.id}
                         onClick={() => {
                           setRejectingPoll(poll);
                           setRejectionReasonInput(poll.rejectionReason || '');
                         }}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FDE8E8] hover:bg-[#FAC5C5] text-[#8B1E1E] text-xs font-semibold cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FDE8E8] hover:bg-[#FAC5C5] text-[#8B1E1E] text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                       >
                         <XCircle className="w-3.5 h-3.5" />
                         <span>Reject</span>
@@ -1052,11 +1094,14 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                     {poll.status === 'Published' && (
                       <button
                         type="button"
+                        disabled={busyPollId === poll.id}
                         onClick={() => handleQuickStatusChange(poll.id, 'Closed')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#EDEAE0] hover:bg-[#E4E2DA] text-[#171717] text-xs font-semibold cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#EDEAE0] hover:bg-[#E4E2DA] text-[#171717] text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                       >
-                        <Lock className="w-3.5 h-3.5" />
-                        <span>Close Voting</span>
+                        <InlineButtonLoader loading={busyPollId === poll.id} loadingText="Closing...">
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Close Voting</span>
+                        </InlineButtonLoader>
                       </button>
                     )}
 
@@ -1065,24 +1110,30 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                         {poll.optimizerApprovalStatus !== 'approved_for_optimizer' ? (
                           <button
                             type="button"
+                            disabled={busyPollId === poll.id}
                             onClick={() =>
                               handleOptimizerApproval(poll.id, 'approved_for_optimizer')
                             }
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#B7F77C] hover:bg-[#a6ec68] text-[#171717] text-xs font-bold cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#B7F77C] hover:bg-[#a6ec68] text-[#171717] text-xs font-bold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                           >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Approve for Optimizer</span>
+                            <InlineButtonLoader loading={busyPollId === poll.id} loadingText="Updating...">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Approve for Optimizer</span>
+                            </InlineButtonLoader>
                           </button>
                         ) : (
                           <button
                             type="button"
+                            disabled={busyPollId === poll.id}
                             onClick={() =>
                               handleOptimizerApproval(poll.id, 'rejected_from_optimizer')
                             }
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#EDEAE0] hover:bg-[#E4E2DA] text-[#171717] text-xs font-semibold cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#EDEAE0] hover:bg-[#E4E2DA] text-[#171717] text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                           >
-                            <XCircle className="w-3.5 h-3.5" />
-                            <span>Optimizer Approved (Exclude)</span>
+                            <InlineButtonLoader loading={busyPollId === poll.id} loadingText="Updating...">
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>Optimizer Approved (Exclude)</span>
+                            </InlineButtonLoader>
                           </button>
                         )}
                       </>
@@ -1090,8 +1141,9 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
 
                     <button
                       type="button"
+                      disabled={busyPollId === poll.id}
                       onClick={() => handleDeletePoll(poll.id)}
-                      className="p-2 rounded-xl text-[#77766F] hover:text-[#8B1E1E] hover:bg-[#FDE8E8] transition-colors cursor-pointer"
+                      className="p-2 rounded-xl text-[#77766F] hover:text-[#8B1E1E] hover:bg-[#FDE8E8] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       title="Delete question permanently"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -1155,13 +1207,19 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                   {onSwitchUser && (
                     <button
                       type="button"
+                      disabled={switchingBrEmail === issuedCredsCard.email}
                       onClick={() =>
                         handleTestLoginAsBr(issuedCredsCard.email, issuedCredsCard.password)
                       }
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#B8EEEE] text-[#171717] text-xs font-bold cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#B8EEEE] text-[#171717] text-xs font-bold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                     >
-                      <LogIn className="w-3.5 h-3.5" />
-                      <span>Sign In as This BR Now</span>
+                      <InlineButtonLoader
+                        loading={switchingBrEmail === issuedCredsCard.email}
+                        loadingText="Switching..."
+                      >
+                        <LogIn className="w-3.5 h-3.5" />
+                        <span>Sign In as This BR Now</span>
+                      </InlineButtonLoader>
                     </button>
                   )}
                 </div>
@@ -1448,10 +1506,13 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
 
                   <button
                     type="submit"
-                    className="w-full btn-primary py-2.5 text-xs font-semibold justify-center"
+                    disabled={isCreatingBr}
+                    className="w-full btn-primary py-2.5 text-xs font-semibold justify-center disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    <KeyRound className="w-4 h-4" />
-                    <span>Create BR Account &amp; Issue Credentials</span>
+                    <InlineButtonLoader loading={isCreatingBr} loadingText="Creating Account...">
+                      <KeyRound className="w-4 h-4" />
+                      <span>Create Account</span>
+                    </InlineButtonLoader>
                   </button>
                 </form>
               </div>
@@ -1514,18 +1575,24 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                               {acc.isActive ? (
                                 <button
                                   type="button"
+                                  disabled={busyBrActionId === acc.id}
                                   onClick={() => handleBrAccountAction(acc.id, 'deactivate')}
-                                  className="px-2 py-1 rounded bg-[#FDE8E8] text-[10px] font-semibold text-[#8B1E1E] cursor-pointer"
+                                  className="px-2 py-1 rounded bg-[#FDE8E8] text-[10px] font-semibold text-[#8B1E1E] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                                 >
-                                  Deactivate
+                                  <InlineButtonLoader loading={busyBrActionId === acc.id} loadingText="Updating...">
+                                    <span>Deactivate</span>
+                                  </InlineButtonLoader>
                                 </button>
                               ) : (
                                 <button
                                   type="button"
+                                  disabled={busyBrActionId === acc.id}
                                   onClick={() => handleBrAccountAction(acc.id, 'activate')}
-                                  className="px-2 py-1 rounded bg-[#E8F8E0] text-[10px] font-semibold text-[#1B5E20] cursor-pointer"
+                                  className="px-2 py-1 rounded bg-[#E8F8E0] text-[10px] font-semibold text-[#1B5E20] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                                 >
-                                  Activate
+                                  <InlineButtonLoader loading={busyBrActionId === acc.id} loadingText="Updating...">
+                                    <span>Activate</span>
+                                  </InlineButtonLoader>
                                 </button>
                               )}
                             </div>
@@ -1539,6 +1606,8 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
 
       {/* PREVIEW & PUBLISH MODAL */}
@@ -1639,13 +1708,15 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
             <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#E4E2DA]">
               <button
                 type="button"
+                disabled={busyPollId === previewPoll.id}
                 onClick={() => setPreviewPoll(null)}
-                className="btn-secondary py-2 px-4 text-xs"
+                className="btn-secondary py-2 px-4 text-xs disabled:opacity-60"
               >
                 Cancel
               </button>
               <button
                 type="button"
+                disabled={busyPollId === previewPoll.id}
                 onClick={() =>
                   handleQuickStatusChange(previewPoll.id, 'Published', {
                     startAt: publishStartAt ? new Date(`${publishStartAt}T00:00:00`).toISOString() : null,
@@ -1654,10 +1725,12 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                     targetScope: publishScope
                   })
                 }
-                className="btn-primary py-2.5 px-5 text-xs font-semibold"
+                className="btn-primary py-2.5 px-5 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <Globe className="w-4 h-4" />
-                <span>Publish & Open Student Voting</span>
+                <InlineButtonLoader loading={busyPollId === previewPoll.id} loadingText="Publishing...">
+                  <Globe className="w-4 h-4" />
+                  <span>Publish</span>
+                </InlineButtonLoader>
               </button>
             </div>
           </div>
@@ -1691,21 +1764,25 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 type="button"
+                disabled={busyPollId === rejectingPoll.id}
                 onClick={() => setRejectingPoll(null)}
-                className="btn-secondary py-2 px-4 text-xs"
+                className="btn-secondary py-2 px-4 text-xs disabled:opacity-60"
               >
                 Cancel
               </button>
               <button
                 type="button"
+                disabled={busyPollId === rejectingPoll.id || !rejectionReasonInput.trim()}
                 onClick={() =>
                   handleQuickStatusChange(rejectingPoll.id, 'Rejected', {
                     rejectionReason: rejectionReasonInput
                   })
                 }
-                className="px-4 py-2 rounded-xl bg-[#8B1E1E] text-white text-xs font-semibold cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-[#8B1E1E] text-white text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                Confirm Rejection
+                <InlineButtonLoader loading={busyPollId === rejectingPoll.id} loadingText="Rejecting...">
+                  <span>Confirm Rejection</span>
+                </InlineButtonLoader>
               </button>
             </div>
           </div>
@@ -1805,13 +1882,20 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
             <div className="flex items-center justify-end gap-2 pt-3">
               <button
                 type="button"
+                disabled={isCreatingBatch}
                 onClick={() => setShowCreateBatchModal(false)}
-                className="btn-secondary py-2 px-4 text-xs"
+                className="btn-secondary py-2 px-4 text-xs disabled:opacity-60"
               >
                 Cancel
               </button>
-              <button type="submit" className="btn-primary py-2 px-5 text-xs font-semibold">
-                Create Batch
+              <button
+                type="submit"
+                disabled={isCreatingBatch}
+                className="btn-primary py-2 px-5 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                <InlineButtonLoader loading={isCreatingBatch} loadingText="Creating Batch...">
+                  <span>Create Batch</span>
+                </InlineButtonLoader>
               </button>
             </div>
           </form>
@@ -1845,19 +1929,23 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
+                disabled={busyBrActionId === resettingBr.id}
                 onClick={() => setResettingBr(null)}
-                className="btn-secondary py-2 px-4 text-xs"
+                className="btn-secondary py-2 px-4 text-xs disabled:opacity-60"
               >
                 Cancel
               </button>
               <button
                 type="button"
+                disabled={busyBrActionId === resettingBr.id}
                 onClick={() =>
                   handleBrAccountAction(resettingBr.id, 'reset_password', resetPasswordInput)
                 }
-                className="btn-primary py-2 px-4 text-xs font-semibold"
+                className="btn-primary py-2 px-4 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                Save New Password
+                <InlineButtonLoader loading={busyBrActionId === resettingBr.id} loadingText="Saving...">
+                  <span>Save New Password</span>
+                </InlineButtonLoader>
               </button>
             </div>
           </div>

@@ -760,7 +760,7 @@ class SmartGridBackendTests(unittest.TestCase):
         row_invalid = lines[2]
         self.assertFalse(bool(row_invalid[0].strip())) # missing code should fail validation
 
-    def test_17_startup_initialization_is_non_destructive(self) -> None:
+    def test_00_startup_initialization_is_non_destructive(self) -> None:
         """Ensure initialize_voting_database() only checks connectivity and never deletes/mutates institutions."""
         from unittest.mock import MagicMock, patch
 
@@ -776,8 +776,1551 @@ class SmartGridBackendTests(unittest.TestCase):
         mock_client.upsert.assert_not_called()
         mock_client.insert.assert_not_called()
 
+    def test_17_batch_department_resolution_and_multi_section_generation(self) -> None:
+        """Verify batches/sections without academic_programs map across all sections and persist sessions."""
+        from unittest.mock import patch
+        from app.deps import (
+            resolve_batch_department_id,
+            resolve_matching_batches_for_course,
+            load_university_optimization_inputs,
+        )
+
+        departments = [
+            {"id": "dept-cs", "institution_id": "inst-1", "code": "CS", "name": "Computer Science"},
+            {"id": "dept-ee", "institution_id": "inst-1", "code": "EE", "name": "Electrical Engineering"},
+        ]
+        # Empty programs (SetupFlow does not create academic_programs) and degree-prefixed dept codes
+        batches = [
+            {"id": "b-cs-a", "institution_id": "inst-1", "code": "2K24-BSCS-A", "name": "2K24 BSCS Section A", "department_code": "BSCS", "section": "A", "student_count": 45},
+            {"id": "b-cs-b", "institution_id": "inst-1", "code": "2K24-BSCS-B", "name": "2K24 BSCS Section B", "department_code": "BSCS", "section": "B", "student_count": 42},
+            {"id": "b-ee-a", "institution_id": "inst-1", "code": "2K24-EE-A", "name": "2K24 EE Section A", "department_code": "EE", "section": "A", "student_count": 50},
+        ]
+        courses = [
+            {
+                "id": "crs-cs101",
+                "institution_id": "inst-1",
+                "department_id": "dept-cs",
+                "code": "CS-101",
+                "title": "Programming Fundamentals",
+                "course_type": "lecture_lab",
+                "lecture_credit_hours": 3,
+                "lab_credit_hours": 1,
+                "lecture_hours_per_week": 3,
+                "lab_hours_per_week": 3,
+                "credit_hours": 4,
+                "is_compulsory": True,
+                "assigned_instructor_id": "inst-1",
+                "assigned_lab_engineer_id": "eng-1",
+            }
+        ]
+
+        # Degree prefix BSCS matches department CS without any academic_programs row
+        self.assertEqual(resolve_batch_department_id(batches[0], departments, []), "dept-cs")
+        self.assertEqual(resolve_batch_department_id(batches[1], departments, []), "dept-cs")
+        self.assertEqual(resolve_batch_department_id(batches[2], departments, []), "dept-ee")
+
+        matched_cs = resolve_matching_batches_for_course(courses[0], batches, departments, [])
+        self.assertEqual([b["id"] for b in matched_cs], ["b-cs-a", "b-cs-b"])
+
+        # Stub client to verify load_university_optimization_inputs builds sections for ALL matching batches
+        class _UniStubClient:
+            def select_one(self, table, filters=None, select="*", order=None):
+                if table == "institutions":
+                    return {"id": "inst-1", "name": "NUST", "working_days": ["Mon", "Tue", "Wed", "Thu", "Fri"], "use_voting_preferences": False}
+                return None
+
+            def select(self, table, filters=None, select="*", order=None):
+                mapping = {
+                    "courses": courses,
+                    "course_sessions": [],
+                    "classrooms": [{"id": "rm-1", "code": "CR-101", "name": "CR-101", "room_type": "lecture", "capacity": 60, "is_available": True}, {"id": "rm-lab", "code": "LAB-1", "name": "LAB-1", "room_type": "lab", "capacity": 50, "is_available": True}],
+                    "laboratories": [],
+                    "room_equipment_capacities": [],
+                    "batches": batches,
+                    "instructors": [
+                        {"id": "inst-1", "name": "Dr. Ali", "department_id": "dept-cs", "staff_role": "faculty", "max_weekly_hours": 18, "max_consecutive_hours": 3},
+                        {"id": "eng-1", "name": "Eng. Sara", "department_id": "dept-cs", "staff_role": "lab_engineer", "max_weekly_hours": 18, "max_consecutive_hours": 3},
+                    ],
+                    "departments": departments,
+                    "academic_programs": [],
+                    "student_preferences": [],
+                    "instructor_preferences": [],
+                    "instructor_availability": [],
+                }
+                return mapping.get(table, [])
+
+        with patch("app.deps.require_supabase_client", return_value=_UniStubClient()):
+            inputs = load_university_optimization_inputs("inst-1", {})
+
+        sec_group_ids = {(s["studentGroupId"], s["componentType"]) for s in inputs["sections"]}
+        self.assertIn(("b-cs-a", "lecture"), sec_group_ids)
+        self.assertIn(("b-cs-a", "lab"), sec_group_ids)
+        self.assertIn(("b-cs-b", "lecture"), sec_group_ids)
+        self.assertIn(("b-cs-b", "lab"), sec_group_ids)
+        self.assertNotIn(("b-ee-a", "lecture"), sec_group_ids)
+
+    def test_18_semester_enrollment_scoping_and_chunked_insert(self) -> None:
+        """Verify semester scoping, explicit course_enrollments, partial session restriction, and 250-row chunked inserts."""
+        from unittest.mock import patch
+        from app.database.supabase import SupabaseRestClient
+        from app.deps import load_university_optimization_inputs, resolve_matching_batches_for_course
+
+        departments = [
+            {"id": "dept-cs", "institution_id": "inst-1", "code": "CS", "name": "Computer Science"},
+        ]
+        batches = [
+            {"id": "b-s1-a", "institution_id": "inst-1", "code": "FA25-BSCS-1A", "name": "FA25 BSCS 1A", "department_id": "dept-cs", "semester": 1, "section": "A", "student_count": 45},
+            {"id": "b-s1-b", "institution_id": "inst-1", "code": "FA25-BSCS-1B", "name": "FA25 BSCS 1B", "department_id": "dept-cs", "semester": 1, "section": "B", "student_count": 45},
+            {"id": "b-s3-a", "institution_id": "inst-1", "code": "FA24-BSCS-3A", "name": "FA24 BSCS 3A", "department_id": "dept-cs", "semester": 3, "section": "A", "student_count": 45},
+            {"id": "b-s5-a", "institution_id": "inst-1", "code": "FA23-BSCS-5A", "name": "FA23 BSCS 5A", "department_id": "dept-cs", "semester": 5, "section": "A", "student_count": 45},
+        ]
+        course_sem1 = {
+            "id": "crs-pf",
+            "institution_id": "inst-1",
+            "department_id": "dept-cs",
+            "code": "CS-101",
+            "title": "Programming Fundamentals",
+            "course_type": "lecture",
+            "lecture_credit_hours": 3,
+            "lab_credit_hours": 0,
+            "credit_hours": 3,
+            "semester_number": 1,
+            "is_compulsory": True,
+            "assigned_instructor_id": "inst-1",
+        }
+
+        # 1. Semester scoping prevents multiplying a Sem-1 course into Sem-3 / Sem-5 batches
+        sem1_matched = resolve_matching_batches_for_course(course_sem1, batches, departments, [])
+        self.assertEqual([b["id"] for b in sem1_matched], ["b-s1-a", "b-s1-b"])
+
+        # 2. Explicit course_enrollments restricts even further to only enrolled batch IDs
+        enrolled_matched = resolve_matching_batches_for_course(
+            course_sem1,
+            batches,
+            departments,
+            [],
+            enrolled_batch_ids={"b-s1-a"},
+        )
+        self.assertEqual([b["id"] for b in enrolled_matched], ["b-s1-a"])
+
+        # 3. Existing partial course_sessions for a non-elective scopes generation strictly to those mapped batches
+        course_existing = {
+            "id": "crs-db",
+            "institution_id": "inst-1",
+            "department_id": "dept-cs",
+            "code": "CS-202",
+            "title": "Database Systems",
+            "course_type": "lecture",
+            "lecture_credit_hours": 3,
+            "lab_credit_hours": 0,
+            "credit_hours": 3,
+            "is_compulsory": True,
+            "assigned_instructor_id": "inst-1",
+        }
+
+        class _PartialSessionsStub:
+            def select_one(self, table, filters=None, select="*", order=None):
+                if table == "institutions":
+                    return {"id": "inst-1", "name": "COMSATS", "working_days": ["Mon", "Tue", "Wed", "Thu", "Fri"], "use_voting_preferences": False}
+                return None
+
+            def select(self, table, filters=None, select="*", order=None):
+                mapping = {
+                    "courses": [course_sem1, course_existing],
+                    "course_sessions": [
+                        {
+                            "id": "sec-db-3a",
+                            "course_id": "crs-db",
+                            "batch_id": "b-s3-a",
+                            "section_code": "A",
+                            "session_type": "lecture",
+                            "component_type": "lecture",
+                            "instructor_id": "inst-1",
+                            "sessions_per_week": 3,
+                        }
+                    ],
+                    "course_enrollments": [{"course_id": "crs-pf", "batch_id": "b-s1-a"}],
+                    "classrooms": [{"id": "rm-1", "code": "CR-101", "name": "CR-101", "room_type": "lecture", "capacity": 60, "is_available": True}],
+                    "laboratories": [],
+                    "room_equipment_capacities": [],
+                    "batches": batches,
+                    "instructors": [{"id": "inst-1", "name": "Dr. Ali", "department_id": "dept-cs", "staff_role": "faculty", "max_weekly_hours": 18, "max_consecutive_hours": 3}],
+                    "departments": departments,
+                    "academic_programs": [],
+                    "student_preferences": [],
+                    "instructor_preferences": [],
+                    "instructor_availability": [],
+                }
+                return mapping.get(table, [])
+
+        with patch("app.deps.require_supabase_client", return_value=_PartialSessionsStub()):
+            inputs = load_university_optimization_inputs("inst-1", {})
+
+        pf_batches = {s["studentGroupId"] for s in inputs["sections"] if s["courseId"] == "crs-pf"}
+        db_batches = {s["studentGroupId"] for s in inputs["sections"] if s["courseId"] == "crs-db"}
+        self.assertEqual(pf_batches, {"b-s1-a"})
+        self.assertEqual(db_batches, {"b-s3-a"})
+
+        # 4. Chunked SupabaseRestClient.insert splits 600 rows into 250 / 250 / 100 chunks
+        client = SupabaseRestClient("https://demo.supabase.co", "sb_secret_test")
+        chunk_sizes: list[int] = []
+
+        def fake_request(method, path, query=None, payload=None, prefer=None, timeout=15.0):
+            if method == "POST":
+                assert isinstance(payload, list)
+                chunk_sizes.append(len(payload))
+                return 201, {}, payload
+            return 200, {}, []
+
+        rows_600 = [{"id": f"row-{i}"} for i in range(600)]
+        with (
+            patch.object(client, "get_table_columns", return_value={"id"}),
+            patch.object(client, "_request", side_effect=fake_request),
+        ):
+            res_rows = client.insert("timetable_entries", rows_600, chunk_size=250)
+
+        self.assertEqual(chunk_sizes, [250, 250, 100])
+        self.assertEqual(len(res_rows), 600)
+
+    def test_19_large_scale_solver_performance(self) -> None:
+        """Benchmark hybrid DSatur+GA+SA solver on ~2,000 sessions across 40 batches within strict wall-clock bounds."""
+        import time
+
+        cfg = TimeSlotConfig()
+        courses = []
+        sections = []
+        student_groups = []
+        instructors = [{"id": f"inst-{i}", "name": f"Prof {i}", "staffRole": "faculty"} for i in range(60)]
+        rooms_raw = [
+            {"id": f"rm-lec-{i}", "code": f"LH-{100 + i}", "name": f"LH-{100 + i}", "type": "lecture", "capacity": 80, "isAvailable": True}
+            for i in range(45)
+        ] + [
+            {"id": f"rm-lab-{i}", "code": f"LAB-{200 + i}", "name": f"LAB-{200 + i}", "type": "lab", "capacity": 80, "isAvailable": True}
+            for i in range(15)
+        ]
+
+        # 40 batches * (16 3-credit lectures -> 48 lecture sessions + 2 labs -> 2 lab sessions) = 2,000 sessions
+        for b_idx in range(40):
+            bid = f"batch-{b_idx}"
+            student_groups.append({"id": bid, "batchId": bid, "code": f"B-{b_idx}", "size": 50})
+            for c_idx in range(16):
+                cid = f"crs-{b_idx}-{c_idx}"
+                iid = f"inst-{(b_idx * 3 + c_idx) % 60}"
+                courses.append({
+                    "id": cid,
+                    "code": f"C-{b_idx}-{c_idx}",
+                    "title": f"Course {b_idx}-{c_idx}",
+                    "courseType": "lecture",
+                    "lectureCredits": 3,
+                    "labCredits": 0,
+                    "credits": 3,
+                    "assignedInstructorId": iid,
+                })
+                sections.append({
+                    "id": f"sec-{cid}",
+                    "courseId": cid,
+                    "courseCode": f"C-{b_idx}-{c_idx}",
+                    "instructorId": iid,
+                    "studentGroupId": bid,
+                    "sectionCode": "A",
+                    "sessionType": "Theory",
+                    "componentType": "lecture",
+                    "enrollment": 50,
+                })
+            for l_idx in range(2):
+                cid = f"clab-{b_idx}-{l_idx}"
+                iid = f"inst-{(b_idx * 5 + l_idx) % 60}"
+                courses.append({
+                    "id": cid,
+                    "code": f"L-{b_idx}-{l_idx}",
+                    "title": f"Lab {b_idx}-{l_idx}",
+                    "courseType": "lab",
+                    "lectureCredits": 0,
+                    "labCredits": 1,
+                    "credits": 1,
+                    "assignedInstructorId": iid,
+                })
+                sections.append({
+                    "id": f"sec-{cid}",
+                    "courseId": cid,
+                    "courseCode": f"L-{b_idx}-{l_idx}",
+                    "instructorId": iid,
+                    "studentGroupId": bid,
+                    "sectionCode": "A",
+                    "sessionType": "Lab",
+                    "componentType": "lab",
+                    "enrollment": 50,
+                })
+
+        t_start = time.perf_counter()
+        res = run_hybrid_timetable_pipeline(
+            sections=sections,
+            courses=courses,
+            rooms_raw=rooms_raw,
+            student_groups=student_groups,
+            instructors=instructors,
+            time_config=cfg,
+            algorithm="hybrid_dsatur_ga_sa",
+        )
+        elapsed = time.perf_counter() - t_start
+
+        self.assertEqual(res["totalSessions"], 2000)
+        self.assertGreater(res["placedSessions"], 0)
+        self.assertEqual(res["placedSessions"], len(res["entries"]))
+        self.assertLess(elapsed, 15.0, f"Large-scale solve took too long: {elapsed:.2f}s")
+
+    @staticmethod
+    def _make_fake_supabase_and_req():
+        import asyncio
+        import json
+        from copy import deepcopy
+        from types import SimpleNamespace
+
+        class _FakeStatefulSupabase:
+            def __init__(self, fail_update_on_call: int | None = None):
+                self.fail_update_on_call = fail_update_on_call
+                self.update_calls = 0
+                self.tables = {
+                    "institutions": [
+                        {
+                            "id": "uni-1",
+                            "name": "National University",
+                            "code": "NU",
+                            "working_days": ["Mon", "Tue", "Wed", "Thu", "Fri"],
+                            "day_start_time": "09:00",
+                            "day_end_time": "17:00",
+                            "period_length_minutes": 50,
+                            "short_break_minutes": 10,
+                            "midday_break_enabled": True,
+                            "midday_break_start": "13:00",
+                            "midday_break_duration": 60,
+                            "lab_duration_minutes": 180,
+                        }
+                    ],
+                    "departments": [
+                        {"id": "dept-cs", "institution_id": "uni-1", "code": "CS", "name": "Computer Science"},
+                    ],
+                    "academic_programs": [
+                        {"id": "prog-bscs", "institution_id": "uni-1", "department_id": "dept-cs", "code": "BSCS", "name": "BS Computer Science"},
+                    ],
+                    "semesters": [
+                        {"id": "term-f26", "institution_id": "uni-1", "name": "Fall 2026", "status": "active"},
+                    ],
+                    "batches": [
+                        {"id": "b-cs-a", "institution_id": "uni-1", "program_id": "prog-bscs", "term_id": "term-f26", "code": "2K25-CS-A", "name": "2K25 CS A", "batch_code": "2K25", "department_code": "BSCS", "section": "A", "student_count": 45, "semester": 1},
+                        {"id": "b-cs-b", "institution_id": "uni-1", "program_id": "prog-bscs", "term_id": "term-f26", "code": "2K25-CS-B", "name": "2K25 CS B", "batch_code": "2K25", "department_code": "BSCS", "section": "B", "student_count": 45, "semester": 1},
+                    ],
+                    "courses": [
+                        {"id": "crs-ds", "institution_id": "uni-1", "department_id": "dept-cs", "code": "CS-201", "title": "Data Structures", "course_type": "lecture_lab", "lecture_credit_hours": 3, "lab_credit_hours": 1, "credit_hours": 4, "semester_number": 1, "is_compulsory": True, "required_equipment": ["Computers"]},
+                        {"id": "crs-db", "institution_id": "uni-1", "department_id": "dept-cs", "code": "CS-202", "title": "Database Systems", "course_type": "lecture", "lecture_credit_hours": 3, "lab_credit_hours": 0, "credit_hours": 3, "semester_number": 1, "is_compulsory": True, "required_equipment": []},
+                        {"id": "crs-os", "institution_id": "uni-1", "department_id": "dept-cs", "code": "CS-301", "title": "Operating Systems", "course_type": "lecture", "lecture_credit_hours": 3, "lab_credit_hours": 0, "credit_hours": 3, "semester_number": 1, "is_compulsory": True, "required_equipment": []},
+                    ],
+                    "instructors": [
+                        {"id": "inst-fac1", "institution_id": "uni-1", "user_id": "u-fac-1", "department_id": "dept-cs", "staff_code": "FAC-101", "name": "Dr. Ada Lovelace", "email": "ada@nu.edu", "designation": "Professor", "staff_role": "faculty", "is_active": True, "max_weekly_hours": 6, "max_consecutive_hours": 3, "qualified_course_ids": ["crs-ds", "crs-db"]},
+                        {"id": "inst-fac2", "institution_id": "uni-1", "user_id": "u-fac-2", "department_id": "dept-cs", "staff_code": "FAC-102", "name": "Dr. Alan Turing", "email": "alan@nu.edu", "designation": "Associate Professor", "staff_role": "faculty", "is_active": True, "max_weekly_hours": 16, "max_consecutive_hours": 3, "qualified_course_ids": []},
+                        {"id": "inst-eng1", "institution_id": "uni-1", "user_id": "u-eng-1", "department_id": "dept-cs", "staff_code": "LAB-201", "name": "Eng. Grace Hopper", "email": "grace@nu.edu", "designation": "Lab Engineer", "staff_role": "lab_engineer", "is_active": True, "max_weekly_hours": 18, "max_consecutive_hours": 3, "qualified_course_ids": []},
+                        {"id": "inst-inactive", "institution_id": "uni-1", "department_id": "dept-cs", "staff_code": "FAC-999", "name": "Prof. Retired", "email": "retired@nu.edu", "designation": "Professor", "staff_role": "faculty", "is_active": False, "max_weekly_hours": 12, "max_consecutive_hours": 3, "qualified_course_ids": []},
+                    ],
+                    "classrooms": [
+                        {"id": "rm-lh1", "institution_id": "uni-1", "code": "LH-101", "name": "LH-101", "room_type": "lecture", "capacity": 80, "is_available": True},
+                        {"id": "lab-1", "institution_id": "uni-1", "code": "LAB-1", "name": "General Lab 1", "room_type": "lab", "capacity": 60, "equipment": ["Computers"], "is_available": True},
+                        {"id": "lab-2", "institution_id": "uni-1", "code": "LAB-2", "name": "GPU Spec Lab 2", "room_type": "lab", "capacity": 60, "equipment": ["Computers"], "is_available": True},
+                        {"id": "lab-small", "institution_id": "uni-1", "code": "LAB-S", "name": "Tiny Lab", "room_type": "lab", "capacity": 15, "equipment": ["Computers"], "is_available": True},
+                        {"id": "lab-offline", "institution_id": "uni-1", "code": "LAB-OFF", "name": "Offline Lab", "room_type": "lab", "capacity": 60, "is_available": False},
+                    ],
+                    "laboratories": [
+                        {"id": "lab-1", "institution_id": "uni-1", "code": "LAB-1", "name": "General Lab 1", "capacity": 60, "is_available": True},
+                        {"id": "lab-2", "institution_id": "uni-1", "code": "LAB-2", "name": "GPU Spec Lab 2", "capacity": 60, "is_available": True},
+                        {"id": "lab-small", "institution_id": "uni-1", "code": "LAB-S", "name": "Tiny Lab", "capacity": 15, "is_available": True},
+                        {"id": "lab-offline", "institution_id": "uni-1", "code": "LAB-OFF", "name": "Offline Lab", "capacity": 60, "is_available": False},
+                    ],
+                    "room_equipment_capacities": [
+                        {"id": "eq-1", "institution_id": "uni-1", "room_id": "lab-1", "equipment_name": "Computers"},
+                        {"id": "eq-2", "institution_id": "uni-1", "room_id": "lab-2", "equipment_name": "Computers"},
+                        {"id": "eq-3", "institution_id": "uni-1", "room_id": "lab-small", "equipment_name": "Computers"},
+                    ],
+                    "course_sessions": [],
+                    "course_enrollments": [],
+                    "timetable_versions": [],
+                    "timetable_entries": [],
+                    "instructor_availability": [],
+                    "instructor_preferences": [],
+                    "student_preferences": [],
+                    "users": [
+                        {"id": "u-student", "institution_id": "uni-1", "name": "Student One", "email": "stu@nu.edu", "role": "student", "is_active": True, "batch_id": "b-cs-a"},
+                        {"id": "u-br", "institution_id": "uni-1", "name": "BR One", "email": "br@nu.edu", "role": "br", "is_active": True, "batch_id": "b-cs-a"},
+                        {"id": "u-eng-1", "institution_id": "uni-1", "name": "Eng. Grace Hopper", "email": "grace@nu.edu", "role": "faculty", "is_active": True},
+                    ],
+                    "br_assignments": [
+                        {"id": "bra-1", "user_id": "u-br", "batch_id": "b-cs-a", "gender_role": "male", "is_active": True},
+                    ],
+                    "audit_logs": [],
+                }
+
+            def _match(self, row, filters):
+                if not filters:
+                    return True
+                for k, v in filters.items():
+                    val = str(v)
+                    if val.startswith("eq."):
+                        if str(row.get(k) or "") != val[3:]:
+                            return False
+                return True
+
+            def select(self, table, filters=None, select="*", order=None, limit=None):
+                rows = [deepcopy(r) for r in self.tables.get(table, []) if self._match(r, filters)]
+                return rows[:limit] if limit else rows
+
+            def select_one(self, table, filters=None, select="*", order=None):
+                rows = self.select(table, filters=filters)
+                return rows[0] if rows else None
+
+            def insert(self, table, payload, chunk_size=250, upsert=False, on_conflict=None):
+                items = payload if isinstance(payload, list) else [payload]
+                inserted = []
+                for it in items:
+                    row = deepcopy(it)
+                    self.tables.setdefault(table, []).append(row)
+                    inserted.append(deepcopy(row))
+                return inserted
+
+            def update(self, table, filters, patch):
+                if table == "course_sessions" and self.fail_update_on_call is not None:
+                    self.update_calls += 1
+                    if self.update_calls == self.fail_update_on_call:
+                        from app.database.supabase import SupabaseQueryError
+                        raise SupabaseQueryError(503, "Simulated transient Supabase failure")
+                updated = []
+                for r in self.tables.get(table, []):
+                    if self._match(r, filters):
+                        r.update(deepcopy(patch))
+                        updated.append(deepcopy(r))
+                return updated
+
+            def delete(self, table, filters):
+                before = len(self.tables.get(table, []))
+                self.tables[table] = [r for r in self.tables.get(table, []) if not self._match(r, filters)]
+                return before - len(self.tables[table])
+
+            def get_table_columns(self, table):
+                return set()
+
+            def has_column(self, table, column):
+                return True
+
+        def make_req(method="GET", url="/", body=None, query=None):
+            raw = json.dumps(body).encode("utf-8") if body is not None else b""
+
+            async def _body():
+                return raw
+
+            async def _json():
+                return json.loads(raw.decode("utf-8")) if raw else {}
+
+            return SimpleNamespace(
+                method=method,
+                url=url,
+                headers={"content-type": "application/json"},
+                query_params=query or {},
+                path_params={},
+                body=_body,
+                json=_json,
+            )
+
+        return _FakeStatefulSupabase, make_req, asyncio.run
+
+    def test_20_assignment_sync_and_workspace_no_fake_staff(self) -> None:
+        from unittest.mock import patch
+        from app.routers.assignments import get_assignment_workspace, sync_course_offerings
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+
+        with (
+            patch("app.routers.assignments.require_auth_user", return_value=admin_auth),
+            patch("app.routers.assignments.require_supabase_client", return_value=client),
+        ):
+            sync_res = run_async(sync_course_offerings(make_req("POST", body={"universityId": "uni-1"})))
+            self.assertGreaterEqual(sync_res["createdCount"], 6)
+            # Verify no fake staff or default lab was substituted on materialized rows
+            for row in client.tables["course_sessions"]:
+                self.assertIsNone(row.get("instructor_id"))
+                self.assertIsNone(row.get("lab_engineer_id"))
+                self.assertIsNone(row.get("assigned_lab_id"))
+
+            ws = get_assignment_workspace(make_req("GET", query={"universityId": "uni-1", "cohortCode": "2K25"}))
+            self.assertEqual(ws["summary"]["totalOfferings"], 6)
+            self.assertEqual(ws["summary"]["unassignedCount"], 6)
+            self.assertEqual(ws["summary"]["completeCount"], 0)
+            self.assertEqual(ws["hierarchy"]["programs"][0]["code"], "BSCS")
+
+    def test_21_assignment_validation_422_rules_and_workload_cap(self) -> None:
+        from unittest.mock import patch
+        from app.routers.assignments import sync_course_offerings, update_single_offering_assignment
+        from fastapi_compat import HTTPException
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+
+        with (
+            patch("app.routers.assignments.require_auth_user", return_value=admin_auth),
+            patch("app.routers.assignments.require_supabase_client", return_value=client),
+        ):
+            run_async(sync_course_offerings(make_req("POST", body={"universityId": "uni-1"})))
+            ds_a_id = "term-f26::crs-ds::b-cs-a::A"
+            os_a_id = "term-f26::crs-os::b-cs-a::A"
+            db_a_id = "term-f26::crs-db::b-cs-a::A"
+
+            # 1. Inactive staff rejected with 422
+            with self.assertRaises(HTTPException) as ctx1:
+                run_async(update_single_offering_assignment(os_a_id, make_req("PUT", body={"universityId": "uni-1", "instructorId": "inst-inactive"})))
+            self.assertEqual(ctx1.exception.status_code, 422)
+
+            # 2. Lab engineer cannot be assigned as theory instructor (422)
+            with self.assertRaises(HTTPException) as ctx2:
+                run_async(update_single_offering_assignment(os_a_id, make_req("PUT", body={"universityId": "uni-1", "instructorId": "inst-eng1"})))
+            self.assertEqual(ctx2.exception.status_code, 422)
+
+            # 3. Faculty member restricted by qualified_course_ids cannot teach unlisted crs-os (422)
+            with self.assertRaises(HTTPException) as ctx3:
+                run_async(update_single_offering_assignment(os_a_id, make_req("PUT", body={"universityId": "uni-1", "instructorId": "inst-fac1"})))
+            self.assertEqual(ctx3.exception.status_code, 422)
+
+            # 4. Undersized lab and offline lab rejected (422)
+            with self.assertRaises(HTTPException) as ctx4:
+                run_async(update_single_offering_assignment(ds_a_id, make_req("PUT", body={"universityId": "uni-1", "instructorId": "inst-fac1", "labEngineerId": "inst-eng1", "assignedLabId": "lab-small"})))
+            self.assertEqual(ctx4.exception.status_code, 422)
+            with self.assertRaises(HTTPException) as ctx5:
+                run_async(update_single_offering_assignment(ds_a_id, make_req("PUT", body={"universityId": "uni-1", "instructorId": "inst-fac1", "labEngineerId": "inst-eng1", "assignedLabId": "lab-offline"})))
+            self.assertEqual(ctx5.exception.status_code, 422)
+
+            # 5. Valid assignment saves cleanly and tracks weekly load (inst-fac1 has cap=6, crs-ds adds 3h)
+            ok = run_async(update_single_offering_assignment(ds_a_id, make_req("PUT", body={"universityId": "uni-1", "instructorId": "inst-fac1", "labEngineerId": "inst-eng1", "assignedLabId": "lab-2"})))
+            self.assertEqual(ok["validation"]["status"], "assigned")
+
+            # 6. Cross-institution / missing offering returns 404
+            with self.assertRaises(HTTPException) as ctx_miss:
+                run_async(update_single_offering_assignment("term-f26::other::b::A", make_req("PUT", body={"universityId": "uni-1", "instructorId": "inst-fac2"})))
+            self.assertEqual(ctx_miss.exception.status_code, 404)
+
+            # 7. Adding crs-db (3h) to inst-fac1 (cap=6 -> 6h) fits, whereas adding a third 3h offering fails cap -> override works
+            ok2 = run_async(update_single_offering_assignment(db_a_id, make_req("PUT", body={"universityId": "uni-1", "instructorId": "inst-fac1"})))
+            self.assertEqual(ok2["validation"]["status"], "assigned")
+
+            ds_b_id = "term-f26::crs-ds::b-cs-b::B"
+            with self.assertRaises(HTTPException) as ctx_cap:
+                run_async(update_single_offering_assignment(ds_b_id, make_req("PUT", body={"universityId": "uni-1", "instructorId": "inst-fac1", "labEngineerId": "inst-eng1", "assignedLabId": "lab-1"})))
+            self.assertEqual(ctx_cap.exception.status_code, 422)
+
+            override_ok = run_async(update_single_offering_assignment(ds_b_id, make_req("PUT", body={"universityId": "uni-1", "instructorId": "inst-fac1", "labEngineerId": "inst-eng1", "assignedLabId": "lab-1", "allowWorkloadOverride": True})))
+            self.assertEqual(override_ok["validation"]["status"], "assigned")
+
+    def test_22_single_edit_409_published_impact_clear_and_audit_log(self) -> None:
+        from unittest.mock import patch
+        from app.routers.assignments import (
+            clear_offering_assignments,
+            get_assignment_history,
+            sync_course_offerings,
+            update_single_offering_assignment,
+        )
+        from fastapi_compat import HTTPException
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "name": "Registrar", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+
+        with (
+            patch("app.routers.assignments.require_auth_user", return_value=admin_auth),
+            patch("app.routers.assignments.require_supabase_client", return_value=client),
+        ):
+            run_async(sync_course_offerings(make_req("POST", body={"universityId": "uni-1"})))
+            os_a_id = "term-f26::crs-os::b-cs-a::A"
+            run_async(update_single_offering_assignment(os_a_id, make_req("PUT", body={"universityId": "uni-1", "instructorId": "inst-fac2"})))
+
+            # Attach published timetable version referencing this course_session
+            os_row = next(r for r in client.tables["course_sessions"] if r["course_id"] == "crs-os" and r["batch_id"] == "b-cs-a")
+            client.tables["timetable_versions"].append({"id": "ttv-pub-1", "institution_id": "uni-1", "name": "Fall 2026 Live", "status": "published"})
+            client.tables["timetable_entries"].append({
+                "id": "tte-1", "institution_id": "uni-1", "timetable_version_id": "ttv-pub-1",
+                "course_session_id": os_row["id"], "course_code": "CS-301", "batch_id": "b-cs-a",
+                "instructor_id": "inst-fac2", "day_of_week": "Mon", "start_time": "09:00", "end_time": "09:50", "room_id": "rm-lh1",
+            })
+
+            # Clearing without confirmation -> 409
+            with self.assertRaises(HTTPException) as ctx409:
+                run_async(clear_offering_assignments(make_req("POST", body={"universityId": "uni-1", "offeringId": os_a_id})))
+            self.assertEqual(ctx409.exception.status_code, 409)
+            self.assertTrue(ctx409.exception.detail["requiresConfirmation"])
+
+            # Confirming impact clears assignment & writes audit log
+            cleared = run_async(clear_offering_assignments(make_req("POST", body={"universityId": "uni-1", "offeringId": os_a_id, "confirmTimetableImpact": True})))
+            self.assertEqual(cleared["clearedCount"], 1)
+            hist = get_assignment_history(make_req("GET", query={"universityId": "uni-1"}))
+            self.assertTrue(any(h["action"] == "clear" and h["entity_type"] == "assignment" for h in hist["history"]))
+
+    def test_23_bulk_preview_apply_overwrite_and_rollback(self) -> None:
+        from unittest.mock import patch
+        from app.database.supabase import SupabaseQueryError
+        from app.routers.assignments import (
+            apply_bulk_assignment,
+            preview_bulk_assignment,
+            sync_course_offerings,
+            update_single_offering_assignment,
+        )
+        from fastapi_compat import HTTPException
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+
+        with (
+            patch("app.routers.assignments.require_auth_user", return_value=admin_auth),
+            patch("app.routers.assignments.require_supabase_client", return_value=client),
+        ):
+            run_async(sync_course_offerings(make_req("POST", body={"universityId": "uni-1"})))
+            os_a_id = "term-f26::crs-os::b-cs-a::A"
+            os_b_id = "term-f26::crs-os::b-cs-b::B"
+            db_a_id = "term-f26::crs-db::b-cs-a::A"
+
+            # Pre-assign os-a to fac2; preview bulk assigning inst-fac2 with overwriteExisting=False skips os-a
+            run_async(update_single_offering_assignment(os_a_id, make_req("PUT", body={"universityId": "uni-1", "instructorId": "inst-fac2"})))
+            # Change os-a to inst-fac1 on db-a so overwrite detection triggers when assigning fac2 across both
+            run_async(update_single_offering_assignment(db_a_id, make_req("PUT", body={"universityId": "uni-1", "instructorId": "inst-fac1"})))
+
+            preview = run_async(preview_bulk_assignment(make_req("POST", body={
+                "universityId": "uni-1",
+                "offeringIds": [db_a_id, os_b_id],
+                "instructorId": "inst-fac2",
+                "overwriteExisting": False,
+            })))
+            self.assertEqual(preview["overwriteCount"], 1)
+            self.assertEqual(preview["applicableCount"], 1)
+
+            # Test compensating rollback when Supabase update raises error on 2nd write
+            client.fail_update_on_call = 2
+            with self.assertRaises(HTTPException):
+                run_async(apply_bulk_assignment(make_req("POST", body={
+                    "universityId": "uni-1",
+                    "offeringIds": [db_a_id, os_b_id],
+                    "instructorId": "inst-fac2",
+                    "overwriteExisting": True,
+                })))
+            client.fail_update_on_call = None
+            # db-a must be rolled back cleanly to inst-fac1!
+            db_a_row = next(r for r in client.tables["course_sessions"] if r["course_id"] == "crs-db" and r["batch_id"] == "b-cs-a")
+            self.assertEqual(db_a_row["instructor_id"], "inst-fac1")
+
+            # Clean retry with overwriteExisting=True succeeds
+            applied = run_async(apply_bulk_assignment(make_req("POST", body={
+                "universityId": "uni-1",
+                "offeringIds": [db_a_id, os_b_id],
+                "instructorId": "inst-fac2",
+                "overwriteExisting": True,
+            })))
+            self.assertEqual(applied["appliedCount"], 2)
+
+    def test_24_copy_section_and_rbac_student_br_faculty_isolation(self) -> None:
+        from unittest.mock import patch
+        from app.deps import require_auth_user
+        from app.routers.assignments import (
+            copy_section_assignments,
+            get_assignment_workspace,
+            get_my_staff_assignments,
+            sync_course_offerings,
+            update_single_offering_assignment,
+        )
+        from fastapi_compat import HTTPException
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+
+        with (
+            patch("app.routers.assignments.require_auth_user", return_value=admin_auth),
+            patch("app.routers.assignments.require_supabase_client", return_value=client),
+        ):
+            run_async(sync_course_offerings(make_req("POST", body={"universityId": "uni-1"})))
+            run_async(update_single_offering_assignment(
+                "term-f26::crs-ds::b-cs-a::A",
+                make_req("PUT", body={"universityId": "uni-1", "instructorId": "inst-fac2", "labEngineerId": "inst-eng1", "assignedLabId": "lab-2"}),
+            ))
+            copy_res = run_async(copy_section_assignments(make_req("POST", body={
+                "universityId": "uni-1",
+                "sourceSectionId": "b-cs-a",
+                "targetSectionIds": ["b-cs-b"],
+            })))
+            self.assertEqual(copy_res["copiedCount"], 1)
+
+        # RBAC check: student & br strictly denied (403) on BOTH workspace and my-load
+        for denied_role in ("student", "br"):
+            with (
+                patch("app.deps.verify_auth_token", return_value={"userId": f"u-{denied_role}"}),
+                patch("app.deps.require_supabase_client", return_value=client),
+                patch("app.routers.assignments.require_supabase_client", return_value=client),
+            ):
+                req = make_req("GET", query={"universityId": "uni-1"})
+                req.headers["authorization"] = "Bearer fake-token"
+                with self.assertRaises(HTTPException) as err_ws:
+                    get_assignment_workspace(req)
+                self.assertEqual(err_ws.exception.status_code, 403)
+                with self.assertRaises(HTTPException) as err_ml:
+                    get_my_staff_assignments(req)
+                self.assertEqual(err_ml.exception.status_code, 403)
+
+        # RBAC check: lab_engineer / faculty denied on workspace (403), allowed read-only own load on /my-load (200)
+        with (
+            patch("app.deps.verify_auth_token", return_value={"userId": "u-eng-1", "email": "grace@nu.edu"}),
+            patch("app.deps.require_supabase_client", return_value=client),
+            patch("app.routers.assignments.require_supabase_client", return_value=client),
+        ):
+            req = make_req("GET", query={"universityId": "uni-1"})
+            req.headers["authorization"] = "Bearer fake-token"
+            with self.assertRaises(HTTPException) as err_fac_ws:
+                get_assignment_workspace(req)
+            self.assertEqual(err_fac_ws.exception.status_code, 403)
+
+            my_load = get_my_staff_assignments(req)
+            self.assertEqual(my_load["instructor"]["id"], "inst-eng1")
+            self.assertEqual(len(my_load["offerings"]), 2)
+            self.assertTrue(all(o["labEngineerId"] == "inst-eng1" for o in my_load["offerings"]))
+
+    def test_25_optimization_prevalidation_422_and_assigned_lab_id_enforcement(self) -> None:
+        from unittest.mock import patch
+        from app.routers.optimization import run_optimization
+        from fastapi_compat import HTTPException
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+
+        # 1. Missing instructor/lab engineer blocks optimization with HTTP 422 before solver runs
+        bad_payload = {
+            "universityId": "uni-1",
+            "courses": client.tables["courses"][:1],
+            "classrooms": client.tables["classrooms"][:3],
+            "studentGroups": client.tables["batches"][:1],
+            "instructors": client.tables["instructors"],
+            "sections": [
+                {"id": "s-lec-1", "courseId": "crs-ds", "studentGroupId": "b-cs-a", "sessionType": "Theory", "componentType": "lecture", "instructorId": ""},
+                {"id": "s-lab-1", "courseId": "crs-ds", "studentGroupId": "b-cs-a", "sessionType": "Lab", "componentType": "lab", "assignedLabId": "lab-2"},
+            ],
+        }
+        with (
+            patch("app.routers.optimization.require_auth_user", return_value=admin_auth),
+            patch("app.routers.optimization.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+            patch("app.optimization.preference_aggregator.require_supabase_client", return_value=client),
+        ):
+            with self.assertRaises(HTTPException) as ctx422:
+                run_async(run_optimization(make_req("POST", body=bad_payload)))
+            self.assertEqual(ctx422.exception.status_code, 422)
+            self.assertGreaterEqual(ctx422.exception.detail["readiness"]["blockerCount"], 1)
+
+        # 2. With valid instructor + lab engineer + specific assignedLabId='lab-2', ALL algorithms respect lab-2
+        good_sections = [
+            {"id": "s-lec-1", "courseId": "crs-ds", "studentGroupId": "b-cs-a", "sessionType": "Theory", "componentType": "lecture", "instructorId": "inst-fac2"},
+            {"id": "s-lab-1", "courseId": "crs-ds", "studentGroupId": "b-cs-a", "sessionType": "Lab", "componentType": "lab", "instructorId": "inst-fac2", "labEngineerId": "inst-eng1", "assignedLabId": "lab-2"},
+        ]
+        for algo in ("dsatur_only", "ga_only", "ga_sa", "hybrid_dsatur_ga_sa"):
+            res = run_hybrid_timetable_pipeline(
+                sections=good_sections,
+                courses=client.tables["courses"][:1],
+                rooms_raw=client.tables["classrooms"],
+                student_groups=client.tables["batches"][:1],
+                instructors=client.tables["instructors"],
+                algorithm=algo,
+            )
+            self.assertEqual(res["hardConstraintViolations"], 0, f"Hard clash on {algo}")
+            lab_entries = [e for e in res["entries"] if e["isLab"]]
+            self.assertEqual(len(lab_entries), 1)
+            self.assertEqual(lab_entries[0]["roomId"], "lab-2", f"{algo} failed to respect assignedLabId=lab-2")
+
+        # 3. Validator flags hard violation if a lab with assignedLabId='lab-2' is forced into 'lab-1'
+        cfg = TimeSlotConfig()
+        sessions = expand_sections_to_sessions(
+            sections=good_sections,
+            courses=client.tables["courses"][:1],
+            rooms=client.tables["classrooms"],
+            instructors=client.tables["instructors"],
+            time_config=cfg,
+        )
+        lab_session = next(s for s in sessions if s.is_lab)
+        lec_sessions = [s for s in sessions if not s.is_lab]
+        bad_assign = {
+            lab_session.session_id: ("Mon", "09:00", "lab-1"),
+            **{s.session_id: (["Tue", "Wed", "Thu"][idx % 3], "09:00", "rm-lh1") for idx, s in enumerate(lec_sessions)},
+        }
+        v_report = validate_timetable_assignments(bad_assign, sessions, client.tables["classrooms"], cfg)
+        self.assertFalse(v_report.is_valid)
+        self.assertTrue(any(v.violation_type == "assigned_lab_mismatch" or "lab-2" in v.message.lower() for v in v_report.violations))
+
+    def test_26_validation_reports_generation_backfill_and_publish_blocking(self) -> None:
+        from unittest.mock import patch
+        from app.routers.timetables import (
+            list_validation_reports,
+            publish_timetable_version,
+            run_timetable_validation,
+        )
+        from fastapi_compat import HTTPException
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "name": "Registrar", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+
+        # Single 3-credit lecture course (expands to 3 weekly meetings: m0, m1, m2) for batch b-cs-a
+        client.tables["courses"] = [client.tables["courses"][2]]  # crs-os (CS-301, 3-credit lecture)
+        client.tables["courses"][0]["assigned_instructor_id"] = "inst-fac2"
+        client.tables["batches"] = [client.tables["batches"][0]]  # b-cs-a
+        client.tables["course_sessions"] = [
+            {
+                "id": "sec-os-a",
+                "institution_id": "uni-1",
+                "course_id": "crs-os",
+                "batch_id": "b-cs-a",
+                "section_code": "A",
+                "session_type": "Theory",
+                "component_type": "lecture",
+                "sessions_per_week": 3,
+                "instructor_id": "inst-fac2",
+            }
+        ]
+
+        # Version 1: Valid schedule with all 3 meetings on Mon, Tue, Wed 09:00 (no pre-existing validation report row)
+        client.tables["timetable_versions"] = [
+            {
+                "id": "ttv-valid-1",
+                "institution_id": "uni-1",
+                "name": "Clean Fall 2026 Draft",
+                "status": "draft",
+                "hard_violations_count": 0,
+                "overall_fitness_score": 96.5,
+                "created_at": "2026-10-01T10:00:00Z",
+            },
+            {
+                "id": "ttv-incomp-2",
+                "institution_id": "uni-1",
+                "name": "Incomplete Draft",
+                "status": "draft",
+                "hard_violations_count": 0,
+                "overall_fitness_score": 70.0,
+                "created_at": "2026-10-01T09:00:00Z",
+            },
+        ]
+        client.tables["timetable_entries"] = [
+            {"id": "e1", "institution_id": "uni-1", "timetable_version_id": "ttv-valid-1", "course_session_id": "sec-os-a", "course_code": "CS-301", "batch_id": "b-cs-a", "instructor_id": "inst-fac2", "day_of_week": "Mon", "start_time": "09:00", "end_time": "09:50", "room_id": "rm-lh1"},
+            {"id": "e2", "institution_id": "uni-1", "timetable_version_id": "ttv-valid-1", "course_session_id": "sec-os-a", "course_code": "CS-301", "batch_id": "b-cs-a", "instructor_id": "inst-fac2", "day_of_week": "Tue", "start_time": "09:00", "end_time": "09:50", "room_id": "rm-lh1"},
+            {"id": "e3", "institution_id": "uni-1", "timetable_version_id": "ttv-valid-1", "course_session_id": "sec-os-a", "course_code": "CS-301", "batch_id": "b-cs-a", "instructor_id": "inst-fac2", "day_of_week": "Wed", "start_time": "09:00", "end_time": "09:50", "room_id": "rm-lh1"},
+            # Incomplete draft only has 1 of 3 required weekly sessions
+            {"id": "e4", "institution_id": "uni-1", "timetable_version_id": "ttv-incomp-2", "course_session_id": "sec-os-a", "course_code": "CS-301", "batch_id": "b-cs-a", "instructor_id": "inst-fac2", "day_of_week": "Mon", "start_time": "10:00", "end_time": "10:50", "room_id": "rm-lh1"},
+        ]
+
+        with (
+            patch("app.routers.timetables.require_auth_user", return_value=admin_auth),
+            patch("app.routers.timetables.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+        ):
+            # 1. Backfill generates reports for both existing versions automatically
+            listed = list_validation_reports(make_req("GET", query={"universityId": "uni-1"}))
+            self.assertEqual(listed["summary"]["totalGenerated"], 2)
+            self.assertEqual(listed["summary"]["fullyValid"], 1)
+            self.assertEqual(listed["summary"]["incomplete"], 1)
+
+            by_ver = {r["timetable_version_id"]: r for r in listed["reports"]}
+            self.assertEqual(by_ver["ttv-valid-1"]["validation_status"], "VALID")
+            self.assertEqual(by_ver["ttv-valid-1"]["total_required_sessions"], 3)
+            self.assertEqual(by_ver["ttv-valid-1"]["total_scheduled_sessions"], 3)
+            self.assertEqual(by_ver["ttv-valid-1"]["total_unscheduled_sessions"], 0)
+
+            self.assertEqual(by_ver["ttv-incomp-2"]["validation_status"], "INCOMPLETE")
+            self.assertEqual(by_ver["ttv-incomp-2"]["total_unscheduled_sessions"], 2)
+
+            # 2. Publishing incomplete version is rejected (422) even if hard_violations_count was 0
+            with self.assertRaises(HTTPException) as pub_err:
+                publish_timetable_version("ttv-incomp-2", make_req("POST"))
+            self.assertEqual(pub_err.exception.status_code, 422)
+
+            # 3. Publishing valid version succeeds
+            pub_ok = publish_timetable_version("ttv-valid-1", make_req("POST"))
+            self.assertEqual(pub_ok["version"]["status"], "published")
+
+            # 4. Re-validate endpoint persists updated report and audit log
+            reval = run_timetable_validation("ttv-valid-1", make_req("POST"))
+            self.assertEqual(reval["report"]["validation_status"], "VALID")
+            self.assertTrue(any(a["action"] == "validate" for a in client.tables["audit_logs"]))
+
+    def test_27_credit_hours_cohort_isolation_and_pure_lab_reconciliation(self) -> None:
+        from unittest.mock import patch
+        from app.deps import load_university_optimization_inputs
+
+        class _ReconcileStub:
+            def select_one(self, table, filters=None, select="*", order=None):
+                if table == "institutions":
+                    return {"id": "inst-r", "name": "Test U", "working_days": ["Mon", "Tue", "Wed", "Thu", "Fri"], "lab_duration_minutes": 180, "period_length_minutes": 50}
+                return None
+
+            def select(self, table, filters=None, select="*", order=None):
+                mapping = {
+                    "courses": [
+                        {"id": "c-lab", "code": "ME-109", "title": "Workshop Practice", "course_type": "lab", "lecture_credit_hours": 0, "lab_credit_hours": 1, "credit_hours": 1, "assigned_instructor_id": "i1", "assigned_lab_engineer_id": "le1"},
+                        {"id": "c-2cr", "code": "CS-117", "title": "App ICT", "course_type": "lecture", "lecture_credit_hours": 2, "lab_credit_hours": 0, "credit_hours": 2, "assigned_instructor_id": "i1"},
+                        {"id": "c-mix", "code": "CS-212", "title": "OOP", "course_type": "lecture_lab", "lecture_credit_hours": 3, "lab_credit_hours": 1, "credit_hours": 4, "assigned_instructor_id": "i1", "assigned_lab_engineer_id": "le1"},
+                    ],
+                    "course_sessions": [
+                        # Stale pure-lab & stale 2CR rows + multi-section batch 2K23 (sections A & B sharing one batch_id)
+                        {"id": "s-lab-a", "course_id": "c-lab", "batch_id": "b-2k23", "section_code": "A", "session_type": "Theory", "component_type": "lecture", "sessions_per_week": 3, "duration_minutes": 50, "expected_students": 40, "instructor_id": "i1", "lab_engineer_id": "le1"},
+                        {"id": "s-2cr-a", "course_id": "c-2cr", "batch_id": "b-2k23", "section_code": "A", "session_type": "Theory", "component_type": "lecture", "sessions_per_week": 3, "duration_minutes": 50, "expected_students": 40, "instructor_id": "i1"},
+                        {"id": "s-mix-a", "course_id": "c-mix", "batch_id": "b-2k23", "section_code": "A", "session_type": "Theory", "component_type": "lecture", "sessions_per_week": 3, "duration_minutes": 50, "expected_students": 40, "instructor_id": "i1", "lab_engineer_id": "le1"},
+                        {"id": "s-mix-b", "course_id": "c-mix", "batch_id": "b-2k23", "section_code": "B", "session_type": "Theory", "component_type": "lecture", "sessions_per_week": 3, "duration_minutes": 50, "expected_students": 40, "instructor_id": "i2", "lab_engineer_id": "le1"},
+                    ],
+                    "batches": [{"id": "b-2k23", "code": "2K23", "name": "CS 2K23", "department_id": "d-cs", "semester": 3, "section": "A", "student_count": 40}],
+                    "instructors": [
+                        {"id": "i1", "name": "Prof A", "staff_role": "faculty", "is_active": True},
+                        {"id": "i2", "name": "Prof B", "staff_role": "faculty", "is_active": True},
+                        {"id": "le1", "name": "Eng C", "staff_role": "lab_engineer", "is_active": True},
+                    ],
+                    "classrooms": [{"id": "r1", "code": "CR-1", "name": "CR-1", "room_type": "lecture", "capacity": 60, "is_available": True}],
+                    "laboratories": [{"id": "l1", "code": "LAB-1", "name": "LAB-1", "capacity": 50, "is_available": True}],
+                }
+                return mapping.get(table, [])
+
+        with patch("app.deps.require_supabase_client", return_value=_ReconcileStub()):
+            inputs = load_university_optimization_inputs("inst-r", {})
+
+        sessions = expand_sections_to_sessions(
+            courses=inputs["courses"],
+            sections=inputs["sections"],
+            rooms=inputs["rooms_raw"],
+            instructors=inputs["instructors"],
+            time_config=inputs["time_config"],
+        )
+        lab_sessions = [s for s in sessions if s.course_id == "c-lab"]
+        cr2_sessions = [s for s in sessions if s.course_id == "c-2cr"]
+        mix_lab_secs = {(s.section_code, s.is_lab) for s in sessions if s.course_id == "c-mix" and s.is_lab}
+
+        self.assertEqual(len(lab_sessions), 1)
+        self.assertTrue(lab_sessions[0].is_lab)
+        self.assertEqual(lab_sessions[0].duration_minutes, 180)
+        self.assertEqual(len(cr2_sessions), 2)
+        self.assertEqual(mix_lab_secs, {("A", True), ("B", True)})
+
+        # Multi-section cohort keys isolate Section A vs Section B inside shared batch b-2k23
+        mix_a_keys = next(s.student_group_keys for s in sessions if s.course_id == "c-mix" and not s.is_lab and s.base_section_code == "A")
+        mix_b_keys = next(s.student_group_keys for s in sessions if s.course_id == "c-mix" and not s.is_lab and s.base_section_code == "B")
+        self.assertEqual(mix_a_keys, ["b-2k23::sec::A"])
+        self.assertEqual(mix_b_keys, ["b-2k23::sec::B"])
+        self.assertNotEqual(mix_a_keys, mix_b_keys)
+
+    def test_28_validator_off_grid_break_capacity_equipment_and_pinned_lab(self) -> None:
+        from app.optimization.constraints import get_compatible_rooms
+
+        cfg = TimeSlotConfig()
+        courses = [
+            {"id": "c1", "code": "CS-401", "title": "GPU Computing", "courseType": "lab", "labCredits": 1, "creditHours": 1, "requiredEquipment": ["GPU"]},
+            {"id": "c2", "code": "CS-402", "title": "Ethics", "courseType": "lecture", "lectureCredits": 1, "creditHours": 1},
+        ]
+        sections = [
+            {"id": "s-gpu", "courseId": "c1", "studentGroupId": "b1", "instructorId": "i1", "labEngineerId": "le1", "assignedLabId": "lab-gpu", "sessionType": "Lab", "sessionsPerWeek": 1, "enrollment": 40},
+            {"id": "s-eth", "courseId": "c2", "studentGroupId": "b1", "instructorId": "i2", "sessionType": "Theory", "sessionsPerWeek": 1, "enrollment": 40},
+        ]
+        rooms = [
+            {"id": "rm-small", "code": "CR-S", "type": "lecture", "capacity": 15, "equipment": [], "isAvailable": True},
+            {"id": "lab-plain", "code": "LAB-P", "type": "lab", "capacity": 50, "equipment": ["PC"], "isAvailable": True},
+            {"id": "lab-gpu", "code": "LAB-GPU", "type": "lab", "capacity": 50, "equipment": ["PC", "GPU"], "isAvailable": True},
+        ]
+        sessions = expand_sections_to_sessions(courses=courses, sections=sections, rooms=rooms, time_config=cfg)
+        eth_sess = next(s for s in sessions if s.course_id == "c2")
+        gpu_sess = next(s for s in sessions if s.course_id == "c1")
+
+        # Undersized classroom returns empty compatible room list (no silent fallback)
+        self.assertEqual(get_compatible_rooms(eth_sess, [rooms[0]]), [])
+        # Off-grid break timestamp 13:15 must NOT snap to a valid slot
+        rep = validate_timetable_assignments(
+            {eth_sess.session_id: ("Mon", "13:15", "rm-small"), gpu_sess.session_id: ("Mon", "09:00", "lab-plain")},
+            sessions,
+            rooms,
+            cfg,
+            entry_metadata={eth_sess.session_id: {"instructor_id": "wrong-inst", "component_type": "lecture", "duration_minutes": 50}},
+        )
+        v_types = {v.violation_type for v in rep.violations}
+        self.assertFalse(rep.is_valid)
+        self.assertIn("outside_operating_hours_or_break", v_types)
+        self.assertIn("capacity_exceeded", v_types)
+        self.assertIn("assigned_lab_mismatch", v_types)
+        self.assertIn("missing_required_equipment", v_types)
+        self.assertIn("staff_metadata_mismatch", v_types)
+
+    def test_29_draft_preserves_live_sessions_patch_entry_revalidates_and_empty_publish_blocked(self) -> None:
+        from unittest.mock import patch
+        from app.routers.optimization import run_optimization
+        from app.routers.timetables import (
+            publish_timetable_version,
+            restore_timetable_version,
+            update_timetable_version_entries,
+        )
+        from fastapi_compat import HTTPException
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "name": "Registrar", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+
+        client.tables["courses"] = [client.tables["courses"][2]]
+        client.tables["courses"][0]["assigned_instructor_id"] = "inst-fac2"
+        client.tables["batches"] = [client.tables["batches"][0]]
+        client.tables["course_sessions"] = [
+            {
+                "id": "sec-os-a",
+                "institution_id": "uni-1",
+                "course_id": "crs-os",
+                "batch_id": "b-cs-a",
+                "section_code": "A",
+                "session_type": "Theory",
+                "component_type": "lecture",
+                "sessions_per_week": 3,
+                "expected_students": 40,
+                "instructor_id": "inst-fac2",
+                "assigned_day": "Fri",
+                "assigned_start_time": "11:00",
+                "assigned_room_id": "rm-lh1",
+            }
+        ]
+        # Empty timetable version must be blocked on publish & restore with 422
+        client.tables["timetable_versions"] = [
+            {"id": "ttv-empty", "institution_id": "uni-1", "name": "Empty Draft", "status": "draft", "hard_violations_count": 0}
+        ]
+
+        with (
+            patch("app.routers.optimization.require_auth_user", return_value=admin_auth),
+            patch("app.routers.optimization.require_supabase_client", return_value=client),
+            patch("app.routers.timetables.require_auth_user", return_value=admin_auth),
+            patch("app.routers.timetables.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+        ):
+            with self.assertRaises(HTTPException) as pub_empty:
+                publish_timetable_version("ttv-empty", make_req("POST"))
+            self.assertEqual(pub_empty.exception.status_code, 422)
+
+            with self.assertRaises(HTTPException) as rest_empty:
+                restore_timetable_version("ttv-empty", make_req("POST"))
+            self.assertEqual(rest_empty.exception.status_code, 422)
+
+            # Generate draft while injecting a synthetic __syn_99 section id; live course_sessions assigned_* must stay untouched
+            res = run_async(
+                run_optimization(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "versionName": "Draft Protection Check",
+                            "algorithm": "dsatur_only",
+                        },
+                    )
+                )
+            )
+            vid = res["timetableVersionId"]
+            live_sec = client.tables["course_sessions"][0]
+            self.assertEqual(live_sec["assigned_day"], "Fri")
+            self.assertEqual(live_sec["assigned_start_time"], "11:00")
+
+            # Assign ids to fake entries so PATCH updates only the targeted meeting
+            v_entries = [e for e in client.tables["timetable_entries"] if e["timetable_version_id"] == vid]
+            for idx, e in enumerate(v_entries):
+                e.setdefault("id", f"tte-gen-{idx}")
+            self.assertEqual(len(v_entries), 3)
+            target_entry = v_entries[0]
+            other_entries_before = [(e["id"], e["day_of_week"], e["start_time"]) for e in v_entries[1:]]
+
+            patched = run_async(
+                update_timetable_version_entries(
+                    vid,
+                    make_req(
+                        "PATCH",
+                        body={
+                            "updates": [
+                                {
+                                    "entryId": target_entry["id"],
+                                    "sectionId": f"{target_entry['course_session_id']}__m0",
+                                    "previousDay": target_entry["day_of_week"],
+                                    "previousStartTime": target_entry["start_time"],
+                                    "day": "Thu",
+                                    "startTime": "2:00 – 2:50 PM",
+                                    "durationMinutes": 50,
+                                    "roomId": target_entry["room_id"],
+                                }
+                            ]
+                        },
+                    ),
+                )
+            )
+            self.assertIn("validationReport", patched)
+            updated_target = next(e for e in patched["timetableEntries"] if e["id"] == target_entry["id"])
+            self.assertEqual(updated_target["day_of_week"], "Thu")
+            self.assertEqual(updated_target["start_time"], "14:00")
+            other_entries_after = [(e["id"], e["day_of_week"], e["start_time"]) for e in patched["timetableEntries"] if e["id"] != target_entry["id"]]
+            self.assertEqual(other_entries_before, other_entries_after)
+
+    def test_30_validation_reports_institution_data_fallback_on_missing_table(self) -> None:
+        from unittest.mock import patch
+        from app.database.supabase import SupabaseQueryError
+        from app.routers.timetables import (
+            get_timetable_validation_report,
+            list_validation_reports,
+        )
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+
+        class _MissingReportTableClient(FakeClient):
+            def select(self, table, filters=None, select="*", order=None, limit=None):
+                if table == "timetable_validation_reports":
+                    raise SupabaseQueryError(404, "Could not find the table 'public.timetable_validation_reports' (PGRST205)")
+                return super().select(table, filters=filters, select=select, order=order, limit=limit)
+
+            def select_one(self, table, filters=None, select="*", order=None):
+                if table == "timetable_validation_reports":
+                    raise SupabaseQueryError(404, "Could not find the table 'public.timetable_validation_reports' (PGRST205)")
+                return super().select_one(table, filters=filters, select=select, order=order)
+
+            def insert(self, table, payload, chunk_size=250, upsert=False, on_conflict=None):
+                if table == "timetable_validation_reports":
+                    raise SupabaseQueryError(404, "Could not find the table 'public.timetable_validation_reports' (PGRST205)")
+                return super().insert(table, payload, chunk_size=chunk_size, upsert=upsert, on_conflict=on_conflict)
+
+        client = _MissingReportTableClient()
+        admin_auth = {"userId": "u-admin", "name": "Registrar", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+        client.tables["institution_data"] = [{"institution_id": "uni-1", "payload": {}}]
+        client.tables["courses"] = [client.tables["courses"][2]]
+        client.tables["courses"][0]["assigned_instructor_id"] = "inst-fac2"
+        client.tables["batches"] = [client.tables["batches"][0]]
+        client.tables["course_sessions"] = [
+            {
+                "id": "sec-os-a",
+                "institution_id": "uni-1",
+                "course_id": "crs-os",
+                "batch_id": "b-cs-a",
+                "section_code": "A",
+                "session_type": "Theory",
+                "component_type": "lecture",
+                "sessions_per_week": 3,
+                "instructor_id": "inst-fac2",
+            }
+        ]
+        client.tables["timetable_versions"] = [
+            {"id": "ttv-fb-1", "institution_id": "uni-1", "name": "Fallback Version", "status": "draft", "hard_violations_count": 0, "overall_fitness_score": 94.0}
+        ]
+        client.tables["timetable_entries"] = [
+            {"id": "ef1", "institution_id": "uni-1", "timetable_version_id": "ttv-fb-1", "course_session_id": "sec-os-a", "course_code": "CS-301", "batch_id": "b-cs-a", "instructor_id": "inst-fac2", "day_of_week": "Mon", "start_time": "09:00", "end_time": "09:50", "room_id": "rm-lh1"},
+            {"id": "ef2", "institution_id": "uni-1", "timetable_version_id": "ttv-fb-1", "course_session_id": "sec-os-a", "course_code": "CS-301", "batch_id": "b-cs-a", "instructor_id": "inst-fac2", "day_of_week": "Tue", "start_time": "09:00", "end_time": "09:50", "room_id": "rm-lh1"},
+            {"id": "ef3", "institution_id": "uni-1", "timetable_version_id": "ttv-fb-1", "course_session_id": "sec-os-a", "course_code": "CS-301", "batch_id": "b-cs-a", "instructor_id": "inst-fac2", "day_of_week": "Wed", "start_time": "09:00", "end_time": "09:50", "room_id": "rm-lh1"},
+        ]
+
+        with (
+            patch("app.routers.timetables.require_auth_user", return_value=admin_auth),
+            patch("app.routers.timetables.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+        ):
+            listed = list_validation_reports(make_req("GET", query={"universityId": "uni-1"}))
+            self.assertEqual(listed["summary"]["totalGenerated"], 1)
+            self.assertEqual(listed["summary"]["fullyValid"], 1)
+            stored_map = client.tables["institution_data"][0]["payload"].get("validationReports") or {}
+            self.assertIn("ttv-fb-1", stored_map)
+            fetched = get_timetable_validation_report("ttv-fb-1", make_req("GET"))
+            self.assertEqual(fetched["report"]["validation_status"], "VALID")
+            self.assertEqual(fetched["report"]["id"], stored_map["ttv-fb-1"]["id"])
+
+    def test_31_canonical_course_session_order_meeting_index_and_typed_room_fks(self) -> None:
+        from unittest.mock import patch
+        from app.routers.optimization import run_optimization
+        from app.routers.timetables import update_timetable_version_entries
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {
+            "userId": "u-admin",
+            "name": "Registrar",
+            "role": "admin",
+            "systemRole": "admin",
+            "institutionId": "uni-1",
+        }
+        client.tables["semesters"] = [
+            {
+                "id": "sem-fall-2026",
+                "institution_id": "uni-1",
+                "name": "Fall 2026",
+                "code": "F26",
+                "status": "active",
+            }
+        ]
+        # Start with zero course_sessions so run_optimization must materialize canonical sessions BEFORE entries
+        client.tables["course_sessions"] = []
+        client.tables["courses"] = [
+            {
+                "id": "crs-ds",
+                "institution_id": "uni-1",
+                "department_id": "dept-cs",
+                "code": "CS-201",
+                "title": "Data Structures",
+                "credit_hours": 4,
+                "course_type": "lecture_lab",
+                "lecture_credit_hours": 3,
+                "lab_credit_hours": 1,
+                "lecture_hours_per_week": 3,
+                "lab_hours_per_week": 3,
+                "assigned_instructor_id": "inst-fac1",
+                "assigned_lab_engineer_id": "inst-lab1",
+                "assigned_batch_id": "b-cs-a",
+                "lab_session_mode": "continuous",
+                "required_room_type": "lecture",
+            }
+        ]
+        client.tables["instructors"].append(
+            {
+                "id": "inst-lab1",
+                "institution_id": "uni-1",
+                "department_id": "dept-cs",
+                "name": "Engr. Lab Supervisor",
+                "email": "lab.sup@uni.edu",
+                "designation": "Lab Engineer",
+                "staff_role": "lab_engineer",
+                "is_active": True,
+                "max_weekly_hours": 24,
+            }
+        )
+        client.tables["batches"] = [client.tables["batches"][0]]
+        client.tables["laboratories"].append(
+            {
+                "id": "rm-lab-dedicated",
+                "institution_id": "uni-1",
+                "code": "LAB-DED",
+                "name": "Dedicated Lab",
+                "capacity": 60,
+                "is_available": True,
+                "equipment": ["Computers"],
+            }
+        )
+
+        insert_order = []
+        orig_insert = client.insert
+
+        def recording_insert(table, payload, chunk_size=250, upsert=False, on_conflict=None):
+            insert_order.append(table)
+            if table == "timetable_entries":
+                # Verify parent course_sessions already exist in DB when timetable_entries are inserted!
+                existing_cs_ids = {cs["id"] for cs in client.tables["course_sessions"]}
+                rows = payload if isinstance(payload, list) else [payload]
+                for row in rows:
+                    self.assertIn(row["course_session_id"], existing_cs_ids)
+            return orig_insert(table, payload, chunk_size=chunk_size, upsert=upsert, on_conflict=on_conflict)
+
+        client.insert = recording_insert
+
+        with (
+            patch("app.routers.optimization.require_auth_user", return_value=admin_auth),
+            patch("app.routers.optimization.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+            patch("app.routers.timetables.require_auth_user", return_value=admin_auth),
+            patch("app.routers.timetables.require_supabase_client", return_value=client),
+            patch("app.routers.timetables._generate_and_store_validation_report", return_value={"validation_status": "VALID"}),
+        ):
+            res = run_async(
+                run_optimization(
+                    make_req(
+                        "POST",
+                        body={"universityId": "uni-1", "termId": "sem-fall-2026", "algorithm": "dsatur_only"},
+                    )
+                )
+            )
+            self.assertLess(insert_order.index("course_sessions"), insert_order.index("timetable_entries"))
+            vid = res["timetableVersionId"]
+            entries = [e for e in client.tables["timetable_entries"] if e["timetable_version_id"] == vid]
+            self.assertEqual(len(entries), 4)  # 3 lecture meetings + 1 continuous lab
+            cs_ids = {cs["id"] for cs in client.tables["course_sessions"]}
+            lec_entries = [e for e in entries if e["component_type"] == "lecture"]
+            lab_entries = [e for e in entries if e["component_type"] == "lab"]
+            self.assertEqual(len(lec_entries), 3)
+            self.assertEqual(len(lab_entries), 1)
+            self.assertEqual(sorted(e["meeting_index"] for e in lec_entries), [0, 1, 2])
+            self.assertEqual(
+                sorted(str(e["meeting_code"]) for e in lec_entries),
+                sorted(f"{e['course_session_id']}_m{e['meeting_index']}" for e in lec_entries),
+            )
+            for e in lec_entries:
+                self.assertIn(e["course_session_id"], cs_ids)
+                self.assertNotRegex(e["course_session_id"], r"(?:__(?:m\d+|syn_\d+)|_m\d+)$")
+                self.assertIsNotNone(e["classroom_id"])
+                self.assertIsNone(e["laboratory_id"])
+                self.assertEqual(e["room_id"], e["classroom_id"])
+                self.assertNotEqual(e["room_id"], "room-lh-101")
+            lab_e = lab_entries[0]
+            self.assertIn(lab_e["course_session_id"], cs_ids)
+            self.assertEqual(lab_e["meeting_index"], 0)
+            self.assertIn(lab_e["laboratory_id"], {"lab-1", "lab-2", "rm-lab-dedicated"})
+            self.assertIsNone(lab_e["classroom_id"])
+            self.assertEqual(lab_e["lab_engineer_id"], "inst-lab1")
+
+            # Verify PATCH update_timetable_version_entries can target exact meetingIndex without entryId and switches room FKs
+            for idx, e in enumerate(entries):
+                e.setdefault("id", f"tte-31-{idx}")
+            second_lec = next(e for e in lec_entries if e["meeting_index"] == 1)
+            patched = run_async(
+                update_timetable_version_entries(
+                    vid,
+                    make_req(
+                        "PATCH",
+                        body={
+                            "updates": [
+                                {
+                                    "sectionId": f"{second_lec['course_session_id']}__m1",
+                                    "meetingIndex": 1,
+                                    "day": "Fri",
+                                    "startTime": "09:00",
+                                    "durationMinutes": 45,
+                                    "roomId": "rm-lab-dedicated",
+                                }
+                            ]
+                        },
+                    ),
+                )
+            )
+            moved = next(e for e in patched["timetableEntries"] if e["id"] == second_lec["id"])
+            self.assertEqual(moved["day_of_week"], "Fri")
+            self.assertEqual(moved["laboratory_id"], "rm-lab-dedicated")
+            self.assertIsNone(moved["classroom_id"])
+
+    def test_32_instructor_role_normalized_to_canonical_faculty(self) -> None:
+        from unittest.mock import patch
+        from database import hash_password
+        from app.deps import normalize_system_role, require_auth_user
+        from app.routers.auth import login
+
+        self.assertEqual(normalize_system_role("instructor"), "faculty")
+        self.assertEqual(normalize_system_role("Faculty"), "faculty")
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        client.tables["users"] = [
+            {
+                "id": "u-legacy-inst",
+                "name": "Legacy Instructor",
+                "email": "legacy.inst@uni.edu",
+                "password_hash": hash_password("Secret123!"),
+                "role": "instructor",
+                "is_active": True,
+                "institution": "Test Uni",
+                "institution_id": "uni-1",
+            }
+        ]
+        with (
+            patch("app.routers.auth.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+        ):
+            res = run_async(
+                login(
+                    make_req(
+                        "POST",
+                        body={
+                            "email": "legacy.inst@uni.edu",
+                            "password": "Secret123!",
+                            "portal": "faculty",
+                            "universityId": "uni-1",
+                        },
+                    )
+                )
+            )
+            self.assertEqual(res["user"]["systemRole"], "faculty")
+            auth_req = make_req("GET")
+            auth_req.headers["authorization"] = f"Bearer {res['user']['token']}"
+            auth_ctx = require_auth_user(auth_req)
+            self.assertEqual(auth_ctx["role"], "faculty")
+
+    def test_33_batch_department_id_and_term_building_sanitization(self) -> None:
+        from unittest.mock import patch
+        from app.routers.catalog import create_batch, create_classroom
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {
+            "userId": "u-admin",
+            "name": "Registrar",
+            "role": "admin",
+            "systemRole": "admin",
+            "institutionId": "uni-1",
+        }
+        client.tables["semesters"] = [
+            {"id": "sem-real-1", "institution_id": "uni-1", "name": "Fall 2026", "code": "F26", "status": "active"}
+        ]
+        client.tables["buildings"] = [
+            {"id": "bld-real-1", "institution_id": "uni-1", "name": "SEECS Block", "code": "SEECS"}
+        ]
+        client.tables["academic_programs"] = [
+            {"id": "prog-cs", "institution_id": "uni-1", "department_id": "dept-cs", "code": "BS-CS", "name": "CS"}
+        ]
+
+        with (
+            patch("app.routers.catalog.require_auth_user", return_value=admin_auth),
+            patch("app.routers.catalog.require_supabase_client", return_value=client),
+        ):
+            batch_res = run_async(
+                create_batch(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "code": "2K25-CS-B",
+                            "departmentCode": "CS",
+                            "section": "B",
+                            "termId": "term-default",
+                            "size": 50,
+                        },
+                    )
+                )
+            )
+            created_batch = batch_res["batch"]
+            self.assertEqual(created_batch["department_id"], "dept-cs")
+            self.assertEqual(created_batch["program_id"], "prog-cs")
+            self.assertIsNone(created_batch["term_id"])
+
+            room_res = run_async(
+                create_classroom(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "code": "LH-202",
+                            "name": "Lecture Hall 202",
+                            "type": "lecture",
+                            "buildingId": "bld-main",
+                            "capacity": 60,
+                            "equipment": ["Projector"],
+                        },
+                    )
+                )
+            )
+            created_room = room_res["classroom"]
+            self.assertIsNone(created_room["building_id"])
+            eq_rows = [
+                eq for eq in client.tables["room_equipment_capacities"] if eq.get("classroom_id") == created_room["id"]
+            ]
+            self.assertEqual(len(eq_rows), 1)
+            self.assertIsNone(eq_rows[0].get("laboratory_id"))
+            self.assertEqual(eq_rows[0]["room_id"], created_room["id"])
+
+    def test_34_workspace_preserves_separate_lab_engineer_without_lecture_fallback(self) -> None:
+        from unittest.mock import patch
+        from app.routers.institutions import get_institution_workspace
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {
+            "userId": "u-admin",
+            "name": "Registrar",
+            "role": "admin",
+            "systemRole": "admin",
+            "institutionId": "uni-1",
+        }
+        client.tables["semesters"] = []
+        client.tables["buildings"] = []
+        client.tables["courses"] = [
+            {
+                "id": "crs-lab-only",
+                "institution_id": "uni-1",
+                "department_id": "dept-cs",
+                "code": "CS-202L",
+                "title": "Systems Lab",
+                "credit_hours": 1,
+                "course_type": "lab",
+                "lecture_credit_hours": 0,
+                "lab_credit_hours": 1,
+                "lecture_hours_per_week": 0,
+                "lab_hours_per_week": 3,
+                "assigned_instructor_id": "inst-fac1",
+                "assigned_lab_engineer_id": None,
+                "required_room_type": "lab",
+            }
+        ]
+        client.tables["course_sessions"] = [
+            {
+                "id": "sec-lab-202",
+                "institution_id": "uni-1",
+                "course_id": "crs-lab-only",
+                "batch_id": "b-cs-a",
+                "section_code": "A-Lab",
+                "session_type": "Lab",
+                "component_type": "lab",
+                "instructor_id": "inst-fac1",
+                "lab_engineer_id": None,
+                "sessions_per_week": 1,
+                "duration_minutes": 180,
+                "span_slots": 3,
+            }
+        ]
+
+        with (
+            patch("app.routers.institutions.require_auth_user", return_value=admin_auth),
+            patch("app.routers.institutions.require_supabase_client", return_value=client),
+        ):
+            ws_req = make_req("GET")
+            ws_req.headers["authorization"] = "Bearer test-token"
+            ws = get_institution_workspace("uni-1", ws_req)["workspace"]
+            course_dto = next(c for c in ws["courses"] if c["id"] == "crs-lab-only")
+            self.assertEqual(course_dto["assignedInstructorId"], "inst-fac1")
+            self.assertEqual(course_dto["assignedLabEngineerId"], "")
+            self.assertEqual(ws["institution"]["campusCode"], "MAIN")
+            for room in ws["rooms"]:
+                self.assertNotEqual(room.get("buildingId"), "bld-uni-1")
+
+    def test_35_csv_import_populates_batch_department_id_and_typed_room_equipment(self) -> None:
+        from app.services.csv_import import commit_staged_import
+
+        FakeClient, _, _ = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "name": "Registrar", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+        client.tables["batches"] = []
+        client.tables["academic_programs"] = [
+            {"id": "prog-cs", "institution_id": "uni-1", "department_id": "dept-cs", "code": "BS-CS", "name": "CS"}
+        ]
+        res = commit_staged_import(
+            client,
+            admin_auth,
+            "uni-1",
+            "cohorts",
+            "cohorts.csv",
+            duplicate_mode="skip",
+            headers=["code", "batch_code", "section", "department", "size"],
+            rows=[["2K25-CS-A", "2K25", "A", "CS", "48"]],
+        )
+        self.assertEqual(res["counts"]["created"], 1)
+        imported = client.tables["batches"][0]
+        self.assertEqual(imported["department_id"], "dept-cs")
+        self.assertEqual(imported["program_id"], "prog-cs")
+
+        # Also verify laboratory CSV import populates laboratory_id (and classroom_id=None) on room_equipment_capacities
+        client.tables["room_equipment_capacities"] = []
+        lab_res = commit_staged_import(
+            client,
+            admin_auth,
+            "uni-1",
+            "laboratories",
+            "labs.csv",
+            duplicate_mode="skip",
+            headers=["code", "name", "capacity", "equipment"],
+            rows=[["LAB-AI-1", "AI Compute Lab", "40", "GPUWorkstations;Projector"]],
+        )
+        self.assertEqual(lab_res["counts"]["created"], 1)
+        eq_rows = [
+            eq for eq in client.tables["room_equipment_capacities"] if eq.get("laboratory_id") is not None
+        ]
+        self.assertTrue(len(eq_rows) >= 1)
+        for eq in eq_rows:
+            self.assertIsNone(eq.get("classroom_id"))
+            self.assertEqual(eq["room_kind"], "laboratory")
+            self.assertEqual(eq["room_id"], eq["laboratory_id"])
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
 
 

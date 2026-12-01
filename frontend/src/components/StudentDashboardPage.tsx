@@ -7,11 +7,10 @@ import {
   GraduationCap,
   CheckCircle2,
   ArrowRight,
-  Download,
-  Check
+  Download
 } from 'lucide-react';
 import { RouteType } from './SmartGridNav';
-import { useInstitutionalData } from '../data/store';
+import { useInstitutionalData, useWorkspaceLoadState } from '../data/store';
 import { computeAcademicScheduleConfig } from '../types/institutional';
 import { buildMatrixSchedule } from '../data/solverAdapter';
 import { exportTimetableToGoogleSheetsWorkbook } from '../utils/googleSheetsExport';
@@ -25,6 +24,7 @@ import {
 } from '../services/votingApi';
 import { resolveUserCohort } from '../utils/userTimetableScope';
 import { showAppPopup } from './ToastPopupHost';
+import { DashboardSkeleton, SkeletonBlock, InlineButtonLoader } from './loading';
 
 interface StudentDashboardPageProps {
   currentUser: AuthenticatedVotingUser;
@@ -49,6 +49,7 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
   onUserSynced
 }) => {
   const store = useInstitutionalData();
+  const workspaceLoad = useWorkspaceLoadState();
   const activeTiming = computeAcademicScheduleConfig(store.timeStructure);
   const activeTerm = store.terms.find(t => t.status === 'active') || store.terms[0];
 
@@ -56,6 +57,8 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
   const [batches, setBatches] = useState<BatchDTO[]>([]);
   const [syncedUser, setSyncedUser] = useState<AuthenticatedVotingUser>(currentUser);
   const [loadingPolls, setLoadingPolls] = useState(true);
+  const [isExporting, setIsExporting] = useState(false);
+  const [isSavingPrefs, setIsSavingPrefs] = useState(false);
 
   const [prefs, setPrefs] = useState<StudentPersonalPreferences>({
     defaultTimetableView: 'cohort',
@@ -138,22 +141,29 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
   );
 
   const handleExportMyTimetable = async () => {
-    const { scheduleData } = buildMatrixSchedule(store);
-    await exportTimetableToGoogleSheetsWorkbook({
-      store,
-      scheduleData,
-      filterClass: c =>
-        matchedCohort
-          ? c.studentGroupId === matchedCohort.id || Boolean(c.sharedGroupIds?.includes(matchedCohort.id))
-          : false,
-      scope: 'filtered',
-      scopeLabel: matchedCohort?.name || syncedUser.batchCode || 'Student_Schedule',
-      studentOrUserName: syncedUser.name
-    });
+    if (isExporting) return;
+    setIsExporting(true);
+    try {
+      const { scheduleData } = buildMatrixSchedule(store);
+      await exportTimetableToGoogleSheetsWorkbook({
+        store,
+        scheduleData,
+        filterClass: c =>
+          matchedCohort
+            ? c.studentGroupId === matchedCohort.id || Boolean(c.sharedGroupIds?.includes(matchedCohort.id))
+            : false,
+        scope: 'filtered',
+        scopeLabel: matchedCohort?.name || syncedUser.batchCode || 'Student_Schedule',
+        studentOrUserName: syncedUser.name
+      });
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   const handleSavePreferences = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingPrefs) return;
     if (!syncedUser?.token) {
       showAppPopup({
         title: 'Sign-In Required',
@@ -162,6 +172,7 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
       });
       return;
     }
+    setIsSavingPrefs(true);
     try {
       await saveStudentPreferenceBackend(syncedUser, {
         preferredTimeWindow: prefs.preferredSelfStudyWindow,
@@ -185,6 +196,8 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
             : 'Unable to save student preferences to Supabase.',
         variant: 'error'
       });
+    } finally {
+      setIsSavingPrefs(false);
     }
   };
 
@@ -270,33 +283,26 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
               {[
                 {
                   key: 'showInstructorNames' as const,
-                  title: 'Display Course Instructor Names on Timetable Cells',
-                  desc: 'Show the assigned faculty member inside each lecture and laboratory block.'
+                  title: 'Display Course Instructor Names on Timetable Cells'
                 },
                 {
                   key: 'showRoomCodes' as const,
-                  title: 'Display Lecture Hall & Laboratory Room Codes',
-                  desc: 'Show building and room identifiers on your weekly schedule.'
+                  title: 'Display Lecture Hall & Laboratory Room Codes'
                 },
                 {
                   key: 'highlightLabSessions' as const,
-                  title: `Highlight Continuous ${labHoursLabel}-Hour Laboratory Sessions`,
-                  desc: 'Apply distinct visual emphasis to multi-slot continuous laboratory sessions.'
+                  title: `Highlight Continuous ${labHoursLabel}-Hour Laboratory Sessions`
                 },
                 {
                   key: 'votingDeadlineAlerts' as const,
-                  title: 'Batch Representative Poll & Deadline Reminders',
-                  desc: 'Show reminders on your dashboard when active batch questions are awaiting your vote.'
+                  title: 'Batch Representative Poll & Deadline Reminders'
                 }
               ].map(item => (
                 <label
                   key={item.key}
                   className="flex items-center justify-between gap-4 px-4 py-3.5 cursor-pointer hover:bg-[#F7F6EF]/50 transition-colors"
                 >
-                  <div>
-                    <div className="text-xs font-semibold text-[#171717]">{item.title}</div>
-                    <div className="text-[11px] text-[#77766F] mt-0.5">{item.desc}</div>
-                  </div>
+                  <span className="text-xs font-semibold text-[#171717]">{item.title}</span>
                   <input
                     type="checkbox"
                     checked={prefs[item.key]}
@@ -311,9 +317,15 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
           </div>
 
           <div className="flex justify-end pt-4 border-t border-[#E4E2DA]">
-            <button type="submit" className="btn-primary py-2.5 px-5 text-xs font-semibold">
-              <Sliders className="w-4 h-4" />
-              <span>Save Preferences</span>
+            <button
+              type="submit"
+              disabled={isSavingPrefs}
+              className="btn-primary py-2.5 px-5 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              <InlineButtonLoader loading={isSavingPrefs} loadingText="Saving...">
+                <Sliders className="w-4 h-4" />
+                <span>Save Changes</span>
+              </InlineButtonLoader>
             </button>
           </div>
         </form>
@@ -324,6 +336,14 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
   // =========================================================
   // DEFAULT SUB-VIEW: STUDENT DASHBOARD
   // =========================================================
+  if (workspaceLoad.isLoading && loadingPolls && polls.length === 0 && store.sections.length === 0) {
+    return (
+      <div className="space-y-6 pb-12">
+        <DashboardSkeleton showHero={true} metricCount={2} cardCount={2} />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 pb-12">
       {/* 1. Student Hero & Enrollment Summary */}
@@ -384,11 +404,14 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
 
               <button
                 type="button"
+                disabled={isExporting}
                 onClick={handleExportMyTimetable}
-                className="h-9 px-3.5 rounded-xl bg-[#B7F77C] hover:bg-[#a5eb68] border border-[#98DF58] text-[#171717] font-semibold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="h-9 px-3.5 rounded-xl bg-[#B7F77C] hover:bg-[#a5eb68] border border-[#98DF58] text-[#171717] font-semibold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download Schedule (.xlsx)</span>
+                <InlineButtonLoader loading={isExporting} loadingText="Exporting...">
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export (.xlsx)</span>
+                </InlineButtonLoader>
               </button>
             </div>
           </div>
@@ -463,9 +486,15 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
           </div>
 
           {loadingPolls ? (
-            <div className="space-y-3">
+            <div className="divide-y divide-[#E4E2DA] border border-[#E4E2DA] rounded-xl">
               {[1, 2].map(n => (
-                <div key={n} className="h-16 rounded-xl bg-[#F7F6EF] animate-pulse" />
+                <div key={n} className="p-4 flex items-center justify-between gap-4">
+                  <div className="space-y-2 flex-1">
+                    <SkeletonBlock className="h-3 w-36 rounded-md" />
+                    <SkeletonBlock className="h-4 w-3/4 rounded-md" />
+                  </div>
+                  <SkeletonBlock className="h-8 w-24 rounded-xl shrink-0" />
+                </div>
               ))}
             </div>
           ) : activePolls.length === 0 ? (

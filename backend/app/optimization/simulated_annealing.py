@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import random
+import time
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -78,7 +79,7 @@ def _generate_gap_aware_neighbor(
             staff_day_windows[(st_id, g.day)].append((g.session_id, g.start_min, g.end_min))
         room_day_windows[(g.room_id, g.day)].append((g.session_id, g.start_min, g.end_min))
         if not s.is_lab and s.duration_minutes < 95:
-            sec_key = f"{s.batch_id}::{s.course_id}::{s.section_code}"
+            sec_key = f"{s.batch_id}::{s.course_id}::{s.base_section_code}"
             lecture_section_days[(sec_key, g.day)].add(s.session_id)
 
     sess = rng.choice(unlocked)
@@ -87,7 +88,7 @@ def _generate_gap_aware_neighbor(
     if not eligible_days:
         return None
 
-    sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.section_code}"
+    sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
     enforces_unique_day = (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, len(eligible_days))
     candidate_days = [
         d
@@ -99,13 +100,16 @@ def _generate_gap_aware_neighbor(
     if not candidate_days:
         return None
 
-    attended = [d for d in candidate_days if group_day_windows.get((sess.batch_id, d))]
+    primary_gk = sess.student_group_keys[0] if sess.student_group_keys else sess.batch_id
+    attended = [d for d in candidate_days if group_day_windows.get((primary_gk, d))]
     target_day = rng.choice(attended) if attended and rng.random() < 0.7 else rng.choice(candidate_days)
-    valid_slots = time_config.get_valid_start_slots_for_session(sess, target_day)
+    valid_slots = list(time_config.get_valid_start_slots_for_session(sess, target_day))
     if not valid_slots:
         return None
 
-    comp_rooms = list(room_map.get(sess.session_id) or rooms)
+    comp_rooms = list(room_map.get(sess.session_id, []))
+    if not comp_rooms:
+        return None
     rng.shuffle(valid_slots)
     rng.shuffle(comp_rooms)
 
@@ -195,6 +199,7 @@ def run_simulated_annealing(
     cooling_rate: float = 0.94,
     max_iterations: int = 70,
     seed: int = 42,
+    deadline: Optional[float] = None,
 ) -> Dict[str, Any]:
     rng = random.Random(seed)
     unavail_inst = normalize_unavailable_slots_map(unavailable_instructor_slots, instructors)
@@ -219,6 +224,8 @@ def run_simulated_annealing(
     history: List[float] = [best.fitness_score]
 
     for _ in range(max_iterations):
+        if deadline is not None and time.perf_counter() >= deadline:
+            break
         neighbor = _generate_gap_aware_neighbor(
             current,
             sessions,

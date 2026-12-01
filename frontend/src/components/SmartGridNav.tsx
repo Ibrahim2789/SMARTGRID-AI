@@ -11,7 +11,8 @@ import {
   Menu,
   X,
   ChevronDown,
-  UserCheck
+  UserCheck,
+  ShieldCheck
 } from 'lucide-react';
 import { useInstitutionalData, institutionalStore } from '../data/store';
 import { SmartGridLogo } from './SmartGridLogo';
@@ -19,11 +20,13 @@ import { SmartGridLogo } from './SmartGridLogo';
 export type RouteType =
   | 'home'
   | 'setup'
+  | 'assignments'
   | 'generate'
   | 'timetables'
   | 'feedback'
   | 'academic-config'
   | 'settings'
+  | 'validation-reports'
   | 'student-dashboard'
   | 'student-preferences'
   | 'student-voting'
@@ -85,9 +88,11 @@ export const SmartGridNav: React.FC<SmartGridNavProps> = ({
   }[] = [
     { id: 'home', label: 'Home', icon: Home },
     { id: 'setup', label: 'Data & Setup', icon: Database },
+    { id: 'assignments', label: 'Assignments', icon: UserCheck },
     { id: 'academic-config', label: 'Academic Configuration', icon: Sliders },
     { id: 'generate', label: 'Generate', icon: Sparkles },
     { id: 'timetables', label: 'Timetables', icon: Calendar },
+    { id: 'validation-reports', label: 'Validation & Reports', icon: ShieldCheck },
     { id: 'feedback', label: 'Feedback & Insights', icon: BarChart3 },
     { id: 'settings', label: 'Settings', icon: Settings }
   ];

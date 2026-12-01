@@ -10,7 +10,7 @@ export function getNormalizedUserRole(
   const r = (user.systemRole || user.role || '').toLowerCase();
   if (r === 'admin' || r === 'registrar') return 'admin';
   if (r === 'br') return 'br';
-  if (r === 'faculty') return 'faculty';
+  if (r === 'faculty' || r === 'instructor') return 'faculty';
   if (r === 'student') return 'student';
   return 'admin';
 }

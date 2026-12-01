@@ -13,7 +13,9 @@ from .chromosome import SessionGene, TimetableChromosome
 from .constraints import (
     ScheduleSession,
     TimeSlotConfig,
+    format_minutes_24h,
     get_compatible_rooms,
+    normalize_base_section_code,
     normalize_rooms_input,
     parse_time_to_minutes,
 )
@@ -140,7 +142,8 @@ def run_tabu_search_reschedule(
             if not isinstance(gene_tuple, tuple) or len(gene_tuple) < 3:
                 continue
             g_day, g_st, g_rm = str(gene_tuple[0]), str(gene_tuple[1]), str(gene_tuple[2])
-            s_idx = slot_idx_lookup.get((g_day, g_st), 0)
+            g_st_norm = format_minutes_24h(parse_time_to_minutes(g_st))
+            s_idx = slot_idx_lookup.get((g_day, g_st_norm), slot_idx_lookup.get((g_day, g_st), 0))
             win = time_config.compute_session_window(g_day, s_idx, s.duration_minutes, s.is_lab)
             if win:
                 st_m, en_m, _cov = win
@@ -153,7 +156,7 @@ def run_tabu_search_reschedule(
             for gk in s.student_group_keys:
                 group_busy[(gk, g_day)].append((s.session_id, st_m, en_m))
             if not s.is_lab and s.duration_minutes < 95:
-                sec_day_used[(f"{s.batch_id}::{s.course_id}::{s.section_code}", g_day)].add(s.session_id)
+                sec_day_used[(f"{s.batch_id}::{s.course_id}::{normalize_base_section_code(s.section_code)}", g_day)].add(s.session_id)
 
         best_neighbor: Optional[TimetableChromosome] = None
         best_neighbor_obj = -1e9
@@ -167,10 +170,11 @@ def run_tabu_search_reschedule(
                 continue
             orig_gene = original_genes.get(sid, (days[0], default_slots[0] if default_slots else "09:00", norm_rooms[0]["id"] if norm_rooms else ""))
             orig_day, orig_slot, _orig_room = orig_gene
+            orig_slot_norm = format_minutes_24h(parse_time_to_minutes(orig_slot)) if orig_slot else ""
             compat_rooms = compat_rooms_map.get(sid) or []
 
             eligible_days = [d for d in days if not (d == "Fri" and not sess.friday_eligible)]
-            sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.section_code}"
+            sec_key = f"{sess.batch_id}::{sess.course_id}::{normalize_base_section_code(sess.section_code)}"
             enforces_unique_day = (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, len(eligible_days))
 
             candidate_assignments: List[Tuple[str, str, str]] = []
@@ -178,12 +182,12 @@ def run_tabu_search_reschedule(
             if orig_day in eligible_days:
                 orig_valid_slots = time_config.get_valid_start_slots_for_session(sess, orig_day)
                 orig_slot_times = [time_config.get_day_slots(orig_day)[i].start_time for i in orig_valid_slots]
-                if orig_slot in orig_slot_times:
+                if orig_slot_norm in orig_slot_times:
                     for r in compat_rooms:
-                        candidate_assignments.append((orig_day, orig_slot, r.room_id))
+                        candidate_assignments.append((orig_day, orig_slot_norm, r.room_id))
                 # 2) Same day, alternate valid time
                 for st in orig_slot_times:
-                    for r in compat_rooms[:2]:
+                    for r in compat_rooms[:6]:
                         candidate_assignments.append((orig_day, st, r.room_id))
 
             # 3) Other working days (prefer days without duplicate same-course lecture)
@@ -195,7 +199,7 @@ def run_tabu_search_reschedule(
                 d_valid_slots = time_config.get_valid_start_slots_for_session(sess, d)
                 d_slot_times = [time_config.get_day_slots(d)[i].start_time for i in d_valid_slots]
                 for st in d_slot_times:
-                    for r in compat_rooms[:2]:
+                    for r in compat_rooms[:6]:
                         candidate_assignments.append((d, st, r.room_id))
 
             for cand_day, cand_slot, cand_room in candidate_assignments:

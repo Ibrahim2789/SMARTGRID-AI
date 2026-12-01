@@ -6,20 +6,28 @@ import {
   Plus,
   Trash2,
   Sliders,
-  Check,
   Send
 } from 'lucide-react';
-import { useInstitutionalData, institutionalStore } from '../data/store';
+import { useInstitutionalData, institutionalStore, useWorkspaceLoadState } from '../data/store';
 import {
   AuthenticatedVotingUser,
   saveInstructorPreferenceBackend,
   updateInstructorAvailabilityBackend,
-  fetchInstructorPreferencesBackend
+  fetchInstructorPreferencesBackend,
+  fetchMyStaffAssignmentsApi
 } from '../services/votingApi';
 import { RouteType } from './SmartGridNav';
-import { DayOfWeek, computeAcademicScheduleConfig, getLabBlockByStartPeriod, getEffectiveSlotDisplayForDay } from '../types/institutional';
+import {
+  AssignmentOfferingDTO,
+  DayOfWeek,
+  StaffWorkloadDTO,
+  computeAcademicScheduleConfig,
+  getLabBlockByStartPeriod,
+  getEffectiveSlotDisplayForDay
+} from '../types/institutional';
 import { resolveFacultyInstructor } from '../utils/userTimetableScope';
 import { showAppPopup } from './ToastPopupHost';
+import { DashboardSkeleton, InlineButtonLoader } from './loading';
 
 interface FacultyDashboardPageProps {
   currentUser: AuthenticatedVotingUser;
@@ -34,6 +42,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
   onNavigate
 }) => {
   const store = useInstitutionalData();
+  const workspaceLoad = useWorkspaceLoadState();
   const computedTiming = computeAcademicScheduleConfig(store.timeStructure);
 
   const [activeTab, setActiveTab] = useState<'schedule' | 'preferences'>(
@@ -43,9 +52,20 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
   // Strictly match faculty record from master store (never fall back to another instructor)
   const matchedInstructor = resolveFacultyInstructor(currentUser, store.instructors);
 
-  // Assigned sections in master schedule
-  const assignedSections = store.sections.filter(s => s.instructorId === matchedInstructor?.id);
+  // Assigned sections in master schedule (matches both Lecture Instructor and Lab Engineer)
+  const assignedSections = matchedInstructor
+    ? store.sections.filter(
+        s => s.instructorId === matchedInstructor.id || s.labEngineerId === matchedInstructor.id
+      )
+    : [];
   const scheduledSessions = assignedSections.filter(s => Boolean(s.assignedSlot));
+
+  const [myLoadData, setMyLoadData] = useState<{
+    instructor: StaffWorkloadDTO | null;
+    offerings: AssignmentOfferingDTO[];
+  } | null>(null);
+  const [loadingLoadData, setLoadingLoadData] = useState(false);
+  const [isSavingPrefs, setIsSavingPrefs] = useState(false);
 
   // Teaching Preferences State
   const [preferredDays, setPreferredDays] = useState<DayOfWeek[]>(
@@ -67,6 +87,27 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
   const [newBlockDay, setNewBlockDay] = useState<DayOfWeek>('Fri');
   const [newBlockSlot, setNewBlockSlot] = useState<string>(computedTiming.periods[0] || '09:00 – 09:50');
   const [newBlockReason, setNewBlockReason] = useState<string>('Faculty Board Meeting');
+
+  useEffect(() => {
+    if (!currentUser?.token) return;
+    let cancelled = false;
+    setLoadingLoadData(true);
+    fetchMyStaffAssignmentsApi(currentUser, currentUser.institutionId)
+      .then(res => {
+        if (cancelled) return;
+        setMyLoadData({
+          instructor: res.instructor,
+          offerings: res.offerings || []
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingLoadData(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, currentUser?.token, currentUser?.institutionId]);
 
   useEffect(() => {
     if (!matchedInstructor || !currentUser?.token) return;
@@ -91,10 +132,27 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
       .catch(() => {});
   }, [matchedInstructor?.id, currentUser?.token]);
 
-  // Stats calculation
-  const lectureCount = assignedSections.filter(s => s.sessionType === 'Lecture' || (!s.spanSlots || s.spanSlots === 1)).length;
-  const labCount = assignedSections.filter(s => s.sessionType === 'Lab' || (s.spanSlots && s.spanSlots > 1)).length;
-  const totalWeeklyTeachingHours = lectureCount * 1 + labCount * 3;
+  // Stats calculation (prefers authoritative backend workload without double counting)
+  const myStaffId = myLoadData?.instructor?.id || matchedInstructor?.id;
+  const lectureCount = myLoadData
+    ? (myLoadData.offerings || []).filter(o => o.requiresLecture && o.instructorId === myStaffId).length
+    : assignedSections.filter(
+        s =>
+          s.instructorId === matchedInstructor?.id &&
+          s.sessionType !== 'Lab' &&
+          (!s.spanSlots || s.spanSlots === 1)
+      ).length;
+  const labCount = myLoadData
+    ? (myLoadData.offerings || []).filter(
+        o => o.requiresLab && (o.labEngineerId === myStaffId || o.instructorId === myStaffId)
+      ).length
+    : assignedSections.filter(
+        s => s.sessionType === 'Lab' || (s.spanSlots && s.spanSlots > 1)
+      ).length;
+  const labDurationHours = Math.max(1, Math.round((computedTiming.labDurationMinutes || 180) / 60));
+  const totalWeeklyTeachingHours =
+    myLoadData?.instructor?.currentWeeklyHours ?? lectureCount * 1 + labCount * labDurationHours;
+  const effectiveCapHours = myLoadData?.instructor?.maxWeeklyHours ?? maxWeeklyHours;
 
   const handleToggleDay = (day: DayOfWeek) => {
     if (preferredDays.includes(day)) {
@@ -124,7 +182,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
   };
 
   const handleSavePreferences = async () => {
-    if (!matchedInstructor) return;
+    if (!matchedInstructor || isSavingPrefs) return;
     if (!currentUser?.token) {
       showAppPopup({
         title: 'Sign-In Required',
@@ -133,6 +191,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
       });
       return;
     }
+    setIsSavingPrefs(true);
     try {
       await Promise.all([
         saveInstructorPreferenceBackend(currentUser, {
@@ -170,6 +229,8 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
             : 'Unable to save instructor preferences to Supabase.',
         variant: 'error'
       });
+    } finally {
+      setIsSavingPrefs(false);
     }
   };
 
@@ -218,7 +279,11 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
       <header className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-4 border-b border-[#E4E2DA]">
         <div className="space-y-1">
           <div className="flex items-center gap-2 text-xs text-[#77766F]">
-            <span>{matchedInstructor?.title || 'Professor'}</span>
+            <span>
+              {matchedInstructor?.staffRole === 'lab_engineer'
+                ? 'Lab Engineer'
+                : matchedInstructor?.title || 'Professor'}
+            </span>
             <span>·</span>
             <span>{currentUser.email}</span>
           </div>
@@ -237,15 +302,21 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
         </button>
       </header>
 
-      {/* 2. Compact Hairline Key Metrics Strip */}
-      <div className="sf-card-white overflow-hidden grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA]">
+      {(workspaceLoad.isLoading || (loadingLoadData && !myLoadData)) &&
+      !matchedInstructor &&
+      store.sections.length === 0 ? (
+        <DashboardSkeleton showHero={false} metricCount={4} cardCount={2} />
+      ) : (
+        <>
+          {/* 2. Compact Hairline Key Metrics Strip */}
+          <div className="sf-card-white overflow-hidden grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA]">
         <div className="px-4 py-3.5 space-y-0.5">
           <div className="text-[11px] font-medium text-[#77766F] flex items-center justify-between">
             <span>Weekly Workload</span>
             <Clock className="w-3.5 h-3.5 text-[#77766F]" />
           </div>
           <div className="font-serif-editorial text-2xl text-[#171717] font-mono-tabular">
-            {totalWeeklyTeachingHours} <span className="text-xs font-sans text-[#77766F] font-normal">/ {maxWeeklyHours} hrs</span>
+            {totalWeeklyTeachingHours} <span className="text-xs font-sans text-[#77766F] font-normal">/ {effectiveCapHours} hrs</span>
           </div>
         </div>
 
@@ -306,9 +377,70 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
         </button>
       </div>
 
-      {/* 4. Tab Content: My Weekly Schedule */}
+      {/* 4. Tab Content: My Weekly Schedule & Official Assigned Course Offerings */}
       {activeTab === 'schedule' && (
-        <div className="space-y-4">
+        <div className="space-y-5">
+          {myLoadData && myLoadData.offerings.length > 0 && (
+            <div className="sf-card-white overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#E4E2DA] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <h2 className="font-serif-editorial text-xl text-[#171717]">
+                  Assigned Course Offerings
+                </h2>
+                <span className="text-xs font-mono-tabular text-[#57564F]">
+                  {myLoadData.offerings.length} course{myLoadData.offerings.length === 1 ? '' : 's'} · {totalWeeklyTeachingHours} hrs/wk
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                      <th className="py-2.5 px-4">Course</th>
+                      <th className="py-2.5 px-4">Section</th>
+                      <th className="py-2.5 px-4">Assigned Role</th>
+                      <th className="py-2.5 px-4">Pinned Laboratory</th>
+                      <th className="py-2.5 px-4 text-right">Weekly Load</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E4E2DA] text-xs">
+                    {myLoadData.offerings.map(off => {
+                      const staffId = myLoadData.instructor?.id || matchedInstructor?.id;
+                      const isLecRole = off.instructorId === staffId && off.requiresLecture;
+                      const isLabRole = off.labEngineerId === staffId && off.requiresLab;
+                      const roleLabel =
+                        isLecRole && isLabRole
+                          ? 'Lecture Instructor & Lab Engineer'
+                          : isLabRole
+                          ? 'Lab Engineer'
+                          : 'Lecture Instructor';
+                      return (
+                        <tr key={off.id} className="hover:bg-[#F7F6EF]/60 transition-colors">
+                          <td className="py-2.5 px-4">
+                            <span className="font-mono-tabular font-semibold text-[#171717] mr-2">
+                              {off.courseCode}
+                            </span>
+                            <span className="text-[#57564F]">{off.courseTitle}</span>
+                          </td>
+                          <td className="py-2.5 px-4 font-mono-tabular text-[#171717]">
+                            {off.batchCode || off.sectionCode}
+                          </td>
+                          <td className="py-2.5 px-4 text-[#171717] font-medium">
+                            {roleLabel}
+                          </td>
+                          <td className="py-2.5 px-4 text-[#57564F] font-mono-tabular">
+                            {off.assignedLabName || '—'}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono-tabular text-[#171717]">
+                            {off.totalWeeklyHours} hrs
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           <div className="sf-card-white overflow-hidden">
             <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#E4E2DA]">
               <h2 className="font-serif-editorial text-xl text-[#171717]">
@@ -343,10 +475,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
             {filteredSessions.length === 0 ? (
               <div className="p-8 text-center space-y-2">
                 <BookOpen className="w-8 h-8 text-[#77766F] mx-auto opacity-50" />
-                <div className="text-sm font-semibold text-[#171717]">No matching sessions found</div>
-                <p className="text-xs text-[#77766F] max-w-md mx-auto">
-                  No teaching sections match your current filter or the automatic solver has not allocated sections yet.
-                </p>
+                <div className="text-sm font-semibold text-[#171717]">No matching sessions</div>
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -354,7 +483,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
                   <thead>
                     <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
                       <th className="py-3 px-4">Course Code &amp; Name</th>
-                      <th className="py-3 px-4">Type</th>
+                      <th className="py-3 px-4">Type &amp; Role</th>
                       <th className="py-3 px-4">Batch &amp; Section</th>
                       <th className="py-3 px-4">Day &amp; Time Window</th>
                       <th className="py-3 px-4">Classroom / Lab</th>
@@ -367,6 +496,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
                       const cohort = store.studentGroups.find(g => g.id === sec.studentGroupId);
                       const room = store.rooms.find(r => r.id === sec.assignedSlot?.roomId);
                       const isLab = sec.sessionType === 'Lab' || (sec.spanSlots && sec.spanSlots > 1);
+                      const isLabEngineerOnSec = matchedInstructor && sec.labEngineerId === matchedInstructor.id && sec.instructorId !== matchedInstructor.id;
                       const slotDay = sec.assignedSlot?.day || 'Mon';
                       const basePeriod = sec.assignedSlot?.timeSlot || '';
                       const effSlot = getEffectiveSlotDisplayForDay(slotDay, basePeriod, computedTiming);
@@ -399,7 +529,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
                             <span className="inline-flex items-center gap-1.5 font-medium text-[#171717]">
                               <span className={`w-1.5 h-1.5 rounded-full ${isLab ? 'bg-[#9C52B5]' : 'bg-[#2C7A7B]'}`} />
                               {isLab
-                                ? `Lab (${effMinutes === computedTiming.labDurationMinutes ? computedTiming.labDurationHoursLabel : `${effMinutes}m`})`
+                                ? `Lab (${effMinutes === computedTiming.labDurationMinutes ? computedTiming.labDurationHoursLabel : `${effMinutes}m`})${isLabEngineerOnSec ? ' · Lab Eng' : ''}`
                                 : `Lecture (${effMinutes}m)`}
                             </span>
                           </td>
@@ -607,15 +737,20 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
             <div className="pt-4 border-t border-[#E4E2DA] flex justify-end">
               <button
                 type="button"
+                disabled={isSavingPrefs}
                 onClick={handleSavePreferences}
-                className="btn-primary h-10 px-5 text-xs font-semibold"
+                className="btn-primary h-10 px-5 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <Send className="w-3.5 h-3.5" />
-                <span>Save &amp; Submit Preferences</span>
+                <InlineButtonLoader loading={isSavingPrefs} loadingText="Saving...">
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Save Changes</span>
+                </InlineButtonLoader>
               </button>
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

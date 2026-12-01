@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { RouteType } from './SmartGridNav';
-import { institutionalStore, useInstitutionalData } from '../data/store';
+import { institutionalStore, useInstitutionalData, useWorkspaceLoadState } from '../data/store';
 import {
   Room,
   Course,
@@ -21,7 +21,6 @@ import {
   AlertCircle,
   Download,
   Trash2,
-  Edit2,
   ArrowRight,
   ArrowLeft,
   Layers,
@@ -34,11 +33,10 @@ import {
   Building2,
   Search,
   ArrowUpDown,
-  ChevronDown,
-  ChevronUp,
   Sparkles
 } from 'lucide-react';
 import { showAppPopup } from './ToastPopupHost';
+import { TableSkeleton, InlineButtonLoader } from './loading';
 import {
   AuthenticatedVotingUser,
   fetchInstitutionWorkspace,
@@ -85,6 +83,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
   currentUser
 }) => {
   const store = useInstitutionalData();
+  const workspaceLoad = useWorkspaceLoadState();
   const computedTiming = computeAcademicScheduleConfig(store.timeStructure);
   const [activeStep, setActiveStep] = useState(initialStep);
 
@@ -265,6 +264,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     name: '',
     title: 'Associate Professor',
     staffRole: 'faculty' as StaffRole,
+    staffCode: '',
+    isActive: true,
     departmentId: store.departments[0]?.id || 'dept-cs',
     subDepartment: '',
     qualifiedCourseIds: [] as string[],
@@ -286,7 +287,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
 
   const [sectionForm, setSectionForm] = useState({
     courseId: store.courses[0]?.id || '',
-    instructorId: store.instructors[0]?.id || '',
+    instructorId: '',
     studentGroupId: store.studentGroups[0]?.id || '',
     sessionType: 'Lecture' as 'Lecture' | 'Lab',
     sharedGroupIds: [] as string[],
@@ -294,6 +295,12 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
   });
 
   const [isMutating, setIsMutating] = useState(false);
+  const [isLoadingSample, setIsLoadingSample] = useState(false);
+  const [isAutoGeneratingSections, setIsAutoGeneratingSections] = useState(false);
+  const [isAddingSection, setIsAddingSection] = useState(false);
+  const [isSavingPreferences, setIsSavingPreferences] = useState(false);
+  const [deletingEntityId, setDeletingEntityId] = useState<string | null>(null);
+  const [isSavingAvailability, setIsSavingAvailability] = useState(false);
 
   const showToast = (msg: string) => {
     showAppPopup({
@@ -802,6 +809,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         name: inst.name,
         title: inst.title || (inst.staffRole === 'lab_engineer' ? 'Lab Engineer' : 'Professor'),
         staffRole: inst.staffRole || 'faculty',
+        staffCode: inst.staffCode || '',
+        isActive: inst.isActive !== false,
         departmentId: inst.departmentId,
         subDepartment: inst.subDepartment || '',
         qualifiedCourseIds: [...(inst.qualifiedCourseIds || [])],
@@ -813,6 +822,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         name: '',
         title: 'Associate Professor',
         staffRole: 'faculty',
+        staffCode: '',
+        isActive: true,
         departmentId: store.departments[0]?.id || 'dept-cs',
         subDepartment: '',
         qualifiedCourseIds: [],
@@ -855,6 +866,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       title: defaultTitle,
       designation: defaultTitle,
       staffRole: instructorForm.staffRole,
+      staffCode: instructorForm.staffCode.trim() || undefined,
+      isActive: instructorForm.isActive,
       qualifiedCourseIds: instructorForm.qualifiedCourseIds,
       maxWeeklyHours: Number(instructorForm.maxWeeklyHours)
     };
@@ -984,8 +997,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     const sectionsToCreate = parsedSections.length > 0 ? parsedSections : ['A'];
 
     const matchedDept = store.departments.find(d => d.code.toUpperCase() === cleanDept);
-    const matchedProg =
-      store.programs.find(p => p.departmentId === matchedDept?.id) || store.programs[0];
+    const matchedProg = matchedDept
+      ? store.programs.find(p => p.departmentId === matchedDept.id)
+      : undefined;
     const existingCodes = new Set(store.studentGroups.map(g => g.code.toUpperCase()));
 
     const toCreate = sectionsToCreate
@@ -1042,6 +1056,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
 
   const handleAddSectionInline = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isAddingSection) return;
     const authUser = requireAuthUser();
     if (!authUser) return;
 
@@ -1060,6 +1075,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       extraCohorts.reduce((acc, gid) => acc + (store.studentGroups.find(g => g.id === gid)?.size || 0), 0);
     const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
 
+    setIsAddingSection(true);
     try {
       await createSectionBackend(authUser, {
         universityId: uniId,
@@ -1083,6 +1099,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       );
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Unable to save course section to Supabase.');
+    } finally {
+      setIsAddingSection(false);
     }
   };
 
@@ -1308,15 +1326,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       ? 'Instructors & Availability'
       : 'Batches, Sections & Departments';
 
-  const currentSectionSubtitle =
-    activeStep === 1
-      ? 'Manage campus lecture halls, specialized laboratories, seating capacities, and room availability.'
-      : activeStep === 2
-      ? 'Manage the university course catalog, assigned instructors, semester sections, and lecture/laboratory types.'
-      : isInstructorsGroup
-      ? 'Manage faculty members, department assignments, availability status, and weekly teaching loads.'
-      : 'Manage student batches, sections, academic semesters, and university departments.';
-
   return (
     <div className="space-y-6">
       {/* =========================================================
@@ -1335,12 +1344,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             type="button"
-            disabled={isMutating}
+            disabled={isMutating || isLoadingSample}
             onClick={async () => {
+              if (isLoadingSample) return;
               const authUser = requireAuthUser();
               if (!authUser) return;
               const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
-              setIsMutating(true);
+              setIsLoadingSample(true);
               try {
                 const res = await loadSampleInstitutionCatalogBackend(authUser, uniId);
                 institutionalStore.hydrateFromWorkspacePayload(uniId, res.workspace, authUser.id);
@@ -1348,20 +1358,22 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               } catch (err) {
                 showError(err instanceof Error ? err.message : 'Unable to load sample university dataset.');
               } finally {
-                setIsMutating(false);
+                setIsLoadingSample(false);
               }
             }}
-            className="btn-secondary text-xs h-9 bg-[#E8D36B]/30 hover:bg-[#E8D36B]/50 border-[#D4BC4C] text-[#171717]"
+            className="btn-secondary text-xs h-9 bg-[#E8D36B]/30 hover:bg-[#E8D36B]/50 border-[#D4BC4C] text-[#171717] disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            <Sparkles className="w-3.5 h-3.5 text-[#171717]" />
-            <span>Load Sample Data</span>
+            <InlineButtonLoader loading={isLoadingSample} loadingText="Loading Sample Data...">
+              <Sparkles className="w-3.5 h-3.5 text-[#171717]" />
+              <span>Load Sample Data</span>
+            </InlineButtonLoader>
           </button>
           <button
             type="button"
             onClick={() => onNavigate('generate')}
             className="btn-primary text-xs h-9"
           >
-            <span>Generate Schedule</span>
+            <span>Generate Timetable</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -1479,6 +1491,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           2. HORIZONTAL ROW-BASED DATA TABLES
          ========================================================= */}
       <div className="space-y-6">
+        {workspaceLoad.isLoading &&
+        store.departments.length === 0 &&
+        store.rooms.length === 0 &&
+        store.courses.length === 0 ? (
+          <TableSkeleton showHeader={true} rows={6} columns={5} />
+        ) : (
+        <>
         {/* STEP 0: Departments & Academic Time Grid (Compact Horizontal Table) */}
         {activeStep === 0 && (
           <div className="sf-card-white p-6 space-y-6">
@@ -1567,21 +1586,28 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                               </button>
                               <button
                                 type="button"
+                                disabled={deletingEntityId === dept.id}
                                 onClick={async () => {
+                                  if (deletingEntityId) return;
                                   const authUser = requireAuthUser();
                                   if (!authUser) return;
+                                  setDeletingEntityId(dept.id);
                                   try {
                                     await deleteDepartmentBackend(authUser, dept.id);
                                     await syncWorkspaceFromSupabase(authUser);
                                     showToast(`Deleted department ${dept.code} from Supabase.`);
                                   } catch (err) {
                                     showError(err instanceof Error ? err.message : 'Unable to delete department.');
+                                  } finally {
+                                    setDeletingEntityId(null);
                                   }
                                 }}
-                                className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer"
+                                className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                 title="Delete department"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <InlineButtonLoader loading={deletingEntityId === dept.id} loadingText="">
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </InlineButtonLoader>
                               </button>
                             </div>
                           </td>
@@ -1877,21 +1903,28 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={deletingEntityId === room.id}
                                     onClick={async () => {
+                                      if (deletingEntityId) return;
                                       const authUser = requireAuthUser();
                                       if (!authUser) return;
+                                      setDeletingEntityId(room.id);
                                       try {
                                         await deleteClassroomBackend(authUser, room.id);
                                         await syncWorkspaceFromSupabase(authUser);
                                         showToast(`Deleted room ${room.code} from Supabase.`);
                                       } catch (err) {
                                         showError(err instanceof Error ? err.message : 'Unable to delete room.');
+                                      } finally {
+                                        setDeletingEntityId(null);
                                       }
                                     }}
-                                    className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer"
+                                    className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                     title="Delete room"
                                   >
-                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <InlineButtonLoader loading={deletingEntityId === room.id} loadingText="">
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </InlineButtonLoader>
                                   </button>
                                 </div>
                               </td>
@@ -2088,18 +2121,20 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       .map(course => {
                         const dept = store.departments.find(d => d.id === course.departmentId);
                         const courseSections = store.sections.filter(s => s.courseId === course.id);
-                        const qualifiedStaff = store.instructors.filter(i =>
-                          i.qualifiedCourseIds?.includes(course.id)
-                        );
                         const primaryInst =
                           store.instructors.find(i => i.id === course.assignedInstructorId) ||
-                          store.instructors.find(i => i.id === courseSections[0]?.instructorId) ||
-                          qualifiedStaff.find(i => i.staffRole !== 'lab_engineer') ||
-                          qualifiedStaff[0];
+                          store.instructors.find(
+                            i =>
+                              i.id ===
+                              courseSections.find(s => s.sessionType !== 'Lab')?.instructorId
+                          );
                         const primaryLabEng =
                           store.instructors.find(i => i.id === course.assignedLabEngineerId) ||
-                          store.instructors.find(i => i.id === courseSections.find(s => s.sessionType === 'Lab')?.labEngineerId) ||
-                          qualifiedStaff.find(i => i.staffRole === 'lab_engineer');
+                          store.instructors.find(
+                            i =>
+                              i.id ===
+                              courseSections.find(s => s.sessionType === 'Lab')?.labEngineerId
+                          );
                         const primaryGroup =
                           store.studentGroups.find(g => g.id === course.assignedBatchId) ||
                           store.studentGroups.find(g => g.id === courseSections[0]?.studentGroupId);
@@ -2203,21 +2238,28 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                 </button>
                                 <button
                                   type="button"
+                                  disabled={deletingEntityId === course.id}
                                   onClick={async () => {
+                                    if (deletingEntityId) return;
                                     const authUser = requireAuthUser();
                                     if (!authUser) return;
+                                    setDeletingEntityId(course.id);
                                     try {
                                       await deleteCourseBackend(authUser, course.id);
                                       await syncWorkspaceFromSupabase(authUser);
                                       showToast(`Deleted course ${course.code} from Supabase.`);
                                     } catch (err) {
                                       showError(err instanceof Error ? err.message : 'Unable to delete course.');
+                                    } finally {
+                                      setDeletingEntityId(null);
                                     }
                                   }}
-                                  className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer"
+                                  className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                   title="Delete course"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <InlineButtonLoader loading={deletingEntityId === course.id} loadingText="">
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </InlineButtonLoader>
                                 </button>
                               </div>
                             </td>
@@ -2254,26 +2296,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         {activeStep === 3 && (
           <div className="sf-card-white p-6 space-y-5">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#E4E2DA] pb-4">
-              <div>
-                <h2 className="font-serif-editorial text-2xl text-[#171717]">
-                  Instructors &amp; Lab Engineers ({filteredInstructors.length})
-                </h2>
-                <p className="text-xs text-[#77766F] mt-0.5">
-                  Assign teachers to their appropriate subjects via the <strong>Qualified Subjects</strong> checklist in each staff profile.
-                </p>
-              </div>
+              <h2 className="font-serif-editorial text-2xl text-[#171717]">
+                Instructors &amp; Lab Engineers ({filteredInstructors.length})
+              </h2>
               <button onClick={() => handleOpenAddInstructor()} className="btn-primary text-xs h-9 self-start lg:self-auto">
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Instructor</span>
               </button>
-            </div>
-
-            {/* How to assign teachers to subjects info banner */}
-            <div className="p-3.5 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] text-xs text-[#57564F] flex items-start gap-2.5">
-              <Sparkles className="w-4 h-4 text-[#171717] mt-0.5 shrink-0" />
-              <div>
-                <span className="font-semibold text-[#171717]">How to assign each teacher to its appropriate subject:</span> Click <strong className="text-[#171717]">Edit</strong> on any instructor or lab engineer to open their profile. Under <strong className="text-[#171717]">Qualified Subjects</strong>, check the boxes for the exact courses they are authorized to teach. Faculty are automatically assigned to lectures and Lab Engineers to 3-hour labs matching these qualifications.
-              </div>
             </div>
 
             {/* Search & Compact Filters Bar */}
@@ -2436,7 +2465,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       .slice((instructorPage - 1) * PAGE_SIZE, instructorPage * PAGE_SIZE)
                       .map(inst => {
                         const dept = store.departments.find(d => d.id === inst.departmentId);
-                        const instSections = store.sections.filter(s => s.instructorId === inst.id);
+                        const instSections = store.sections.filter(
+                          s => s.instructorId === inst.id || s.labEngineerId === inst.id
+                        );
                         const assignedHours = instSections.reduce(
                           (acc, s) =>
                             acc + (s.sessionType === 'Lab' || (s.spanSlots && s.spanSlots > 1) ? 3 : 1),
@@ -2455,8 +2486,14 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                 <span className="ml-2 text-[11px] font-medium text-[#57564F]">
                                   · {isLabEng ? 'Lab Engineer' : 'Faculty'}
                                 </span>
+                                {inst.isActive === false && (
+                                  <span className="ml-2 text-[11px] font-semibold text-[#8B1E1E]">
+                                    · Inactive
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[11px] text-[#77766F]">
+                                {inst.staffCode ? `${inst.staffCode} · ` : ''}
                                 {inst.title || (isLabEng ? 'Lab Engineer' : 'Faculty')} · {inst.email}
                               </div>
                             </td>
@@ -2521,21 +2558,28 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                 </button>
                                 <button
                                   type="button"
+                                  disabled={deletingEntityId === inst.id}
                                   onClick={async () => {
+                                    if (deletingEntityId) return;
                                     const authUser = requireAuthUser();
                                     if (!authUser) return;
+                                    setDeletingEntityId(inst.id);
                                     try {
                                       await deleteInstructorBackend(authUser, inst.id);
                                       await syncWorkspaceFromSupabase(authUser);
                                       showToast(`Removed instructor ${inst.name} from Supabase.`);
                                     } catch (err) {
                                       showError(err instanceof Error ? err.message : 'Unable to delete instructor.');
+                                    } finally {
+                                      setDeletingEntityId(null);
                                     }
                                   }}
-                                  className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer"
+                                  className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                   title="Delete instructor"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <InlineButtonLoader loading={deletingEntityId === inst.id} loadingText="">
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </InlineButtonLoader>
                                 </button>
                               </div>
                             </td>
@@ -2572,14 +2616,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         {activeStep === 4 && (
           <div className="sf-card-white p-6 space-y-5">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#E4E2DA] pb-4">
-              <div>
-                <h2 className="font-serif-editorial text-2xl text-[#171717]">
-                  Batches, Fields &amp; Sections ({filteredGroups.length})
-                </h2>
-                <p className="text-xs text-[#77766F] mt-0.5">
-                  Organize students by Batch (e.g. 2K24) → Field (e.g. BSCS) → Sections (A, B, C). Each section receives its own separate timetable.
-                </p>
-              </div>
+              <h2 className="font-serif-editorial text-2xl text-[#171717]">
+                Batches, Fields &amp; Sections ({filteredGroups.length})
+              </h2>
               <div className="flex flex-wrap items-center gap-2">
                 <button onClick={() => handleOpenAddGroup()} className="btn-primary text-xs h-9">
                   <Plus className="w-3.5 h-3.5" />
@@ -2813,21 +2852,28 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                 </button>
                                 <button
                                   type="button"
+                                  disabled={deletingEntityId === grp.id}
                                   onClick={async () => {
+                                    if (deletingEntityId) return;
                                     const authUser = requireAuthUser();
                                     if (!authUser) return;
+                                    setDeletingEntityId(grp.id);
                                     try {
                                       await deleteBatchBackend(authUser, grp.id);
                                       await syncWorkspaceFromSupabase(authUser);
                                       showToast(`Deleted batch section ${grp.code} from Supabase.`);
                                     } catch (err) {
                                       showError(err instanceof Error ? err.message : 'Unable to delete section.');
+                                    } finally {
+                                      setDeletingEntityId(null);
                                     }
                                   }}
-                                  className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer"
+                                  className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                   title="Delete section"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <InlineButtonLoader loading={deletingEntityId === grp.id} loadingText="">
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </InlineButtonLoader>
                                 </button>
                               </div>
                             </td>
@@ -2858,7 +2904,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 </span>
               </div>
 
-              {registeredStudents.length > 0 && (
+              {loadingStudents && registeredStudents.length === 0 ? (
+                <TableSkeleton rows={5} columns={5} showToolbar={false} />
+              ) : registeredStudents.length > 0 && (
                 <div className="border border-[#E4E2DA] rounded-xl overflow-hidden bg-white">
                   <div className="overflow-x-auto max-h-56">
                     <table className="w-full text-left text-xs border-collapse">
@@ -2917,12 +2965,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={isMutating}
+                  disabled={isMutating || isAutoGeneratingSections}
                   onClick={async () => {
+                    if (isAutoGeneratingSections) return;
                     const authUser = requireAuthUser();
                     if (!authUser) return;
                     const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
-                    setIsMutating(true);
+                    setIsAutoGeneratingSections(true);
                     try {
                       const res = await autoGenerateSectionsBackend(authUser, {
                         universityId: uniId,
@@ -2937,13 +2986,15 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     } catch (err) {
                       showError(err instanceof Error ? err.message : 'Unable to auto-generate sections.');
                     } finally {
-                      setIsMutating(false);
+                      setIsAutoGeneratingSections(false);
                     }
                   }}
-                  className="btn-secondary text-xs h-9"
+                  className="btn-secondary text-xs h-9 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  <Layers className="w-3.5 h-3.5" />
-                  <span>Auto-Map Missing Sections</span>
+                  <InlineButtonLoader loading={isAutoGeneratingSections} loadingText="Mapping Sections...">
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>Auto-Map Missing Sections</span>
+                  </InlineButtonLoader>
                 </button>
               </div>
             </div>
@@ -3031,8 +3082,14 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   </select>
                 </div>
                 <div>
-                  <button type="submit" className="w-full btn-primary h-9 text-xs">
-                    + Add Section
+                  <button
+                    type="submit"
+                    disabled={isAddingSection}
+                    className="w-full btn-primary h-9 text-xs disabled:opacity-60 disabled:cursor-not-allowed"
+                  >
+                    <InlineButtonLoader loading={isAddingSection} loadingText="Adding...">
+                      <span>+ Add Section</span>
+                    </InlineButtonLoader>
                   </button>
                 </div>
               </div>
@@ -3172,21 +3229,28 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                             <td className="py-2.5 px-4 text-right">
                               <button
                                 type="button"
+                                disabled={deletingEntityId === sec.id}
                                 onClick={async () => {
+                                  if (deletingEntityId) return;
                                   const authUser = requireAuthUser();
                                   if (!authUser) return;
+                                  setDeletingEntityId(sec.id);
                                   try {
                                     await deleteSectionBackend(authUser, sec.id);
                                     await syncWorkspaceFromSupabase(authUser);
                                     showToast('Deleted course section from Supabase.');
                                   } catch (err) {
                                     showError(err instanceof Error ? err.message : 'Unable to delete section.');
+                                  } finally {
+                                    setDeletingEntityId(null);
                                   }
                                 }}
-                                className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer"
+                                className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                 title="Delete section"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <InlineButtonLoader loading={deletingEntityId === sec.id} loadingText="">
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </InlineButtonLoader>
                               </button>
                             </td>
                           </tr>
@@ -3221,13 +3285,14 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 </h2>
                 <button
                   type="button"
-                  disabled={isMutating}
+                  disabled={isSavingPreferences}
                   onClick={async () => {
+                    if (isSavingPreferences) return;
                     const authUser = requireAuthUser();
                     if (!authUser) return;
                     const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
                     const role = String(authUser.role || '').toLowerCase();
-                    setIsMutating(true);
+                    setIsSavingPreferences(true);
                     try {
                       if (role === 'faculty' || role === 'instructor') {
                         const allDays: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
@@ -3265,13 +3330,15 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     } catch (err) {
                       showError(err instanceof Error ? err.message : 'Unable to save scheduling preferences.');
                     } finally {
-                      setIsMutating(false);
+                      setIsSavingPreferences(false);
                     }
                   }}
-                  className="btn-primary text-xs h-9"
+                  className="btn-primary text-xs h-9 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Save Preferences</span>
+                  <InlineButtonLoader loading={isSavingPreferences} loadingText="Saving...">
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Save Preferences</span>
+                  </InlineButtonLoader>
                 </button>
               </div>
 
@@ -3497,6 +3564,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
             </div>
           </div>
         )}
+        </>
+        )}
       </div>
 
       {/* Contextual Slide-Out Drawer for Creating/Editing Records */}
@@ -3562,9 +3631,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     <label className="block text-xs font-semibold text-[#171717]">
                       Teacher Sub-Departments / Wings (Staff Only)
                     </label>
-                    <p className="text-[11px] text-[#77766F]">
-                      Organizes faculty and lab engineers inside this department for administration. Has no effect on courses or timetable scheduling.
-                    </p>
                     <div className="flex gap-2">
                       <input
                         type="text"
@@ -4079,16 +4145,37 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       })()}
                     </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1.5">Max Weekly Hours</label>
-                    <input
-                      type="number"
-                      min="1"
-                      value={instructorForm.maxWeeklyHours}
-                      onChange={e => setInstructorForm({ ...instructorForm, maxWeeklyHours: Number(e.target.value) })}
-                      className="input-field font-mono-tabular"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">Max Weekly Hours</label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={instructorForm.maxWeeklyHours}
+                        onChange={e => setInstructorForm({ ...instructorForm, maxWeeklyHours: Number(e.target.value) })}
+                        className="input-field font-mono-tabular"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">Staff / Employee Code</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. FAC-104"
+                        value={instructorForm.staffCode}
+                        onChange={e => setInstructorForm({ ...instructorForm, staffCode: e.target.value })}
+                        className="input-field font-mono-tabular"
+                      />
+                    </div>
                   </div>
+                  <label className="flex items-center gap-2 text-xs text-[#171717] cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={instructorForm.isActive}
+                      onChange={e => setInstructorForm({ ...instructorForm, isActive: e.target.checked })}
+                      className="rounded border-[#D5D3CB] text-[#171717]"
+                    />
+                    <span>Active staff member (eligible for course &amp; lab assignments)</span>
+                  </label>
 
                   {/* Qualified / Eligible Subjects Picker */}
                   <div className="pt-2 border-t border-[#E4E2DA] space-y-2">
@@ -4106,9 +4193,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         </button>
                       )}
                     </div>
-                    <p className="text-[11px] text-[#77766F]">
-                      Select specific subjects this {instructorForm.staffRole === 'lab_engineer' ? 'lab engineer can supervise' : 'teacher can instruct'}. Internal sub-departments only organize staff and do not restrict subjects or timetables.
-                    </p>
                     <div className="max-h-48 overflow-y-auto border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] bg-[#F7F6EF]/40">
                       {store.courses
                         .filter(c => !instructorForm.departmentId || c.departmentId === instructorForm.departmentId || instructorForm.qualifiedCourseIds.includes(c.id))
@@ -4194,6 +4278,20 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         }}
                         className="input-field"
                       >
+                        {store.departments.length === 0 && (
+                          <option value={groupForm.departmentCode || 'GEN'}>
+                            {groupForm.departmentCode || 'GEN'} — General / No Department Configured
+                          </option>
+                        )}
+                        {store.departments.length > 0 &&
+                          groupForm.departmentCode &&
+                          !store.departments.some(
+                            d => d.code.toUpperCase() === groupForm.departmentCode.toUpperCase()
+                          ) && (
+                            <option value={groupForm.departmentCode}>
+                              {groupForm.departmentCode}
+                            </option>
+                          )}
                         {store.departments.map(d => (
                           <option key={d.id} value={d.code}>
                             {d.code} — {d.name}
@@ -4256,8 +4354,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                           .map(s => s.trim().toUpperCase())
                           .filter(Boolean)
                           .map(sec => `${groupForm.batchCode || '2K24'}-${groupForm.departmentCode || 'BSCS'}-${sec}`)
-                          .join(' · ') || '—'}{' '}
-                        (each section gets its own timetable)
+                          .join(' · ') || '—'}
                       </p>
                     </div>
                   ) : (
@@ -4344,9 +4441,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     <label className="block text-xs font-semibold text-[#171717]">
                       Enrolled Elective Courses ({groupForm.sharedCourseIds.length})
                     </label>
-                    <p className="text-[11px] text-[#77766F]">
-                      Select elective subjects this batch is taking. Multiple batches picking the same elective are merged into one clash-free shared class.
-                    </p>
                     <div className="max-h-44 overflow-y-auto border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] bg-[#F7F6EF]/40">
                       {(() => {
                         const electiveCourses = store.courses.filter(c => c.isElective);
@@ -4400,13 +4494,21 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
             <div className="pt-4 border-t border-[#E4E2DA] flex items-center justify-end gap-2.5">
               <button
                 type="button"
+                disabled={isMutating}
                 onClick={() => setSideDrawerOpen(false)}
-                className="btn-secondary text-xs h-9"
+                className="btn-secondary text-xs h-9 disabled:opacity-60"
               >
                 Cancel
               </button>
-              <button type="submit" form="drawerForm" className="btn-primary text-xs h-9">
-                Save Record
+              <button
+                type="submit"
+                form="drawerForm"
+                disabled={isMutating}
+                className="btn-primary text-xs h-9 disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                <InlineButtonLoader loading={isMutating} loadingText="Saving...">
+                  <span>Save Changes</span>
+                </InlineButtonLoader>
               </button>
             </div>
           </div>
@@ -4418,14 +4520,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs">
           <div className="bg-white rounded-2xl border border-[#E4E2DA] max-w-2xl w-full p-6 space-y-5 shadow-xl">
             <div className="flex items-center justify-between pb-3 border-b border-[#E4E2DA]">
-              <div>
-                <h3 className="font-serif-editorial text-2xl text-[#171717]">
-                  Availability Grid · {selectedInstructorForGrid.name}
-                </h3>
-                <p className="text-xs text-[#77766F]">
-                  Click any period cell to toggle between Available and Unavailable.
-                </p>
-              </div>
+              <h3 className="font-serif-editorial text-2xl text-[#171717]">
+                Availability Grid · {selectedInstructorForGrid.name}
+              </h3>
               <button
                 onClick={() => setSelectedInstructorForGrid(null)}
                 className="text-[#77766F] hover:text-[#171717] cursor-pointer"
@@ -4506,10 +4603,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 {selectedInstructorForGrid.unavailableSlots.length} unavailable slots marked
               </span>
               <button
+                type="button"
+                disabled={isSavingAvailability}
                 onClick={async () => {
+                  if (isSavingAvailability) return;
                   const instToSave = selectedInstructorForGrid;
-                  setSelectedInstructorForGrid(null);
                   if (currentUser?.token && instToSave) {
+                    setIsSavingAvailability(true);
                     try {
                       await updateInstructorAvailabilityBackend(
                         currentUser,
@@ -4517,16 +4617,23 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         instToSave.unavailableSlots || []
                       );
                       await syncWorkspaceFromSupabase(currentUser);
+                      setSelectedInstructorForGrid(null);
                     } catch (err) {
                       showError(
                         err instanceof Error ? err.message : 'Unable to sync availability changes.'
                       );
+                    } finally {
+                      setIsSavingAvailability(false);
                     }
+                  } else {
+                    setSelectedInstructorForGrid(null);
                   }
                 }}
-                className="btn-primary text-xs h-9"
+                className="btn-primary text-xs h-9 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                Done
+                <InlineButtonLoader loading={isSavingAvailability} loadingText="Saving...">
+                  <span>Done</span>
+                </InlineButtonLoader>
               </button>
             </div>
           </div>

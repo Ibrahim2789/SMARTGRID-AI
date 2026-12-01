@@ -17,6 +17,7 @@ from app.deps import (
     parse_json_body,
     raise_supabase_http_error,
     require_auth_user,
+    resolve_batch_department_id,
     safe_delete_optional,
     safe_insert_optional,
     safe_json_loads,
@@ -132,6 +133,7 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
     inst_avails = client.select("instructor_availability", filters={"institution_id": f"eq.{inst_id}"})
     inst_prefs = client.select("instructor_preferences", filters={"institution_id": f"eq.{inst_id}"})
     batches = client.select("batches", filters={"institution_id": f"eq.{inst_id}"}, order="code.asc")
+    enrollments = safe_select_optional(client, "course_enrollments", filters={"institution_id": f"eq.{inst_id}"})
     sessions = client.select("course_sessions", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc")
     constraints = client.select("scheduling_constraints", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc")
     versions = client.select("timetable_versions", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=25)
@@ -175,8 +177,9 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
 
     equip_by_room: Dict[str, List[str]] = defaultdict(list)
     for eq in room_equip:
-        if eq.get("room_id") and eq.get("equipment_name"):
-            equip_by_room[eq["room_id"]].append(eq["equipment_name"])
+        eq_room_id = eq.get("classroom_id") or eq.get("laboratory_id") or eq.get("room_id")
+        if eq_room_id and eq.get("equipment_name"):
+            equip_by_room[str(eq_room_id)].append(eq["equipment_name"])
 
     bld_by_name = {str(b.get("name") or "").lower(): b["id"] for b in buildings}
     bld_by_code = {str(b.get("code") or "").lower(): b["id"] for b in buildings}
@@ -217,7 +220,7 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
         }
         for b in buildings
     ]
-    default_bld_id = mapped_buildings[0]["id"] if mapped_buildings else f"bld-{inst_id}"
+    default_bld_id = mapped_buildings[0]["id"] if mapped_buildings else ""
 
     mapped_terms = [
         {
@@ -321,6 +324,8 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
                 "departmentId": ins.get("department_id") or "",
                 "subDepartment": ins.get("sub_department") or "",
                 "staffRole": ins.get("staff_role") or "faculty",
+                "staffCode": ins.get("staff_code") or "",
+                "isActive": bool(ins.get("is_active", True)),
                 "qualifiedCourseIds": safe_json_loads(ins.get("qualified_course_ids"), []),
                 "name": ins["name"],
                 "email": ins["email"],
@@ -337,6 +342,13 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
     for s in sessions:
         if s.get("course_id"):
             sessions_by_course[s["course_id"]].append(s)
+
+    enrolled_by_course: Dict[str, List[str]] = defaultdict(list)
+    for enr in enrollments:
+        cid = str(enr.get("course_id") or "")
+        bid = str(enr.get("batch_id") or "")
+        if cid and bid and bid not in enrolled_by_course[cid]:
+            enrolled_by_course[cid].append(bid)
 
     mapped_courses = []
     for c in courses:
@@ -372,8 +384,9 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
                 "labHours": lab_h,
                 "requiredRoomType": c.get("required_room_type") or ("lab" if ct == "lab" else "lecture"),
                 "assignedInstructorId": c.get("assigned_instructor_id") or (first_lec or {}).get("instructor_id") or "",
-                "assignedLabEngineerId": c.get("assigned_lab_engineer_id") or (first_lab or {}).get("instructor_id") or "",
-                "assignedBatchId": c.get("assigned_batch_id") or (c_sessions[0].get("batch_id") if c_sessions else "") or "",
+                "assignedLabEngineerId": c.get("assigned_lab_engineer_id") or (first_lab or {}).get("lab_engineer_id") or "",
+                "assignedBatchId": c.get("assigned_batch_id") or "",
+                "enrolledBatchIds": enrolled_by_course.get(c["id"], []),
                 "semester": c.get("semester_number"),
                 "labSessionMode": c.get("lab_session_mode") or "continuous",
                 "isElective": bool(c.get("is_elective", not c.get("is_compulsory", True))),
@@ -381,16 +394,17 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
             }
         )
 
-    active_term_id = mapped_terms[0]["id"] if mapped_terms else "term-default"
+    active_term_id = mapped_terms[0]["id"] if mapped_terms else ""
     mapped_groups = []
     for b in batches:
         d_code = str(b.get("department_code") or "").upper()
-        dept_obj = dept_by_code.get(d_code, {})
-        prog_id = b.get("program_id") or prog_by_dept.get(dept_obj.get("id", ""), "")
+        resolved_dept_id = resolve_batch_department_id(b, departments, programs)
+        prog_id = b.get("program_id") or (prog_by_dept.get(resolved_dept_id, "") if resolved_dept_id else "")
         mapped_groups.append(
             {
                 "id": b["id"],
                 "programId": prog_id,
+                "departmentId": resolved_dept_id,
                 "termId": b.get("term_id") or active_term_id,
                 "batchCode": b.get("batch_code") or (b["code"].split("-")[0] if "-" in b["code"] else b["code"]),
                 "name": b["name"],
@@ -425,16 +439,21 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
                 "id": s["id"],
                 "courseId": s["course_id"],
                 "termId": s.get("term_id") or active_term_id,
+                "programId": s.get("program_id") or "",
                 "sectionNumber": s.get("section_code") or "A",
                 "expectedEnrollment": int(s.get("expected_students") or 60),
                 "instructorId": s.get("instructor_id") or "",
                 "labEngineerId": s.get("lab_engineer_id") or "",
+                "assignedLabId": s.get("assigned_lab_id") or "",
+                "assignmentStatus": s.get("assignment_status") or "unassigned",
+                "validationErrors": safe_json_loads(s.get("validation_errors"), []),
                 "studentGroupId": s.get("batch_id") or "",
                 "sharedGroupIds": safe_json_loads(s.get("shared_group_ids"), []),
                 "sessionType": "Lab" if s_is_lab else "Lecture",
                 "componentType": s.get("component_type") or ("lab" if s_is_lab else "lecture"),
                 "isAtomicSession": bool(s.get("is_atomic_session", s_is_lab)),
                 "spanSlots": int(s.get("span_slots") or (3 if s_is_lab else 1)),
+                "sessionsPerWeek": int(s.get("sessions_per_week") or (1 if s_is_lab else 3)),
                 "assignedSlot": slot_json,
                 "isLocked": bool(s.get("is_locked", False)),
             }
@@ -473,7 +492,7 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
             assignments[sec_id] = {
                 "day": e["day_of_week"],
                 "timeSlot": _format_entry_time_slot(e["start_time"], e["end_time"]),
-                "roomId": e["room_id"],
+                "roomId": e.get("classroom_id") or e.get("laboratory_id") or e.get("room_id") or "",
                 "durationMinutes": dur,
                 "sessionType": "Lab" if is_lab else "Lecture",
                 "spanSlots": 3 if is_lab else 1,

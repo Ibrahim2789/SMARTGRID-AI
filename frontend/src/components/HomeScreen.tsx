@@ -1,8 +1,13 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import { RouteType } from './SmartGridNav';
-import { useInstitutionalData, institutionalStore } from '../data/store';
+import {
+  useInstitutionalData,
+  institutionalStore,
+  useWorkspaceLoadState,
+  collapseSplitSectionsForSolver
+} from '../data/store';
 import { computeAcademicScheduleConfig, isUserAdminRole } from '../types/institutional';
-import { buildMatrixSchedule } from '../data/solverAdapter';
 import {
   Sparkles,
   Calendar,
@@ -14,19 +19,21 @@ import {
   Users,
   BookOpen,
   DoorOpen,
-  Sliders,
   Layers,
   GraduationCap,
   FlaskConical,
-  Download
+  UserCheck,
+  FileCheck2
 } from 'lucide-react';
-import { exportTimetableToGoogleSheetsWorkbook } from '../utils/googleSheetsExport';
 import {
   AuthenticatedVotingUser,
   solveOptimizationApi,
   fetchInstitutionWorkspace
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
+import { DashboardSkeleton, InlineButtonLoader } from './loading';
+
+const APPLE_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
 interface HomeScreenProps {
   onNavigate: (route: RouteType) => void;
@@ -40,9 +47,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   currentUser
 }) => {
   const store = useInstitutionalData();
+  const workspaceLoad = useWorkspaceLoadState();
   const activeTiming = computeAcademicScheduleConfig(store.timeStructure);
   const isAdmin = isUserAdminRole(currentUser.role);
   const [isQuickSolving, setIsQuickSolving] = useState(false);
+  const isQuickSolvingRef = useRef(false);
 
   const activeTerm = store.terms.find(t => t.status === 'active') || store.terms[0];
   const scheduledSections = store.sections.filter(s => s.assignedSlot);
@@ -67,6 +76,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     .replace(/\.$/, '');
 
   const handleQuickGenerate = async () => {
+    if (isQuickSolvingRef.current) return;
     if (!currentUser?.token) {
       showAppPopup({
         title: 'Authentication Required',
@@ -76,6 +86,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       return;
     }
 
+    isQuickSolvingRef.current = true;
     setIsQuickSolving(true);
     const instId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
     const runTitle = `${activeTerm?.name || 'Fall 2026'} — Full University Schedule`;
@@ -109,15 +120,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             name: g.name,
             size: g.size
           })),
-          sections: store.sections.map(s => ({
-            id: s.id,
-            courseId: s.courseId,
-            instructorId: s.instructorId,
-            studentGroupId: s.studentGroupId,
-            sectionCode: s.sectionNumber || 'A',
-            sessionType: s.sessionType === 'Lab' ? 'Lab' : 'Theory',
-            enrollment: s.expectedEnrollment || 45
-          }))
+          instructors: store.instructors.map(i => ({
+            id: i.id,
+            name: i.name,
+            email: i.email,
+            departmentId: i.departmentId,
+            staffRole: i.staffRole || 'faculty',
+            isActive: i.isActive !== false,
+            maxWeeklyHours: i.maxWeeklyHours,
+            maxConsecutiveHours: i.maxConsecutiveHours,
+            qualifiedCourseIds: i.qualifiedCourseIds || [],
+            unavailableSlots: i.unavailableSlots || []
+          })),
+          timeStructure: store.timeStructure as unknown as Record<string, unknown>,
+          sections: collapseSplitSectionsForSolver(store.sections, store.courses)
         },
         currentUser
       );
@@ -142,9 +158,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
       const workspace = await fetchInstitutionWorkspace(currentUser, instId);
       institutionalStore.hydrateFromWorkspacePayload(instId, workspace, currentUser.id);
+      isQuickSolvingRef.current = false;
       setIsQuickSolving(false);
       onNavigate('timetables');
     } catch (err: any) {
+      isQuickSolvingRef.current = false;
       setIsQuickSolving(false);
       showAppPopup({
         title: 'Optimization Failed',
@@ -154,22 +172,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     }
   };
 
-  const handleQuickExportSheets = async () => {
-    const { scheduleData } = buildMatrixSchedule(store);
-    await exportTimetableToGoogleSheetsWorkbook({
-      store,
-      scheduleData,
-      filterClass: () => true,
-      scope: 'all',
-      scopeLabel: activeTerm?.name || 'Full_University',
-      studentOrUserName: currentUser.name
-    });
-  };
+  if (workspaceLoad.isLoading && store.courses.length === 0 && store.departments.length === 0) {
+    return <DashboardSkeleton />;
+  }
 
   return (
     <div className="space-y-8">
       {/* 1. HERO WORKSPACE PANEL */}
-      <section className="sf-card-white bg-white border border-[#E4E2DA] rounded-2xl p-6 sm:p-8 relative overflow-hidden">
+      <motion.section
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.32, ease: APPLE_EASE }}
+        className="sf-card-white bg-white border border-[#E4E2DA] rounded-2xl p-6 sm:p-8 relative overflow-hidden"
+      >
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
           <div className="lg:col-span-7 space-y-4">
             <h1 className="font-serif-editorial text-3xl sm:text-4xl leading-[1.12] text-[#171717] tracking-tight">
@@ -182,14 +197,23 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
+                type="button"
                 onClick={handleQuickGenerate}
                 disabled={isQuickSolving}
-                className="btn-primary h-10 px-5 text-xs sm:text-sm"
+                className="btn-primary h-10 px-5 text-xs sm:text-sm disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <Sparkles className="w-4 h-4" />
-                <span>
-                  {isQuickSolving ? 'Solving Timetable...' : 'Generate Full Timetable'}
-                </span>
+                <InlineButtonLoader loading={isQuickSolving} loadingText="Generating Timetable...">
+                  <Sparkles className="w-4 h-4" />
+                  <span>Generate Timetable</span>
+                </InlineButtonLoader>
+              </button>
+
+              <button
+                onClick={() => onNavigate('assignments')}
+                className="btn-secondary h-10 px-4 text-xs sm:text-sm"
+              >
+                <UserCheck className="w-4 h-4" />
+                <span>Course Assignments</span>
               </button>
 
               <button
@@ -197,7 +221,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 className="btn-secondary h-10 px-4 text-xs sm:text-sm"
               >
                 <Calendar className="w-4 h-4" />
-                <span>View Weekly Matrix</span>
+                <span>Timetable Matrix</span>
+              </button>
+
+              <button
+                onClick={() => onNavigate('validation-reports')}
+                className="btn-secondary h-10 px-4 text-xs sm:text-sm"
+              >
+                <FileCheck2 className="w-4 h-4" />
+                <span>Validation &amp; Reports</span>
               </button>
             </div>
           </div>
@@ -284,16 +316,34 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </div>
           </div>
         </div>
-      </section>
+      </motion.section>
 
       {/* 2. CORE WORKFLOWS */}
-      <section className="space-y-3">
-        <h2 className="font-serif-editorial text-2xl text-[#171717]">Core Workflows</h2>
+      <motion.section
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.34, delay: 0.05, ease: APPLE_EASE }}
+        className="space-y-3"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-serif-editorial text-2xl text-[#171717]">Core Workflows</h2>
+          <button
+            onClick={() => onNavigate('validation-reports')}
+            className="text-xs font-semibold text-[#171717] hover:underline inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <FileCheck2 className="w-3.5 h-3.5" />
+            <span>Open Validation Audit History</span>
+            <ArrowRight className="w-3 h-3" />
+          </button>
+        </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div
+          <motion.div
+            whileHover={{ y: -3 }}
+            whileTap={{ scale: 0.985 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
             onClick={() => onNavigate('setup')}
-            className="sf-pastel-cyan rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-all group"
+            className="sf-pastel-cyan rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-shadow group"
           >
             <div className="space-y-3">
               <div className="w-9 h-9 rounded-xl bg-[#171717] text-white flex items-center justify-center">
@@ -309,14 +359,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
             </div>
             <div className="pt-3 mt-3 flex items-center justify-between text-xs font-semibold text-[#171717]">
-              <span>Manage Records</span>
+              <span>Manage Data</span>
               <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
             </div>
-          </div>
+          </motion.div>
 
-          <div
+          <motion.div
+            whileHover={{ y: -3 }}
+            whileTap={{ scale: 0.985 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
             onClick={() => onNavigate('academic-config')}
-            className="sf-pastel-lavender rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-all group"
+            className="sf-pastel-lavender rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-shadow group"
           >
             <div className="space-y-3">
               <div className="w-9 h-9 rounded-xl bg-[#171717] text-white flex items-center justify-center">
@@ -332,14 +385,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
             </div>
             <div className="pt-3 mt-3 flex items-center justify-between text-xs font-semibold text-[#171717]">
-              <span>Configure Timings</span>
+              <span>Configure</span>
               <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
             </div>
-          </div>
+          </motion.div>
 
-          <div
+          <motion.div
+            whileHover={{ y: -3 }}
+            whileTap={{ scale: 0.985 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
             onClick={() => onNavigate('generate')}
-            className="sf-pastel-mint rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-all group"
+            className="sf-pastel-mint rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-shadow group"
           >
             <div className="space-y-3">
               <div className="w-9 h-9 rounded-xl bg-[#171717] text-white flex items-center justify-center">
@@ -349,20 +405,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <h3 className="font-serif-editorial text-xl text-[#171717]">
                   Generate Schedule
                 </h3>
-                <p className="text-xs text-[#171717]/75 mt-1">
-                  Department scope &amp; solver synthesis
-                </p>
               </div>
             </div>
             <div className="pt-3 mt-3 flex items-center justify-between text-xs font-semibold text-[#171717]">
-              <span>Configure &amp; Run</span>
+              <span>Generate Timetable</span>
               <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
             </div>
-          </div>
+          </motion.div>
 
-          <div
+          <motion.div
+            whileHover={{ y: -3 }}
+            whileTap={{ scale: 0.985 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
             onClick={() => onNavigate('timetables')}
-            className="sf-pastel-lime rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-all group"
+            className="sf-pastel-lime rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-shadow group"
           >
             <div className="space-y-3">
               <div className="w-9 h-9 rounded-xl bg-[#171717] text-white flex items-center justify-center">
@@ -372,18 +428,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <h3 className="font-serif-editorial text-xl text-[#171717]">
                   Timetables &amp; Export
                 </h3>
-                <p className="text-xs text-[#171717]/75 mt-1">
-                  Weekly matrix &amp; Google Sheets
-                </p>
               </div>
             </div>
             <div className="pt-3 mt-3 flex items-center justify-between text-xs font-semibold text-[#171717]">
-              <span>Open Grid</span>
+              <span>View Timetable</span>
               <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
             </div>
-          </div>
+          </motion.div>
         </div>
-      </section>
+      </motion.section>
 
       {/* 3. UNIVERSITY DATASET INVENTORY */}
       <section className="sf-card-white overflow-hidden">
@@ -395,7 +448,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             onClick={() => onNavigate('setup')}
             className="btn-secondary text-xs h-8 px-3.5 shrink-0"
           >
-            Open Catalog Setup
+            Manage Data
           </button>
         </div>
 
@@ -458,13 +511,32 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   sub: `${lectureSectionsCount} Lectures (${activeTiming.periodLengthMinutes}m) · ${labSectionsCount} Labs (${labHoursLabel}h)`,
                   icon: FlaskConical,
                   step: 5
+                },
+                {
+                  label: 'Course Staff & Lab Allocations',
+                  count: store.sections.filter(s =>
+                    s.sessionType === 'Lab'
+                      ? Boolean(s.labEngineerId || s.instructorId)
+                      : Boolean(s.instructorId)
+                  ).length,
+                  unit: `of ${store.sections.length} Ready`,
+                  sub: `${store.sections.filter(s =>
+                    s.sessionType === 'Lab' ? !(s.labEngineerId || s.instructorId) : !s.instructorId
+                  ).length} Unassigned Offerings`,
+                  icon: UserCheck,
+                  route: 'assignments' as RouteType,
+                  step: 5
                 }
               ].map(item => {
                 const Icon = item.icon;
                 return (
                   <tr
                     key={item.label}
-                    onClick={() => onOpenSetupStep(item.step)}
+                    onClick={() =>
+                      'route' in item && item.route
+                        ? onNavigate(item.route)
+                        : onOpenSetupStep(item.step)
+                    }
                     className="hover:bg-[#F7F6EF]/70 transition-colors cursor-pointer group"
                   >
                     <td className="py-3 px-6">
@@ -484,7 +556,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     <td className="py-3 px-4 text-[#57564F]">{item.sub}</td>
                     <td className="py-3 px-6 text-right">
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#171717] group-hover:translate-x-0.5 transition-transform">
-                        <span>Manage</span>
+                        <span>{'route' in item && item.route ? 'Assign' : 'Manage'}</span>
                         <ArrowRight className="w-3.5 h-3.5" />
                       </span>
                     </td>
@@ -498,3 +570,4 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     </div>
   );
 };
+

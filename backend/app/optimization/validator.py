@@ -23,6 +23,7 @@ from .constraints import (
     ScheduleSession,
     TimeSlotConfig,
     format_minutes_24h,
+    normalize_base_section_code,
     normalize_rooms_input,
     parse_time_to_minutes,
 )
@@ -81,22 +82,36 @@ def _to_session_genes(
             day, start_t, room_id = str(val[0]), str(val[1]), str(val[2])
             day_slots = time_config.get_day_slots(day)
             t_min = parse_time_to_minutes(start_t)
-            slot_idx = 0
+            slot_idx = -1
             best_diff = 10**9
             for s in day_slots:
                 diff = abs(s.start_min - t_min)
                 if diff < best_diff:
                     best_diff = diff
                     slot_idx = s.slot_index
-            g = SessionGene(
-                session_id=sid,
-                day=day,
-                slot_index=slot_idx,
-                room_id=room_id,
-                is_lab=sess.is_lab if sess else False,
-            )
-            if sess:
-                g.sync_timing(sess, time_config)
+            dur_min = sess.duration_minutes if sess else 50
+            if slot_idx >= 0 and best_diff <= 2:
+                g = SessionGene(
+                    session_id=sid,
+                    day=day,
+                    slot_index=slot_idx,
+                    room_id=room_id,
+                    is_lab=sess.is_lab if sess else False,
+                )
+                if sess:
+                    g.sync_timing(sess, time_config)
+            else:
+                g = SessionGene(
+                    session_id=sid,
+                    day=day,
+                    slot_index=-1,
+                    room_id=room_id,
+                    duration_slots=0,
+                    is_lab=sess.is_lab if sess else False,
+                    start_min=t_min,
+                    end_min=t_min + dur_min,
+                    covered_slots=[],
+                )
             genes[sid] = g
     return genes
 
@@ -109,6 +124,7 @@ def validate_timetable_assignments(
     instructors: Optional[List[Dict[str, Any]]] = None,
     unavailable_instructor_slots: Optional[Any] = None,
     unavailable_room_slots: Optional[Any] = None,
+    entry_metadata: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> ValidationReport:
     violations: List[ConstraintViolation] = []
     norm_rooms = normalize_rooms_input(rooms)
@@ -159,7 +175,11 @@ def validate_timetable_assignments(
                 )
             )
 
-        win = time_config.compute_session_window(gene.day, gene.slot_index, sess.duration_minutes, sess.is_lab)
+        win = (
+            time_config.compute_session_window(gene.day, gene.slot_index, sess.duration_minutes, sess.is_lab)
+            if gene.slot_index >= 0
+            else None
+        )
         if win is None:
             violations.append(
                 ConstraintViolation(
@@ -172,6 +192,50 @@ def validate_timetable_assignments(
                     ),
                 )
             )
+
+        # Persisted entry metadata checks (instructor / lab engineer / component integrity)
+        if entry_metadata and sess.session_id in entry_metadata:
+            meta = entry_metadata[sess.session_id] or {}
+            e_inst = str(meta.get("instructor_id") or "").strip()
+            e_eng = str(meta.get("lab_engineer_id") or "").strip()
+            e_comp = str(meta.get("component_type") or "").strip().lower()
+            e_dur = meta.get("duration_minutes")
+            if e_comp and ((sess.is_lab and e_comp != "lab") or (not sess.is_lab and e_comp == "lab")):
+                violations.append(
+                    ConstraintViolation(
+                        violation_type="component_type_mismatch",
+                        severity="hard",
+                        session_ids=[sess.session_id],
+                        message=f"Entry component '{e_comp}' mismatches required {'lab' if sess.is_lab else 'lecture'} session for {sess.course_code}.",
+                    )
+                )
+            if sess.instructor_id and e_inst and e_inst != sess.instructor_id:
+                violations.append(
+                    ConstraintViolation(
+                        violation_type="staff_metadata_mismatch",
+                        severity="hard",
+                        session_ids=[sess.session_id],
+                        message=f"Scheduled instructor {e_inst} contradicts assigned instructor {sess.instructor_id} for {sess.course_code}.",
+                    )
+                )
+            if sess.is_lab and sess.lab_engineer_id and e_eng and e_eng != sess.lab_engineer_id:
+                violations.append(
+                    ConstraintViolation(
+                        violation_type="staff_metadata_mismatch",
+                        severity="hard",
+                        session_ids=[sess.session_id],
+                        message=f"Scheduled lab engineer {e_eng} contradicts assigned lab engineer {sess.lab_engineer_id} for {sess.course_code}.",
+                    )
+                )
+            if e_dur is not None and int(e_dur) < sess.duration_minutes:
+                violations.append(
+                    ConstraintViolation(
+                        violation_type="invalid_session_duration",
+                        severity="hard",
+                        session_ids=[sess.session_id],
+                        message=f"Scheduled duration {e_dur}m is shorter than required {sess.duration_minutes}m for {sess.course_code}.",
+                    )
+                )
 
         # Room checks
         room = room_map.get(gene.room_id)
@@ -219,6 +283,18 @@ def validate_timetable_assignments(
                         ),
                     )
                 )
+            if sess.is_lab and sess.assigned_lab_id and gene.room_id != sess.assigned_lab_id:
+                violations.append(
+                    ConstraintViolation(
+                        violation_type="assigned_lab_mismatch",
+                        severity="hard",
+                        session_ids=[sess.session_id],
+                        message=(
+                            f"Lab session {sess.course_code} ({sess.batch_code}) must use administrator-assigned "
+                            f"laboratory {sess.assigned_lab_id}, got {room.get('code', gene.room_id)}."
+                        ),
+                    )
+                )
             if sess.required_equipment:
                 room_eq = {str(e).lower() for e in (room.get("equipment") or [])}
                 req_eq = {str(e).lower() for e in sess.required_equipment if e}
@@ -236,14 +312,15 @@ def validate_timetable_assignments(
         if not sess.is_lab and sess.duration_minutes < 95:
             eligible_days = len([d for d in time_config.working_days if not (d == "Fri" and not sess.friday_eligible)])
             if sess.meetings_total <= max(1, eligible_days):
-                sec_day_key = (f"{sess.batch_id}::{sess.course_id}::{sess.section_code}", gene.day)
+                base_sec = normalize_base_section_code(sess.section_code)
+                sec_day_key = (f"{sess.batch_id}::{sess.course_id}::{base_sec}", gene.day)
                 if sec_day_key in lecture_section_days and lecture_section_days[sec_day_key] != sess.session_id:
                     violations.append(
                         ConstraintViolation(
                             violation_type="same_day_duplicate_course_meeting",
                             severity="hard",
                             session_ids=[lecture_section_days[sec_day_key], sess.session_id],
-                            message=f"Course {sess.course_code} (Sec {sess.section_code}) scheduled multiple lecture sessions on {gene.day}.",
+                            message=f"Course {sess.course_code} (Sec {base_sec}) scheduled multiple lecture sessions on {gene.day}.",
                         )
                     )
                 else:
@@ -328,6 +405,11 @@ def validate_timetable_assignments(
                     )
             group_intervals[(grp_key, gene.day)].append((gene.start_min, gene.end_min, sess.session_id))
 
+    required_lecture_mins: int = sum(s.duration_minutes for s in sessions if not s.is_lab)
+    required_lab_mins: int = sum(s.duration_minutes for s in sessions if s.is_lab)
+    total_scheduled_lecture_mins = sum(scheduled_lecture_mins.values())
+    total_scheduled_lab_mins = sum(scheduled_lab_mins.values())
+
     return ValidationReport(
         is_valid=len(violations) == 0,
         hard_violation_count=len(violations),
@@ -337,5 +419,9 @@ def validate_timetable_assignments(
             "scheduledSessions": len(genes),
             "lectureBlocksScheduled": sum(1 for s in sessions if not s.is_lab and s.session_id in genes),
             "labBlocksScheduled": sum(1 for s in sessions if s.is_lab and s.session_id in genes),
+            "requiredLectureMinutes": required_lecture_mins,
+            "scheduledLectureMinutes": total_scheduled_lecture_mins,
+            "requiredLabMinutes": required_lab_mins,
+            "scheduledLabMinutes": total_scheduled_lab_mins,
         },
     )

@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { MotionConfig, AnimatePresence, motion } from 'motion/react';
 import { RouteType } from './components/SmartGridNav';
 import { PublicLandingPage } from './components/PublicLandingPage';
 import { AuthPage } from './components/AuthPage';
 import { AuthenticatedLayout } from './components/AuthenticatedLayout';
 import { HomeScreen } from './components/HomeScreen';
 import { SetupFlow } from './components/SetupFlow';
+import { CourseAssignmentsWorkspace } from './components/CourseAssignmentsWorkspace';
 import { GenerateScreen } from './components/GenerateScreen';
 import { TimetableMatrix } from './components/TimetableMatrix';
 import { FeedbackScreen } from './components/FeedbackScreen';
@@ -16,8 +18,10 @@ import { BrDashboardPage } from './components/BrDashboardPage';
 import { AdminVotingManagementPage } from './components/AdminVotingManagementPage';
 import { FacultyDashboardPage } from './components/FacultyDashboardPage';
 import { AccountProfilePage } from './components/AccountProfilePage';
+import { ValidationReportsPage } from './components/ValidationReportsPage';
 import { UniversityOnboardingModal } from './components/UniversityOnboardingModal';
 import { ToastPopupHost, showAppPopup } from './components/ToastPopupHost';
+import { AppLoadingScreen } from './components/loading';
 import {
   AuthenticatedVotingUser,
   verifyBackendSession,
@@ -33,8 +37,10 @@ import { resolveUserCohort } from './utils/userTimetableScope';
 const VALID_ROUTES: RouteType[] = [
   'home',
   'setup',
+  'assignments',
   'generate',
   'timetables',
+  'validation-reports',
   'feedback',
   'academic-config',
   'settings',
@@ -80,8 +86,10 @@ const FACULTY_ALLOWED_ROUTES: RouteType[] = [
 const ADMIN_ALLOWED_ROUTES: RouteType[] = [
   'home',
   'setup',
+  'assignments',
   'generate',
   'timetables',
+  'validation-reports',
   'feedback',
   'academic-config',
   'settings',
@@ -140,6 +148,8 @@ export default function App() {
   const [showAuthPage, setShowAuthPage] = useState(false);
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [setupStep, setSetupStep] = useState(0);
+  const [isBootstrapping, setIsBootstrapping] = useState<boolean>(() => Boolean(currentUser?.token));
+  const [bootstrapStatus, setBootstrapStatus] = useState<string>('Verifying session...');
   const [pendingOnboarding, setPendingOnboarding] = useState<{
     institutionId: string;
     institutionName: string;
@@ -228,6 +238,7 @@ export default function App() {
   // Hydrate institution list + full relational Supabase workspace cleanly
   const hydrateBackendWorkspace = useCallback(async (user: AuthenticatedVotingUser | null) => {
     const instId = user?.institutionId || institutionalStore.getCurrentInstitutionId();
+    institutionalStore.setWorkspaceLoadState({ isLoading: true, error: null });
     try {
       const remoteInsts = await fetchInstitutionsApi(user?.token);
       if (remoteInsts.length > 0) {
@@ -242,13 +253,17 @@ export default function App() {
       if (user?.token && instId) {
         const workspace = await fetchInstitutionWorkspace(user, instId);
         institutionalStore.hydrateFromWorkspacePayload(instId, workspace, user.id);
+      } else {
+        institutionalStore.setWorkspaceLoadState({ isLoading: false, error: null });
       }
     } catch (err: any) {
+      const errMessage = err?.message || 'Unable to load institutional workspace from Supabase.';
+      institutionalStore.setWorkspaceLoadState({ isLoading: false, error: errMessage });
       if (user?.token) {
         showAppPopup({
           variant: 'error',
           title: 'Workspace Sync Failed',
-          message: err?.message || 'Unable to load institutional workspace from Supabase.'
+          message: errMessage
         });
       }
     }
@@ -259,31 +274,42 @@ export default function App() {
 
   // Verify stored token against trusted backend on initial mount
   useEffect(() => {
-    if (!currentUser?.token) return;
+    if (!currentUser?.token) {
+      setIsBootstrapping(false);
+      return;
+    }
     let cancelled = false;
-    verifyBackendSession(currentUser.token).then(verifiedUser => {
-      if (cancelled || !isAuthenticatedRef.current || isCurrentlySignedOut()) return;
-      if (!verifiedUser) {
-        // Invalid or deactivated session -> sign out immediately
-        persistUser(null);
-        setShowAuthPage(false);
-        window.location.hash = '';
-      } else {
-        if (verifiedUser.institutionId) {
-          institutionalStore.switchInstitution(verifiedUser.institutionId);
-        }
-        handleSyncAuthenticatedUser(verifiedUser);
-        syncUserCohortInStore(verifiedUser);
-        void hydrateBackendWorkspace(verifiedUser);
-        setCurrentRoute(prev => {
-          const safeRoute = enforceRoleRoute(prev, verifiedUser);
-          if (safeRoute !== prev) {
-            window.location.hash = safeRoute;
+    setBootstrapStatus('Verifying session...');
+    verifyBackendSession(currentUser.token)
+      .then(async verifiedUser => {
+        if (cancelled || !isAuthenticatedRef.current || isCurrentlySignedOut()) return;
+        if (!verifiedUser) {
+          // Invalid or deactivated session -> sign out immediately before dashboard renders
+          persistUser(null);
+          setShowAuthPage(false);
+          window.location.hash = '';
+        } else {
+          if (verifiedUser.institutionId) {
+            institutionalStore.switchInstitution(verifiedUser.institutionId);
           }
-          return safeRoute;
-        });
-      }
-    });
+          handleSyncAuthenticatedUser(verifiedUser);
+          syncUserCohortInStore(verifiedUser);
+          setCurrentRoute(prev => {
+            const safeRoute = enforceRoleRoute(prev, verifiedUser);
+            if (safeRoute !== prev) {
+              window.location.hash = safeRoute;
+            }
+            return safeRoute;
+          });
+          setBootstrapStatus('Loading university workspace...');
+          await hydrateBackendWorkspace(verifiedUser);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsBootstrapping(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -386,21 +412,51 @@ export default function App() {
     handleNavigate('setup');
   };
 
+  // 0. Branded Initial App Loading Screen while resolving auth, role, and initial workspace
+  if (isBootstrapping) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <AnimatePresence mode="wait">
+          <AppLoadingScreen statusLabel={bootstrapStatus} />
+        </AnimatePresence>
+        <ToastPopupHost />
+      </MotionConfig>
+    );
+  }
+
   // 1. If user is NOT logged in:
   if (!currentUser) {
     return (
-      <>
-        {showAuthPage ? (
-          <AuthPage
-            initialMode={authMode}
-            onLogin={handleLogin}
-            onCancel={() => setShowAuthPage(false)}
-          />
-        ) : (
-          <PublicLandingPage onOpenAuth={handleOpenAuth} />
-        )}
+      <MotionConfig reducedMotion="user">
+        <AnimatePresence mode="wait" initial={false}>
+          {showAuthPage ? (
+            <motion.div
+              key="auth-view"
+              initial={{ opacity: 0, y: 10, scale: 0.99 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -8, scale: 0.99 }}
+              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <AuthPage
+                initialMode={authMode}
+                onLogin={handleLogin}
+                onCancel={() => setShowAuthPage(false)}
+              />
+            </motion.div>
+          ) : (
+            <motion.div
+              key="landing-view"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <PublicLandingPage onOpenAuth={handleOpenAuth} />
+            </motion.div>
+          )}
+        </AnimatePresence>
         <ToastPopupHost />
-      </>
+      </MotionConfig>
     );
   }
 
@@ -415,7 +471,7 @@ export default function App() {
 
   // 2. Authenticated App Workspace with Role-Isolated Dashboards & Navigation
   return (
-    <>
+    <MotionConfig reducedMotion="user">
     <AuthenticatedLayout
       activeRoute={effectiveRoute}
       setupStep={setupStep}
@@ -425,6 +481,9 @@ export default function App() {
       onOpenAuth={handleOpenAuth}
       currentUser={currentUser}
       onSwitchUser={handleSwitchUser}
+      onRetryWorkspaceSync={() => {
+        if (currentUser) void hydrateBackendWorkspace(currentUser);
+      }}
     >
       {/* =========================================================
           ADMIN-ONLY PAGES (Strictly Blocked for Students & BRs)
@@ -446,8 +505,19 @@ export default function App() {
         />
       )}
 
+      {isAdmin && effectiveRoute === 'assignments' && (
+        <CourseAssignmentsWorkspace
+          currentUser={currentUser}
+          onNavigate={handleNavigate}
+        />
+      )}
+
       {isAdmin && effectiveRoute === 'generate' && (
         <GenerateScreen onNavigate={handleNavigate} currentUser={currentUser} />
+      )}
+
+      {isAdmin && effectiveRoute === 'validation-reports' && (
+        <ValidationReportsPage currentUser={currentUser} />
       )}
 
       {isAdmin && effectiveRoute === 'feedback' && (
@@ -580,6 +650,6 @@ export default function App() {
       )}
     </AuthenticatedLayout>
     <ToastPopupHost />
-    </>
+    </MotionConfig>
   );
 }

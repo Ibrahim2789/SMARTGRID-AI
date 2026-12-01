@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import random
+import time
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .chromosome import SessionGene, TimetableChromosome
 from .constraints import ScheduleSession, TimeSlotConfig
-from .fitness import evaluate_timetable_fitness, is_slot_blocked, normalize_unavailable_slots_map
-from .graph_coloring import _is_room_compatible, dsatur_construct_schedule
+from .fitness import (
+    evaluate_timetable_fitness,
+    is_slot_blocked,
+    normalize_unavailable_slots_map,
+    preparse_unavailable_map,
+)
+from .graph_coloring import _is_room_compatible, build_conflict_graph, dsatur_construct_schedule
 
 
 def _build_compatible_rooms_map(
@@ -19,14 +25,6 @@ def _build_compatible_rooms_map(
     comp_map: Dict[str, List[Dict[str, Any]]] = {}
     for sess in sessions:
         comp = [r for r in rooms if _is_room_compatible(sess, r)]
-        if not comp:
-            same_kind = [
-                r
-                for r in rooms
-                if r.get("is_available", r.get("isAvailable", True))
-                and (("lab" in str(r.get("type") or r.get("room_type") or "").lower()) == sess.is_lab)
-            ]
-            comp = same_kind or [r for r in rooms if r.get("is_available", r.get("isAvailable", True))] or list(rooms)
         comp.sort(
             key=lambda rm: (max(0, int(rm.get("capacity") or 50) - sess.expected_students), str(rm.get("code") or rm["id"]))
         )
@@ -79,7 +77,7 @@ def _repair_conflicts(
 
         rm = room_by_id.get(gene.room_id)
         room_ok = bool(rm and _is_room_compatible(sess, rm))
-        sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.section_code}"
+        sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
         eligible_days = len([d for d in time_config.working_days if not (d == "Fri" and not sess.friday_eligible)])
         enforces_unique_day = (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, eligible_days)
         same_day_dup = enforces_unique_day and lecture_section_day_used[(sec_key, gene.day)] > 0
@@ -111,8 +109,10 @@ def _repair_conflicts(
             lecture_section_day_used[(sec_key, gene.day)] += 1
 
     for sess in needs_relocation:
-        comp_rooms = list(comp_map.get(sess.session_id) or rooms)
-        sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.section_code}"
+        comp_rooms = list(comp_map.get(sess.session_id, []))
+        if not comp_rooms:
+            continue
+        sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
         eligible_days = [d for d in time_config.working_days if not (d == "Fri" and not sess.friday_eligible)]
         enforces_unique_day = (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, len(eligible_days))
 
@@ -124,7 +124,7 @@ def _repair_conflicts(
             for day in days:
                 if not relax_dup and lecture_section_day_used[(sec_key, day)] > 0:
                     continue
-                valid_slots = time_config.get_valid_start_slots_for_session(sess, day)
+                valid_slots = list(time_config.get_valid_start_slots_for_session(sess, day))
                 rng.shuffle(valid_slots)
                 for slot_idx in valid_slots:
                     win = time_config.compute_session_window(day, slot_idx, sess.duration_minutes, sess.is_lab)
@@ -376,7 +376,7 @@ def propose_fairness_swap_or_relocation(
             group_occ[(gk, g.day)].append((s.session_id, g.start_min, g.end_min))
         room_occ[(g.room_id, g.day)].append((s.session_id, g.start_min, g.end_min))
         if not s.is_lab and s.duration_minutes < 95:
-            sec_key = f"{s.batch_id}::{s.course_id}::{s.section_code}"
+            sec_key = f"{s.batch_id}::{s.course_id}::{s.base_section_code}"
             lecture_days[(sec_key, g.day)].add(s.session_id)
 
     def _can_place(
@@ -396,7 +396,7 @@ def propose_fairness_swap_or_relocation(
 
         eligible_days = [d for d in time_config.working_days if not (d == "Fri" and not sess_obj.friday_eligible)]
         if not sess_obj.is_lab and sess_obj.duration_minutes < 95 and sess_obj.meetings_total <= max(1, len(eligible_days)):
-            sec_key = f"{sess_obj.batch_id}::{sess_obj.course_id}::{sess_obj.section_code}"
+            sec_key = f"{sess_obj.batch_id}::{sess_obj.course_id}::{sess_obj.base_section_code}"
             if lecture_days[(sec_key, day)] - exclude_ids:
                 return None
 
@@ -428,7 +428,7 @@ def propose_fairness_swap_or_relocation(
         pr = room_by_id.get(pref_room_id)
         if pr and _is_room_compatible(sess_obj, pr):
             candidate_rms.append(pr)
-        for r in room_map.get(sess_obj.session_id) or rooms:
+        for r in room_map.get(sess_obj.session_id, []):
             if r["id"] != pref_room_id:
                 candidate_rms.append(r)
 
@@ -489,6 +489,8 @@ def propose_fairness_swap_or_relocation(
             and s.is_lab == s_bad.is_lab
             and s.duration_minutes == s_bad.duration_minutes
         ]
+        if len(good_candidates) > 80:
+            good_candidates = rng.sample(good_candidates, 80)
         best_swap: Optional[Tuple[float, ScheduleSession, Tuple[str, int, int, List[int]], Tuple[str, int, int, List[int]]]] = None
         if good_candidates:
             scored_goods: List[Tuple[float, ScheduleSession]] = []
@@ -497,7 +499,8 @@ def propose_fairness_swap_or_relocation(
                 new_bad_pen = _slot_pref_penalty(s_bad, gg.day, gg.start_min, gg.end_min, prefs_by_batch)
                 improvement = old_bad_pen - new_bad_pen
                 if improvement > 0.1:
-                    split_pen = _creates_gap_when_removed(sg.batch_id, gg.day, sg.session_id, gg.start_min, gg.end_min)
+                    sg_key = sg.student_group_keys[0] if sg.student_group_keys else sg.batch_id
+                    split_pen = _creates_gap_when_removed(sg_key, gg.day, sg.session_id, gg.start_min, gg.end_min)
                     scored_goods.append((improvement - 0.8 * split_pen + rng.uniform(0.0, 0.5), sg))
             scored_goods.sort(key=lambda x: x[0], reverse=True)
             probe_pool = [sg for _, sg in scored_goods[:24]]
@@ -524,11 +527,13 @@ def propose_fairness_swap_or_relocation(
                 old_good_p = _slot_pref_penalty(s_good, g_good.day, g_good.start_min, g_good.end_min, prefs_by_batch)
                 new_good_p = _slot_pref_penalty(s_good, g_bad.day, res_good[1], res_good[2], prefs_by_batch)
 
+                sg_key = s_good.student_group_keys[0] if s_good.student_group_keys else s_good.batch_id
+                sb_key = s_bad.student_group_keys[0] if s_bad.student_group_keys else s_bad.batch_id
                 gap_cost = (
-                    _creates_gap_when_removed(s_good.batch_id, g_good.day, s_good.session_id, g_good.start_min, g_good.end_min)
-                    + _creates_gap_when_removed(s_bad.batch_id, g_bad.day, s_bad.session_id, g_bad.start_min, g_bad.end_min)
-                    + _creates_gap_when_added(s_bad.batch_id, g_good.day, excl, res_bad[1], res_bad[2])
-                    + _creates_gap_when_added(s_good.batch_id, g_bad.day, excl, res_good[1], res_good[2])
+                    _creates_gap_when_removed(sg_key, g_good.day, s_good.session_id, g_good.start_min, g_good.end_min)
+                    + _creates_gap_when_removed(sb_key, g_bad.day, s_bad.session_id, g_bad.start_min, g_bad.end_min)
+                    + _creates_gap_when_added(sb_key, g_good.day, excl, res_bad[1], res_bad[2])
+                    + _creates_gap_when_added(sg_key, g_bad.day, excl, res_good[1], res_good[2])
                 )
 
                 gain = (old_bad_pen - new_bad_p) - 0.30 * max(0.0, new_good_p - old_good_p) - gap_cost + rng.uniform(0.0, 0.25)
@@ -546,9 +551,10 @@ def propose_fairness_swap_or_relocation(
                 if placed is None:
                     continue
                 new_p = _slot_pref_penalty(s_bad, d, placed[1], placed[2], prefs_by_batch)
+                sb_key = s_bad.student_group_keys[0] if s_bad.student_group_keys else s_bad.batch_id
                 gap_cost = (
-                    _creates_gap_when_removed(s_bad.batch_id, g_bad.day, s_bad.session_id, g_bad.start_min, g_bad.end_min)
-                    + _creates_gap_when_added(s_bad.batch_id, d, {s_bad.session_id}, placed[1], placed[2])
+                    _creates_gap_when_removed(sb_key, g_bad.day, s_bad.session_id, g_bad.start_min, g_bad.end_min)
+                    + _creates_gap_when_added(sb_key, d, {s_bad.session_id}, placed[1], placed[2])
                 )
                 gain = (old_bad_pen - new_p) - gap_cost + rng.uniform(0.0, 0.15)
                 if gain > 0.1 and (best_reloc is None or gain > best_reloc[0]):
@@ -661,7 +667,7 @@ def mutate_chromosome(
             for gk in s.student_group_keys:
                 group_day_genes[(gk, g.day)].append(g)
             if not s.is_lab and s.duration_minutes < 95:
-                sec_key = f"{s.batch_id}::{s.course_id}::{s.section_code}"
+                sec_key = f"{s.batch_id}::{s.course_id}::{s.base_section_code}"
                 lecture_section_days[(sec_key, g.day)].add(s.session_id)
 
     moves = max(1, int(len(unlocked) * mutation_rate))
@@ -669,12 +675,14 @@ def mutate_chromosome(
         cur_gene = mutated.genes.get(sess.session_id)
         if not cur_gene:
             continue
-        comp_rooms = comp_map.get(sess.session_id) or list(rooms)
+        comp_rooms = comp_map.get(sess.session_id, [])
+        if not comp_rooms:
+            continue
         eligible_days = [d for d in time_config.working_days if not (d == "Fri" and not sess.friday_eligible)]
         if not eligible_days:
             continue
 
-        sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.section_code}"
+        sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
         enforces_unique_day = (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, len(eligible_days))
         valid_days = [
             d
@@ -686,7 +694,8 @@ def mutate_chromosome(
         if not valid_days:
             valid_days = eligible_days
 
-        attended_days = [d for d in valid_days if group_day_genes.get((sess.batch_id, d))]
+        primary_gk = sess.student_group_keys[0] if sess.student_group_keys else sess.batch_id
+        attended_days = [d for d in valid_days if group_day_genes.get((primary_gk, d))]
         target_day = rng.choice(attended_days) if attended_days and rng.random() < 0.7 else rng.choice(valid_days)
         valid_slots = time_config.get_valid_start_slots_for_session(sess, target_day)
         if not valid_slots:
@@ -809,7 +818,9 @@ def _construct_random_individual(
         win = time_config.compute_session_window(day, slot_idx, sess.duration_minutes, sess.is_lab)
         if win is None:
             continue
-        comp_rooms = comp_map.get(sess.session_id) or list(rooms)
+        comp_rooms = comp_map.get(sess.session_id, [])
+        if not comp_rooms:
+            continue
         room_id = rng.choice(comp_rooms)["id"]
         chromo.genes[sess.session_id] = SessionGene(
             session_id=sess.session_id,
@@ -855,10 +866,13 @@ def run_genetic_algorithm(
     population_size: int = 12,
     generations: int = 12,
     seed: int = 42,
+    deadline: Optional[float] = None,
 ) -> Dict[str, Any]:
     rng = random.Random(seed)
     unavail_inst = normalize_unavailable_slots_map(unavailable_instructor_slots, instructors)
     unavail_room = normalize_unavailable_slots_map(unavailable_room_slots, None)
+    parsed_u_inst = preparse_unavailable_map(unavail_inst)
+    parsed_u_room = preparse_unavailable_map(unavail_room)
     comp_map = _build_compatible_rooms_map(sessions, rooms)
 
     population: List[TimetableChromosome] = []
@@ -867,7 +881,11 @@ def run_genetic_algorithm(
         population.append(initial_seed_chromo.clone())
 
     use_dsatur_seeds = seed_with_dsatur or (initial_seed_chromo is not None)
+    shared_graph = build_conflict_graph(sessions) if use_dsatur_seeds else None
+
     for i in range(population_size - len(population)):
+        if deadline is not None and len(population) >= 1 and time.perf_counter() >= deadline:
+            break
         if use_dsatur_seeds:
             chromo = dsatur_construct_schedule(
                 sessions=sessions,
@@ -880,6 +898,11 @@ def run_genetic_algorithm(
                 weights=weights,
                 seed=seed + i,
                 randomize_ties=True,
+                conflict_graph=shared_graph,
+                comp_map_override=comp_map,
+                parsed_unavail_inst=parsed_u_inst,
+                parsed_unavail_room=parsed_u_room,
+                deadline=deadline,
             )
         else:
             chromo = _construct_random_individual(
@@ -912,11 +935,15 @@ def run_genetic_algorithm(
     history: List[float] = [best.fitness_score]
 
     for _gen in range(generations):
+        if deadline is not None and time.perf_counter() >= deadline:
+            break
         next_gen: List[TimetableChromosome] = [population[0].clone()]
         if len(population) > 1:
             next_gen.append(population[1].clone())
 
         while len(next_gen) < population_size:
+            if deadline is not None and time.perf_counter() >= deadline:
+                break
             p1 = min(rng.sample(population, min(3, len(population))), key=lambda c: (c.hard_violations, -c.fitness_score))
             p2 = min(rng.sample(population, min(3, len(population))), key=lambda c: (c.hard_violations, -c.fitness_score))
             if rng.random() < 0.70:

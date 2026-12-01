@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { RouteType } from './SmartGridNav';
 import { SmartGridLogo } from './SmartGridLogo';
 import {
@@ -25,15 +26,15 @@ import {
   History,
   RotateCcw,
   Vote,
-  FileText,
+  FileCheck2,
   ShieldCheck,
-  Send,
   User,
-  PlusCircle,
   Upload,
-  Check
+  Check,
+  AlertCircle,
+  Loader2
 } from 'lucide-react';
-import { useInstitutionalData, institutionalStore } from '../data/store';
+import { useInstitutionalData, institutionalStore, useWorkspaceLoadState } from '../data/store';
 import { computeAcademicScheduleConfig } from '../types/institutional';
 import {
   AuthenticatedVotingUser,
@@ -47,6 +48,7 @@ import { UniversityOnboardingModal } from './UniversityOnboardingModal';
 import { DataImportWizard } from './DataImportWizard';
 import { GlobalSearch } from './GlobalSearch';
 import { showAppPopup } from './ToastPopupHost';
+import { InlineButtonLoader } from './loading';
 
 interface AuthenticatedLayoutProps {
   activeRoute: RouteType;
@@ -57,6 +59,7 @@ interface AuthenticatedLayoutProps {
   onOpenAuth?: (mode?: 'signin' | 'signup') => void;
   currentUser: AuthenticatedVotingUser;
   onSwitchUser?: (user: AuthenticatedVotingUser) => void;
+  onRetryWorkspaceSync?: () => void;
   children: React.ReactNode;
 }
 
@@ -70,9 +73,13 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
   onOpenSetupStep,
   onSignOut,
   currentUser,
+  onRetryWorkspaceSync,
   children
 }) => {
   const storeSnapshot = useInstitutionalData();
+  const workspaceLoadState = useWorkspaceLoadState();
+  const [togglingTermId, setTogglingTermId] = useState<string | null>(null);
+  const [isResettingWorkspace, setIsResettingWorkspace] = useState(false);
   const activeTiming = computeAcademicScheduleConfig(storeSnapshot.timeStructure);
   const mainScrollRef = useRef<HTMLDivElement>(null);
 
@@ -157,22 +164,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
     fromBackend?: boolean;
   }
 
-  const [notifications, setNotifications] = useState<UiNotificationItem[]>([
-    {
-      id: 'n1',
-      title: 'Timetable Verified',
-      detail: 'All lectures & continuous labs respect the configured university operating hours and breaks.',
-      time: 'Just now',
-      unread: true
-    },
-    {
-      id: 'n2',
-      title: 'Batch Voting Active',
-      detail: 'Published cohort referendums are open for student participation.',
-      time: '12m ago',
-      unread: true
-    }
-  ]);
+  const [notifications, setNotifications] = useState<UiNotificationItem[]>([]);
 
   const loadNotifications = React.useCallback(async () => {
     if (!currentUser?.token) return;
@@ -191,7 +183,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
         );
       }
     } catch {
-      // Retain default notifications if backend is offline
+      // Keep current notification state if backend is offline
     }
   }, [currentUser]);
 
@@ -249,7 +241,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
     storeSnapshot.institutionProfile?.name || currentUser.institution || 'University Workspace';
 
   const handleToggleTermActive = async (termId: string) => {
-    if (!isAdminRole) return;
+    if (!isAdminRole || togglingTermId) return;
     const term = storeSnapshot.terms.find(t => t.id === termId);
     const nextStatus = term?.status === 'active' ? 'draft' : 'active';
     if (!currentUser?.token) {
@@ -260,6 +252,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
       });
       return;
     }
+    setTogglingTermId(termId);
     try {
       await updateSemesterBackend(currentUser, termId, {
         status: nextStatus,
@@ -272,6 +265,8 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
         message: err?.message || 'Unable to update semester status in Supabase.',
         variant: 'error'
       });
+    } finally {
+      setTogglingTermId(null);
     }
   };
 
@@ -500,6 +495,19 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
             onNavigate('timetables');
             setMobileDrawerOpen(false);
           }
+        },
+        {
+          id: 'nav-validation-reports',
+          label: 'Validation & Reports',
+          icon: FileCheck2,
+          meta: 'Audit',
+          metaAccent: true,
+          isActive: activeRoute === 'validation-reports',
+          onClick: () => {
+            setActiveUtilityPanel(null);
+            onNavigate('validation-reports');
+            setMobileDrawerOpen(false);
+          }
         }
       ]
     },
@@ -542,6 +550,19 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           meta: String(storeSnapshot.courses.length),
           isActive: activeRoute === 'setup' && setupStep === 2,
           onClick: () => openSetup(2)
+        },
+        {
+          id: 'nav-course-assignments',
+          label: 'Course Assignments',
+          icon: UserCheck,
+          meta: `${storeSnapshot.sections.filter(s => !s.instructorId && !(s.sessionType === 'Lab' && s.labEngineerId)).length || 'Ready'}`,
+          metaAccent: storeSnapshot.sections.some(s => !s.instructorId && !(s.sessionType === 'Lab' && s.labEngineerId)),
+          isActive: activeRoute === 'assignments',
+          onClick: () => {
+            setActiveUtilityPanel(null);
+            onNavigate('assignments');
+            setMobileDrawerOpen(false);
+          }
         }
       ]
     },
@@ -561,7 +582,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           id: 'nav-optimization',
           label: 'Optimization Results',
           icon: Activity,
-          meta: '96.4%',
           isActive: activeRoute === 'feedback' && activeInsightSubView === 'optimization',
           onClick: () => openInsightSection('optimization', 'insights-optimization')
         },
@@ -887,19 +907,30 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
       {/* =========================================================
            UTILITY POPOVERS (Anchored to the 72px Personal Rail)
           ========================================================= */}
-      {activeUtilityPanel && (
-        <div
-          className="fixed inset-0 z-50 hidden md:block"
-          onClick={() => setActiveUtilityPanel(null)}
-        >
-          <div
-            onClick={e => e.stopPropagation()}
-            className="fixed left-[80px] w-80 bg-[#1F1F1F] text-[#EAE8E1] border border-[#383838] rounded-2xl shadow-2xl p-4 z-50"
-            style={{
-              top: activeUtilityPanel === 'profile' ? 'auto' : '64px',
-              bottom: activeUtilityPanel === 'profile' ? '24px' : 'auto'
-            }}
+      <AnimatePresence>
+        {activeUtilityPanel && (
+          <motion.div
+            key="utility-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            className="fixed inset-0 z-50 hidden md:block"
+            onClick={() => setActiveUtilityPanel(null)}
           >
+            <motion.div
+              key={activeUtilityPanel}
+              initial={{ opacity: 0, scale: 0.96, x: -8 }}
+              animate={{ opacity: 1, scale: 1, x: 0 }}
+              exit={{ opacity: 0, scale: 0.96, x: -6 }}
+              transition={{ type: 'spring', stiffness: 400, damping: 32, mass: 0.8 }}
+              onClick={e => e.stopPropagation()}
+              className="fixed left-[80px] w-80 bg-[#1F1F1F] text-[#EAE8E1] border border-[#383838] rounded-2xl shadow-2xl p-4 z-50"
+              style={{
+                top: activeUtilityPanel === 'profile' ? 'auto' : '64px',
+                bottom: activeUtilityPanel === 'profile' ? '24px' : 'auto'
+              }}
+            >
             {activeUtilityPanel === 'notifications' && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-[#333333] pb-2.5">
@@ -907,31 +938,39 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                     <Bell className="w-4 h-4 text-[#B8EEEE]" />
                     <span className="text-xs font-semibold text-white">Notifications</span>
                   </div>
-                  <button
-                    onClick={handleMarkAllNotificationsRead}
-                    className="text-[11px] text-[#B8EEEE] hover:underline cursor-pointer"
-                  >
-                    Mark all read
-                  </button>
+                  {notifications.some(n => n.unread) && (
+                    <button
+                      onClick={handleMarkAllNotificationsRead}
+                      className="text-[11px] text-[#B8EEEE] hover:underline cursor-pointer"
+                    >
+                      Mark all read
+                    </button>
+                  )}
                 </div>
                 <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                  {notifications.map(n => (
-                    <div
-                      key={n.id}
-                      onClick={() => handleMarkNotificationRead(n.id, n.fromBackend)}
-                      className={`p-2.5 rounded-xl border text-xs space-y-1 transition-colors cursor-pointer ${
-                        n.unread
-                          ? 'bg-[#292929] border-[#3E3E3E] hover:border-[#B8EEEE]/40'
-                          : 'bg-[#222222] border-[#2E2E2E] opacity-80'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between font-medium text-white gap-2">
-                        <span className="truncate">{n.title}</span>
-                        <span className="text-[10px] text-[#8E8C84] shrink-0">{n.time}</span>
-                      </div>
-                      <p className="text-[11px] text-[#B5B3AB] leading-relaxed">{n.detail}</p>
+                  {notifications.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-[#8E8C84]">
+                      No notifications
                     </div>
-                  ))}
+                  ) : (
+                    notifications.map(n => (
+                      <div
+                        key={n.id}
+                        onClick={() => handleMarkNotificationRead(n.id, n.fromBackend)}
+                        className={`p-2.5 rounded-xl border text-xs space-y-1 transition-colors cursor-pointer ${
+                          n.unread
+                            ? 'bg-[#292929] border-[#3E3E3E] hover:border-[#B8EEEE]/40'
+                            : 'bg-[#222222] border-[#2E2E2E] opacity-80'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between font-medium text-white gap-2">
+                          <span className="truncate">{n.title}</span>
+                          <span className="text-[10px] text-[#8E8C84] shrink-0">{n.time}</span>
+                        </div>
+                        <p className="text-[11px] text-[#B5B3AB] leading-relaxed">{n.detail}</p>
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
             )}
@@ -966,10 +1005,10 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                   </div>
                   <div className="p-2.5 rounded-xl bg-[#292929] border border-[#383838]">
                     <div className="font-semibold text-white mb-0.5">
-                      {activeTiming.periodLengthMinutes}m Lectures & {activeTiming.labDurationMinutes}m Labs
+                      {activeTiming.periodLengthMinutes}m Lectures &amp; {activeTiming.labDurationMinutes}m Labs
                     </div>
                     <p className="text-[11px] text-[#A6A49D]">
-                      Regular lectures run {activeTiming.periodLengthMinutes} mins. Labs span {activeTiming.labSpanSlots} continuous slots without splitting.
+                      Lectures: {activeTiming.periodLengthMinutes} mins · Labs: {activeTiming.labSpanSlots} continuous slots
                     </p>
                   </div>
                 </div>
@@ -1000,8 +1039,10 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                 </div>
                 {isAdminRole && (
                   <button
+                    type="button"
+                    disabled={isResettingWorkspace}
                     onClick={async () => {
-                      setActiveUtilityPanel(null);
+                      if (isResettingWorkspace) return;
                       if (!currentUser?.token) {
                         showAppPopup({
                           title: 'Authentication Required',
@@ -1010,6 +1051,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                         });
                         return;
                       }
+                      setIsResettingWorkspace(true);
                       try {
                         const res = await resetInstitutionWorkspaceBackend(
                           currentUser,
@@ -1020,6 +1062,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                           res.workspace,
                           currentUser.id
                         );
+                        setActiveUtilityPanel(null);
                         showAppPopup({
                           title: 'Workspace Reset',
                           message: 'Institution workspace has been reset in Supabase.',
@@ -1031,12 +1074,16 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                           message: err?.message || 'Unable to reset workspace in Supabase.',
                           variant: 'error'
                         });
+                      } finally {
+                        setIsResettingWorkspace(false);
                       }
                     }}
-                    className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#292929] hover:bg-[#333333] text-xs font-medium text-[#EAE8E1] border border-[#383838] cursor-pointer"
+                    className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#292929] hover:bg-[#333333] disabled:opacity-60 text-xs font-medium text-[#EAE8E1] border border-[#383838] cursor-pointer"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Reset Workspace</span>
+                    <InlineButtonLoader loading={isResettingWorkspace} loadingText="Resetting...">
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reset Workspace</span>
+                    </InlineButtonLoader>
                   </button>
                 )}
               </div>
@@ -1093,9 +1140,10 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                 </div>
               </div>
             )}
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* =========================================================
            2. RIGHT COLUMN (Fixed 100vh):
@@ -1146,40 +1194,52 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                 {isAdminRole && <ChevronDown className="w-3.5 h-3.5 text-[#9E9D96] shrink-0" />}
               </button>
 
-              {isAdminRole && termDropdownOpen && (
-                <div className="absolute left-2.5 right-2.5 top-[58px] bg-[#1F1F1F] border border-[#3E3E3E] rounded-xl p-2 shadow-2xl z-50 space-y-1 max-h-[320px] overflow-y-auto">
-                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#8E8C84]">
-                    Academic Semesters
-                  </div>
-                  {storeSnapshot.terms.length === 0 ? (
-                    <div className="px-2 py-2 text-[11px] text-[#9E9D96]">
-                      No semesters configured
+              <AnimatePresence>
+                {isAdminRole && termDropdownOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -6, scale: 0.97 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -6, scale: 0.97 }}
+                    transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                    className="absolute left-2.5 right-2.5 top-[58px] bg-[#1F1F1F] border border-[#3E3E3E] rounded-xl p-2 shadow-2xl z-50 space-y-1 max-h-[320px] overflow-y-auto origin-top"
+                  >
+                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#8E8C84]">
+                      Academic Semesters
                     </div>
-                  ) : (
-                    storeSnapshot.terms.map(term => {
-                      const isTermActive = term.status === 'active';
-                      return (
-                        <button
-                          key={term.id}
-                          onClick={() => handleToggleTermActive(term.id)}
-                          className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                            isTermActive
-                              ? 'bg-[#383838] text-white'
-                              : 'text-[#C2C0B8] hover:bg-[#2C2C2C] hover:text-white'
-                          }`}
-                        >
-                          <span className="text-[11.5px] truncate text-left pr-2">
-                            {term.name}
-                          </span>
-                          {isTermActive && (
-                            <Check className="w-3.5 h-3.5 text-[#B7F77C] shrink-0" />
-                          )}
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              )}
+                    {storeSnapshot.terms.length === 0 ? (
+                      <div className="px-2 py-2 text-[11px] text-[#9E9D96]">
+                        No semesters configured
+                      </div>
+                    ) : (
+                      storeSnapshot.terms.map(term => {
+                        const isTermActive = term.status === 'active';
+                        const isToggling = togglingTermId === term.id;
+                        return (
+                          <button
+                            key={term.id}
+                            disabled={Boolean(togglingTermId)}
+                            onClick={() => handleToggleTermActive(term.id)}
+                            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors disabled:opacity-60 ${
+                              isTermActive
+                                ? 'bg-[#383838] text-white'
+                                : 'text-[#C2C0B8] hover:bg-[#2C2C2C] hover:text-white'
+                            }`}
+                          >
+                            <span className="text-[11.5px] truncate text-left pr-2">
+                              {term.name}
+                            </span>
+                            {isToggling ? (
+                              <Loader2 className="w-3.5 h-3.5 text-[#B8EEEE] animate-spin shrink-0" />
+                            ) : isTermActive ? (
+                              <Check className="w-3.5 h-3.5 text-[#B7F77C] shrink-0" />
+                            ) : null}
+                          </button>
+                        );
+                      })
+                    )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
 
             {/* Dynamic Role Navigation Groups (First group fixed open; all other groups collapsible) */}
@@ -1217,58 +1277,68 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                       </div>
                     )}
 
-                    {!isGroupCollapsed && (
-                      <div className="space-y-0.5">
-                        {group.items.map(item => {
-                          const Icon = item.icon;
-                          return (
-                            <button
-                              key={item.id}
-                              onClick={item.onClick}
-                              title={`${item.label}${item.meta ? ` (${item.meta})` : ''} · ${group.heading}`}
-                              aria-current={item.isActive ? 'page' : undefined}
-                              className={`group relative w-full h-[29px] flex items-center justify-between gap-2 px-2.5 rounded-md text-[12.5px] leading-none transition-colors cursor-pointer ${
-                                item.isActive
-                                  ? 'bg-[#383838] text-white font-medium'
-                                  : 'text-[#C2C0B8] hover:bg-white/[0.05] hover:text-white font-normal'
-                              }`}
-                            >
-                              {item.isActive && (
-                                <span
-                                  className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[#B8EEEE]"
-                                  aria-hidden="true"
-                                />
-                              )}
+                    <AnimatePresence initial={false}>
+                      {!isGroupCollapsed && (
+                        <motion.div
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: 'auto' }}
+                          exit={{ opacity: 0, height: 0 }}
+                          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                          className="space-y-0.5 overflow-hidden"
+                        >
+                          {group.items.map(item => {
+                            const Icon = item.icon;
+                            return (
+                              <button
+                                key={item.id}
+                                onClick={item.onClick}
+                                title={`${item.label}${item.meta ? ` (${item.meta})` : ''} · ${group.heading}`}
+                                aria-current={item.isActive ? 'page' : undefined}
+                                className={`group relative w-full h-[29px] flex items-center justify-between gap-2 px-2.5 rounded-md text-[12.5px] leading-none transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer active:scale-[0.985] ${
+                                  item.isActive
+                                    ? 'bg-[#383838] text-white font-medium'
+                                    : 'text-[#C2C0B8] hover:bg-white/[0.05] hover:text-white font-normal'
+                                }`}
+                              >
+                                {item.isActive && (
+                                  <motion.span
+                                    layoutId="sidebar-active-bar"
+                                    transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                                    className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[#B8EEEE]"
+                                    aria-hidden="true"
+                                  />
+                                )}
 
-                              <span className="flex items-center gap-2.5 min-w-0">
-                                <Icon
-                                  className={`w-[15px] h-[15px] shrink-0 transition-colors ${
-                                    item.isActive
-                                      ? 'text-[#B8EEEE]'
-                                      : 'text-[#96948C] group-hover:text-[#D6D4CE]'
-                                  }`}
-                                />
-                                <span className="truncate">{item.label}</span>
-                              </span>
-
-                              {item.meta && (
-                                <span
-                                  className={`text-[11px] font-mono-tabular shrink-0 ${
-                                    item.isActive
-                                      ? 'text-[#B8EEEE] font-medium'
-                                      : item.metaAccent
-                                      ? 'text-[#A6A49D]'
-                                      : 'text-[#7E7C74] group-hover:text-[#A6A49D]'
-                                  }`}
-                                >
-                                  {item.meta}
+                                <span className="flex items-center gap-2.5 min-w-0">
+                                  <Icon
+                                    className={`w-[15px] h-[15px] shrink-0 transition-colors duration-200 ${
+                                      item.isActive
+                                        ? 'text-[#B8EEEE]'
+                                        : 'text-[#96948C] group-hover:text-[#D6D4CE]'
+                                    }`}
+                                  />
+                                  <span className="truncate">{item.label}</span>
                                 </span>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
+
+                                {item.meta && (
+                                  <span
+                                    className={`text-[11px] font-mono-tabular shrink-0 ${
+                                      item.isActive
+                                        ? 'text-[#B8EEEE] font-medium'
+                                        : item.metaAccent
+                                        ? 'text-[#A6A49D]'
+                                        : 'text-[#7E7C74] group-hover:text-[#A6A49D]'
+                                    }`}
+                                  >
+                                    {item.meta}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   </div>
                 );
               })}
@@ -1343,13 +1413,24 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
         </header>
 
         {/* Mobile Slide-Over Drawer */}
-        {mobileDrawerOpen && (
-          <div className="md:hidden fixed inset-0 z-50 flex">
-            <div
-              className="fixed inset-0 bg-black/50"
-              onClick={() => setMobileDrawerOpen(false)}
-            />
-            <div className="relative w-72 max-w-[85vw] bg-[#292929] text-white h-full flex flex-col justify-between p-4 z-10 overflow-y-auto">
+        <AnimatePresence>
+          {mobileDrawerOpen && (
+            <div className="md:hidden fixed inset-0 z-50 flex">
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                className="fixed inset-0 bg-black/50 backdrop-blur-xs"
+                onClick={() => setMobileDrawerOpen(false)}
+              />
+              <motion.div
+                initial={{ x: '-100%' }}
+                animate={{ x: 0 }}
+                exit={{ x: '-100%' }}
+                transition={{ type: 'spring', stiffness: 360, damping: 36 }}
+                className="relative w-72 max-w-[85vw] bg-[#292929] text-white h-full flex flex-col justify-between p-4 z-10 overflow-y-auto shadow-2xl"
+              >
               <div className="space-y-4">
                 <div className="flex items-center justify-between pb-3 border-b border-[#383838]">
                   <div className="text-xs font-semibold text-white">
@@ -1452,9 +1533,10 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                   Sign out
                 </button>
               </div>
+              </motion.div>
             </div>
-          </div>
-        )}
+          )}
+        </AnimatePresence>
 
         {/* Main Background Top Bar with Collapse Sidebar Icon, Global Search, and Onboard/Import Actions */}
         <div className="hidden md:flex items-center justify-between gap-4 px-6 sm:px-10 pt-4 pb-1 shrink-0">
@@ -1508,14 +1590,41 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                 title="Universal CSV & Excel Data Importer"
               >
                 <Upload className="w-3.5 h-3.5 text-[#171717]" />
-                <span>Import Data (CSV)</span>
+                <span>Import Data</span>
               </button>
             </div>
           )}
         </div>
 
         <main className="flex-1 w-full max-w-[1340px] mx-auto px-6 sm:px-10 lg:px-12 py-6 lg:py-8">
-          {children}
+          {workspaceLoadState.error && !workspaceLoadState.isLoading && (
+            <div className="mb-5 p-3.5 rounded-xl bg-[#FDE8E8] border border-[#F5B5B5] flex flex-wrap items-center justify-between gap-3 text-xs text-[#8B1E1E]">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span className="truncate font-medium">{workspaceLoadState.error}</span>
+              </div>
+              {onRetryWorkspaceSync && (
+                <button
+                  type="button"
+                  onClick={onRetryWorkspaceSync}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-[#F5B5B5] text-[#8B1E1E] font-semibold hover:bg-[#FFF5F5] cursor-pointer shrink-0"
+                >
+                  Retry Sync
+                </button>
+              )}
+            </div>
+          )}
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={`${activeRoute}-${activeRoute === 'setup' ? setupStep : activeRoute === 'feedback' ? activeInsightSubView : 'base'}`}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            >
+              {children}
+            </motion.div>
+          </AnimatePresence>
         </main>
       </div>
 

@@ -1,6 +1,15 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { SmartGridNav, RouteType } from './SmartGridNav';
-import { useInstitutionalData, institutionalStore, InstitutionalDataStore } from '../data/store';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { RouteType } from './SmartGridNav';
+import {
+  useInstitutionalData,
+  useWorkspaceLoadState,
+  institutionalStore,
+  InstitutionalDataStore,
+  collapseSplitSectionsForSolver,
+  doesGroupMatchDepartment,
+  doesCourseMatchDepartment
+} from '../data/store';
 import { buildMatrixSchedule } from '../data/solverAdapter';
 import {
   computeAcademicScheduleConfig,
@@ -10,11 +19,11 @@ import {
 import { exportTimetableToGoogleSheetsWorkbook } from '../utils/googleSheetsExport';
 import {
   AuthenticatedVotingUser,
+  AssignmentApiError,
+  fetchAssignmentWorkspaceApi,
   solveOptimizationApi,
-  compareOptimizationAlgorithmsBackend,
   fetchInstitutionWorkspace,
-  updateConstraintBackend,
-  BackendAlgorithmBenchmarkItem
+  updateConstraintBackend
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
 import {
@@ -25,22 +34,27 @@ import {
   ArrowRight,
   Lock,
   Building2,
-  Users,
-  BookOpen,
-  DoorOpen,
   Clock,
   Coffee,
   FlaskConical,
   FileSpreadsheet,
+  FileCheck2,
   ChevronDown,
   ChevronUp,
   Layers,
-  Cpu,
   Calendar,
-  ShieldCheck,
   CheckCircle2,
-  AlertTriangle
+  AlertTriangle,
+  UserCheck
 } from 'lucide-react';
+import {
+  DashboardSkeleton,
+  InlineButtonLoader,
+  GenerationProgressScreen,
+  GENERATION_STAGE_LABELS,
+  type GenerationStageItem,
+  type GenerationResultSummary
+} from './loading';
 
 interface GenerateScreenProps {
   onNavigate: (route: RouteType) => void;
@@ -60,6 +74,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
   hideNav = false
 }) => {
   const store = useInstitutionalData();
+  const workspaceLoad = useWorkspaceLoadState();
   const computedTiming = computeAcademicScheduleConfig(store.timeStructure);
   const configuredPolicy: TimetableManagementPolicy =
     store.institutionProfile?.timetableManagementPolicy || 'whole_university';
@@ -95,31 +110,80 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     setScopeMode(configuredPolicy === 'department_wise' ? 'department_wise' : 'whole_university');
   }, [configuredPolicy]);
 
+  const userPickedDeptRef = useRef(false);
   useEffect(() => {
-    if (selectedDeptId === 'all' && store.departments[0]?.id) {
-      setSelectedDeptId(store.departments[0].id);
+    if (store.departments.length === 0) return;
+    const isValid = selectedDeptId !== 'all' && store.departments.some(d => d.id === selectedDeptId);
+    if (!isValid || !userPickedDeptRef.current) {
+      const currentHasGroups =
+        isValid &&
+        store.studentGroups.some(g =>
+          doesGroupMatchDepartment(g, selectedDeptId, store.programs, store.departments)
+        );
+      if (!isValid || !currentHasGroups) {
+        const firstPopulatedDept = store.departments.find(d =>
+          store.studentGroups.some(g =>
+            doesGroupMatchDepartment(g, d, store.programs, store.departments)
+          )
+        );
+        const fallbackId = firstPopulatedDept?.id || store.departments[0].id;
+        if (fallbackId && fallbackId !== selectedDeptId) {
+          setSelectedDeptId(fallbackId);
+        }
+      }
     }
-  }, [store.departments, selectedDeptId]);
+  }, [store.departments, store.studentGroups, store.programs, selectedDeptId]);
+
+  const knownGroupIdsRef = useRef<Set<string>>(new Set(store.studentGroups.map(g => g.id)));
+  useEffect(() => {
+    const validIds = new Set(store.studentGroups.map(g => g.id));
+    const newlyAddedIds = store.studentGroups
+      .filter(g => !knownGroupIdsRef.current.has(g.id))
+      .map(g => g.id);
+    knownGroupIdsRef.current = validIds;
+
+    setSelectedGroupIds(prev => {
+      const preserved = prev.filter(id => validIds.has(id));
+      const merged = Array.from(new Set([...preserved, ...newlyAddedIds]));
+      return merged.length > 0 ? merged : store.studentGroups.map(g => g.id);
+    });
+  }, [store.studentGroups]);
 
   // 3. Progressive Disclosure Toggles
   const [showHierarchyDrawer, setShowHierarchyDrawer] = useState<boolean>(false);
   const [showAdvancedDrawer, setShowAdvancedDrawer] = useState<boolean>(false);
 
   // 4. Solver Engine & Execution State
-  const [solverEngineMode] = useState<'backend_cpsat'>('backend_cpsat');
-  const [backendStrategy, setBackendStrategy] = useState<
-    'hybrid_dsatur_ga_sa' | 'dsatur_only' | 'ga_only' | 'ga_sa'
-  >('hybrid_dsatur_ga_sa');
+  const backendStrategy = 'hybrid_dsatur_ga_sa' as const;
   const [scenarioName, setScenarioName] = useState<string>('');
   const [forceRescheduleAll, setForceRescheduleAll] = useState<boolean>(true);
-  const [isComparingAlgos, setIsComparingAlgos] = useState(false);
-  const [benchmarkResults, setBenchmarkResults] = useState<BackendAlgorithmBenchmarkItem[] | null>(null);
 
   const [isGenerating, setIsGenerating] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [solverStepText, setSolverStepText] = useState('Initializing solver...');
+  const [generationViewActive, setGenerationViewActive] = useState(false);
+  const [generationStages, setGenerationStages] = useState<GenerationStageItem[]>(() =>
+    GENERATION_STAGE_LABELS.map(item => ({ id: item.id, label: item.label, status: 'pending' }))
+  );
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [generationScopeTitle, setGenerationScopeTitle] = useState('');
+  const [generationError, setGenerationError] = useState<string | null>(null);
+  const [generationBlockers, setGenerationBlockers] = useState<string[]>([]);
+  const [generationResult, setGenerationResult] = useState<GenerationResultSummary | null>(null);
   const [solverCompleted, setSolverCompleted] = useState(false);
   const [isExportingSheets, setIsExportingSheets] = useState(false);
+  const [loadingReadiness, setLoadingReadiness] = useState(false);
+  const isGenerationInFlightRef = useRef(false);
+  const generationAbortRef = useRef<AbortController | null>(null);
+  const elapsedTimerRef = useRef<number | null>(null);
+  const [backendReadinessBlockers, setBackendReadinessBlockers] = useState<
+    Array<{ courseCode?: string; sectionCode?: string; reason?: string }>
+  >([]);
+  const [assignmentSummary, setAssignmentSummary] = useState<{
+    totalOfferings: number;
+    generationReadyCount: number;
+    missingInstructorCount: number;
+    missingLabEngineerCount: number;
+    invalidCount: number;
+  } | null>(null);
   const [lastSolverStats, setLastSolverStats] = useState<{
     placedCount: number;
     unplacedCount: number;
@@ -149,20 +213,21 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
       return store.studentGroups;
     }
     if (scopeMode === 'department_wise') {
-      return store.studentGroups.filter(g => {
-        const prog = store.programs.find(p => p.id === g.programId);
-        return prog?.departmentId === selectedDeptId;
-      });
+      return store.studentGroups.filter(g =>
+        doesGroupMatchDepartment(g, selectedDeptId, store.programs, store.departments)
+      );
     }
     return store.studentGroups.filter(g => selectedGroupIds.includes(g.id));
-  }, [store.studentGroups, store.programs, scopeMode, selectedDeptId, selectedGroupIds]);
+  }, [store.studentGroups, store.programs, store.departments, scopeMode, selectedDeptId, selectedGroupIds]);
 
   const scopedCourses = useMemo(() => {
     if (scopeMode === 'department_wise' && selectedDeptId && selectedDeptId !== 'all') {
-      return store.courses.filter(c => c.departmentId === selectedDeptId);
+      return store.courses.filter(c =>
+        doesCourseMatchDepartment(c, selectedDeptId, store.departments)
+      );
     }
     return store.courses;
-  }, [store.courses, scopeMode, selectedDeptId]);
+  }, [store.courses, store.departments, scopeMode, selectedDeptId]);
 
   const scopedInstructors = useMemo(() => {
     if (scopeMode === 'department_wise' && selectedDeptId && selectedDeptId !== 'all') {
@@ -177,6 +242,134 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
       s => groupSet.has(s.studentGroupId) || (s.sharedGroupIds || []).some(gid => groupSet.has(gid))
     );
   }, [store.sections, scopedGroups]);
+
+  useEffect(() => {
+    return () => {
+      if (elapsedTimerRef.current !== null) {
+        window.clearInterval(elapsedTimerRef.current);
+        elapsedTimerRef.current = null;
+      }
+      if (generationAbortRef.current) {
+        generationAbortRef.current.abort();
+        generationAbortRef.current = null;
+      }
+    };
+  }, []);
+
+  // Fetch live server-side readiness stats for current scope
+  useEffect(() => {
+    if (!currentUser?.token) return;
+    let cancelled = false;
+    setLoadingReadiness(true);
+    const targetInstId =
+      store.institutionProfile?.id ||
+      currentUser.institutionId ||
+      institutionalStore.getCurrentInstitutionId();
+    fetchAssignmentWorkspaceApi(currentUser, {
+      universityId: targetInstId,
+      departmentId: scopeMode === 'department_wise' ? selectedDeptId : undefined
+    })
+      .then(res => {
+        if (cancelled) return;
+        setAssignmentSummary({
+          totalOfferings: res.summary.totalOfferings,
+          generationReadyCount: res.summary.generationReadyCount,
+          missingInstructorCount: res.summary.missingInstructorCount,
+          missingLabEngineerCount: res.summary.missingLabEngineerCount,
+          invalidCount: res.summary.invalidCount
+        });
+      })
+      .catch(() => {
+        // Non-fatal; local client blockers still protect generation
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingReadiness(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    currentUser,
+    store.institutionProfile?.id,
+    scopeMode,
+    selectedDeptId,
+    store.sections.length
+  ]);
+
+  const localReadinessBlockers = useMemo(() => {
+    const blockers: Array<{ courseCode: string; sectionCode: string; reason: string }> = [];
+    const courseById = new Map(store.courses.map(c => [c.id, c]));
+    const instById = new Map(store.instructors.map(i => [i.id, i]));
+    const roomById = new Map(store.rooms.map(r => [r.id, r]));
+
+    scopedSections.forEach(s => {
+      const crs = courseById.get(s.courseId);
+      const code = crs?.code || s.courseId;
+      const secCode = s.sectionNumber || 'A';
+      const isLab =
+        s.sessionType === 'Lab' ||
+        s.componentType === 'lab' ||
+        Boolean(s.spanSlots && s.spanSlots > 1);
+
+      if (isLab) {
+        const staffId = s.labEngineerId || s.instructorId;
+        if (!staffId) {
+          blockers.push({
+            courseCode: code,
+            sectionCode: secCode,
+            reason: 'Missing assigned Lab Engineer for laboratory session'
+          });
+        } else {
+          const st = instById.get(staffId);
+          if (st && st.isActive === false) {
+            blockers.push({
+              courseCode: code,
+              sectionCode: secCode,
+              reason: `Assigned Lab Engineer (${st.name}) is inactive`
+            });
+          }
+        }
+        if (s.assignedLabId) {
+          const lab = roomById.get(s.assignedLabId);
+          if (lab && !lab.isAvailable) {
+            blockers.push({
+              courseCode: code,
+              sectionCode: secCode,
+              reason: `Assigned laboratory ${lab.code} is unavailable`
+            });
+          }
+        }
+      } else {
+        if (!s.instructorId) {
+          blockers.push({
+            courseCode: code,
+            sectionCode: secCode,
+            reason: 'Missing assigned Lecture Instructor'
+          });
+        } else {
+          const st = instById.get(s.instructorId);
+          if (st && st.isActive === false) {
+            blockers.push({
+              courseCode: code,
+              sectionCode: secCode,
+              reason: `Assigned instructor (${st.name}) is inactive`
+            });
+          }
+        }
+      }
+      if (s.assignmentStatus === 'invalid' && s.validationErrors?.length) {
+        blockers.push({
+          courseCode: code,
+          sectionCode: secCode,
+          reason: s.validationErrors[0].message
+        });
+      }
+    });
+    return blockers;
+  }, [scopedSections, store.courses, store.instructors, store.rooms]);
+
+  const effectiveBlockers =
+    backendReadinessBlockers.length > 0 ? backendReadinessBlockers : localReadinessBlockers;
 
   // Extract distinct academic semester numbers (1st, 2nd, 3rd...) and batch cohorts (2K22, 2K23...) from scoped groups
   const distinctAcademicSemesters = useMemo(() => {
@@ -232,12 +425,10 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
   };
 
   const handleSelectDepartmentQuick = (deptId: string) => {
+    userPickedDeptRef.current = true;
     setSelectedDeptId(deptId);
     const groupsInDept = store.studentGroups
-      .filter(g => {
-        const prog = store.programs.find(p => p.id === g.programId);
-        return prog?.departmentId === deptId;
-      })
+      .filter(g => doesGroupMatchDepartment(g, deptId, store.programs, store.departments))
       .map(g => g.id);
     if (groupsInDept.length > 0) {
       setSelectedGroupIds(groupsInDept);
@@ -263,6 +454,8 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
       departmentId: i.departmentId,
       subDepartment: i.subDepartment,
       staffRole: i.staffRole || 'faculty',
+      staffCode: i.staffCode,
+      isActive: i.isActive !== false,
       qualifiedCourseIds: i.qualifiedCourseIds || [],
       maxWeeklyHours: i.maxWeeklyHours,
       maxConsecutiveHours: i.maxConsecutiveHours,
@@ -320,70 +513,28 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
       semester: g.semester,
       section: g.section
     })),
-    sections: targetSections.map(s => {
-      const isLab = s.sessionType === 'Lab' || Boolean(s.spanSlots && s.spanSlots > 1) || s.componentType === 'lab';
-      return {
-        id: s.id,
-        courseId: s.courseId,
-        instructorId: s.instructorId,
-        labEngineerId: s.labEngineerId,
-        studentGroupId: s.studentGroupId,
-        sharedGroupIds: s.sharedGroupIds || [],
-        sectionCode: s.sectionNumber || 'A',
-        sessionType: isLab ? 'Lab' : 'Theory',
-        componentType: s.componentType || (isLab ? 'lab' : 'lecture'),
-        isAtomicSession: s.isAtomicSession ?? true,
-        spanSlots: s.spanSlots || (isLab ? 3 : 1),
-        sessionsPerWeek: 1,
-        enrollment: s.expectedEnrollment || 45,
-        isLocked: Boolean(s.isLocked)
-      };
-    })
+    sections: collapseSplitSectionsForSolver(targetSections, targetStore.courses)
   });
 
-  const handleStartGeneration = () => {
-    institutionalStore.autoGenerateMissingSections();
-    const freshStore = institutionalStore.get();
-    const freshTiming = computeAcademicScheduleConfig(freshStore.timeStructure);
-    const timingValidation = validateAcademicTimingConfig(freshStore.timeStructure);
-
-    if (!timingValidation.valid) {
-      showAppPopup({
-        title: 'Invalid Academic Timing Configuration',
-        message: timingValidation.errors.join(' '),
-        variant: 'error'
-      });
-      return;
+  const stopGenerationTimer = () => {
+    if (elapsedTimerRef.current !== null) {
+      window.clearInterval(elapsedTimerRef.current);
+      elapsedTimerRef.current = null;
     }
+  };
 
-    const freshGroups =
-      scopeMode === 'whole_university'
-        ? freshStore.studentGroups
-        : scopeMode === 'department_wise'
-        ? freshStore.studentGroups.filter(g => {
-            const prog = freshStore.programs.find(p => p.id === g.programId);
-            return prog?.departmentId === selectedDeptId;
-          })
-        : freshStore.studentGroups.filter(g => selectedGroupIds.includes(g.id));
-
-    const freshCourses =
-      scopeMode === 'department_wise' && selectedDeptId && selectedDeptId !== 'all'
-        ? freshStore.courses.filter(c => c.departmentId === selectedDeptId)
-        : freshStore.courses;
-
-    const freshGroupSet = new Set(freshGroups.map(g => g.id));
-    const freshSections = freshStore.sections.filter(
-      s => freshGroupSet.has(s.studentGroupId) || (s.sharedGroupIds || []).some(gid => freshGroupSet.has(gid))
+  const updateStageState = (
+    stageId: GenerationStageItem['id'],
+    status: GenerationStageItem['status'],
+    detail?: string
+  ) => {
+    setGenerationStages(prev =>
+      prev.map(s => (s.id === stageId ? { ...s, status, detail: detail ?? s.detail } : s))
     );
+  };
 
-    if (freshSections.length === 0) {
-      showAppPopup({
-        title: 'No Schedulable Sessions Found',
-        message: 'Add courses, instructors, classrooms, and student batches/sections in Setup before generating a timetable.',
-        variant: 'error'
-      });
-      return;
-    }
+  const handleStartGeneration = async () => {
+    if (isGenerationInFlightRef.current) return;
 
     if (!currentUser?.token) {
       showAppPopup({
@@ -394,188 +545,303 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
       return;
     }
 
+    isGenerationInFlightRef.current = true;
     setIsGenerating(true);
     setSolverCompleted(false);
-    setProgress(12);
-    setSolverStepText(
-      `Loading university academic calendar (${selectedSemestersLabel}) & ${freshTiming.operatingHoursLabel} slot structure...`
+    setGenerationViewActive(true);
+    setGenerationError(null);
+    setGenerationBlockers([]);
+    setGenerationResult(null);
+    setBackendReadinessBlockers([]);
+    setElapsedSeconds(0);
+
+    const scopeDesc =
+      scopeMode === 'whole_university'
+        ? `${selectedSemestersLabel} · Whole-University`
+        : scopeMode === 'department_wise'
+        ? `${selectedSemestersLabel} · ${
+            store.departments.find(d => d.id === selectedDeptId)?.name || 'Department'
+          }`
+        : `${selectedSemestersLabel} · Selected Sections`;
+    setGenerationScopeTitle(scopeDesc);
+
+    setGenerationStages(
+      GENERATION_STAGE_LABELS.map((item, idx) => ({
+        id: item.id,
+        label: item.label,
+        status: idx === 0 ? 'active' : 'pending'
+      }))
     );
 
-    const targetGroupIds = freshGroups.map(g => g.id);
-    const defaultRunTitle =
-      scenarioName.trim() ||
-      (scopeMode === 'whole_university'
-        ? `${selectedSemestersLabel} — Whole-University Schedule`
-        : scopeMode === 'department_wise'
-        ? `${selectedSemestersLabel} — ${
-            freshStore.departments.find(d => d.id === selectedDeptId)?.code || 'Department'
-          } Schedule`
-        : `${selectedSemestersLabel} — Custom Cohort Schedule`);
+    stopGenerationTimer();
+    elapsedTimerRef.current = window.setInterval(() => {
+      setElapsedSeconds(prev => prev + 1);
+    }, 1000);
 
-    setTimeout(() => {
-      setProgress(42);
-      setSolverStepText(
-        `Submitting ${freshSections.length} sessions across ${scopedDepartments.length} department(s) to Python ${backendStrategy.toUpperCase()} solver...`
-      );
-    }, 250);
+    const controller = new AbortController();
+    generationAbortRef.current = controller;
 
-    const targetInstId =
-      freshStore.institutionProfile?.id ||
-      currentUser.institutionId ||
-      institutionalStore.getCurrentInstitutionId();
-
-    solveOptimizationApi(
-      buildFullBackendPayload(
-        freshStore,
-        freshGroups,
-        freshCourses,
-        freshSections,
-        defaultRunTitle,
-        backendStrategy
-      ),
-      currentUser
-    )
-      .then(async apiRes => {
-        setProgress(82);
-        setSolverStepText(
-          `Applying ${apiRes.metrics.placedCount} session assignments (${apiRes.metrics.solverEngine}) & syncing Supabase...`
-        );
-
-        const hasEntriesOrAssignments =
-          (apiRes.entries && apiRes.entries.length > 0) ||
-          (apiRes.assignments && Object.keys(apiRes.assignments).length > 0);
-        if (!hasEntriesOrAssignments) {
-          throw new Error('Optimization engine returned zero session assignments.');
-        }
-
-        const res = institutionalStore.applyBackendOptimizationResult({
-          assignments: apiRes.assignments || {},
-          entries: apiRes.entries,
-          strategyName: `${defaultRunTitle} (${backendStrategy})`,
-          algorithm: backendStrategy,
-          versionId: apiRes.timetableVersionId,
-          termId: selectedTermsList[0]?.id,
-          fitness: {
-            totalScore: apiRes.metrics.totalScore,
-            studentSatisfaction: apiRes.metrics.studentSatisfaction,
-            instructorSatisfaction: apiRes.metrics.instructorSatisfaction,
-            roomUtilization: apiRes.metrics.roomUtilization,
-            compactnessScore: apiRes.metrics.compactnessScore,
-            fairnessScore: apiRes.metrics.fairnessScore
-          },
-          conflictCount: apiRes.metrics.conflictCount,
-          selectedGroupIds: targetGroupIds
-        });
-
-        const freshWorkspace = await fetchInstitutionWorkspace(currentUser, targetInstId);
-        institutionalStore.hydrateFromWorkspacePayload(targetInstId, freshWorkspace, currentUser.id);
-
-        const isFullyValid =
-          res.conflictCount === 0 && res.unplacedCount === 0 && res.scenario.status === 'published';
-        const warningsList = [
-          ...(apiRes.preValidation?.errors || []),
-          ...(apiRes.preValidation?.warnings || [])
-        ];
-
-        setTimeout(() => {
-          setProgress(100);
-          setIsGenerating(false);
-          setSolverCompleted(true);
-          setLastSolverStats({
-            placedCount: res.placedCount,
-            unplacedCount: res.unplacedCount,
-            conflictCount: res.conflictCount,
-            roomUtilization: res.roomUtilization,
-            scenarioName: res.scenario.name,
-            engineLabel: apiRes.metrics.solverEngine,
-            scheduledSemestersLabel: selectedSemestersLabel,
-            status: res.scenario.status,
-            studentGapMinutesAvg: apiRes.metrics.studentGapMinutesAvg,
-            compactnessScore:
-              apiRes.metrics.compactnessScore ?? res.scenario.metrics.studentTransitScore,
-            worstBatchSatisfaction: apiRes.metrics.worstBatchSatisfaction,
-            warnings: warningsList,
-            policyLabel:
-              scopeMode === 'whole_university'
-                ? 'Whole-University Integrated Policy'
-                : scopeMode === 'department_wise'
-                ? `Department-Wise Policy (${
-                    freshStore.departments.find(d => d.id === selectedDeptId)?.name || 'Department'
-                  })`
-                : `Custom Scope (${freshGroups.length} Sections)`
-          });
-          showAppPopup({
-            title: isFullyValid
-              ? 'Hybrid AI Timetable Generated & Saved'
-              : 'Timetable Saved as Draft in Supabase (Review Required)',
-            message: isFullyValid
-              ? `Placed ${res.placedCount} sessions across ${selectedSemestersLabel} (${res.roomUtilization}% utilization · 0 hard conflicts).`
-              : `Placed ${res.placedCount} sessions (${res.unplacedCount} unplaced, ${res.conflictCount} hard conflicts). Saved as Draft until conflicts are resolved.`,
-            variant: isFullyValid ? 'success' : 'error',
-            actions: [
-              {
-                label: 'Inspect Timetables',
-                onClick: () => onNavigate('timetables'),
-                variant: 'primary'
-              }
-            ]
-          });
-        }, 220);
-      })
-      .catch(err => {
-        setProgress(0);
-        setIsGenerating(false);
-        setSolverCompleted(false);
-        showAppPopup({
-          title: 'Optimization Run Failed',
-          message:
-            err instanceof Error
-              ? err.message
-              : 'Unable to run or persist timetable optimization in Supabase.',
-          variant: 'error'
-        });
-      });
-  };
-
-  const handleRunAlgorithmBenchmark = async () => {
-    if (!currentUser?.token) {
-      showAppPopup({
-        title: 'Sign-In Required',
-        message: 'Sign in with an active institutional session to benchmark backend optimization algorithms.',
-        variant: 'info'
-      });
-      return;
-    }
-    setIsComparingAlgos(true);
     try {
+      // Stage 1: Preparing academic data
       institutionalStore.autoGenerateMissingSections();
       const freshStore = institutionalStore.get();
-      const res = await compareOptimizationAlgorithmsBackend(
-        currentUser,
+      const freshTiming = computeAcademicScheduleConfig(freshStore.timeStructure);
+
+      const freshGroups =
+        scopeMode === 'whole_university'
+          ? freshStore.studentGroups
+          : scopeMode === 'department_wise'
+          ? freshStore.studentGroups.filter(g =>
+              doesGroupMatchDepartment(g, selectedDeptId, freshStore.programs, freshStore.departments)
+            )
+          : freshStore.studentGroups.filter(g => selectedGroupIds.includes(g.id));
+
+      const freshCourses =
+        scopeMode === 'department_wise' && selectedDeptId && selectedDeptId !== 'all'
+          ? freshStore.courses.filter(c =>
+              doesCourseMatchDepartment(c, selectedDeptId, freshStore.departments)
+            )
+          : freshStore.courses;
+
+      const freshGroupSet = new Set(freshGroups.map(g => g.id));
+      const freshSections = freshStore.sections.filter(
+        s => freshGroupSet.has(s.studentGroupId) || (s.sharedGroupIds || []).some(gid => freshGroupSet.has(gid))
+      );
+
+      if (freshGroups.length === 0) {
+        const activeDeptCode = freshStore.departments.find(d => d.id === selectedDeptId)?.code || 'selected department';
+        const msg =
+          freshStore.studentGroups.length > 0 && scopeMode === 'department_wise'
+            ? `No batches/sections matched ${activeDeptCode}. Switch to Whole-University scope or assign batches to ${activeDeptCode} in Setup.`
+            : 'Add at least one student batch/section in Setup before generating a timetable.';
+        throw new Error(msg);
+      }
+
+      if (freshCourses.length === 0 || freshStore.instructors.length === 0 || freshStore.rooms.length === 0) {
+        const missing: string[] = [];
+        if (freshCourses.length === 0) missing.push('courses');
+        if (freshStore.instructors.length === 0) missing.push('faculty/instructors');
+        if (freshStore.rooms.length === 0) missing.push('classrooms/labs');
+        throw new Error(
+          `Cannot generate timetable because ${missing.join(', ')} are missing in this scope. Add them in Setup & Import first.`
+        );
+      }
+
+      if (freshSections.length === 0) {
+        throw new Error(
+          'Courses exist, but no course-section links matched the selected batches/sections.'
+        );
+      }
+
+      updateStageState(
+        'prepare',
+        'completed',
+        `${freshGroups.length} sections · ${freshSections.length} sessions · ${freshTiming.operatingHoursLabel}`
+      );
+      updateStageState('constraints', 'active', 'Checking academic timing and assignments...');
+
+      // Stage 2: Checking scheduling constraints
+      const timingValidation = validateAcademicTimingConfig(freshStore.timeStructure);
+      if (!timingValidation.valid) {
+        setGenerationBlockers(timingValidation.errors);
+        throw new Error('Academic timing configuration contains errors.');
+      }
+
+      if (localReadinessBlockers.length > 0) {
+        setGenerationBlockers(
+          localReadinessBlockers
+            .slice(0, 8)
+            .map(b => `${b.courseCode} (${b.sectionCode}): ${b.reason}`)
+        );
+        throw new Error(
+          `${localReadinessBlockers.length} assignment blocker(s) must be resolved before generating.`
+        );
+      }
+
+      updateStageState('constraints', 'completed', 'Timing and staff constraints verified');
+      updateStageState(
+        'generate',
+        'active',
+        `Solving ${freshSections.length} sessions across ${scopedDepartments.length} department(s)...`
+      );
+
+      // Stage 3-5 execute synchronously on the optimization backend
+      const targetGroupIds = freshGroups.map(g => g.id);
+      const defaultRunTitle =
+        scenarioName.trim() ||
+        (scopeMode === 'whole_university'
+          ? `${selectedSemestersLabel} — Whole-University Schedule`
+          : scopeMode === 'department_wise'
+          ? `${selectedSemestersLabel} — ${
+              freshStore.departments.find(d => d.id === selectedDeptId)?.code || 'Department'
+            } Schedule`
+          : `${selectedSemestersLabel} — Custom Cohort Schedule`);
+
+      const targetInstId =
+        freshStore.institutionProfile?.id ||
+        currentUser.institutionId ||
+        institutionalStore.getCurrentInstitutionId();
+
+      const apiRes = await solveOptimizationApi(
         buildFullBackendPayload(
           freshStore,
-          scopedGroups,
-          scopedCourses,
-          scopedSections,
-          'Algorithm Benchmark',
+          freshGroups,
+          freshCourses,
+          freshSections,
+          defaultRunTitle,
           backendStrategy
-        )
+        ),
+        currentUser,
+        { signal: controller.signal, timeoutMs: 120000 }
       );
-      const list = Array.isArray(res.comparison) ? res.comparison : [];
-      setBenchmarkResults(list);
+
+      const hasEntriesOrAssignments =
+        (apiRes.entries && apiRes.entries.length > 0) ||
+        (apiRes.assignments && Object.keys(apiRes.assignments).length > 0);
+      if (!hasEntriesOrAssignments) {
+        throw new Error('Optimization engine returned zero session assignments.');
+      }
+
+      updateStageState(
+        'generate',
+        'completed',
+        `${apiRes.metrics.placedCount} sessions scheduled`
+      );
+      updateStageState(
+        'optimize',
+        'completed',
+        `${apiRes.metrics.solverEngine} · ${apiRes.metrics.roomUtilization}% utilization`
+      );
+
+      updateStageState('save', 'active', 'Syncing draft and validation report from server...');
+
+      const res = institutionalStore.applyBackendOptimizationResult({
+        assignments: apiRes.assignments || {},
+        entries: apiRes.entries,
+        strategyName: `${defaultRunTitle} (${backendStrategy})`,
+        algorithm: backendStrategy,
+        versionId: apiRes.timetableVersionId,
+        termId: selectedTermsList[0]?.id,
+        fitness: {
+          totalScore: apiRes.metrics.totalScore,
+          studentSatisfaction: apiRes.metrics.studentSatisfaction,
+          instructorSatisfaction: apiRes.metrics.instructorSatisfaction,
+          roomUtilization: apiRes.metrics.roomUtilization,
+          compactnessScore: apiRes.metrics.compactnessScore,
+          fairnessScore: apiRes.metrics.fairnessScore
+        },
+        conflictCount: apiRes.metrics.conflictCount,
+        selectedGroupIds: targetGroupIds
+      });
+
+      updateStageState(
+        'validate',
+        'completed',
+        `${res.conflictCount} conflicts · ${res.unplacedCount} unassigned`
+      );
+
+      const freshWorkspace = await fetchInstitutionWorkspace(currentUser, targetInstId);
+      institutionalStore.hydrateFromWorkspacePayload(targetInstId, freshWorkspace, currentUser.id);
+
+      updateStageState('save', 'completed', 'Timetable saved as draft');
+
+      const isFullyValid = res.conflictCount === 0 && res.unplacedCount === 0;
+      const warningsList = [
+        ...(apiRes.preValidation?.errors || []),
+        ...(apiRes.preValidation?.warnings || [])
+      ];
+
+      setSolverCompleted(true);
+      setLastSolverStats({
+        placedCount: res.placedCount,
+        unplacedCount: res.unplacedCount,
+        conflictCount: res.conflictCount,
+        roomUtilization: res.roomUtilization,
+        scenarioName: res.scenario.name,
+        engineLabel: apiRes.metrics.solverEngine,
+        scheduledSemestersLabel: selectedSemestersLabel,
+        status: res.scenario.status,
+        studentGapMinutesAvg: apiRes.metrics.studentGapMinutesAvg,
+        compactnessScore:
+          apiRes.metrics.compactnessScore ?? res.scenario.metrics.studentTransitScore,
+        worstBatchSatisfaction: apiRes.metrics.worstBatchSatisfaction,
+        warnings: warningsList,
+        policyLabel:
+          scopeMode === 'whole_university'
+            ? 'Whole-University Integrated Policy'
+            : scopeMode === 'department_wise'
+            ? `Department-Wise Policy (${
+                freshStore.departments.find(d => d.id === selectedDeptId)?.name || 'Department'
+              })`
+            : `Custom Scope (${freshGroups.length} Sections)`
+      });
+
+      setGenerationResult({
+        version: 'Draft',
+        scenarioName: res.scenario.name,
+        clashCount: res.conflictCount,
+        unplacedCount: res.unplacedCount,
+        placedCount: res.placedCount,
+        validationStatus: res.conflictCount === 0 && res.unplacedCount === 0 ? 'passed' : 'issues',
+        statusNote:
+          res.conflictCount === 0 && res.unplacedCount === 0
+            ? 'Zero hard conflicts detected. Review draft in Timetables and publish when ready.'
+            : `${res.conflictCount} hard conflicts and ${res.unplacedCount} unassigned sessions require review before publishing.`
+      });
+
       showAppPopup({
-        title: 'Algorithm Benchmark Complete',
-        message: `Compared ${list.length} optimization pipelines across ${scopedSections.length} sections.`,
-        variant: 'success'
+        title:
+          res.conflictCount === 0 && res.unplacedCount === 0
+            ? 'Timetable Draft Generated'
+            : 'Timetable Draft Saved (Review Required)',
+        message: `Placed ${res.placedCount} sessions across ${selectedSemestersLabel} (${res.conflictCount} hard conflicts).`,
+        variant: res.conflictCount === 0 && res.unplacedCount === 0 ? 'success' : 'info',
+        actions: [
+          {
+            label: 'View Timetable',
+            onClick: () => onNavigate('timetables'),
+            variant: 'primary'
+          }
+        ]
       });
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return;
+      }
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Unable to run or persist timetable optimization in Supabase.';
+
+      setGenerationStages(prev =>
+        prev.map(s => (s.status === 'active' ? { ...s, status: 'failed', detail: message } : s))
+      );
+      setGenerationError(message);
+
+      if (err instanceof AssignmentApiError && err.status === 422 && err.data?.readiness) {
+        const readiness = err.data.readiness as {
+          blockers?: Array<{ courseCode?: string; sectionCode?: string; reason?: string }>;
+        };
+        if (Array.isArray(readiness.blockers)) {
+          setBackendReadinessBlockers(readiness.blockers);
+          setGenerationBlockers(
+            readiness.blockers.map(
+              b => `${b.courseCode || 'Course'} (${b.sectionCode || 'A'}): ${b.reason || 'Incomplete assignment'}`
+            )
+          );
+        }
+      }
+
       showAppPopup({
-        title: 'Benchmark Unavailable',
-        message: err instanceof Error ? err.message : 'Unable to reach Python optimization benchmark endpoint.',
+        title: 'Optimization Run Failed',
+        message,
         variant: 'error'
       });
     } finally {
-      setIsComparingAlgos(false);
+      stopGenerationTimer();
+      generationAbortRef.current = null;
+      isGenerationInFlightRef.current = false;
+      setIsGenerating(false);
     }
   };
 
@@ -602,14 +868,31 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
   };
 
   const totalScheduled = store.sections.filter(s => s.assignedSlot).length;
-  const totalLabs = store.sections.filter(
-    s =>
-      s.sessionType === 'Lab' ||
-      (s.spanSlots && s.spanSlots > 1) ||
-      s.assignedSlot?.sessionType === 'Lab'
-  ).length;
-  const totalLectures = store.sections.length - totalLabs;
   const softConstraints = store.constraints.filter(c => c.kind === 'soft');
+
+  if (!generationViewActive && workspaceLoad.isLoading && store.courses.length === 0 && store.departments.length === 0) {
+    return <DashboardSkeleton />;
+  }
+
+  if (generationViewActive) {
+    return (
+      <GenerationProgressScreen
+        scopeTitle={generationScopeTitle || selectedSemestersLabel}
+        stages={generationStages}
+        isRunning={isGenerating}
+        elapsedSeconds={elapsedSeconds}
+        errorMessage={generationError}
+        blockers={generationBlockers}
+        resultSummary={generationResult}
+        onViewTimetable={() => onNavigate('timetables')}
+        onViewReport={() => onNavigate('validation-reports')}
+        onRetry={() => void handleStartGeneration()}
+        onBackToScope={() => {
+          if (!isGenerating) setGenerationViewActive(false);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -639,7 +922,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
             className="btn-secondary text-xs h-9 px-3.5"
           >
             <Calendar className="w-3.5 h-3.5" />
-            <span>Inspect Timetables ({totalScheduled}/{store.sections.length})</span>
+            <span>View Timetable ({totalScheduled}/{store.sections.length})</span>
           </button>
         </div>
       </header>
@@ -736,18 +1019,15 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
           {[
             {
               id: 'whole_university' as const,
-              title: 'Whole-University',
-              desc: 'All departments and sections in one conflict-free run'
+              title: 'Whole-University'
             },
             {
               id: 'department_wise' as const,
-              title: 'Department-Wise',
-              desc: 'Single department faculty, rooms, courses, and batches'
+              title: 'Department-Wise'
             },
             {
               id: 'custom_cohorts' as const,
-              title: 'Custom Cohort Scope',
-              desc: 'Selected sections while keeping other classes fixed'
+              title: 'Custom Cohort Scope'
             }
           ].map(opt => {
             const active = scopeMode === opt.id;
@@ -756,7 +1036,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                 key={opt.id}
                 type="button"
                 onClick={() => setScopeMode(opt.id)}
-                className={`p-4 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-between ${
+                className={`p-4 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between ${
                   active
                     ? 'bg-[#171717] text-white border-[#171717]'
                     : 'bg-white text-[#171717] border-[#E4E2DA] hover:bg-[#F7F6EF]'
@@ -765,13 +1045,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                 <span className="font-serif-editorial text-base font-medium block">
                   {opt.title}
                 </span>
-                <p
-                  className={`text-xs mt-1 ${
-                    active ? 'text-white/75' : 'text-[#77766F]'
-                  }`}
-                >
-                  {opt.desc}
-                </p>
+                {active && <Check className="w-4 h-4 text-[#B7F77C] shrink-0" />}
               </button>
             );
           })}
@@ -803,10 +1077,9 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                 <div className="inline-flex flex-wrap items-center gap-1.5">
                   {store.departments.map(dept => {
                     const isDeptSelected = selectedDeptId === dept.id;
-                    const count = store.studentGroups.filter(g => {
-                      const p = store.programs.find(pr => pr.id === g.programId);
-                      return p?.departmentId === dept.id;
-                    }).length;
+                    const count = store.studentGroups.filter(g =>
+                      doesGroupMatchDepartment(g, dept, store.programs, store.departments)
+                    ).length;
                     return (
                       <button
                         key={dept.id}
@@ -824,9 +1097,20 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                   })}
                 </div>
               </div>
-              <span className="text-xs font-mono-tabular font-semibold text-[#171717] shrink-0">
-                {scopedGroups.length} Sections · {scopedSections.length} Sessions
-              </span>
+              <div className="flex items-center gap-3 shrink-0">
+                <span className="text-xs font-mono-tabular font-semibold text-[#171717]">
+                  {scopedGroups.length} Sections · {scopedSections.length} Sessions
+                </span>
+                {scopedGroups.length === 0 && store.studentGroups.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setScopeMode('whole_university')}
+                    className="text-xs font-semibold text-[#171717] underline cursor-pointer"
+                  >
+                    Switch to All ({store.studentGroups.length})
+                  </button>
+                )}
+              </div>
             </>
           )}
 
@@ -937,70 +1221,81 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
         </div>
 
         {/* Progressive Disclosure: Full Department -> Semester -> Batch -> Section Tree */}
-        {showHierarchyDrawer && (
-          <div className="pt-2 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#171717]">
-                Department Hierarchy
-              </span>
-              <button
-                type="button"
-                onClick={() => onNavigate('setup')}
-                className="text-xs font-semibold text-[#171717] underline cursor-pointer"
-              >
-                Edit Entities →
-              </button>
-            </div>
+        <AnimatePresence initial={false}>
+          {showHierarchyDrawer && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+              className="overflow-hidden"
+            >
+              <div className="pt-2 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[#171717]">
+                    Department Hierarchy
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('setup')}
+                    className="text-xs font-semibold text-[#171717] underline cursor-pointer"
+                  >
+                    Edit Entities →
+                  </button>
+                </div>
 
-            <div className="overflow-x-auto rounded-xl border border-[#E4E2DA]">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                    <th className="py-2.5 px-4">Department</th>
-                    <th className="py-2.5 px-4">Programs</th>
-                    <th className="py-2.5 px-4">Courses</th>
-                    <th className="py-2.5 px-4">Faculty</th>
-                    <th className="py-2.5 px-4">Batches &amp; Sections</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E4E2DA] bg-white text-xs">
-                  {scopedDepartments.map(dept => {
-                    const deptPrograms = store.programs.filter(p => p.departmentId === dept.id);
-                    const progIds = new Set(deptPrograms.map(p => p.id));
-                    const deptGroups = scopedGroups.filter(
-                      g => progIds.has(g.programId) || g.departmentCode === dept.code
-                    );
-                    const deptCourses = store.courses.filter(c => c.departmentId === dept.id);
-                    const deptFaculty = store.instructors.filter(i => i.departmentId === dept.id);
-
-                    return (
-                      <tr key={dept.id} className="hover:bg-[#F7F6EF]/60 transition-colors">
-                        <td className="py-3 px-4 whitespace-nowrap">
-                          <span className="font-mono-tabular font-bold text-[#171717] mr-2">
-                            {dept.code}
-                          </span>
-                          <span className="font-medium text-[#57564F]">{dept.name}</span>
-                        </td>
-                        <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
-                          {deptPrograms.length}
-                        </td>
-                        <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
-                          {deptCourses.length}
-                        </td>
-                        <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
-                          {deptFaculty.length}
-                        </td>
-                        <td className="py-3 px-4 font-mono-tabular text-[11px] text-[#57564F]">
-                          {deptGroups.map(g => g.code).join(' · ') || '—'}
-                        </td>
+                <div className="overflow-x-auto rounded-xl border border-[#E4E2DA]">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                        <th className="py-2.5 px-4">Department</th>
+                        <th className="py-2.5 px-4">Programs</th>
+                        <th className="py-2.5 px-4">Courses</th>
+                        <th className="py-2.5 px-4">Faculty</th>
+                        <th className="py-2.5 px-4">Batches &amp; Sections</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
+                    </thead>
+                    <tbody className="divide-y divide-[#E4E2DA] bg-white text-xs">
+                      {scopedDepartments.map(dept => {
+                        const deptPrograms = store.programs.filter(p => p.departmentId === dept.id);
+                        const deptGroups = scopedGroups.filter(g =>
+                          doesGroupMatchDepartment(g, dept, store.programs, store.departments)
+                        );
+                        const deptCourses = store.courses.filter(c =>
+                          doesCourseMatchDepartment(c, dept.id, store.departments)
+                        );
+                        const deptFaculty = store.instructors.filter(i => i.departmentId === dept.id);
+
+                        return (
+                          <tr key={dept.id} className="hover:bg-[#F7F6EF]/60 transition-colors">
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <span className="font-mono-tabular font-bold text-[#171717] mr-2">
+                                {dept.code}
+                              </span>
+                              <span className="font-medium text-[#57564F]">{dept.name}</span>
+                            </td>
+                            <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
+                              {deptPrograms.length}
+                            </td>
+                            <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
+                              {deptCourses.length}
+                            </td>
+                            <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
+                              {deptFaculty.length}
+                            </td>
+                            <td className="py-3 px-4 font-mono-tabular text-[11px] text-[#57564F]">
+                              {deptGroups.map(g => g.code).join(' · ') || '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </section>
 
       {/* 4. CONSTRAINTS & EXECUTION */}
@@ -1057,8 +1352,16 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
           </div>
 
           {/* Progressive Disclosure: Advanced Solver Engine & Soft Constraint Weights */}
-          {showAdvancedDrawer && (
-            <div className="pt-4 border-t border-[#E4E2DA] space-y-4">
+          <AnimatePresence initial={false}>
+            {showAdvancedDrawer && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+                className="overflow-hidden"
+              >
+                <div className="pt-4 border-t border-[#E4E2DA] space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label className="block text-xs font-semibold text-[#171717] mb-1.5">
@@ -1092,88 +1395,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                 </div>
               </div>
 
-              {/* Solver Engine Mode */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#171717] flex items-center gap-1.5">
-                    <Cpu className="w-3.5 h-3.5" />
-                    <span>Optimization Engine</span>
-                  </span>
-                  <span className="text-[11px] font-mono-tabular text-[#77766F]">
-                    Python {backendStrategy} · Supabase Persisted
-                  </span>
-                </div>
 
-                {solverEngineMode === 'backend_cpsat' && (
-                  <div className="pt-1 flex flex-col sm:flex-row sm:items-center gap-2">
-                    <select
-                      value={backendStrategy}
-                      onChange={e =>
-                        setBackendStrategy(
-                          e.target.value as
-                            | 'hybrid_dsatur_ga_sa'
-                            | 'dsatur_only'
-                            | 'ga_only'
-                            | 'ga_sa'
-                        )
-                      }
-                      className="input-field h-9 text-xs flex-1"
-                    >
-                      <option value="hybrid_dsatur_ga_sa">
-                        Hybrid Pipeline (DSatur + Genetic Algorithm + Simulated Annealing)
-                      </option>
-                      <option value="dsatur_only">DSatur Graph Coloring Baseline</option>
-                      <option value="ga_only">Genetic Algorithm Only</option>
-                      <option value="ga_sa">Genetic Algorithm + Simulated Annealing</option>
-                    </select>
-                    <button
-                      type="button"
-                      onClick={handleRunAlgorithmBenchmark}
-                      disabled={isComparingAlgos}
-                      className="btn-secondary h-9 px-3 text-xs shrink-0"
-                    >
-                      {isComparingAlgos ? 'Benchmarking...' : 'Compare Algorithms'}
-                    </button>
-                  </div>
-                )}
-
-                {benchmarkResults && benchmarkResults.length > 0 && (
-                  <div className="mt-2 overflow-x-auto rounded-xl border border-[#E4E2DA]">
-                    <table className="w-full text-left border-collapse text-[11px]">
-                      <thead>
-                        <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[#77766F] font-semibold">
-                          <th className="py-2 px-3">Pipeline</th>
-                          <th className="py-2 px-3">Fitness</th>
-                          <th className="py-2 px-3">Violations</th>
-                          <th className="py-2 px-3">Student</th>
-                          <th className="py-2 px-3">Room Util</th>
-                          <th className="py-2 px-3">Time</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#E4E2DA] bg-white font-mono-tabular">
-                        {benchmarkResults.map(row => (
-                          <tr key={row.algorithm}>
-                            <td className="py-2 px-3 font-sans font-semibold text-[#171717]">
-                              {row.label || row.algorithm}
-                            </td>
-                            <td className="py-2 px-3 font-semibold text-[#171717]">
-                              {Number(row.fitness?.totalScore ?? 0).toFixed(1)}
-                            </td>
-                            <td className="py-2 px-3">{row.hardConstraintViolations}</td>
-                            <td className="py-2 px-3">
-                              {Number(row.fitness?.studentSatisfaction ?? 0).toFixed(1)}%
-                            </td>
-                            <td className="py-2 px-3">
-                              {Number(row.fitness?.roomUtilization ?? 0).toFixed(1)}%
-                            </td>
-                            <td className="py-2 px-3">{row.executionTimeMs}ms</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
 
               {/* Soft Constraint Sliders */}
               <div className="divide-y divide-[#E4E2DA] border-t border-[#E4E2DA]">
@@ -1247,8 +1469,10 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                   </div>
                 ))}
               </div>
-            </div>
-          )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </section>
 
         {/* Right 5 Cols: Execution & Conflict Analysis */}
@@ -1293,28 +1517,81 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
             </div>
           </div>
 
-          {isGenerating ? (
-            <div className="space-y-2.5 py-2">
-              <div className="flex items-center justify-between text-xs font-semibold text-[#171717]">
-                <span className="flex items-center gap-2 truncate">
-                  <Sparkles className="w-4 h-4 animate-spin shrink-0" />
-                  <span className="truncate">{solverStepText}</span>
+          {/* Pre-Generation Staff & Laboratory Readiness Check */}
+          <div
+            className={`p-3.5 rounded-xl border text-xs space-y-2 ${
+              effectiveBlockers.length > 0
+                ? 'bg-[#FFF6D6] border-[#E8D36B]'
+                : 'bg-[#F7F6EF] border-[#E4E2DA]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[#171717] inline-flex items-center gap-1.5">
+                {effectiveBlockers.length > 0 ? (
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[#1B5E20] shrink-0" />
+                )}
+                <span>Staff &amp; Lab Assignment Readiness</span>
+              </span>
+              {loadingReadiness ? (
+                <span className="font-mono-tabular text-[11px] text-[#77766F]">
+                  Checking...
                 </span>
-                <span className="font-mono-tabular shrink-0 ml-2">{progress}%</span>
-              </div>
-              <div className="w-full h-2 bg-[#E4E2DA] rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-[#171717] transition-all duration-300 rounded-full"
-                  style={{ width: `${progress}%` }}
-                />
-              </div>
+              ) : assignmentSummary ? (
+                <span className="font-mono-tabular text-[11px] font-semibold text-[#57564F]">
+                  {assignmentSummary.generationReadyCount}/{assignmentSummary.totalOfferings} Ready
+                </span>
+              ) : null}
             </div>
-          ) : (
-            <button
-              type="button"
-              onClick={handleStartGeneration}
-              className="btn-primary w-full h-11 text-sm font-semibold justify-center cursor-pointer"
-            >
+
+            {effectiveBlockers.length > 0 ? (
+              <>
+                <p className="text-[11.5px] text-[#57564F] leading-snug">
+                  <strong className="text-[#171717]">{effectiveBlockers.length}</strong> session blocker(s) must be resolved before generating:
+                </p>
+                <ul className="space-y-1 max-h-28 overflow-y-auto text-[11px] text-[#171717] font-mono-tabular">
+                  {effectiveBlockers.slice(0, 6).map((b, i) => (
+                    <li key={i} className="truncate">
+                      • {b.courseCode} ({b.sectionCode}): <span className="font-sans text-[#57564F]">{b.reason}</span>
+                    </li>
+                  ))}
+                  {effectiveBlockers.length > 6 && (
+                    <li className="text-[#57564F] font-sans">
+                      + {effectiveBlockers.length - 6} more offering blocker(s)
+                    </li>
+                  )}
+                </ul>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('assignments')}
+                  className="w-full py-2 px-3 rounded-lg bg-[#171717] hover:bg-black text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  <span>Course Assignments</span>
+                </button>
+              </>
+            ) : (
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[#57564F]">
+                <span>All assignments ready</span>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('assignments')}
+                  className="text-[#171717] font-semibold hover:underline shrink-0 cursor-pointer"
+                >
+                  Review
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleStartGeneration()}
+            disabled={isGenerating || effectiveBlockers.length > 0}
+            className="btn-primary w-full h-11 text-sm font-semibold justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <InlineButtonLoader loading={isGenerating} loadingText="Generating timetable...">
               <Play className="w-4 h-4 fill-current" />
               <span>
                 {scopeMode === 'whole_university'
@@ -1325,18 +1602,23 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                     } (${scopedGroups.length} Sections)`
                   : `Generate Selected (${scopedGroups.length} Sections)`}
               </span>
-            </button>
-          )}
+            </InlineButtonLoader>
+          </button>
 
           {/* Conflict Analysis & Results */}
-          {solverCompleted && lastSolverStats && (
-            <div
-              className={`p-4 rounded-xl space-y-3.5 border ${
-                lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0 || lastSolverStats.status === 'draft'
-                  ? 'bg-[#FFF6D6] border-[#E8D36B]'
-                  : 'sf-pastel-lime border-transparent'
-              }`}
-            >
+          <AnimatePresence>
+            {solverCompleted && lastSolverStats && (
+              <motion.div
+                initial={{ opacity: 0, y: 10, scale: 0.985 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -6, scale: 0.985 }}
+                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                className={`p-4 rounded-xl space-y-3.5 border ${
+                  lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0
+                    ? 'bg-[#FFF6D6] border-[#E8D36B]'
+                    : 'sf-pastel-lime border-transparent'
+                }`}
+              >
               <div className="flex items-center gap-2.5">
                 <div className="w-6 h-6 rounded-full bg-[#171717] text-white flex items-center justify-center shrink-0">
                   {lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0 ? (
@@ -1347,9 +1629,9 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs font-bold text-[#171717]">
-                    {lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0 || lastSolverStats.status === 'draft'
+                    {lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0
                       ? 'Draft Saved (Needs Review)'
-                      : 'Timetable Synthesized & Published'}
+                      : 'Draft Saved (Ready to Publish)'}
                   </div>
                   <div className="text-[11px] text-[#171717]/75 truncate">
                     {lastSolverStats.scheduledSemestersLabel} · {lastSolverStats.engineLabel || 'SmartGrid Solver'}
@@ -1422,28 +1704,36 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('timetables')}
-                  className="w-full h-9 rounded-xl bg-[#171717] text-white text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-black transition-colors cursor-pointer"
+                  className="w-full h-9 rounded-xl bg-[#171717] text-white text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-black transition-all active:scale-[0.98] cursor-pointer"
                 >
-                  <span>Inspect Generated Timetables</span>
+                  <span>View Timetable</span>
                   <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onNavigate('validation-reports')}
+                  className="w-full h-9 rounded-xl bg-white hover:bg-[#F7F6EF] text-[#171717] border border-[#171717]/25 text-xs font-semibold flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
+                >
+                  <FileCheck2 className="w-4 h-4 text-[#171717]" />
+                  <span>View Report</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleQuickExportGoogleSheets}
                   disabled={isExportingSheets}
-                  className="w-full h-9 rounded-xl bg-white hover:bg-[#F7F6EF] text-[#171717] border border-[#171717]/20 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  className="w-full h-9 rounded-xl bg-white hover:bg-[#F7F6EF] text-[#171717] border border-[#171717]/20 text-xs font-semibold flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  <FileSpreadsheet className="w-4 h-4 text-[#171717]" />
-                  <span>
-                    {isExportingSheets
-                      ? 'Exporting (.xlsx)...'
-                      : 'Download Google Sheets (.xlsx)'}
-                  </span>
+                  <InlineButtonLoader loading={isExportingSheets} loadingText="Exporting (.xlsx)...">
+                    <FileSpreadsheet className="w-4 h-4 text-[#171717]" />
+                    <span>Export (.xlsx)</span>
+                  </InlineButtonLoader>
                 </button>
               </div>
-            </div>
-          )}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </section>
       </div>
     </div>

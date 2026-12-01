@@ -120,10 +120,10 @@ const ToastItem: React.FC<{ toast: ActiveToast }> = ({ toast }) => {
   return (
     <motion.div
       layout
-      initial={{ opacity: 0, y: 18, scale: 0.96 }}
+      initial={{ opacity: 0, y: -16, scale: 0.94 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: 10, scale: 0.96 }}
-      transition={{ duration: 0.18, ease: 'easeOut' }}
+      exit={{ opacity: 0, y: -10, scale: 0.94 }}
+      transition={{ type: 'spring', stiffness: 420, damping: 32, mass: 0.8 }}
       onMouseEnter={() => setIsPaused(true)}
       onMouseLeave={() => setIsPaused(false)}
       role="status"

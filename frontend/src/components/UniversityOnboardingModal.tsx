@@ -45,6 +45,7 @@ import {
   fetchInstitutionWorkspace
 } from '../services/votingApi';
 import { DataImportWizard } from './DataImportWizard';
+import { InlineButtonLoader } from './loading';
 
 interface UniversityOnboardingModalProps {
   onClose: () => void;
@@ -67,47 +68,32 @@ const STEP_META = [
   {
     id: 0,
     title: 'Identity & Policy',
-    shortDesc: 'Name, campus & governance',
     eyebrow: 'Institution Identity',
-    heading: 'Tell us about your university',
-    subtitle:
-      'Start with a preset or enter your core campus details. Everything can be adjusted later.'
+    heading: 'Tell us about your university'
   },
   {
     id: 1,
     title: 'Academic Calendar',
-    shortDesc: 'Terms, year & active dates',
     eyebrow: 'Academic Calendar',
-    heading: 'Shape your academic year',
-    subtitle:
-      'Pick a semester, trimester, or quarter rhythm and mark which terms are active right now.'
+    heading: 'Shape your academic year'
   },
   {
     id: 2,
     title: 'Weekly Hours',
-    shortDesc: 'Teaching days & daily span',
     eyebrow: 'Operating Schedule',
-    heading: 'Set your campus weekly hours',
-    subtitle:
-      'Choose instructional days, opening and closing times, and any Friday prayer schedule rules.'
+    heading: 'Set your campus weekly hours'
   },
   {
     id: 3,
     title: 'Class Pacing',
-    shortDesc: 'Period lengths & breaks',
     eyebrow: 'Pacing & Breaks',
-    heading: 'Tune class durations and breaks',
-    subtitle:
-      'Balance lecture lengths, continuous labs, and breathing room between classes with a live preview.'
+    heading: 'Tune class durations and breaks'
   },
   {
     id: 4,
     title: 'Catalog & Launch',
-    shortDesc: 'Starter structure & review',
     eyebrow: 'Review & Launch',
-    heading: 'Review and launch your workspace',
-    subtitle:
-      'Optionally add starter departments, rooms, or import from CSV — or launch right away.'
+    heading: 'Review and launch your workspace'
   }
 ];
 
@@ -251,6 +237,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
 
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const completionTimerRef = useRef<number | null>(null);
+  const isSubmittingRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -1046,6 +1033,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
   };
 
   const handleFinalizeOnboarding = async () => {
+    if (isSubmittingRef.current) return;
     if (!name.trim() || !code.trim()) {
       setDirection(-1);
       setActiveStep(0);
@@ -1070,6 +1058,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
     }
 
     setOnboardingError(null);
+    isSubmittingRef.current = true;
     setIsSubmitting(true);
 
     try {
@@ -1162,8 +1151,8 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
       }
 
       const afterDepts = institutionalStore.get();
-      const bldId = afterDepts.buildings[0]?.id || 'bld-main';
-      const firstDeptId = afterDepts.departments[0]?.id || 'dept-gen';
+      const bldId = afterDepts.buildings[0]?.id || '';
+      const firstDeptId = afterDepts.departments[0]?.id || '';
 
       if (afterDepts.rooms.length === 0 && rooms.length > 0) {
         rooms.forEach((r, i) => {
@@ -1330,6 +1319,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
         institutionalStore.hydrateFromWorkspacePayload(targetSyncId, freshWorkspace, storedUser.id);
       }
 
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
       setCompletedInstId(targetInstId);
       setIsCompleted(true);
@@ -1340,6 +1330,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
       }, 1350);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
       setOnboardingError(`Could not save setup: ${message}`);
     }
@@ -1480,7 +1471,6 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                         >
                           {st.title}
                         </div>
-                        <div className="text-[11px] text-[#77766F] truncate">{st.shortDesc}</div>
                       </div>
                     </motion.button>
                   );
@@ -1488,7 +1478,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
               </motion.nav>
             </div>
 
-            {/* Calm Progress & Reassurance */}
+            {/* Calm Progress */}
             <motion.div
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
@@ -1507,9 +1497,6 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                   transition={{ duration: 0.38, ease: CALM_EASE }}
                 />
               </div>
-              <p className="text-[11px] text-[#77766F] leading-relaxed">
-                Take your time. Every rule can be refined later in Academic Configuration.
-              </p>
             </motion.div>
           </aside>
 
@@ -1660,7 +1647,6 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                         <h2 className="font-serif-editorial text-2xl text-[#171717] font-semibold mt-0.5">
                           {currentMeta.heading}
                         </h2>
-                        <p className="text-xs text-[#77766F] mt-1">{currentMeta.subtitle}</p>
                       </motion.div>
                     </AnimatePresence>
                   </div>
@@ -1740,9 +1726,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                               <span className="text-xs font-semibold text-[#171717]">
                                 Quick-Start Schedule Template
                               </span>
-                              <span className="text-[11px] text-[#77766F]">
-                                Optional — fills calendar &amp; hours automatically
-                              </span>
+                              <span className="text-[11px] text-[#77766F]">Optional</span>
                             </div>
 
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -1966,14 +1950,13 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                   )}
                                 </div>
                                 <p
-                                  className={`text-[11px] mt-1 leading-relaxed ${
+                                  className={`text-[11px] mt-1 ${
                                     timetableManagementPolicy === 'whole_university'
                                       ? 'text-white/75'
                                       : 'text-[#77766F]'
                                   }`}
                                 >
-                                  Schedule all departments together to prevent shared room and
-                                  faculty collisions.
+                                  Shared campus-wide rooms &amp; faculty
                                 </p>
                               </button>
 
@@ -1995,14 +1978,13 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                   )}
                                 </div>
                                 <p
-                                  className={`text-[11px] mt-1 leading-relaxed ${
+                                  className={`text-[11px] mt-1 ${
                                     timetableManagementPolicy === 'department_wise'
                                       ? 'text-white/75'
                                       : 'text-[#77766F]'
                                   }`}
                                 >
-                                  Each department generates its own timetable with dedicated rooms
-                                  and faculty.
+                                  Dedicated rooms &amp; faculty per department
                                 </p>
                               </button>
                             </div>
@@ -2010,14 +1992,8 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
 
                           {/* Conflict Sweep Toggle */}
                           <div className="px-4 py-3.5 rounded-xl bg-[#F7F6EF]/70 border border-[#E4E2DA] flex items-center justify-between gap-4">
-                            <div>
-                              <div className="text-xs font-semibold text-[#171717]">
-                                Automatic Conflict Sweep
-                              </div>
-                              <div className="text-[11px] text-[#77766F]">
-                                Continuously check room, instructor, and cohort overlaps whenever
-                                settings change.
-                              </div>
+                            <div className="text-xs font-semibold text-[#171717]">
+                              Automatic Conflict Sweep
                             </div>
                             <CalmSwitch
                               checked={autoConflictSweep}
@@ -2348,9 +2324,6 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                 onChange={e => setDayStartTime(e.target.value)}
                                 className="input-field h-10 text-sm font-mono-tabular"
                               />
-                              <p className="text-[11px] text-[#77766F]">
-                                Earliest time classes or labs can begin.
-                              </p>
                             </div>
 
                             <div className="p-4 rounded-xl border border-[#E4E2DA] bg-white space-y-2">
@@ -2363,9 +2336,6 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                 onChange={e => setDayEndTime(e.target.value)}
                                 className="input-field h-10 text-sm font-mono-tabular"
                               />
-                              <p className="text-[11px] text-[#77766F]">
-                                All lectures and lab blocks conclude by this time.
-                              </p>
                             </div>
                           </div>
 
@@ -2410,19 +2380,13 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                           </div>
 
                           {/* Friday & Jummah Policy */}
-                          <div className="p-4 rounded-xl border border-[#E4E2DA] bg-white space-y-3.5">
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                              <div>
-                                <div className="text-xs font-semibold text-[#171717]">
-                                  Friday Schedule Policy
-                                </div>
-                                <div className="text-[11px] text-[#77766F]">
-                                  Reserve a Jummah prayer window, close early, or match regular
-                                  days.
-                                </div>
+                          <div className="p-4 rounded-xl border border-[#E4E2DA] bg-white space-y-3">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                              <div className="text-xs font-semibold text-[#171717]">
+                                Friday Schedule Policy
                               </div>
 
-                              <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] shrink-0">
+                              <div className="inline-flex items-center p-1 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] shrink-0 w-fit">
                                 {(
                                   [
                                     { id: 'jummah_break', label: 'Jummah Break' },
@@ -2436,7 +2400,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                       key={opt.id}
                                       type="button"
                                       onClick={() => setFridayMode(opt.id)}
-                                      className={`relative px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                                      className={`relative px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                                         selected
                                           ? 'text-white'
                                           : 'text-[#57564F] hover:text-[#171717]'
@@ -2731,14 +2695,8 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                           {/* Inter-Class Break Toggle */}
                           <div className="p-4 rounded-xl border border-[#E4E2DA] bg-white space-y-3">
                             <div className="flex items-center justify-between gap-4">
-                              <div>
-                                <div className="text-xs font-semibold text-[#171717]">
-                                  Short Break Between Classes
-                                </div>
-                                <div className="text-[11px] text-[#77766F]">
-                                  Gives students and faculty passing time between consecutive
-                                  sessions.
-                                </div>
+                              <div className="text-xs font-semibold text-[#171717]">
+                                Short Break Between Classes
                               </div>
                               <CalmSwitch
                                 checked={shortBreakEnabled}
@@ -2798,13 +2756,8 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                           {/* Midday / Lunch Break Toggle */}
                           <div className="p-4 rounded-xl border border-[#E4E2DA] bg-white space-y-3">
                             <div className="flex items-center justify-between gap-4">
-                              <div>
-                                <div className="text-xs font-semibold text-[#171717]">
-                                  Protected Midday / Lunch Window
-                                </div>
-                                <div className="text-[11px] text-[#77766F]">
-                                  Keeps a campus-wide midday pause free of lectures and labs.
-                                </div>
+                              <div className="text-xs font-semibold text-[#171717]">
+                                Protected Midday / Lunch Window
                               </div>
                               <CalmSwitch
                                 checked={middayBreakEnabled}
@@ -3093,14 +3046,8 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                           {/* Optional Tabbed Starter Catalog */}
                           <div className="border border-[#E4E2DA] rounded-xl overflow-hidden bg-white">
                             <div className="px-4 py-3 bg-[#F7F6EF]/70 border-b border-[#E4E2DA] flex flex-wrap items-center justify-between gap-3">
-                              <div>
-                                <div className="text-xs font-semibold text-[#171717]">
-                                  Starter Academic Catalog (Optional)
-                                </div>
-                                <div className="text-[11px] text-[#77766F]">
-                                  Add a few starter records now, import CSV spreadsheets, or skip
-                                  and set up later.
-                                </div>
+                              <div className="text-xs font-semibold text-[#171717]">
+                                Starter Academic Catalog (Optional)
                               </div>
 
                               <button
@@ -3222,8 +3169,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
 
                                     {departments.length === 0 ? (
                                       <p className="text-xs text-[#77766F] py-3 text-center">
-                                        No departments added yet. Add one above or skip to configure
-                                        later.
+                                        No departments added.
                                       </p>
                                     ) : (
                                       <div className="divide-y divide-[#E4E2DA] border border-[#E4E2DA] rounded-lg">
@@ -3305,8 +3251,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
 
                                     {rooms.length === 0 ? (
                                       <p className="text-xs text-[#77766F] py-3 text-center">
-                                        No rooms added yet. Add halls or labs above, or import via
-                                        CSV.
+                                        No rooms added.
                                       </p>
                                     ) : (
                                       <div className="divide-y divide-[#E4E2DA] border border-[#E4E2DA] rounded-lg">
@@ -3388,8 +3333,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
 
                                     {courses.length === 0 ? (
                                       <p className="text-xs text-[#77766F] py-3 text-center">
-                                        No courses added yet. Add courses above or set them up in
-                                        your workspace.
+                                        No courses added.
                                       </p>
                                     ) : (
                                       <div className="divide-y divide-[#E4E2DA] border border-[#E4E2DA] rounded-lg">
@@ -3460,8 +3404,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
 
                                     {instructors.length === 0 ? (
                                       <p className="text-xs text-[#77766F] py-3 text-center">
-                                        No faculty members added yet. Add instructors above or invite
-                                        them later.
+                                        No faculty added.
                                       </p>
                                     ) : (
                                       <div className="divide-y divide-[#E4E2DA] border border-[#E4E2DA] rounded-lg">
@@ -3529,12 +3472,12 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                         whileTap={{ scale: 0.98 }}
                         disabled={isSubmitting}
                         onClick={() => void handleFinalizeOnboarding()}
-                        className="btn-primary h-10 px-6 text-xs font-semibold"
+                        className="btn-primary h-10 px-6 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
                       >
-                        <Sparkles className="w-3.5 h-3.5" />
-                        <span>
-                          {isSubmitting ? 'Saving Workspace...' : 'Complete Setup & Launch'}
-                        </span>
+                        <InlineButtonLoader loading={isSubmitting} loadingText="Saving...">
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Save Changes</span>
+                        </InlineButtonLoader>
                       </motion.button>
                     )}
                   </div>

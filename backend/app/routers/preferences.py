@@ -8,6 +8,7 @@ from typing import Any, Dict, List
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     CATALOG_MANAGER_ROLES,
+    FACULTY_ROLES,
     assert_institution_access,
     parse_json_body,
     raise_supabase_http_error,
@@ -150,7 +151,7 @@ def get_instructor_preferences(request: Request) -> Dict[str, Any]:
         raise_supabase_http_error(err)
 
     inst_by_id = {i["id"]: i for i in instructors}
-    if role in ("faculty", "instructor"):
+    if role in FACULTY_ROLES:
         my_inst = next(
             (
                 i
@@ -187,7 +188,7 @@ def get_instructor_preferences(request: Request) -> Dict[str, Any]:
 
 @router.post("/api/preferences/instructor")
 async def save_instructor_preference(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=["faculty", "instructor", *CATALOG_MANAGER_ROLES])
+    auth_user = require_auth_user(request, allowed_roles=[*FACULTY_ROLES, *CATALOG_MANAGER_ROLES])
     body = await parse_json_body(request)
     uni_id = auth_user.get("institutionId") or ""
     role = str(auth_user.get("role") or "").lower()
@@ -206,7 +207,7 @@ async def save_instructor_preference(request: Request) -> Dict[str, Any]:
             )
             if inst_row:
                 assert_institution_access(auth_user, inst_row.get("institution_id"))
-        elif role in ("faculty", "instructor"):
+        elif role in FACULTY_ROLES:
             inst_row = client.select_one(
                 "instructors",
                 filters={"institution_id": f"eq.{uni_id}", "user_id": f"eq.{user_id}"},
@@ -219,7 +220,7 @@ async def save_instructor_preference(request: Request) -> Dict[str, Any]:
                 if inst_row and not inst_row.get("user_id"):
                     client.update("instructors", {"id": f"eq.{inst_row['id']}"}, {"user_id": user_id})
 
-        if role in ("faculty", "instructor"):
+        if role in FACULTY_ROLES:
             if inst_row and inst_row.get("user_id") and inst_row["user_id"] != user_id:
                 raise HTTPException(
                     status_code=403,

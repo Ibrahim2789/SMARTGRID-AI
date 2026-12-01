@@ -39,6 +39,220 @@ import {
   getStoredUser
 } from '../services/votingApi';
 
+export function collapseSplitSectionsForSolver(
+  sections: Section[],
+  courses: Course[]
+): Array<Record<string, unknown>> {
+  const courseById = new Map<string, Course>();
+  courses.forEach(c => courseById.set(c.id, c));
+
+  const grouped = new Map<string, Section[]>();
+  sections.forEach(sec => {
+    const rawId = String(sec.parentSectionId || sec.id || '').trim();
+    const canonicalId = rawId.replace(/__(?:m\d+|syn_\d+)$/, '') || sec.id;
+    const list = grouped.get(canonicalId) || [];
+    list.push(sec);
+    grouped.set(canonicalId, list);
+  });
+
+  const result: Array<Record<string, unknown>> = [];
+  grouped.forEach((group, canonicalId) => {
+    const base = group[0];
+    const isLab =
+      base.sessionType === 'Lab' ||
+      Boolean(base.spanSlots && base.spanSlots > 1) ||
+      base.componentType === 'lab';
+    const course = courseById.get(base.courseId);
+    const baseSecCode = String(base.sectionNumber || 'A').replace(/-M\d+$/i, '') || 'A';
+    const canonicalSpw = isLab
+      ? Math.max(1, course?.labCredits || group.length || 1)
+      : Math.max(group.length, course?.lectureCredits || base.sessionsPerWeek || 1);
+    const isAtomic = canonicalSpw <= 1 && Boolean(base.isAtomicSession) && group.length <= 1;
+
+    result.push({
+      id: canonicalId,
+      courseId: base.courseId,
+      instructorId: base.instructorId,
+      labEngineerId: base.labEngineerId,
+      assignedLabId: group.find(x => x.assignedLabId)?.assignedLabId || base.assignedLabId,
+      programId: base.programId,
+      studentGroupId: base.studentGroupId,
+      sharedGroupIds: base.sharedGroupIds || [],
+      sectionCode: baseSecCode,
+      sessionType: isLab ? 'Lab' : 'Theory',
+      componentType: base.componentType || (isLab ? 'lab' : 'lecture'),
+      isAtomicSession: isAtomic,
+      spanSlots: base.spanSlots || (isLab ? 3 : 1),
+      sessionsPerWeek: canonicalSpw,
+      enrollment: base.expectedEnrollment || 45,
+      isLocked: group.some(x => Boolean(x.isLocked))
+    });
+  });
+
+  return result;
+}
+
+export function buildEntrySlotUpdatePayload(
+  sectionId: string,
+  sections: Section[],
+  nextSlot: { day: DayOfWeek; timeSlot: string; roomId: string },
+  timeStructure: TimeStructure
+): Record<string, unknown> {
+  const sec = sections.find(s => s.id === sectionId);
+  const parentId = String(sec?.parentSectionId || sectionId).replace(/(?:__(?:m\d+|syn_\d+)|_m\d+)$/, '') || sectionId;
+  const parsedMeetingMatch = sectionId.match(/(?:__m|_m)(\d+)$/);
+  const meetingIndex =
+    typeof sec?.meetingIndex === 'number'
+      ? sec.meetingIndex
+      : parsedMeetingMatch
+      ? Number(parsedMeetingMatch[1])
+      : undefined;
+  const isLab =
+    sec?.sessionType === 'Lab' ||
+    sec?.componentType === 'lab' ||
+    Boolean(sec?.spanSlots && sec.spanSlots > 1);
+  const computed = computeAcademicScheduleConfig(timeStructure);
+  const effective = getEffectiveSlotDisplayForDay(nextSlot.day, nextSlot.timeSlot, computed);
+  const labBlock = isLab ? getLabBlockByStartPeriod(nextSlot.timeSlot, timeStructure, nextSlot.day) : undefined;
+  const startMins =
+    effective.slot?.startMinutes ??
+    parseTime24ToMinutes(labBlock?.startTime || nextSlot.timeSlot, 540);
+  const durationMinutes = isLab
+    ? (labBlock?.durationMinutes || computed.labDurationMinutes || 180)
+    : (effective.durationMinutes || computed.periodLengthMinutes || 50);
+  const startTime24 = minutesToTime24(startMins);
+  const endTime24 = minutesToTime24(startMins + durationMinutes);
+
+  return {
+    ...(sec?.timetableEntryId ? { entryId: sec.timetableEntryId } : {}),
+    sectionId: parentId,
+    ...(meetingIndex !== undefined ? { meetingIndex } : {}),
+    ...(sec?.assignedSlot?.day ? { previousDay: sec.assignedSlot.day } : {}),
+    ...(sec?.assignedSlot?.startTime24 || sec?.assignedSlot?.timeSlot
+      ? { previousStartTime: sec.assignedSlot.startTime24 || sec.assignedSlot.timeSlot }
+      : {}),
+    day: nextSlot.day,
+    startTime: startTime24,
+    startTime24,
+    endTime24,
+    durationMinutes,
+    roomId: nextSlot.roomId
+  };
+}
+
+export function stripDegreePrefix(code: string): string {
+  const clean = String(code || '').trim().toUpperCase();
+  const prefixes = ['BS-', 'BE-', 'MS-', 'ME-', 'PHD-', 'BSC-', 'MSC-', 'BS', 'BE', 'MS', 'ME', 'PHD', 'BSC', 'MSC'];
+  for (const prefix of prefixes) {
+    if (clean.startsWith(prefix) && clean.length > prefix.length) {
+      return clean.slice(prefix.length).replace(/^-+/, '');
+    }
+  }
+  return clean;
+}
+
+export function resolveGroupDepartmentId(
+  group: Pick<StudentGroup, 'programId' | 'departmentId' | 'departmentCode' | 'code'>,
+  departments: Department[],
+  programs: Program[]
+): string {
+  if (!departments || departments.length === 0) return '';
+  const deptById = new Map(departments.map(d => [d.id, d]));
+  const deptByCode = new Map(
+    departments.filter(d => d.code).map(d => [d.code.trim().toUpperCase(), d])
+  );
+
+  // 1. Exact departmentCode match
+  const rawDeptCode = String(group.departmentCode || '').trim().toUpperCase();
+  if (rawDeptCode && deptByCode.has(rawDeptCode)) {
+    return deptByCode.get(rawDeptCode)!.id;
+  }
+
+  // 2. Explicit departmentId resolved on group
+  if (group.departmentId && deptById.has(group.departmentId)) {
+    return group.departmentId;
+  }
+
+  // 3. Batch code segments (e.g. '2K24-CS-A' -> 'CS')
+  const parts = String(group.code || '').toUpperCase().replace(/_/g, '-').split('-').filter(Boolean);
+  for (const part of parts) {
+    if (deptByCode.has(part)) {
+      return deptByCode.get(part)!.id;
+    }
+  }
+
+  // 4. Program -> department link
+  if (group.programId) {
+    const prog = programs.find(p => p.id === group.programId);
+    if (prog?.departmentId && deptById.has(prog.departmentId)) {
+      return prog.departmentId;
+    }
+  }
+
+  // 5. Degree-prefix stripped match (e.g. BSCS <-> CS)
+  const stripped = stripDegreePrefix(rawDeptCode);
+  if (stripped) {
+    const matchedDept = departments.find(d => stripDegreePrefix(d.code) === stripped);
+    if (matchedDept) return matchedDept.id;
+  }
+  for (const part of parts) {
+    const strippedPart = stripDegreePrefix(part);
+    if (strippedPart) {
+      const matchedDept = departments.find(d => stripDegreePrefix(d.code) === strippedPart);
+      if (matchedDept) return matchedDept.id;
+    }
+  }
+
+  // 6. Single-department fallback when group department is empty or GEN
+  if (departments.length === 1 && (rawDeptCode === '' || rawDeptCode === 'GEN')) {
+    return departments[0].id;
+  }
+  return '';
+}
+
+export function doesGroupMatchDepartment(
+  group: Pick<StudentGroup, 'programId' | 'departmentId' | 'departmentCode' | 'code'>,
+  dept: Department | string,
+  programs: Program[],
+  allDepartments: Department[]
+): boolean {
+  const deptId = typeof dept === 'string' ? dept : dept.id;
+  if (!deptId || deptId === 'all') return true;
+  const resolved = resolveGroupDepartmentId(group, allDepartments, programs);
+  if (resolved) return resolved === deptId;
+  const deptObj = typeof dept === 'string' ? allDepartments.find(d => d.id === dept) : dept;
+  if (deptObj?.code) {
+    const targetCode = deptObj.code.trim().toUpperCase();
+    const rawDeptCode = String(group.departmentCode || '').trim().toUpperCase();
+    if (
+      rawDeptCode === targetCode ||
+      (rawDeptCode !== '' && stripDegreePrefix(rawDeptCode) === stripDegreePrefix(targetCode))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function doesCourseMatchDepartment(
+  course: Pick<Course, 'departmentId' | 'code'>,
+  deptId: string,
+  allDepartments: Department[]
+): boolean {
+  if (!deptId || deptId === 'all') return true;
+  if (course.departmentId === deptId) return true;
+  if (!course.departmentId && allDepartments.length <= 1) return true;
+  const deptObj = allDepartments.find(d => d.id === deptId);
+  if (!course.departmentId && deptObj?.code) {
+    const prefix = String(course.code || '').toUpperCase().split(/[-_\s]/)[0];
+    return (
+      prefix === deptObj.code.trim().toUpperCase() ||
+      stripDegreePrefix(prefix) === stripDegreePrefix(deptObj.code)
+    );
+  }
+  return false;
+}
+
 const DEFAULT_TIME_STRUCTURE: TimeStructure = {
   id: 'standard-campus-grid',
   name: 'University Standard 9:00 AM – 5:00 PM Academic Grid',
@@ -327,8 +541,19 @@ function loadDataForInstitution(instId: string): InstitutionalDataStore {
   return getBlankInitialData();
 }
 
+export interface WorkspaceLoadState {
+  isLoading: boolean;
+  error: string | null;
+  hydratedInstitutionId: string | null;
+}
+
 let currentInstitutionId = '';
 let currentStore: InstitutionalDataStore = getBlankInitialData();
+let workspaceLoadState: WorkspaceLoadState = {
+  isLoading: false,
+  error: null,
+  hydratedInstitutionId: null
+};
 const listeners = new Set<() => void>();
 
 function notifyListeners() {
@@ -370,6 +595,18 @@ export const institutionalStore = {
     return currentInstitutionId;
   },
 
+  getWorkspaceLoadState(): WorkspaceLoadState {
+    return workspaceLoadState;
+  },
+
+  setWorkspaceLoadState(partial: Partial<WorkspaceLoadState>) {
+    workspaceLoadState = {
+      ...workspaceLoadState,
+      ...partial
+    };
+    listeners.forEach(fn => fn());
+  },
+
   getAvailableInstitutions(): InstitutionSummary[] {
     return Array.from(registeredInstitutionsMap.values()).filter(
       p =>
@@ -397,6 +634,11 @@ export const institutionalStore = {
     registeredInstitutionsMap.clear();
     currentInstitutionId = '';
     currentStore = getBlankInitialData();
+    workspaceLoadState = {
+      isLoading: false,
+      error: null,
+      hydratedInstitutionId: null
+    };
     listeners.forEach(fn => fn());
   },
 
@@ -1312,7 +1554,7 @@ export const institutionalStore = {
 
     const ensureBuilding = (buildingName?: string): string => {
       const targetName = (buildingName || '').trim();
-      if (!targetName) return nextBuildings[0]?.id || 'bld-main';
+      if (!targetName) return nextBuildings[0]?.id || '';
       const existing = nextBuildings.find(
         b => b.name.toLowerCase() === targetName.toLowerCase() || b.code.toLowerCase() === targetName.toLowerCase()
       );
@@ -1744,7 +1986,7 @@ export const institutionalStore = {
     // 7. Course Assignments & Section Links
     let assignmentsAdded = 0;
     const activeTerm = currentStore.terms.find(t => t.status === 'active') || currentStore.terms[0];
-    const termId = activeTerm?.id || 'term-spring-2026';
+    const termId = activeTerm?.id || '';
 
     (payload.courseAssignments || []).forEach((assign, idx) => {
       const course = nextCourses.find(c => c.code.toUpperCase() === assign.courseCode.trim().toUpperCase());
@@ -1808,11 +2050,6 @@ export const institutionalStore = {
         const matchedInst = link.instructorName
           ? nextInstructors.find(i => i.name.toLowerCase() === link.instructorName!.trim().toLowerCase())
           : undefined;
-        const fallbackInst =
-          matchedInst ||
-          nextInstructors.find(i => i.departmentId === course.departmentId) ||
-          nextInstructors[0];
-        if (!fallbackInst) return;
         const isLab = Boolean(link.isLab || course.requiredRoomType === 'lab');
         const sessionType = isLab ? 'Lab' : 'Lecture';
         const pairKey = `${course.id}::${group.id}::${sessionType}`;
@@ -1826,7 +2063,9 @@ export const institutionalStore = {
             termId: activeTerm.id,
             sectionNumber: isLab ? '01-Lab' : '01-Lec',
             expectedEnrollment: Math.min(group.size, isLab ? 35 : 55),
-            instructorId: fallbackInst.id,
+            instructorId: isLab ? '' : (matchedInst?.id || ''),
+            labEngineerId: isLab ? (matchedInst?.id || undefined) : undefined,
+            assignmentStatus: matchedInst ? 'assigned' : 'unassigned',
             studentGroupId: group.id,
             sessionType,
             spanSlots: isLab ? 3 : 1
@@ -1874,23 +2113,9 @@ export const institutionalStore = {
   },
 
   autoGenerateMissingSections(): number {
-    let activeTerm = currentStore.terms.find(t => t.status === 'active') || currentStore.terms[0];
-    if (!activeTerm) {
-      activeTerm = {
-        id: `term-default-1`,
-        name: 'Fall Semester 2026',
-        code: 'TERM-2026-1',
-        startDate: '2026-09-01',
-        endDate: '2026-12-31',
-        status: 'active',
-        weeksCount: 16
-      };
-      currentStore = {
-        ...currentStore,
-        terms: [activeTerm, ...currentStore.terms]
-      };
-    }
-    if (currentStore.courses.length === 0 || currentStore.studentGroups.length === 0 || currentStore.instructors.length === 0) {
+    const activeTerm = currentStore.terms.find(t => t.status === 'active') || currentStore.terms[0];
+    const activeTermId = activeTerm?.id || '';
+    if (currentStore.courses.length === 0 || currentStore.studentGroups.length === 0) {
       return 0;
     }
 
@@ -1898,34 +2123,15 @@ export const institutionalStore = {
     const newSections: Section[] = [...currentStore.sections];
     const now = Date.now();
 
-    // Note: teacher sub-departments (inter-departments) are organizational only and do NOT split or constrain timetables.
-    // Admin-assigned instructor / lab engineer on Course MUST strictly take precedence and never be overridden.
-    const pickStaffForCourse = (course: Course, isLab: boolean, idx: number): Instructor | undefined => {
+    // Only honor explicit admin-assigned staff on the Course; NEVER auto-assign random or default instructors/lab engineers.
+    const pickStaffForCourse = (course: Course, isLab: boolean): Instructor | undefined => {
       if (isLab && course.assignedLabEngineerId) {
-        const explicitEng = currentStore.instructors.find(i => i.id === course.assignedLabEngineerId);
-        if (explicitEng) return explicitEng;
+        return currentStore.instructors.find(i => i.id === course.assignedLabEngineerId && i.isActive !== false);
       }
       if (!isLab && course.assignedInstructorId) {
-        const explicitInst = currentStore.instructors.find(i => i.id === course.assignedInstructorId);
-        if (explicitInst) return explicitInst;
+        return currentStore.instructors.find(i => i.id === course.assignedInstructorId && i.isActive !== false);
       }
-
-      const targetRole: StaffRole = isLab ? 'lab_engineer' : 'faculty';
-      const roleMatched = currentStore.instructors.filter(
-        i => (i.staffRole || 'faculty') === targetRole
-      );
-      const pool = roleMatched.length > 0 ? roleMatched : currentStore.instructors;
-
-      // 1. Explicitly qualified for this course + matching role
-      const qualified = pool.filter(i => i.qualifiedCourseIds?.includes(course.id));
-      if (qualified.length > 0) return qualified[idx % qualified.length];
-
-      // 2. Same department + matching role
-      const deptMatched = pool.filter(i => i.departmentId === course.departmentId);
-      if (deptMatched.length > 0) return deptMatched[idx % deptMatched.length];
-
-      // 3. Fallback to role pool or any instructor
-      return pool[idx % pool.length] || currentStore.instructors[idx % currentStore.instructors.length];
+      return undefined;
     };
 
     const resolveGroupsForCoreCourse = (course: Course): StudentGroup[] => {
@@ -1933,16 +2139,44 @@ export const institutionalStore = {
         const explicitGroup = currentStore.studentGroups.find(g => g.id === course.assignedBatchId);
         if (explicitGroup) return [explicitGroup];
       }
-      const courseDept = currentStore.departments.find(d => d.id === course.departmentId);
-      const matched = currentStore.studentGroups.filter(g => {
-        const prog = currentStore.programs.find(p => p.id === g.programId);
-        if (prog?.departmentId === course.departmentId) return true;
-        if (courseDept?.code && g.departmentCode?.toUpperCase() === courseDept.code.toUpperCase()) return true;
-        const parts = g.code.toUpperCase().split('-');
-        if (courseDept?.code && parts.includes(courseDept.code.toUpperCase())) return true;
-        return false;
-      });
-      return matched.length > 0 ? matched : [currentStore.studentGroups[0]];
+      if (course.enrolledBatchIds && course.enrolledBatchIds.length > 0) {
+        const enrSet = new Set(course.enrolledBatchIds);
+        const enrGroups = currentStore.studentGroups.filter(g => enrSet.has(g.id));
+        if (enrGroups.length > 0) return enrGroups;
+      }
+
+      let matched: StudentGroup[];
+      if (!course.departmentId) {
+        matched = currentStore.studentGroups;
+      } else {
+        const courseDept = currentStore.departments.find(d => d.id === course.departmentId);
+        const deptMatched = currentStore.studentGroups.filter(g =>
+          doesGroupMatchDepartment(
+            g,
+            courseDept || course.departmentId,
+            currentStore.programs,
+            currentStore.departments
+          )
+        );
+        if (deptMatched.length > 0) {
+          matched = deptMatched;
+        } else if (currentStore.departments.length <= 1) {
+          matched = currentStore.studentGroups;
+        } else {
+          const anyDeptMatched = currentStore.studentGroups.some(g =>
+            Boolean(resolveGroupDepartmentId(g, currentStore.departments, currentStore.programs))
+          );
+          matched = anyDeptMatched ? [] : currentStore.studentGroups;
+        }
+      }
+
+      if (course.semester && course.semester > 0 && matched.length > 0) {
+        const groupsWithSem = matched.filter(g => (g.semester || 0) > 0);
+        if (groupsWithSem.length > 0) {
+          return groupsWithSem.filter(g => g.semester === course.semester);
+        }
+      }
+      return matched;
     };
 
     // Sync explicit course instructor / lab engineer onto existing auto-generated sections so admin updates apply immediately
@@ -1954,7 +2188,7 @@ export const institutionalStore = {
         newSections[sIdx] = {
           ...sec,
           labEngineerId: course.assignedLabEngineerId,
-          instructorId: sec.instructorId || course.assignedInstructorId || course.assignedLabEngineerId
+          instructorId: sec.instructorId || course.assignedInstructorId || ''
         };
       } else if (!secIsLab && course.assignedInstructorId && sec.instructorId !== course.assignedInstructorId) {
         newSections[sIdx] = {
@@ -2001,17 +2235,18 @@ export const institutionalStore = {
         const sharedGroupIds = enrolledGroups.length > 1 ? enrolledGroups.slice(1).map(g => g.id) : undefined;
         const totalEnrolled = enrolledGroups.reduce((acc, g) => acc + g.size, 0);
 
-        const lecInst = lecCredits > 0 ? pickStaffForCourse(course, false, idx) : undefined;
-        if (lecCredits > 0 && lecInst) {
+        const lecInst = lecCredits > 0 ? pickStaffForCourse(course, false) : undefined;
+        if (lecCredits > 0) {
           const lecSlots = Math.min(6, lecCredits);
           for (let lIdx = 0; lIdx < lecSlots; lIdx++) {
             newSections.push({
               id: `sec-auto-lec-${now}-${idx}-${lIdx}`,
               courseId: course.id,
-              termId: activeTerm.id,
+              termId: activeTermId,
               sectionNumber: lecSlots > 1 ? `01-Lec-${lIdx + 1}` : '01-Lec',
               expectedEnrollment: Math.min(totalEnrolled, 60),
-              instructorId: lecInst.id,
+              instructorId: lecInst?.id || '',
+              assignmentStatus: lecInst ? 'assigned' : 'unassigned',
               studentGroupId: primaryGroup.id,
               sharedGroupIds,
               sessionType: 'Lecture',
@@ -2023,34 +2258,44 @@ export const institutionalStore = {
           }
         }
         if (labCredits > 0 || course.requiredRoomType === 'studio') {
-          const labEng = pickStaffForCourse(course, true, idx);
-          if (labEng) {
-            const labBlocksCount = Math.max(1, Math.min(3, labCredits || 1));
-            for (let bIdx = 0; bIdx < labBlocksCount; bIdx++) {
-              newSections.push({
-                id: `sec-auto-lab-${now}-${idx}-${bIdx}`,
-                courseId: course.id,
-                termId: activeTerm.id,
-                sectionNumber: labBlocksCount > 1 ? `01-Lab-${bIdx + 1}` : '01-Lab',
-                expectedEnrollment: Math.min(totalEnrolled, 40),
-                instructorId: labEng.id,
-                labEngineerId: labEng.id,
-                studentGroupId: primaryGroup.id,
-                sharedGroupIds,
-                sessionType: 'Lab',
-                componentType: 'lab',
-                isAtomicSession: true,
-                spanSlots: 3
-              });
-              createdCount++;
-            }
+          const labEng = pickStaffForCourse(course, true);
+          const labBlocksCount = Math.max(1, Math.min(3, labCredits || 1));
+          for (let bIdx = 0; bIdx < labBlocksCount; bIdx++) {
+            newSections.push({
+              id: `sec-auto-lab-${now}-${idx}-${bIdx}`,
+              courseId: course.id,
+              termId: activeTermId,
+              sectionNumber: labBlocksCount > 1 ? `01-Lab-${bIdx + 1}` : '01-Lab',
+              expectedEnrollment: Math.min(totalEnrolled, 40),
+              instructorId: lecInst?.id || '',
+              labEngineerId: labEng?.id,
+              assignmentStatus: labEng ? 'partial' : 'unassigned',
+              studentGroupId: primaryGroup.id,
+              sharedGroupIds,
+              sessionType: 'Lab',
+              componentType: 'lab',
+              isAtomicSession: true,
+              spanSlots: 3
+            });
+            createdCount++;
           }
         }
         return;
       }
 
-      // Core course: generate independent sections for EVERY section (A, B, C...) of matching field/batch
-      const targetGroups = resolveGroupsForCoreCourse(course);
+      // Core course: generate independent sections for matching semester/enrolled cohorts (never cross-multiply onto unrelated semesters)
+      const existingExplicitForCourse = newSections.filter(
+        s => s.courseId === course.id && !s.id.startsWith('sec-auto-')
+      );
+      const explicitGroupIds = new Set<string>();
+      existingExplicitForCourse.forEach(s => {
+        if (s.studentGroupId) explicitGroupIds.add(s.studentGroupId);
+        s.sharedGroupIds?.forEach(gid => explicitGroupIds.add(gid));
+      });
+      const targetGroups =
+        explicitGroupIds.size > 0
+          ? currentStore.studentGroups.filter(g => explicitGroupIds.has(g.id))
+          : resolveGroupsForCoreCourse(course);
       targetGroups.forEach((group, gIdx) => {
         const hasLectureSections = newSections.some(
           s =>
@@ -2067,18 +2312,20 @@ export const institutionalStore = {
         );
         const secTag = group.section || `0${gIdx + 1}`;
 
-        const lecInst = lecCredits > 0 ? pickStaffForCourse(course, false, idx + gIdx) : undefined;
-        if (lecCredits > 0 && !hasLectureSections && lecInst) {
+        const lecInst = lecCredits > 0 ? pickStaffForCourse(course, false) : undefined;
+        if (lecCredits > 0 && !hasLectureSections) {
           const lecSlots = Math.min(6, lecCredits);
           for (let lIdx = 0; lIdx < lecSlots; lIdx++) {
             newSections.push({
               id: `sec-auto-lec-${now}-${idx}-${gIdx}-${lIdx}`,
               courseId: course.id,
-              termId: activeTerm.id,
+              termId: activeTermId,
               sectionNumber: lecSlots > 1 ? `${secTag}-Lec-${lIdx + 1}` : `${secTag}-Lec`,
               expectedEnrollment: Math.min(group.size, 60),
-              instructorId: lecInst.id,
+              instructorId: lecInst?.id || '',
+              assignmentStatus: lecInst ? 'assigned' : 'unassigned',
               studentGroupId: group.id,
+              programId: group.programId,
               sessionType: 'Lecture',
               componentType: 'lecture',
               isAtomicSession: true,
@@ -2089,26 +2336,26 @@ export const institutionalStore = {
         }
 
         if ((labCredits > 0 || course.requiredRoomType === 'studio') && !hasLabSections) {
-          const labEng = pickStaffForCourse(course, true, idx + gIdx);
-          if (labEng) {
-            const labBlocksCount = Math.max(1, Math.min(3, labCredits || 1));
-            for (let bIdx = 0; bIdx < labBlocksCount; bIdx++) {
-              newSections.push({
-                id: `sec-auto-lab-${now}-${idx}-${gIdx}-${bIdx}`,
-                courseId: course.id,
-                termId: activeTerm.id,
-                sectionNumber: labBlocksCount > 1 ? `${secTag}-Lab-${bIdx + 1}` : `${secTag}-Lab`,
-                expectedEnrollment: Math.min(group.size, 40),
-                instructorId: labEng.id,
-                labEngineerId: labEng.id,
-                studentGroupId: group.id,
-                sessionType: 'Lab',
-                componentType: 'lab',
-                isAtomicSession: true,
-                spanSlots: 3
-              });
-              createdCount++;
-            }
+          const labEng = pickStaffForCourse(course, true);
+          const labBlocksCount = Math.max(1, Math.min(3, labCredits || 1));
+          for (let bIdx = 0; bIdx < labBlocksCount; bIdx++) {
+            newSections.push({
+              id: `sec-auto-lab-${now}-${idx}-${gIdx}-${bIdx}`,
+              courseId: course.id,
+              termId: activeTermId,
+              sectionNumber: labBlocksCount > 1 ? `${secTag}-Lab-${bIdx + 1}` : `${secTag}-Lab`,
+              expectedEnrollment: Math.min(group.size, 40),
+              instructorId: lecInst?.id || '',
+              labEngineerId: labEng?.id,
+              assignmentStatus: labEng ? 'partial' : 'unassigned',
+              studentGroupId: group.id,
+              programId: group.programId,
+              sessionType: 'Lab',
+              componentType: 'lab',
+              isAtomicSession: true,
+              spanSlots: 3
+            });
+            createdCount++;
           }
         }
       });
@@ -2648,10 +2895,10 @@ export const institutionalStore = {
 
     const newScenario: TimetableScenario = {
       id: `scen-${Date.now()}`,
-      termId: activeTerm?.id || 'term-spring-2026',
+      termId: activeTerm?.id || '',
       name: options?.strategyName || `Master Allocation Run #${currentStore.scenarios.length + 1}`,
       version: `v${currentStore.scenarios.length + 1}.0`,
-      status: isFeasible ? 'published' : 'draft',
+      status: 'draft',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       author: currentStore.institutionProfile?.registrarName || getStoredUser()?.name || 'Administrator',
@@ -2675,7 +2922,7 @@ export const institutionalStore = {
       'generate',
       'scenario',
       newScenario.id,
-      `Generated timetable "${newScenario.name}": ${placedCount} sections placed, ${unplacedCount} unplaced, ${conflictCount} conflicts (${isFeasible ? 'published' : 'draft'}).`
+      `Generated timetable "${newScenario.name}": ${placedCount} sections placed, ${unplacedCount} unplaced, ${conflictCount} conflicts (draft).`
     );
     notifyListeners();
 
@@ -3319,8 +3566,15 @@ export const institutionalStore = {
       return best.basePeriod || best.period;
     };
 
+    const wsTerms = Array.isArray(workspace.terms) ? (workspace.terms as AcademicTerm[]) : [];
+    const wsCourses = Array.isArray(workspace.courses) ? (workspace.courses as Course[]) : [];
+    const wsGroups = Array.isArray(workspace.studentGroups) ? (workspace.studentGroups as StudentGroup[]) : [];
+    const activeLabBlocks = computedTs.continuousLabBlocks.length > 0
+      ? computedTs.continuousLabBlocks
+      : VALID_CONTINUOUS_LAB_BLOCKS;
+
     const rawSections = Array.isArray(workspace.sections) ? (workspace.sections as Section[]) : [];
-    const hydratedSections: Section[] = rawSections.map(sec => {
+    const baseSections: Section[] = rawSections.map(sec => {
       if (!sec.assignedSlot) return sec;
       const day = (String(sec.assignedSlot.day || 'Mon').slice(0, 3) as DayOfWeek) || 'Mon';
       const tsStr = String(sec.assignedSlot.timeSlot || sec.assignedSlot.startTime24 || '');
@@ -3355,6 +3609,174 @@ export const institutionalStore = {
         assignments: normalizedAssigns
       };
     });
+
+    // Reconcile the active scenario's timetableEntries onto hydratedSections.
+    // Admins see their latest version (draft or published); non-admin roles only see published timetables.
+    const storedRole = String(getStoredUser()?.role || '').toLowerCase();
+    const canViewDrafts = ['admin', 'university_admin', 'super_admin', 'timetable_manager'].includes(storedRole);
+    const displayScenario = canViewDrafts
+      ? hydratedScenarios[0]
+      : hydratedScenarios.find(s => s.status === 'published');
+    const displayEntries = Array.isArray(displayScenario?.timetableEntries)
+      ? displayScenario.timetableEntries
+      : [];
+
+    const buildAssignedSlotFromDbEntry = (
+      entry: Record<string, unknown>,
+      fallbackSlot?: SectionSlotAssignment
+    ): SectionSlotAssignment => {
+      const day = (String(entry.day_of_week || entry.day || fallbackSlot?.day || 'Mon').slice(0, 3) as DayOfWeek) || 'Mon';
+      const rawStart = String(entry.start_time || entry.startTime24 || entry.startTime || fallbackSlot?.startTime24 || '09:00');
+      const period = /^\d{1,2}:\d{2}$/.test(rawStart.trim())
+        ? mapPeriodFromStart(day, rawStart)
+        : String(fallbackSlot?.timeSlot || UNIVERSITY_PERIODS[0]);
+      const isLab =
+        String(entry.session_type || '').toLowerCase() === 'lab' ||
+        String(entry.component_type || '').toLowerCase() === 'lab' ||
+        fallbackSlot?.sessionType === 'Lab';
+      const startMinutes = parseTime24ToMinutes(rawStart, 540);
+      const defaultDur = isLab
+        ? computedTs.labDurationMinutes || 180
+        : (getEffectiveSlotDisplayForDay(day, period, computedTs).durationMinutes || computedTs.periodLengthMinutes || 50);
+      const durationMinutes = Number(entry.duration_minutes ?? fallbackSlot?.durationMinutes ?? defaultDur);
+      const endTime24 = String(entry.end_time || fallbackSlot?.endTime24 || minutesToTime24(startMinutes + durationMinutes));
+      const endMinutes = parseTime24ToMinutes(endTime24, startMinutes + durationMinutes);
+      const roomId = String(entry.classroom_id || entry.laboratory_id || entry.room_id || fallbackSlot?.roomId || '');
+      const slotSource = (String(entry.slot_source || fallbackSlot?.slotSource || (day === 'Fri' ? 'friday_compressed' : 'regular')) as SectionSlotAssignment['slotSource']);
+
+      if (isLab) {
+        const matchedBlock =
+          getLabBlockByStartPeriod(period, hydratedTimeStructure, day) ||
+          (day === 'Fri' && computedTs.fridaySchedule.continuousLabBlocks[0]) ||
+          activeLabBlocks[0];
+        const span = matchedBlock?.spanSlots || computedTs.labSpanSlots || 3;
+        return {
+          day,
+          timeSlot: matchedBlock?.startPeriod || period,
+          roomId,
+          durationMinutes,
+          sessionType: 'Lab',
+          spanSlots: span,
+          continuousTimeLabel: matchedBlock?.continuousLabel || `${rawStart} – ${endTime24}`,
+          startTime24: rawStart,
+          endTime24,
+          startMinutes,
+          endMinutes,
+          slotSource
+        };
+      }
+
+      return {
+        day,
+        timeSlot: period,
+        roomId,
+        durationMinutes,
+        sessionType: 'Lecture',
+        spanSlots: 1,
+        startTime24: rawStart,
+        endTime24,
+        startMinutes,
+        endMinutes,
+        slotSource
+      };
+    };
+
+    let hydratedSections: Section[] = baseSections;
+    if (displayEntries.length > 0) {
+      const entriesBySessionId = new Map<string, Array<{ idx: number; entry: Record<string, unknown> }>>();
+      displayEntries.forEach((entry, idx) => {
+        const csId = String(entry.course_session_id || '');
+        if (!csId) return;
+        const list = entriesBySessionId.get(csId) || [];
+        list.push({ idx, entry });
+        entriesBySessionId.set(csId, list);
+      });
+
+      entriesBySessionId.forEach(list => {
+        list.sort(
+          (a, b) =>
+            Number(a.entry.meeting_index ?? a.entry.meetingIndex ?? a.idx) -
+            Number(b.entry.meeting_index ?? b.entry.meetingIndex ?? b.idx)
+        );
+      });
+
+      const consumedEntryIndices = new Set<number>();
+      const reconciled: Section[] = [];
+
+      baseSections.forEach(sec => {
+        const matched = entriesBySessionId.get(sec.id);
+        if (!matched || matched.length === 0) {
+          reconciled.push(sec);
+          return;
+        }
+        matched.forEach(({ idx, entry }, mIdx) => {
+          consumedEntryIndices.add(idx);
+          const slot = buildAssignedSlotFromDbEntry(entry, sec.assignedSlot);
+          const isLab = slot.sessionType === 'Lab';
+          const resolvedRoomId = String(entry.laboratory_id || entry.classroom_id || entry.room_id || '');
+          const meetingIdx = Number(entry.meeting_index ?? entry.meetingIndex ?? mIdx);
+          reconciled.push({
+            ...sec,
+            id: mIdx === 0 ? sec.id : `${sec.id}__m${meetingIdx}`,
+            parentSectionId: sec.id,
+            timetableEntryId: String(entry.id || '') || undefined,
+            meetingIndex: meetingIdx,
+            sectionNumber: matched.length > 1 ? `${sec.sectionNumber}-M${meetingIdx + 1}` : sec.sectionNumber,
+            instructorId: String(entry.instructor_id || sec.instructorId || ''),
+            labEngineerId: String(entry.lab_engineer_id || sec.labEngineerId || '') || undefined,
+            assignedLabId: sec.assignedLabId || (isLab && resolvedRoomId ? resolvedRoomId : undefined),
+            sessionType: isLab ? 'Lab' : 'Lecture',
+            componentType: isLab ? 'lab' : 'lecture',
+            isAtomicSession: true,
+            sessionsPerWeek: 1,
+            spanSlots: slot.spanSlots || (isLab ? 3 : 1),
+            assignedSlot: slot
+          });
+        });
+      });
+
+      const defaultTermId = displayScenario?.termId || wsTerms[0]?.id || '';
+      displayEntries.forEach((entry, idx) => {
+        if (consumedEntryIndices.has(idx)) return;
+        const courseCodeUpper = String(entry.course_code || '').trim().toUpperCase();
+        const matchedCourse = wsCourses.find(c => c.code.trim().toUpperCase() === courseCodeUpper);
+        const batchId = String(entry.batch_id || '');
+        const matchedGroup = wsGroups.find(g => g.id === batchId) || wsGroups[0];
+        if (!matchedCourse || !matchedGroup) return;
+
+        const slot = buildAssignedSlotFromDbEntry(entry);
+        const isLab = slot.sessionType === 'Lab';
+        const resolvedRoomId = String(entry.laboratory_id || entry.classroom_id || entry.room_id || '');
+        const csId = String(entry.course_session_id || '');
+        const meetingIdx = Number(entry.meeting_index ?? entry.meetingIndex ?? 0);
+        reconciled.push({
+          id: csId ? `${csId}__syn_${idx}` : `sec-syn-${idx}`,
+          parentSectionId: csId || undefined,
+          timetableEntryId: String(entry.id || '') || undefined,
+          meetingIndex: meetingIdx,
+          courseId: matchedCourse.id,
+          termId: defaultTermId,
+          sectionNumber: String(entry.section_code || matchedGroup.section || 'A'),
+          expectedEnrollment: Math.min(matchedGroup.size || 45, 60),
+          instructorId: String(entry.instructor_id || matchedCourse.assignedInstructorId || ''),
+          labEngineerId: String(entry.lab_engineer_id || matchedCourse.assignedLabEngineerId || '') || undefined,
+          assignedLabId: isLab && resolvedRoomId ? resolvedRoomId : undefined,
+          programId: matchedGroup.programId,
+          studentGroupId: matchedGroup.id,
+          sessionType: isLab ? 'Lab' : 'Lecture',
+          componentType: isLab ? 'lab' : 'lecture',
+          isAtomicSession: true,
+          sessionsPerWeek: 1,
+          spanSlots: slot.spanSlots || (isLab ? 3 : 1),
+          assignedSlot: slot,
+          isLocked: Boolean(entry.is_locked)
+        });
+      });
+
+      hydratedSections = reconciled;
+    } else if (!canViewDrafts) {
+      hydratedSections = baseSections.map(sec => ({ ...sec, assignedSlot: undefined }));
+    }
 
     const rawFeedback = Array.isArray(workspace.feedbackPolls)
       ? (workspace.feedbackPolls as Array<Record<string, unknown>>)
@@ -3473,6 +3895,11 @@ export const institutionalStore = {
 
     currentInstitutionId = instId;
     currentStore = hydrated;
+    workspaceLoadState = {
+      isLoading: false,
+      error: null,
+      hydratedInstitutionId: instId
+    };
     listeners.forEach(fn => fn());
   },
 
@@ -3519,37 +3946,33 @@ export const institutionalStore = {
       ? new Set(params.selectedGroupIds)
       : null;
 
-    const entryBySectionId = new Map<string, BackendOptimizationEntry>();
+    const entriesBySectionId = new Map<string, BackendOptimizationEntry[]>();
     if (Array.isArray(params.entries)) {
       params.entries.forEach(entry => {
         const sid = String(entry.sectionId || entry.sessionId || '');
-        if (sid && !entryBySectionId.has(sid)) {
-          entryBySectionId.set(sid, entry);
+        if (sid) {
+          const list = entriesBySectionId.get(sid) || [];
+          list.push(entry);
+          entriesBySectionId.set(sid, list);
         }
+      });
+      entriesBySectionId.forEach(list => {
+        list.sort((a, b) => Number(a.meetingIndex ?? 9999) - Number(b.meetingIndex ?? 9999));
       });
     }
 
     let placedCount = 0;
     let unplacedCount = 0;
 
-    const newSections = currentStore.sections.map(sec => {
-      if (targetGroupSet && !targetGroupSet.has(sec.studentGroupId)) {
-        return sec;
-      }
-      const entry = entryBySectionId.get(sec.id);
-      const assign = params.assignments?.[sec.id];
+    const mapSlotForEntry = (
+      sec: Section,
+      entry?: BackendOptimizationEntry,
+      assign?: BackendOptimizationAssignment
+    ): { assignedSlot?: SectionSlotAssignment; isLab: boolean; instructorId: string; labEngineerId?: string } | null => {
       const dayRaw = entry?.day || assign?.day;
       const startTimeRaw = entry?.startTime || assign?.startTime;
       const roomIdRaw = entry?.roomId || assign?.roomId;
-
-      if (!dayRaw || !startTimeRaw) {
-        if (sec.assignedSlot) {
-          placedCount++;
-          return sec;
-        }
-        unplacedCount++;
-        return sec;
-      }
+      if (!dayRaw || !startTimeRaw) return null;
 
       const day = (String(dayRaw).slice(0, 3) as DayOfWeek) || 'Mon';
       const period = this.mapBackendStartTimeToPeriod(day, String(startTimeRaw));
@@ -3570,8 +3993,9 @@ export const institutionalStore = {
       const startTime24 = String(entry?.startTime || assign?.startTime || minutesToTime24(startMins));
       const endTime24 = String(entry?.endTime || assign?.endTime || minutesToTime24(endMins));
       const slotSource = (entry?.slotSource as SectionSlotAssignment['slotSource']) || (day === 'Fri' ? 'friday_compressed' : 'regular');
+      const instructorId = entry?.instructorId || assign?.instructorId || sec.instructorId;
+      const labEngineerId = entry?.labEngineerId || assign?.labEngineerId || sec.labEngineerId;
 
-      placedCount++;
       if (isLab) {
         const matchedBlock =
           getLabBlockByStartPeriod(period, currentStore.timeStructure, day) ||
@@ -3579,18 +4003,15 @@ export const institutionalStore = {
           activeLabBlocks[0];
         const span = matchedBlock?.spanSlots || computedTiming.labSpanSlots || 3;
         return {
-          ...sec,
-          instructorId: entry?.instructorId || assign?.instructorId || sec.instructorId,
-          labEngineerId: entry?.labEngineerId || assign?.labEngineerId || sec.labEngineerId,
-          sessionType: 'Lab' as const,
-          componentType: 'lab' as const,
-          spanSlots: span,
+          isLab: true,
+          instructorId,
+          labEngineerId,
           assignedSlot: {
             day,
             timeSlot: matchedBlock?.startPeriod || period,
             roomId,
             durationMinutes,
-            sessionType: 'Lab' as const,
+            sessionType: 'Lab',
             spanSlots: span,
             continuousTimeLabel: matchedBlock?.continuousLabel || `${startTime24} – ${endTime24}`,
             startTime24,
@@ -3604,17 +4025,15 @@ export const institutionalStore = {
       }
 
       return {
-        ...sec,
-        instructorId: entry?.instructorId || assign?.instructorId || sec.instructorId,
-        sessionType: 'Lecture' as const,
-        componentType: 'lecture' as const,
-        spanSlots: 1,
+        isLab: false,
+        instructorId,
+        labEngineerId,
         assignedSlot: {
           day,
           timeSlot: period,
           roomId,
           durationMinutes,
-          sessionType: 'Lecture' as const,
+          sessionType: 'Lecture',
           spanSlots: 1,
           startTime24,
           endTime24,
@@ -3623,6 +4042,66 @@ export const institutionalStore = {
           slotSource
         }
       };
+    };
+
+    const newSections: Section[] = [];
+    currentStore.sections.forEach(sec => {
+      if (targetGroupSet && !targetGroupSet.has(sec.studentGroupId)) {
+        newSections.push(sec);
+        return;
+      }
+      const matchedEntries = entriesBySectionId.get(sec.id);
+      const assign = params.assignments?.[sec.id];
+
+      if (matchedEntries && matchedEntries.length > 0) {
+        matchedEntries.forEach((entry, mIdx) => {
+          const mapped = mapSlotForEntry(sec, entry, mIdx === 0 ? assign : undefined);
+          if (!mapped || !mapped.assignedSlot) return;
+          placedCount++;
+          const meetingIdx = Number(entry.meetingIndex ?? mIdx);
+          newSections.push({
+            ...sec,
+            id: mIdx === 0 ? sec.id : `${sec.id}__m${meetingIdx}`,
+            parentSectionId: sec.parentSectionId || sec.id,
+            meetingIndex: meetingIdx,
+            sectionNumber: matchedEntries.length > 1 ? `${sec.sectionNumber}-M${meetingIdx + 1}` : sec.sectionNumber,
+            instructorId: mapped.instructorId,
+            labEngineerId: mapped.labEngineerId,
+            assignedLabId: sec.assignedLabId || (mapped.isLab ? mapped.assignedSlot.roomId : undefined),
+            sessionType: mapped.isLab ? 'Lab' : 'Lecture',
+            componentType: mapped.isLab ? 'lab' : 'lecture',
+            isAtomicSession: true,
+            sessionsPerWeek: 1,
+            spanSlots: mapped.assignedSlot.spanSlots || (mapped.isLab ? 3 : 1),
+            assignedSlot: mapped.assignedSlot
+          });
+        });
+        return;
+      }
+
+      const singleMapped = mapSlotForEntry(sec, undefined, assign);
+      if (singleMapped?.assignedSlot) {
+        placedCount++;
+        newSections.push({
+          ...sec,
+          parentSectionId: sec.parentSectionId || sec.id,
+          instructorId: singleMapped.instructorId,
+          labEngineerId: singleMapped.labEngineerId,
+          assignedLabId: sec.assignedLabId || (singleMapped.isLab ? singleMapped.assignedSlot.roomId : undefined),
+          sessionType: singleMapped.isLab ? 'Lab' : 'Lecture',
+          componentType: singleMapped.isLab ? 'lab' : 'lecture',
+          spanSlots: singleMapped.assignedSlot.spanSlots || (singleMapped.isLab ? 3 : 1),
+          assignedSlot: singleMapped.assignedSlot
+        });
+        return;
+      }
+
+      if (sec.assignedSlot) {
+        placedCount++;
+      } else {
+        unplacedCount++;
+      }
+      newSections.push(sec);
     });
 
     const roomUtilization = Number(
@@ -3642,10 +4121,10 @@ export const institutionalStore = {
 
     const newScenario: TimetableScenario = {
       id: params.versionId || `scen-${Date.now()}`,
-      termId: activeTerm?.id || 'term-spring-2026',
+      termId: activeTerm?.id || '',
       name: params.strategyName,
       version: `v${currentStore.scenarios.length + 1}.0`,
-      status: isValid ? 'published' : 'draft',
+      status: 'draft',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       author: currentStore.institutionProfile?.registrarName || getStoredUser()?.name || 'Administrator',
@@ -3922,4 +4401,16 @@ export function useInstitutionalData(): InstitutionalDataStore {
   }, []);
 
   return data;
+}
+
+export function useWorkspaceLoadState(): WorkspaceLoadState {
+  const [state, setState] = useState<WorkspaceLoadState>(institutionalStore.getWorkspaceLoadState());
+
+  useEffect(() => {
+    return institutionalStore.subscribe(() => {
+      setState(institutionalStore.getWorkspaceLoadState());
+    });
+  }, []);
+
+  return state;
 }

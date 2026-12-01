@@ -9,6 +9,7 @@ from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     ADMIN_ROLES,
     CATALOG_MANAGER_ROLES,
+    FACULTY_ROLES,
     assert_institution_access,
     get_query_param,
     load_university_optimization_inputs,
@@ -42,7 +43,7 @@ ALLOWED_DISRUPTION_TYPES = {
 async def report_disruption_and_reschedule(request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(
         request,
-        allowed_roles=[*CATALOG_MANAGER_ROLES, "faculty", "instructor", "br"],
+        allowed_roles=[*CATALOG_MANAGER_ROLES, *FACULTY_ROLES, "br"],
     )
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
@@ -333,6 +334,12 @@ def approve_rescheduling_proposal(proposalId: str, request: Request) -> Dict[str
         proposed_assign = prop.get("proposed_assignments")
         if isinstance(proposed_assign, dict) and proposed_assign:
             inputs = load_university_optimization_inputs(uni_id)
+            valid_session_ids = {s["id"] for s in client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"}, select="id")}
+            valid_classroom_ids = {r["id"] for r in client.select("classrooms", filters={"institution_id": f"eq.{uni_id}"}, select="id")}
+            valid_lab_ids = {l["id"] for l in client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}, select="id")}
+            valid_batch_ids = {b["id"] for b in client.select("batches", filters={"institution_id": f"eq.{uni_id}"}, select="id")}
+            valid_instructor_ids = {i["id"] for i in client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}, select="id")}
+            valid_dept_ids = {d["id"] for d in client.select("departments", filters={"institution_id": f"eq.{uni_id}"}, select="id")}
             entries = _build_timetable_entries(
                 uni_id=uni_id,
                 version_id=new_tt_id,
@@ -341,6 +348,12 @@ def approve_rescheduling_proposal(proposalId: str, request: Request) -> Dict[str
                 courses=inputs["courses"],
                 period_len=inputs["time_config"].period_length_minutes,
                 lab_len=inputs["time_config"].lab_duration_minutes,
+                valid_session_ids=valid_session_ids,
+                valid_classroom_ids=valid_classroom_ids,
+                valid_lab_ids=valid_lab_ids,
+                valid_batch_ids=valid_batch_ids,
+                valid_instructor_ids=valid_instructor_ids,
+                valid_dept_ids=valid_dept_ids,
             )
             if entries:
                 client.insert("timetable_entries", entries)

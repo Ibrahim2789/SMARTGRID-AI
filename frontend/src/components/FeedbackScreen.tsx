@@ -1,18 +1,14 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { RouteType } from './SmartGridNav';
-import { useInstitutionalData, institutionalStore } from '../data/store';
+import { useInstitutionalData, institutionalStore, useWorkspaceLoadState } from '../data/store';
 import { buildMatrixSchedule } from '../data/solverAdapter';
 import { computeAcademicScheduleConfig, getCoveredPeriodsForAssignment } from '../types/institutional';
 import {
   ThumbsUp,
   MessageSquarePlus,
   Check,
-  Clock,
   ArrowRight,
   ShieldCheck,
-  Sparkles,
-  Building2,
-  Lock,
   Calendar,
   Search,
   ChevronDown,
@@ -26,17 +22,21 @@ import {
   X,
   BarChart3,
   Activity,
-  History
+  History,
+  UserCheck
 } from 'lucide-react';
 import { showAppPopup } from './ToastPopupHost';
+import { DashboardSkeleton, TableSkeleton, InlineButtonLoader } from './loading';
 import {
   getStoredUser,
   AuthenticatedVotingUser,
+  BackendAnalyticsOverviewDTO,
   createFeedbackProposalBackend,
   voteFeedbackProposalBackend,
   restoreTimetableBackend,
   updateConstraintBackend,
-  fetchInstitutionWorkspace
+  fetchInstitutionWorkspace,
+  fetchAnalyticsOverviewBackend
 } from '../services/votingApi';
 
 interface FeedbackScreenProps {
@@ -48,8 +48,9 @@ type InsightTab = 'analytics' | 'optimization' | 'history';
 
 export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, currentUser }) => {
   const store = useInstitutionalData();
+  const workspaceLoad = useWorkspaceLoadState();
   const computedTiming = computeAcademicScheduleConfig(store.timeStructure);
-  const { scheduleData, conflicts } = buildMatrixSchedule(store);
+  const { conflicts } = buildMatrixSchedule(store);
   const polls = store.feedbackPolls || [];
 
   const [activeTab, setActiveTab] = useState<InsightTab>(() => {
@@ -90,6 +91,35 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
   const [roomTypeFilter, setRoomTypeFilter] = useState<'ALL' | 'lecture' | 'lab'>('ALL');
   const [roomSortBy, setRoomSortBy] = useState<'occupancy' | 'code' | 'capacity'>('occupancy');
   const [expandedRoomId, setExpandedRoomId] = useState<string | null>(null);
+  const [backendAnalytics, setBackendAnalytics] = useState<BackendAnalyticsOverviewDTO | null>(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+  const [isSubmittingProposal, setIsSubmittingProposal] = useState(false);
+  const [votingPollKey, setVotingPollKey] = useState<string | null>(null);
+  const [restoringScenarioId, setRestoringScenarioId] = useState<string | null>(null);
+  const [togglingRuleId, setTogglingRuleId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeTab !== 'analytics') return;
+    const authUser = currentUser?.token ? (currentUser as AuthenticatedVotingUser) : getStoredUser();
+    if (!authUser?.token) return;
+    const instId =
+      store.institutionProfile?.id ||
+      authUser.institutionId ||
+      institutionalStore.getCurrentInstitutionId();
+    let cancelled = false;
+    setLoadingAnalytics(true);
+    fetchAnalyticsOverviewBackend(authUser, instId)
+      .then(data => {
+        if (!cancelled) setBackendAnalytics(data);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingAnalytics(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, currentUser?.token, store.institutionProfile?.id]);
 
   // =========================================================================
   // SCREEN 2 STATE: OPTIMIZATION RESULTS EXPANDABLE SECTIONS
@@ -130,6 +160,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
 
   const handleSubmitProposal = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingProposal) return;
     if (!title.trim() || !description.trim()) return;
     const authUser = resolveAuthUser();
     const instId =
@@ -146,6 +177,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
       return;
     }
 
+    setIsSubmittingProposal(true);
     try {
       const res = await createFeedbackProposalBackend(authUser, {
         universityId: instId,
@@ -179,10 +211,13 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
         message: err?.message || 'Unable to save schedule proposal to Supabase.',
         variant: 'error'
       });
+    } finally {
+      setIsSubmittingProposal(false);
     }
   };
 
   const handleRestoreVersion = async (scenarioId: string, scenarioName: string, version: string) => {
+    if (restoringScenarioId) return;
     const authUser = resolveAuthUser();
     const instId =
       store.institutionProfile?.id ||
@@ -197,6 +232,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
       return;
     }
 
+    setRestoringScenarioId(scenarioId);
     try {
       await restoreTimetableBackend(authUser, scenarioId);
       const workspace = await fetchInstitutionWorkspace(authUser, instId);
@@ -208,6 +244,8 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
         message: err?.message || 'Unable to restore timetable baseline in Supabase.',
         variant: 'error'
       });
+    } finally {
+      setRestoringScenarioId(null);
     }
   };
 
@@ -515,7 +553,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
           SHARED PAGE HEADER WITH SCREEN-SPECIFIC TITLE, PURPOSE & ACTIONS
          ===================================================================== */}
       <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-[#E4E2DA]">
-        <div className="space-y-1">
+        <div>
           <h1 className="font-serif-editorial text-3xl sm:text-4xl text-[#171717] tracking-tight">
             {activeTab === 'analytics'
               ? 'Schedule Analytics'
@@ -523,14 +561,6 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
               ? 'Optimization Results'
               : 'Schedule History'}
           </h1>
-
-          <p className="text-xs sm:text-sm text-[#77766F]">
-            {activeTab === 'analytics'
-              ? 'University-wide timetable coverage, daily workload, and facility occupancy.'
-              : activeTab === 'optimization'
-              ? 'Hard constraint verification, soft preference weights, and solver metrics.'
-              : 'Saved timetable baselines and stakeholder adjustment proposals.'}
-          </p>
         </div>
 
         {/* Right Controls: Direct Screen Switcher + Primary Screen Actions */}
@@ -615,6 +645,15 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
         </div>
       </header>
 
+      {(workspaceLoad.isLoading && store.sections.length === 0 && store.scenarios.length === 0) ||
+      (activeTab === 'analytics' && loadingAnalytics && !backendAnalytics && store.rooms.length === 0) ? (
+        activeTab === 'history' ? (
+          <TableSkeleton showHeader={true} rows={5} columns={5} />
+        ) : (
+          <DashboardSkeleton showHero={false} metricCount={4} cardCount={2} />
+        )
+      ) : (
+        <>
       {/* =====================================================================
           SCREEN 1: SCHEDULE ANALYTICS
           Focus: Compact KPI strip, Daily Workload Table, Full Room Utilization Table
@@ -983,6 +1022,151 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
               </table>
             </div>
           </section>
+
+          {/* 4. Course Staff & Laboratory Assignment Readiness + Staff Workload Overview */}
+          <section className="sf-card-white overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E4E2DA] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <h2 className="font-serif-editorial text-xl text-[#171717]">
+                Course Assignment Readiness &amp; Staff Workload
+              </h2>
+              {(!currentUser?.systemRole ||
+                ['admin', 'registrar', 'coordinator', 'university_admin', 'super_admin', 'timetable_manager'].includes(
+                  String(currentUser.systemRole).toLowerCase()
+                )) && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('assignments')}
+                  className="btn-secondary h-8 px-3 text-xs shrink-0 inline-flex items-center gap-1.5"
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  <span>Manage Assignments</span>
+                </button>
+              )}
+            </div>
+
+            {(() => {
+              const readiness = backendAnalytics?.assignmentReadiness;
+              const staffRows = backendAnalytics?.staffWorkloadSummary || [];
+              const totalOff = readiness?.totalOfferings ?? store.sections.length;
+              const assignedOff =
+                readiness?.completeCount ??
+                store.sections.filter(s => Boolean(s.instructorId) && (s.sessionType !== 'Lab' || Boolean(s.labEngineerId))).length;
+              const unassignedOff =
+                readiness?.unassignedCount ??
+                store.sections.filter(s => !s.instructorId).length;
+              const invalidOff = readiness?.invalidCount ?? 0;
+              const readinessPct =
+                totalOff > 0
+                  ? Math.round(((readiness?.generationReadyCount ?? assignedOff) / totalOff) * 100)
+                  : 100;
+
+              return (
+                <div className="divide-y divide-[#E4E2DA]">
+                  <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA]">
+                    <div className="px-5 py-3.5">
+                      <div className="text-[11px] font-medium text-[#77766F]">Solver Readiness</div>
+                      <div className="font-serif-editorial text-2xl text-[#171717] font-mono-tabular mt-0.5">
+                        {readinessPct}%
+                      </div>
+                    </div>
+                    <div className="px-5 py-3.5">
+                      <div className="text-[11px] font-medium text-[#77766F]">Fully Assigned Offerings</div>
+                      <div className="font-serif-editorial text-2xl text-[#171717] font-mono-tabular mt-0.5">
+                        {assignedOff} <span className="text-xs font-sans text-[#77766F]">/ {totalOff}</span>
+                      </div>
+                    </div>
+                    <div className="px-5 py-3.5">
+                      <div className="text-[11px] font-medium text-[#77766F]">Unassigned Offerings</div>
+                      <div className={`font-serif-editorial text-2xl font-mono-tabular mt-0.5 ${unassignedOff > 0 ? 'text-[#8B5E00]' : 'text-[#171717]'}`}>
+                        {unassignedOff}
+                      </div>
+                    </div>
+                    <div className="px-5 py-3.5">
+                      <div className="text-[11px] font-medium text-[#77766F]">Validation Blockers</div>
+                      <div className={`font-serif-editorial text-2xl font-mono-tabular mt-0.5 ${invalidOff > 0 ? 'text-[#8B1E1E]' : 'text-[#171717]'}`}>
+                        {invalidOff}
+                      </div>
+                    </div>
+                  </div>
+
+                  {staffRows.length > 0 && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                            <th className="py-2.5 px-5">Staff Member</th>
+                            <th className="py-2.5 px-4">Role</th>
+                            <th className="py-2.5 px-4">Courses</th>
+                            <th className="py-2.5 px-4">Weekly Load</th>
+                            <th className="py-2.5 px-4 w-48">Utilization</th>
+                            <th className="py-2.5 px-5 text-right">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E4E2DA] text-xs">
+                          {staffRows.slice(0, 12).map(st => {
+                            const isOverloaded = st.currentWeeklyHours > st.maxWeeklyHours;
+                            const isNearCap = !isOverloaded && st.utilizationPct >= 85;
+                            const isIdle = st.currentWeeklyHours === 0;
+                            const statusColor = isOverloaded
+                              ? 'text-[#8B1E1E]'
+                              : isNearCap
+                              ? 'text-[#8B5E00]'
+                              : isIdle
+                              ? 'text-[#77766F]'
+                              : 'text-[#1B5E20]';
+                            const statusLabel = isOverloaded
+                              ? 'Overloaded'
+                              : isNearCap
+                              ? 'Near Cap'
+                              : isIdle
+                              ? 'Idle'
+                              : 'Balanced';
+                            return (
+                              <tr key={st.id} className="hover:bg-[#F7F6EF]/60 transition-colors">
+                                <td className="py-2.5 px-5 font-semibold text-[#171717]">
+                                  {st.name}
+                                  {st.departmentCode && (
+                                    <span className="ml-2 text-[11px] font-mono-tabular font-normal text-[#77766F]">
+                                      {st.departmentCode}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-4 text-[#57564F]">
+                                  {st.staffRole === 'lab_engineer' ? 'Lab Engineer' : 'Faculty'}
+                                </td>
+                                <td className="py-2.5 px-4 font-mono-tabular text-[#57564F]">
+                                  {st.assignedCoursesCount}
+                                </td>
+                                <td className="py-2.5 px-4 font-mono-tabular text-[#171717]">
+                                  {st.currentWeeklyHours} / {st.maxWeeklyHours} hrs
+                                </td>
+                                <td className="py-2.5 px-4">
+                                  <div className="flex items-center gap-2">
+                                    <div className="flex-1 h-2 rounded-full bg-[#F7F6EF] border border-[#E4E2DA] overflow-hidden">
+                                      <div
+                                        className="h-full bg-[#171717] rounded-full"
+                                        style={{ width: `${Math.min(100, Math.max(0, st.utilizationPct))}%` }}
+                                      />
+                                    </div>
+                                    <span className="font-mono-tabular text-[#171717] w-9 text-right">
+                                      {st.utilizationPct}%
+                                    </span>
+                                  </div>
+                                </td>
+                                <td className={`py-2.5 px-5 text-right font-semibold ${statusColor}`}>
+                                  {statusLabel}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </section>
         </div>
       )}
 
@@ -1268,11 +1452,14 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                         <input
                           type="checkbox"
                           checked={rule.enabled}
+                          disabled={togglingRuleId === rule.id}
                           onChange={async e => {
+                            if (togglingRuleId) return;
                             const nextEnabled = e.target.checked;
                             const authUser = resolveAuthUser();
                             institutionalStore.toggleConstraint(rule.id, nextEnabled);
                             if (authUser?.token) {
+                              setTogglingRuleId(rule.id);
                               try {
                                 await updateConstraintBackend(authUser, rule.id, { enabled: nextEnabled });
                               } catch (err: any) {
@@ -1282,10 +1469,12 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                   message: err?.message || 'Unable to update constraint in Supabase.',
                                   variant: 'error'
                                 });
+                              } finally {
+                                setTogglingRuleId(null);
                               }
                             }
                           }}
-                          className="rounded border-[#D5D3CB] text-[#171717]"
+                          className="rounded border-[#D5D3CB] text-[#171717] disabled:opacity-50"
                         />
                         <span>{rule.name}</span>
                       </label>
@@ -1300,10 +1489,6 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                         </span>
                       </div>
                     </div>
-
-                    <p className="text-[11px] text-[#77766F] leading-relaxed">
-                      {rule.description}
-                    </p>
 
                     {rule.enabled && (
                       <div className="flex items-center gap-2 pt-0.5">
@@ -1455,30 +1640,26 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
 
             {showSolverTelemetry && (
               <div className="p-5 bg-[#F7F6EF] border-t border-[#E4E2DA] grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-                <div className="space-y-1">
-                  <div className="font-semibold text-[#171717]">Solver Architecture</div>
-                  <p className="text-[#57564F] leading-relaxed">
-                    Constraint-tightness heuristic + CP-SAT combinatorial verification. Prioritizes continuous 3-hour labs first, followed by high-enrollment lectures.
-                  </p>
+                <div>
+                  <div className="text-[#77766F]">Scheduling Engine</div>
+                  <div className="font-semibold text-[#171717] mt-0.5">
+                    Automatic Hybrid Scheduler
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <div className="font-semibold text-[#171717]">University Policy Scope</div>
-                  <p className="text-[#57564F] leading-relaxed">
-                    Policy Mode:{' '}
-                    <strong className="text-[#171717]">
-                      {store.institutionProfile?.timetableManagementPolicy === 'department_wise'
-                        ? 'Department-Wise Scheduling'
-                        : 'Whole-University Integrated'}
-                    </strong>
-                    . Prevents cross-department shared room and faculty collisions.
-                  </p>
+                <div>
+                  <div className="text-[#77766F]">Policy Mode</div>
+                  <div className="font-semibold text-[#171717] mt-0.5">
+                    {store.institutionProfile?.timetableManagementPolicy === 'department_wise'
+                      ? 'Department-Wise'
+                      : 'Whole-University Integrated'}
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <div className="font-semibold text-[#171717]">Operating Grid Parameters</div>
-                  <p className="text-[#57564F] font-mono-tabular leading-relaxed">
-                    Hours: {computedTiming.operatingHoursLabel} · {periods.length} slots/day ·{' '}
-                    {computedTiming.periodLengthMinutes}m lectures · {computedTiming.labDurationHoursLabel} labs.
-                  </p>
+                <div>
+                  <div className="text-[#77766F]">Grid</div>
+                  <div className="font-semibold text-[#171717] font-mono-tabular mt-0.5">
+                    {computedTiming.operatingHoursLabel} · {periods.length} slots/day ·{' '}
+                    {computedTiming.periodLengthMinutes}m lectures · {computedTiming.labDurationHoursLabel} labs
+                  </div>
                 </div>
               </div>
             )}
@@ -1696,15 +1877,17 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                               {!isPublished && (
                                 <button
                                   type="button"
-                                  disabled={(sc.metrics?.clashCount ?? 0) > 0}
+                                  disabled={(sc.metrics?.clashCount ?? 0) > 0 || restoringScenarioId !== null}
                                   title={(sc.metrics?.clashCount ?? 0) > 0 ? 'Resolve hard clashes before publishing' : 'Restore & Publish this version'}
                                   onClick={() =>
                                     handleRestoreVersion(sc.id, sc.name, sc.version)
                                   }
                                   className="px-2.5 py-1 rounded-lg bg-[#F7F6EF] border border-[#E4E2DA] hover:bg-[#EDEAE0] disabled:opacity-45 disabled:cursor-not-allowed text-[11px] font-semibold text-[#171717] inline-flex items-center gap-1 cursor-pointer"
                                 >
-                                  <RotateCcw className="w-3 h-3" />
-                                  <span>{(sc.metrics?.clashCount ?? 0) > 0 ? 'Invalid Draft' : 'Restore'}</span>
+                                  <InlineButtonLoader loading={restoringScenarioId === sc.id} loadingText="Restoring...">
+                                    <RotateCcw className="w-3 h-3" />
+                                    <span>{(sc.metrics?.clashCount ?? 0) > 0 ? 'Invalid Draft' : 'Restore'}</span>
+                                  </InlineButtonLoader>
                                 </button>
                               )}
                             </div>
@@ -1888,7 +2071,9 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                 <div className="flex items-center gap-2 shrink-0">
                                   <button
                                     type="button"
+                                    disabled={votingPollKey?.startsWith(`${poll.id}:`)}
                                     onClick={async () => {
+                                      if (votingPollKey) return;
                                       const authUser = resolveAuthUser();
                                       if (!authUser?.token) {
                                         showAppPopup({
@@ -1898,6 +2083,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                         });
                                         return;
                                       }
+                                      setVotingPollKey(`${poll.id}:approve`);
                                       try {
                                         const res = await voteFeedbackProposalBackend(authUser, poll.id, 'approve');
                                         const updated = (res.proposal || {}) as Record<string, unknown>;
@@ -1913,21 +2099,30 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                           message: err?.message || 'Unable to record vote in Supabase.',
                                           variant: 'error'
                                         });
+                                      } finally {
+                                        setVotingPollKey(null);
                                       }
                                     }}
-                                    className={
+                                    className={`${
                                       poll.userVote === 'approve'
                                         ? 'btn-primary h-8 text-xs'
                                         : 'btn-secondary h-8 text-xs'
-                                    }
+                                    } disabled:opacity-60 disabled:cursor-not-allowed`}
                                   >
-                                    <ThumbsUp className="w-3.5 h-3.5" />
-                                    <span>Endorse ({poll.votesApprove})</span>
+                                    <InlineButtonLoader
+                                      loading={votingPollKey === `${poll.id}:approve`}
+                                      loadingText="Endorsing..."
+                                    >
+                                      <ThumbsUp className="w-3.5 h-3.5" />
+                                      <span>Endorse ({poll.votesApprove})</span>
+                                    </InlineButtonLoader>
                                   </button>
 
                                   <button
                                     type="button"
+                                    disabled={votingPollKey?.startsWith(`${poll.id}:`)}
                                     onClick={async () => {
+                                      if (votingPollKey) return;
                                       const authUser = resolveAuthUser();
                                       if (!authUser?.token) {
                                         showAppPopup({
@@ -1937,6 +2132,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                         });
                                         return;
                                       }
+                                      setVotingPollKey(`${poll.id}:revise`);
                                       try {
                                         const res = await voteFeedbackProposalBackend(authUser, poll.id, 'revise');
                                         const updated = (res.proposal || {}) as Record<string, unknown>;
@@ -1952,15 +2148,22 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                           message: err?.message || 'Unable to record vote in Supabase.',
                                           variant: 'error'
                                         });
+                                      } finally {
+                                        setVotingPollKey(null);
                                       }
                                     }}
-                                    className={
+                                    className={`${
                                       poll.userVote === 'revise'
                                         ? 'btn-primary h-8 text-xs'
                                         : 'btn-secondary h-8 text-xs'
-                                    }
+                                    } disabled:opacity-60 disabled:cursor-not-allowed`}
                                   >
-                                    <span>Request Revision ({poll.votesRevise})</span>
+                                    <InlineButtonLoader
+                                      loading={votingPollKey === `${poll.id}:revise`}
+                                      loadingText="Submitting..."
+                                    >
+                                      <span>Request Revision ({poll.votesRevise})</span>
+                                    </InlineButtonLoader>
                                   </button>
                                 </div>
                               </div>
@@ -1975,6 +2178,8 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
             </div>
           </section>
         </div>
+      )}
+        </>
       )}
 
       {/* =====================================================================
@@ -2082,13 +2287,20 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
               <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[#E4E2DA]">
                 <button
                   type="button"
+                  disabled={isSubmittingProposal}
                   onClick={() => setShowNewProposalModal(false)}
-                  className="btn-secondary text-xs h-9 px-4"
+                  className="btn-secondary text-xs h-9 px-4 disabled:opacity-60"
                 >
                   Cancel
                 </button>
-                <button type="submit" className="btn-primary text-xs h-9 px-5">
-                  <span>Publish Proposal</span>
+                <button
+                  type="submit"
+                  disabled={isSubmittingProposal}
+                  className="btn-primary text-xs h-9 px-5 disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  <InlineButtonLoader loading={isSubmittingProposal} loadingText="Publishing...">
+                    <span>Publish Proposal</span>
+                  </InlineButtonLoader>
                 </button>
               </div>
             </form>
