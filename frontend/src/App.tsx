@@ -350,12 +350,18 @@ export default function App() {
       campusName?: string;
     }
   ) => {
-    if (user.institutionId) {
-      institutionalStore.switchInstitution(user.institutionId);
+    if (!user || typeof user !== 'object') {
+      throw new Error('Authentication failed: no valid user session was returned.');
     }
-    persistUser(user);
-    syncUserCohortInStore(user);
-    void hydrateBackendWorkspace(user);
+    const resolvedInstId = user.institutionId || options?.institutionId || '';
+    const normalizedUser =
+      resolvedInstId && !user.institutionId ? { ...user, institutionId: resolvedInstId } : user;
+    if (normalizedUser.institutionId) {
+      institutionalStore.switchInstitution(normalizedUser.institutionId);
+    }
+    persistUser(normalizedUser);
+    syncUserCohortInStore(normalizedUser);
+    void hydrateBackendWorkspace(normalizedUser);
     setShowAuthPage(false);
     if (options?.launchOnboardingModal && options.institutionId) {
       setPendingOnboarding({

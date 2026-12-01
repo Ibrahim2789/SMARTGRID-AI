@@ -255,6 +255,115 @@ function normalizeInstitutionRow(raw: Record<string, unknown>): RegisteredInstit
   };
 }
 
+function sleepMs(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function isServerStartingResponse(res: Response, rawText: string, contentType: string): boolean {
+  const lowType = contentType.toLowerCase();
+  const lowBody = rawText.trimStart().toLowerCase();
+  const looksLikeHtml =
+    lowType.includes('text/html') ||
+    lowBody.startsWith('<!doctype') ||
+    lowBody.startsWith('<html');
+  if (!looksLikeHtml) {
+    // Also treat express proxy boot-wait JSON (502/503) as waking up
+    if ((res.status === 502 || res.status === 503) && lowBody.includes('temporarily unreachable')) {
+      return true;
+    }
+    if (res.status === 503 && lowBody.includes('still starting up')) {
+      return true;
+    }
+    return false;
+  }
+  const titleMatch = rawText.match(/<title[^>]*>([^<]+)<\/title>/i);
+  const title = (titleMatch ? titleMatch[1] : '').trim().toLowerCase();
+  return (
+    title.includes('starting server') ||
+    lowBody.includes('starting server...') ||
+    lowBody.includes('starting server')
+  );
+}
+
+async function waitForBackendServerReady(
+  maxWaitMs = 20000,
+  signal?: AbortSignal | null
+): Promise<boolean> {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    if (signal?.aborted) return false;
+    try {
+      const healthRes = await fetch('/api/health', {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'same-origin',
+        signal
+      });
+      const ct = (healthRes.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('application/json') && healthRes.ok) {
+        return true;
+      }
+    } catch (err) {
+      if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        return false;
+      }
+    }
+    await sleepMs(1000, signal).catch(() => {});
+  }
+  return false;
+}
+
+async function resilientApiFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  maxWakeupWaitMs = 20000
+): Promise<Response> {
+  const requestInit: RequestInit = {
+    credentials: 'same-origin',
+    ...init
+  };
+  const maxAttempts = 3;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const res = await fetch(input, requestInit);
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('application/json')) {
+      return res;
+    }
+    // Clone before reading so callers can still read res.text()/res.json() normally
+    const sampleText = await res
+      .clone()
+      .text()
+      .catch(() => '');
+    const isWakingUp = isServerStartingResponse(res, sampleText, contentType);
+    if (!isWakingUp || attempt === maxAttempts - 1) {
+      return res;
+    }
+    const canReplay = !(requestInit.body instanceof ReadableStream);
+    if (!canReplay) {
+      return res;
+    }
+    const ready = await waitForBackendServerReady(maxWakeupWaitMs, requestInit.signal);
+    if (!ready) {
+      return res;
+    }
+  }
+  return fetch(input, requestInit);
+}
+
 export async function fetchInstitutionsApi(token?: string): Promise<RegisteredInstitutionDTO[]> {
   try {
     const authToken = token ?? getStoredUser()?.token;
@@ -262,7 +371,7 @@ export async function fetchInstitutionsApi(token?: string): Promise<RegisteredIn
     if (authToken) {
       headers['Authorization'] = `Bearer ${authToken}`;
     }
-    const res = await fetch('/api/institutions', { headers });
+    const res = await resilientApiFetch('/api/institutions', { headers }, 8000);
     const data = await res.json().catch(() => ({ institutions: [] }));
     const list = Array.isArray(data.institutions) ? data.institutions : [];
     return list.map((row: Record<string, unknown>) => normalizeInstitutionRow(row));
@@ -273,12 +382,97 @@ export async function fetchInstitutionsApi(token?: string): Promise<RegisteredIn
 
 export async function fetchPublicBatches(institutionId?: string): Promise<PublicBatchOption[]> {
   const query = institutionId ? `?institutionId=${encodeURIComponent(institutionId)}` : '';
-  const res = await fetch(`/api/auth/batches-public${query}`);
+  const res = await resilientApiFetch(`/api/auth/batches-public${query}`, undefined, 8000);
   const data = await res.json().catch(() => ({ batches: [] }));
   if (!res.ok) {
     throw new Error(data.error || 'Failed to load batches.');
   }
   return (data.batches || []) as PublicBatchOption[];
+}
+
+function describeHtmlApiResponse(res: Response, rawText: string, contentType: string): string {
+  const titleMatch = rawText.match(/<title[^>]*>([^<]+)<\/title>/i);
+  const pageTitle = titleMatch ? titleMatch[1].trim() : '';
+  let responsePath = '';
+  try {
+    responsePath = res.url ? new URL(res.url).pathname : '';
+  } catch {
+    responsePath = res.url || '';
+  }
+
+  if (pageTitle.toLowerCase().includes('starting server') || rawText.toLowerCase().includes('starting server...')) {
+    return 'The SmartGrid preview server was waking up from idle ("Starting Server..."). Wait a few seconds and click submit again.';
+  }
+
+  const isCookieCheck =
+    responsePath.includes('__cookie_check') ||
+    pageTitle.toLowerCase() === 'cookie check' ||
+    rawText.includes('__SECURE-aistudio_auth_flow_may_set_cookies');
+
+  if (isCookieCheck) {
+    return 'Preview session cookie check intercepted the /api request (/__cookie_check.html). Open the Development App URL in a new standalone browser tab (or enable third-party cookies for this preview and refresh), then submit again.';
+  }
+
+  const isStaticSpaHtml =
+    pageTitle.toLowerCase().includes('smartgrid ai') ||
+    rawText.includes('/src/main.tsx') ||
+    rawText.includes('<div id="root"></div>');
+
+  if (isStaticSpaHtml) {
+    return `Received the SmartGrid frontend HTML page instead of API JSON (HTTP ${res.status}${responsePath ? ` at ${responsePath}` : ''}). This host is serving static files without the Express + FastAPI backend proxy—open the Development App URL or run npm run dev.`;
+  }
+
+  return `Backend API returned an HTML page${pageTitle ? ` ("${pageTitle}")` : ''} instead of JSON (HTTP ${res.status}, content-type: ${contentType || 'unknown'}${responsePath ? `, path: ${responsePath}` : ''}). Refresh the preview and verify the backend server is running.`;
+}
+
+async function parseJsonPayloadOrThrow(
+  res: Response,
+  fallbackError: string
+): Promise<Record<string, any>> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const rawText = await res.text().catch(() => '');
+  let data: Record<string, any> = {};
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText);
+      if (parsed && typeof parsed === 'object') {
+        data = parsed as Record<string, any>;
+      }
+    } catch {
+      const trimmed = rawText.trimStart().toLowerCase();
+      const looksLikeHtml =
+        contentType.includes('text/html') ||
+        trimmed.startsWith('<!doctype') ||
+        trimmed.startsWith('<html');
+      if (looksLikeHtml) {
+        throw new Error(describeHtmlApiResponse(res, rawText, contentType));
+      }
+      if (res.ok) {
+        throw new Error(
+          `Backend API returned an invalid non-JSON response (HTTP ${res.status}, content-type: ${contentType || 'unknown'}). Ensure the SmartGrid backend server is running and /api requests are proxied.`
+        );
+      }
+      throw new Error(fallbackError);
+    }
+  }
+  return data;
+}
+
+async function parseAuthJsonResponse(
+  res: Response,
+  fallbackError: string
+): Promise<Record<string, any>> {
+  const data = await parseJsonPayloadOrThrow(res, fallbackError);
+  if (!res.ok) {
+    const detailStr =
+      typeof data.detail === 'string'
+        ? data.detail
+        : typeof data.detail?.error === 'string'
+        ? data.detail.error
+        : '';
+    throw new Error(String(data.error || detailStr || fallbackError));
+  }
+  return data;
 }
 
 export async function registerStudentAccount(payload: {
@@ -292,16 +486,16 @@ export async function registerStudentAccount(payload: {
   confirmPassword: string;
   institutionId?: string;
 }): Promise<AuthenticatedVotingUser> {
-  const res = await fetch('/api/auth/register-student', {
+  const res = await resilientApiFetch('/api/auth/register-student', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || 'Student registration failed.');
+  const data = await parseAuthJsonResponse(res, 'Student registration failed.');
+  if (!data.user || typeof data.user !== 'object') {
+    throw new Error('Student account response did not include a valid user session.');
   }
-  markSessionActive(data.user);
+  markSessionActive(data.user as AuthenticatedVotingUser);
   return data.user as AuthenticatedVotingUser;
 }
 
@@ -313,16 +507,16 @@ export async function activateFacultyAccount(payload: {
   password: string;
   confirmPassword: string;
 }): Promise<AuthenticatedVotingUser> {
-  const res = await fetch('/api/auth/activate-faculty', {
+  const res = await resilientApiFetch('/api/auth/activate-faculty', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || 'Faculty account activation failed.');
+  const data = await parseAuthJsonResponse(res, 'Faculty account activation failed.');
+  if (!data.user || typeof data.user !== 'object') {
+    throw new Error('Faculty activation response did not include a valid user session.');
   }
-  markSessionActive(data.user);
+  markSessionActive(data.user as AuthenticatedVotingUser);
   return data.user as AuthenticatedVotingUser;
 }
 
@@ -348,21 +542,29 @@ export async function registerUniversityAccount(payload: {
   institutionCode: string;
   user: AuthenticatedVotingUser;
 }> {
-  const res = await fetch('/api/institutions/register', {
+  const res = await resilientApiFetch('/api/institutions/register', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || 'Failed to register university.');
+  const data = await parseAuthJsonResponse(res, 'Failed to register university.');
+  const user = data.user as AuthenticatedVotingUser | undefined;
+  const institutionId = String(data.institutionId || user?.institutionId || '').trim();
+  if (!institutionId || !user || typeof user !== 'object') {
+    throw new Error(
+      'University registration did not receive a valid workspace and administrator session from the backend API.'
+    );
   }
-  markSessionActive(data.user);
+  const normalizedUser: AuthenticatedVotingUser = {
+    ...user,
+    institutionId: user.institutionId || institutionId
+  };
+  markSessionActive(normalizedUser);
   return {
-    institutionId: data.institutionId,
-    institutionName: data.institutionName || payload.name,
-    institutionCode: data.institutionCode || payload.code.toUpperCase(),
-    user: data.user as AuthenticatedVotingUser
+    institutionId,
+    institutionName: String(data.institutionName || payload.name),
+    institutionCode: String(data.institutionCode || payload.code.toUpperCase()),
+    user: normalizedUser
   };
 }
 
@@ -371,16 +573,16 @@ export async function loginWithBackend(
   password?: string,
   expectedPortalRole?: 'student' | 'br' | 'admin' | 'faculty'
 ): Promise<AuthenticatedVotingUser> {
-  const res = await fetch('/api/auth/login', {
+  const res = await resilientApiFetch('/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password, expectedPortalRole })
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || 'Authentication failed.');
+  const data = await parseAuthJsonResponse(res, 'Authentication failed.');
+  if (!data.user || typeof data.user !== 'object') {
+    throw new Error('Authentication response did not include a valid user session.');
   }
-  markSessionActive(data.user);
+  markSessionActive(data.user as AuthenticatedVotingUser);
   return data.user as AuthenticatedVotingUser;
 }
 
@@ -390,11 +592,15 @@ export async function verifyBackendSession(
   const epochAtStart = activeSessionEpoch;
   if (isSessionSignedOut) return null;
   try {
-    const res = await fetch('/api/auth/me', {
-      headers: {
-        Authorization: `Bearer ${token}`
-      }
-    });
+    const res = await resilientApiFetch(
+      '/api/auth/me',
+      {
+        headers: {
+          Authorization: `Bearer ${token}`
+        }
+      },
+      10000
+    );
     if (isSessionSignedOut || epochAtStart !== activeSessionEpoch) {
       return null;
     }
@@ -478,7 +684,7 @@ async function authorizedFetch<T>(
 
   let res: Response;
   try {
-    res = await fetch(url, {
+    res = await resilientApiFetch(url, {
       ...restInit,
       headers,
       signal: controller.signal
@@ -493,7 +699,16 @@ async function authorizedFetch<T>(
     if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
   }
 
-  const data = await res.json().catch(() => ({}));
+  const data = await parseJsonPayloadOrThrow(res, `Request failed (${res.status})`).catch(err => {
+    if (!res.ok) {
+      throw new AssignmentApiError(
+        err instanceof Error ? err.message : `Request failed (${res.status})`,
+        res.status,
+        {}
+      );
+    }
+    throw err;
+  });
   if (isSessionSignedOut || epochAtStart !== activeSessionEpoch) {
     throw new Error('Session changed or signed out.');
   }
@@ -839,8 +1054,10 @@ export interface UniversityDetectionResult {
 export async function detectUniversityByEmailApi(
   email: string
 ): Promise<UniversityDetectionResult> {
-  const res = await fetch(
-    `/api/auth/detect-university?email=${encodeURIComponent(email.trim())}`
+  const res = await resilientApiFetch(
+    `/api/auth/detect-university?email=${encodeURIComponent(email.trim())}`,
+    undefined,
+    6000
   );
   const data = await res.json().catch(() => ({ status: 'idle' }));
   return data as UniversityDetectionResult;
@@ -856,16 +1073,19 @@ export async function requestPasswordRecoveryApi(payload: {
   institutionName?: string;
   message: string;
 }> {
-  const res = await fetch('/api/auth/forgot-password', {
+  const res = await resilientApiFetch('/api/auth/forgot-password', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || 'Unable to process password recovery request.');
-  }
-  return data;
+  const data = await parseAuthJsonResponse(res, 'Unable to process password recovery request.');
+  return data as {
+    status: string;
+    accountFound: boolean;
+    role: string;
+    institutionName?: string;
+    message: string;
+  };
 }
 
 export interface BackendFitnessBreakdown {
@@ -1154,13 +1374,19 @@ export interface BackendStudentDirectoryDTO {
 export async function fetchDatabaseStatusApi(): Promise<{
   status: string;
   provider?: string;
+  serviceRoleConnected?: boolean;
+  supabaseConfigured?: boolean;
+  supabaseServiceRoleKeyValid?: boolean;
   error?: string;
 }> {
   try {
-    const res = await fetch('/api/database/status');
+    const res = await resilientApiFetch('/api/database/status', undefined, 8000);
     return (await res.json().catch(() => ({ status: 'unavailable' }))) as {
       status: string;
       provider?: string;
+      serviceRoleConnected?: boolean;
+      supabaseConfigured?: boolean;
+      supabaseServiceRoleKeyValid?: boolean;
       error?: string;
     };
   } catch {
@@ -1177,7 +1403,7 @@ export async function fetchInstitutionDataApi(
     if (stored?.token) {
       headers.Authorization = `Bearer ${stored.token}`;
     }
-    const res = await fetch(`/api/institutions/${encodeURIComponent(institutionId)}/data`, {
+    const res = await resilientApiFetch(`/api/institutions/${encodeURIComponent(institutionId)}/data`, {
       headers
     });
     if (!res.ok) return null;

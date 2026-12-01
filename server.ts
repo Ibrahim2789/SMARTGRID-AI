@@ -1,6 +1,6 @@
 import 'dotenv/config';
-import express, { Request, Response } from 'express';
-import { spawn, ChildProcess } from 'node:child_process';
+import express, { type Request, type Response } from 'express';
+import { spawn, type ChildProcess } from 'node:child_process';
 import http from 'node:http';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
@@ -12,6 +12,8 @@ const PYTHON_PORT = Number(process.env.PYTHON_BACKEND_PORT) || 8001;
 let pythonProcess: ChildProcess | null = null;
 let isShuttingDown = false;
 let isStarting = false;
+let isPythonReady = false;
+let pythonBootPromise: Promise<void> | null = null;
 
 function checkHealth(): Promise<boolean> {
   return new Promise((resolve) => {
@@ -28,19 +30,24 @@ function checkHealth(): Promise<boolean> {
       }
     );
     req.on('error', () => resolve(false));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
   });
 }
 
 async function startPythonFastApiBackend(): Promise<void> {
   if (await checkHealth()) {
+    isPythonReady = true;
     return;
   }
-  if (isStarting) {
-    return;
+  if (isStarting && pythonBootPromise) {
+    return pythonBootPromise;
   }
   isStarting = true;
 
-  return new Promise((resolve) => {
+  pythonBootPromise = new Promise((resolve) => {
     const backendDir = path.resolve(process.cwd(), 'backend');
     const mainScript = path.join(backendDir, 'main.py');
 
@@ -56,8 +63,11 @@ async function startPythonFastApiBackend(): Promise<void> {
     });
 
     let resolved = false;
-    const markReady = () => {
+    const markReady = (healthy = true) => {
       isStarting = false;
+      if (healthy) {
+        isPythonReady = true;
+      }
       if (!resolved) {
         resolved = true;
         resolve();
@@ -68,7 +78,7 @@ async function startPythonFastApiBackend(): Promise<void> {
       const text = chunk.toString();
       process.stdout.write(text);
       if (text.includes('Listening on') || text.includes('Uvicorn running on') || text.includes('already active')) {
-        markReady();
+        markReady(true);
       }
     });
 
@@ -76,13 +86,14 @@ async function startPythonFastApiBackend(): Promise<void> {
       const text = chunk.toString();
       process.stderr.write(text);
       if (text.includes('Uvicorn running on')) {
-        markReady();
+        markReady(true);
       }
     });
 
     pythonProcess.on('exit', (code, signal) => {
       pythonProcess = null;
       isStarting = false;
+      isPythonReady = false;
       if (!isShuttingDown && code !== 0) {
         console.warn(
           `[Python FastAPI Backend] Exited (code=${code}, signal=${signal}). Checking status in 2s...`
@@ -99,19 +110,42 @@ async function startPythonFastApiBackend(): Promise<void> {
     const pollInterval = setInterval(async () => {
       if (await checkHealth()) {
         clearInterval(pollInterval);
-        markReady();
+        markReady(true);
       }
     }, 150);
 
     setTimeout(() => {
       clearInterval(pollInterval);
-      markReady();
-    }, 4000);
+      markReady(false);
+    }, 6000);
   });
+
+  return pythonBootPromise;
+}
+
+async function ensurePythonBackendReady(maxWaitMs = 8000): Promise<boolean> {
+  if (isPythonReady) {
+    return true;
+  }
+  if (await checkHealth()) {
+    isPythonReady = true;
+    return true;
+  }
+  void startPythonFastApiBackend().catch(() => {});
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 150));
+    if (await checkHealth()) {
+      isPythonReady = true;
+      return true;
+    }
+  }
+  return false;
 }
 
 function stopPythonBackend() {
   isShuttingDown = true;
+  isPythonReady = false;
   if (pythonProcess && !pythonProcess.killed) {
     pythonProcess.kill('SIGTERM');
   }
@@ -128,8 +162,14 @@ process.on('SIGTERM', () => {
 });
 
 async function startServer() {
-  await runDatabaseMigrations();
-  await startPythonFastApiBackend();
+  // Kick off migration check and Python FastAPI backend concurrently so port 3000 binds fast
+  void runDatabaseMigrations()
+    .catch((err) => {
+      console.error('[DB Migration] Unexpected startup error:', err);
+    })
+    .finally(() => {
+      void startPythonFastApiBackend().catch(() => {});
+    });
 
   const app = express();
 
@@ -138,7 +178,17 @@ async function startServer() {
   });
 
   // Reverse proxy all /api/* requests directly to the Python FastAPI server on port 8001
-  app.use('/api', (req: Request, res: Response) => {
+  app.use('/api', async (req: Request, res: Response) => {
+    const ready = await ensurePythonBackendReady(8000);
+    if (!ready) {
+      if (!res.headersSent) {
+        res.status(503).json({
+          error: 'Python FastAPI backend is still starting up. Please retry in a moment.'
+        });
+      }
+      return;
+    }
+
     const targetPath = req.originalUrl || req.url;
     const forwardHeaders: Record<string, string | string[] | undefined> = {
       ...req.headers,
@@ -165,6 +215,7 @@ async function startServer() {
     );
 
     proxyReq.on('error', (err) => {
+      isPythonReady = false;
       if (!res.headersSent) {
         res.status(502).json({
           error: 'Python FastAPI backend is temporarily unreachable.',

@@ -12,7 +12,8 @@ import {
   activateFacultyAccount,
   registerUniversityAccount,
   detectUniversityByEmailApi,
-  requestPasswordRecoveryApi
+  requestPasswordRecoveryApi,
+  fetchDatabaseStatusApi
 } from '../services/votingApi';
 import { institutionalStore, useInstitutionalData, InstitutionSummary } from '../data/store';
 
@@ -90,6 +91,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSuccessMessage, setAuthSuccessMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [dbWriteWarning, setDbWriteWarning] = useState<string | null>(null);
 
   // Inline validation errors
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -194,6 +196,36 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       })
       .catch(() => {});
   }, []);
+
+  // Check Supabase service-role readiness when opening Onboard University
+  useEffect(() => {
+    if (activePortal !== 'admin' || adminSubMode !== 'register-university') {
+      setDbWriteWarning(null);
+      return;
+    }
+    let cancelled = false;
+    fetchDatabaseStatusApi()
+      .then(status => {
+        if (cancelled) return;
+        if (status.status === 'unavailable') {
+          setDbWriteWarning(null);
+          return;
+        }
+        if (status.supabaseServiceRoleKeyValid === false || status.serviceRoleConnected === false) {
+          setDbWriteWarning(
+            'Database writes require a valid SUPABASE_SERVICE_ROLE_KEY in environment secrets (current runtime key is missing or still a placeholder).'
+          );
+        } else {
+          setDbWriteWarning(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setDbWriteWarning(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activePortal, adminSubMode]);
 
   const loadBatchesForInst = (instId: string) => {
     if (!instId) {
@@ -421,12 +453,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         loginPassword,
         activePortal
       );
-      setAuthSuccessMessage(`Authenticated as ${authedUser.name}. Opening workspace...`);
       if (authedUser.institutionId) {
         institutionalStore.switchInstitution(authedUser.institutionId);
       }
       onLogin(authedUser);
+      setAuthSuccessMessage(`Authenticated as ${authedUser.name}. Opening workspace...`);
     } catch (err) {
+      setAuthSuccessMessage(null);
       setAuthError(
         err instanceof Error
           ? err.message
@@ -461,11 +494,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         confirmPassword: regConfirmPassword,
         institutionId: signupInstId
       });
-      setAuthSuccessMessage('Student account created. Redirecting to your cohort timetable...');
       const targetInst = createdStudent.institutionId || signupInstId;
       institutionalStore.switchInstitution(targetInst);
       onLogin(createdStudent);
+      setAuthSuccessMessage('Student account created. Redirecting to your cohort timetable...');
     } catch (err) {
+      setAuthSuccessMessage(null);
       setAuthError(err instanceof Error ? err.message : 'Student registration failed.');
     } finally {
       setIsSubmitting(false);
@@ -496,9 +530,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       const targetInst = activatedFaculty.institutionId || facInstId;
       institutionalStore.switchInstitution(targetInst);
 
-      setAuthSuccessMessage('Faculty account activated. Loading instructor portal...');
       onLogin(activatedFaculty);
+      setAuthSuccessMessage('Faculty account activated. Loading instructor portal...');
     } catch (err) {
+      setAuthSuccessMessage(null);
       setAuthError(err instanceof Error ? err.message : 'Faculty account activation failed.');
     } finally {
       setIsSubmitting(false);
@@ -526,6 +561,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         adminPassword: adminRegPassword
       });
 
+      if (!result?.institutionId || !result?.user) {
+        throw new Error('University workspace provisioning returned an incomplete session response.');
+      }
+
       institutionalStore.registerNewInstitution(
         {
           id: result.institutionId,
@@ -547,8 +586,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       );
 
       institutionalStore.switchInstitution(result.institutionId);
-      setAuthSuccessMessage('University workspace provisioned. Launching setup wizard...');
-
       onLogin(result.user, {
         launchOnboardingModal: true,
         institutionId: result.institutionId,
@@ -556,7 +593,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         institutionCode: result.institutionCode,
         campusName: univCampus.trim() || 'Main Campus'
       });
+      setAuthSuccessMessage('University workspace provisioned. Launching setup wizard...');
     } catch (err) {
+      setAuthSuccessMessage(null);
       setAuthError(err instanceof Error ? err.message : 'Failed to register new university.');
     } finally {
       setIsSubmitting(false);
@@ -809,7 +848,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             </div>
           )}
 
-          {/* Global Error & Success Alerts (No Icons) */}
+          {/* Global Error, Config Warning & Success Alerts (No Icons) */}
+          {dbWriteWarning && !authError && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="p-3.5 rounded-xl bg-[#FEF3C7] border border-[#F59E0B]/40 text-[#78350F] text-xs leading-relaxed"
+            >
+              {dbWriteWarning}
+            </div>
+          )}
+
           {authError && (
             <div
               role="alert"

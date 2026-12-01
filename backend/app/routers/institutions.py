@@ -667,6 +667,7 @@ async def register_institution(request: Request) -> Dict[str, Any]:
     current_iso = now_iso()
 
     client = require_supabase_client()
+    inst_created = False
     try:
         client.insert(
             "institutions",
@@ -695,6 +696,7 @@ async def register_institution(request: Request) -> Dict[str, Any]:
                 "created_at": current_iso,
             },
         )
+        inst_created = True
 
         client.insert(
             "users",
@@ -750,9 +752,50 @@ async def register_institution(request: Request) -> Dict[str, Any]:
         )
         client.update("institutions", {"id": f"eq.{inst_id}"}, {"active_term_ids": [sem_id]})
     except SupabaseQueryError as err:
+        if inst_created:
+            try:
+                client.delete("institutions", {"id": f"eq.{inst_id}"})
+            except Exception:
+                pass
+        low_msg = (err.message or "").lower()
+        if err.status_code == 409 or "duplicate key" in low_msg or "unique constraint" in low_msg:
+            if "email" in low_msg:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "error": (
+                            f"An account with registrar email '{admin_email}' already exists. "
+                            "Sign in instead or use a different official email address."
+                        )
+                    },
+                )
+            if "code" in low_msg:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "error": (
+                            f"A university with short code '{clean_code}' is already registered. "
+                            "Choose a different short code or sign in to the existing workspace."
+                        )
+                    },
+                )
         raise_supabase_http_error(err)
 
     auth_context = get_user_auth_context(admin_id)
+    if not auth_context:
+        try:
+            client.delete("institutions", {"id": f"eq.{inst_id}"})
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "error": (
+                    "University provisioning failed while loading the administrator session. "
+                    "Verify SUPABASE_SERVICE_ROLE_KEY is active and users table is readable."
+                )
+            },
+        )
     return {
         "success": True,
         "institutionId": inst_id,
