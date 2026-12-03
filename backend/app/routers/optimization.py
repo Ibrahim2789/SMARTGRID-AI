@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import sys
 import uuid
 from datetime import datetime, timedelta
 from typing import Any, Dict, List
@@ -17,7 +16,6 @@ from app.deps import (
     raise_supabase_http_error,
     require_auth_user,
     safe_insert_optional,
-    safe_select_optional,
     sanitize_term_id,
     scoped_uni_id,
     strip_synthetic_session_suffix,
@@ -291,7 +289,19 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
 
-    inputs = load_university_optimization_inputs(uni_id, body)
+    inputs = load_university_optimization_inputs(uni_id, body, allow_payload_overrides=False)
+    scope = dict(inputs.get("scope") or {})
+    cross_locks = dict(inputs.get("cross_scope_locks") or {})
+
+    if not inputs.get("sections"):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "No schedulable course offerings were found for the selected generation scope and academic term.",
+                "scope": scope,
+            },
+        )
+
     readiness = validate_sections_for_optimization(
         uni_id=uni_id,
         sections=inputs["sections"],
@@ -308,6 +318,7 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
                     "have missing or invalid instructor, lab engineer, or laboratory assignments."
                 ),
                 "readiness": readiness,
+                "scope": scope,
             },
         )
 
@@ -345,15 +356,76 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
 
     voting_traceability = list(inputs.get("voting_traceability") or [])
     voting_config = dict(inputs.get("voting_config") or {})
+    cross_lock_summary = {
+        "lockedVersionIds": list(cross_locks.get("locked_version_ids") or []),
+        "lockedEntryCount": int(cross_locks.get("locked_entry_count") or 0),
+    }
 
     client = require_supabase_client()
+    created_version = False
+    created_session_ids: List[str] = []
+
+    def _rollback_run_artifacts() -> None:
+        for table, f_map in (
+            ("timetable_validation_reports", {"timetable_version_id": f"eq.{version_id}"}),
+            ("optimization_poll_traceability", {"timetable_version_id": f"eq.{version_id}"}),
+            ("optimization_scores", {"optimization_run_id": f"eq.{run_id}"}),
+            ("optimization_runs", {"id": f"eq.{run_id}"}),
+            ("timetable_entries", {"timetable_version_id": f"eq.{version_id}"}),
+            ("timetable_versions", {"id": f"eq.{version_id}"}),
+        ):
+            if not created_version:
+                continue
+            try:
+                client.delete(table, f_map)
+            except Exception:
+                pass
+        for sid in created_session_ids:
+            try:
+                client.delete("course_sessions", {"id": f"eq.{sid}", "institution_id": f"eq.{uni_id}"})
+            except Exception:
+                pass
+
     try:
-        # 1. Insert timetable_versions FIRST (always as draft for administrative review; never auto-publishing or auto-archiving existing published versions)
+        # 1. Load valid FK sets before persisting version, canonical sessions, and entries
+        existing_courses = client.select("courses", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,department_id,required_room_type")
+        existing_batches = client.select("batches", filters={"institution_id": f"eq.{uni_id}"}, select="id")
+        existing_instructors = client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}, select="id")
+        existing_classrooms = client.select("classrooms", filters={"institution_id": f"eq.{uni_id}"}, select="id")
+        existing_labs = client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}, select="id")
+        existing_depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"}, select="id")
+        existing_progs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"}, select="id")
+        existing_terms = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id")
+        existing_sessions = client.select(
+            "course_sessions",
+            filters={"institution_id": f"eq.{uni_id}"},
+            select="id,institution_id,course_id,batch_id,section_code,session_type,component_type,sessions_per_week,duration_minutes,expected_students,required_room_type,instructor_id,lab_engineer_id",
+        )
+        valid_course_ids = {c["id"] for c in existing_courses}
+        course_req_room = {c["id"]: c.get("required_room_type") or "lecture" for c in existing_courses}
+        course_dept_by_code = {
+            str(c.get("code") or "").upper(): str(c.get("department_id") or "")
+            for c in existing_courses
+            if c.get("code") and c.get("department_id")
+        }
+        valid_batch_ids = {b["id"] for b in existing_batches}
+        valid_instructor_ids = {i["id"] for i in existing_instructors}
+        valid_classroom_ids = {r["id"] for r in existing_classrooms}
+        valid_lab_ids = {l["id"] for l in existing_labs}
+        valid_dept_ids = {d["id"] for d in existing_depts}
+        valid_program_ids = {p["id"] for p in existing_progs}
+        valid_term_ids = {t["id"] for t in existing_terms}
+        existing_sessions_by_id = {s["id"]: s for s in existing_sessions}
+
+        version_semester_id = sanitize_term_id(scope.get("primaryTermId"), valid_term_ids)
+
+        # 2. Insert timetable_versions FIRST (always as draft for administrative review)
         client.insert(
             "timetable_versions",
             {
                 "id": version_id,
                 "institution_id": uni_id,
+                "semester_id": version_semester_id,
                 "name": version_name,
                 "version_number": "1.0.0",
                 "status": "draft",
@@ -369,111 +441,66 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
                 "created_at": current_iso,
             },
         )
-
-        # 2. Load valid FK sets before persisting course_sessions & timetable_entries
-        valid_course_ids: set[str] = set()
-        valid_batch_ids: set[str] = set()
-        valid_instructor_ids: set[str] = set()
-        valid_classroom_ids: set[str] = set()
-        valid_lab_ids: set[str] = set()
-        valid_dept_ids: set[str] = set()
-        valid_program_ids: set[str] = set()
-        valid_term_ids: set[str] = set()
-        course_req_room: Dict[str, str] = {}
-        course_dept_by_code: Dict[str, str] = {}
-        existing_sessions_by_id: Dict[str, Dict[str, Any]] = {}
-        try:
-            existing_courses = client.select("courses", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,department_id,required_room_type")
-            existing_batches = client.select("batches", filters={"institution_id": f"eq.{uni_id}"}, select="id")
-            existing_instructors = client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}, select="id")
-            existing_classrooms = safe_select_optional(client, "classrooms", filters={"institution_id": f"eq.{uni_id}"}, select="id")
-            existing_labs = safe_select_optional(client, "laboratories", filters={"institution_id": f"eq.{uni_id}"}, select="id")
-            existing_depts = safe_select_optional(client, "departments", filters={"institution_id": f"eq.{uni_id}"}, select="id")
-            existing_progs = safe_select_optional(client, "academic_programs", filters={"institution_id": f"eq.{uni_id}"}, select="id")
-            existing_terms = safe_select_optional(client, "semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id")
-            existing_sessions = client.select(
-                "course_sessions",
-                filters={"institution_id": f"eq.{uni_id}"},
-                select="id,institution_id,course_id,batch_id,section_code,session_type,component_type,sessions_per_week,duration_minutes,expected_students,required_room_type,instructor_id,lab_engineer_id",
-            )
-            valid_course_ids = {c["id"] for c in existing_courses}
-            course_req_room = {c["id"]: c.get("required_room_type") or "lecture" for c in existing_courses}
-            course_dept_by_code = {
-                str(c.get("code") or "").upper(): str(c.get("department_id") or "")
-                for c in existing_courses
-                if c.get("code") and c.get("department_id")
-            }
-            valid_batch_ids = {b["id"] for b in existing_batches}
-            valid_instructor_ids = {i["id"] for i in existing_instructors}
-            valid_classroom_ids = {r["id"] for r in existing_classrooms}
-            valid_lab_ids = {l["id"] for l in existing_labs}
-            valid_dept_ids = {d["id"] for d in existing_depts}
-            valid_program_ids = {p["id"] for p in existing_progs}
-            valid_term_ids = {t["id"] for t in existing_terms}
-            existing_sessions_by_id = {s["id"]: s for s in existing_sessions}
-        except Exception:
-            pass
+        created_version = True
 
         # 3. Persist genuinely new canonical course_sessions FIRST so timetable_entries.course_session_id FK resolves cleanly.
         # Do NOT overwrite existing course_sessions assigned_* slots on draft generation; live slots update on publish/restore.
-        try:
-            insert_session_rows: List[Dict[str, Any]] = []
-            seen_sec_ids: set[str] = set()
-            for sec in inputs.get("sections") or []:
-                raw_sec_id = str(sec.get("id") or "").strip()
-                sec_id = strip_synthetic_session_suffix(raw_sec_id)
-                if not raw_sec_id or raw_sec_id != sec_id or sec_id in seen_sec_ids:
-                    continue
-                seen_sec_ids.add(sec_id)
-                if sec_id in existing_sessions_by_id:
-                    continue
+        insert_session_rows: List[Dict[str, Any]] = []
+        seen_sec_ids: set[str] = set()
+        for sec in inputs.get("sections") or []:
+            raw_sec_id = str(sec.get("id") or "").strip()
+            sec_id = strip_synthetic_session_suffix(raw_sec_id)
+            if not raw_sec_id or raw_sec_id != sec_id or sec_id in seen_sec_ids:
+                continue
+            seen_sec_ids.add(sec_id)
+            if sec_id in existing_sessions_by_id:
+                continue
 
-                c_id = str(sec.get("courseId") or sec.get("course_id") or "")
-                b_id = str(sec.get("studentGroupId") or sec.get("batchId") or sec.get("batch_id") or "")
-                if c_id in valid_course_ids and b_id in valid_batch_ids:
-                    s_type_raw = str(sec.get("sessionType") or sec.get("session_type") or "Theory").strip()
-                    is_lab = s_type_raw.lower() == "lab" or str(sec.get("componentType") or "").lower() == "lab"
-                    sess_type = "Lab" if is_lab else ("Tutorial" if s_type_raw.lower() == "tutorial" else "Theory")
-                    comp_type = "lab" if is_lab else ("tutorial" if sess_type == "Tutorial" else "lecture")
-                    raw_req_room = str(sec.get("requiredRoomType") or course_req_room.get(c_id) or ("lab" if is_lab else "lecture")).lower()
-                    req_room = "lab" if is_lab else (raw_req_room if raw_req_room in ("lecture", "lab", "seminar") else "lecture")
-                    inst_id = sec.get("instructorId") or sec.get("instructor_id")
-                    lab_eng_id = sec.get("labEngineerId") or sec.get("lab_engineer_id")
-                    assigned_lab_id = sec.get("assignedLabId") or sec.get("assigned_lab_id")
-                    prog_id = sec.get("programId")
-                    dur_min = max(30, min(300, int(sec.get("durationMinutes") or (180 if is_lab else 50))))
-                    spw_val = max(1, min(6, int(sec.get("sessionsPerWeek") or 1)))
-                    exp_stu = max(1, int(sec.get("enrollment") or sec.get("expectedEnrollment") or 45))
-                    new_row = {
-                        "id": sec_id,
-                        "institution_id": uni_id,
-                        "term_id": sanitize_term_id(sec.get("termId") or body.get("termId"), valid_term_ids),
-                        "program_id": prog_id if prog_id in valid_program_ids else None,
-                        "course_id": c_id,
-                        "instructor_id": inst_id if inst_id in valid_instructor_ids else None,
-                        "lab_engineer_id": lab_eng_id if lab_eng_id in valid_instructor_ids else None,
-                        "assigned_lab_id": assigned_lab_id if assigned_lab_id in valid_lab_ids else None,
-                        "batch_id": b_id,
-                        "shared_group_ids": sec.get("sharedGroupIds") if isinstance(sec.get("sharedGroupIds"), list) else [],
-                        "section_code": str(sec.get("sectionCode") or sec.get("sectionNumber") or "A"),
-                        "session_type": sess_type,
-                        "component_type": comp_type,
-                        "is_atomic_session": bool(sec.get("isAtomicSession", True)),
-                        "span_slots": max(1, int(sec.get("spanSlots") or (3 if is_lab else 1))),
-                        "sessions_per_week": spw_val,
-                        "duration_minutes": dur_min,
-                        "expected_students": exp_stu,
-                        "required_room_type": req_room,
-                        "assignment_status": "assigned" if inst_id in valid_instructor_ids else "unassigned",
-                        "is_locked": bool(sec.get("isLocked", False)),
-                        "created_at": current_iso,
-                    }
-                    insert_session_rows.append(new_row)
-                    existing_sessions_by_id[sec_id] = new_row
-            if insert_session_rows:
-                client.insert("course_sessions", insert_session_rows, upsert=True, on_conflict="id")
-        except Exception as exc:
-            print(f"[optimization] Optional course_sessions sync skipped: {exc}", file=sys.stderr)
+            c_id = str(sec.get("courseId") or sec.get("course_id") or "")
+            b_id = str(sec.get("studentGroupId") or sec.get("batchId") or sec.get("batch_id") or "")
+            if c_id in valid_course_ids and b_id in valid_batch_ids:
+                s_type_raw = str(sec.get("sessionType") or sec.get("session_type") or "Theory").strip()
+                is_lab = s_type_raw.lower() == "lab" or str(sec.get("componentType") or "").lower() == "lab"
+                sess_type = "Lab" if is_lab else ("Tutorial" if s_type_raw.lower() == "tutorial" else "Theory")
+                comp_type = "lab" if is_lab else ("tutorial" if sess_type == "Tutorial" else "lecture")
+                raw_req_room = str(sec.get("requiredRoomType") or course_req_room.get(c_id) or ("lab" if is_lab else "lecture")).lower()
+                req_room = "lab" if is_lab else (raw_req_room if raw_req_room in ("lecture", "lab", "seminar") else "lecture")
+                inst_id = sec.get("instructorId") or sec.get("instructor_id")
+                lab_eng_id = sec.get("labEngineerId") or sec.get("lab_engineer_id")
+                assigned_lab_id = sec.get("assignedLabId") or sec.get("assigned_lab_id")
+                prog_id = sec.get("programId")
+                dur_min = max(30, min(300, int(sec.get("durationMinutes") or (180 if is_lab else 50))))
+                spw_val = max(1, min(6, int(sec.get("sessionsPerWeek") or 1)))
+                exp_stu = max(1, int(sec.get("enrollment") or sec.get("expectedEnrollment") or 45))
+                new_row = {
+                    "id": sec_id,
+                    "institution_id": uni_id,
+                    "term_id": sanitize_term_id(sec.get("termId") or scope.get("primaryTermId"), valid_term_ids),
+                    "program_id": prog_id if prog_id in valid_program_ids else None,
+                    "course_id": c_id,
+                    "instructor_id": inst_id if inst_id in valid_instructor_ids else None,
+                    "lab_engineer_id": lab_eng_id if lab_eng_id in valid_instructor_ids else None,
+                    "assigned_lab_id": assigned_lab_id if assigned_lab_id in valid_lab_ids else None,
+                    "batch_id": b_id,
+                    "shared_group_ids": sec.get("sharedGroupIds") if isinstance(sec.get("sharedGroupIds"), list) else [],
+                    "section_code": str(sec.get("sectionCode") or sec.get("sectionNumber") or "A"),
+                    "session_type": sess_type,
+                    "component_type": comp_type,
+                    "is_atomic_session": bool(sec.get("isAtomicSession", True)),
+                    "span_slots": max(1, int(sec.get("spanSlots") or (3 if is_lab else 1))),
+                    "sessions_per_week": spw_val,
+                    "duration_minutes": dur_min,
+                    "expected_students": exp_stu,
+                    "required_room_type": req_room,
+                    "assignment_status": "assigned" if inst_id in valid_instructor_ids else "unassigned",
+                    "is_locked": bool(sec.get("isLocked", False)),
+                    "created_at": current_iso,
+                }
+                insert_session_rows.append(new_row)
+                existing_sessions_by_id[sec_id] = new_row
+        if insert_session_rows:
+            client.insert("course_sessions", insert_session_rows, upsert=True, on_conflict="id")
+            created_session_ids = [str(r["id"]) for r in insert_session_rows if r.get("id")]
 
         # 4. Insert normalized timetable_entries with canonical course_session_id FK, meeting_index, and typed room FKs
         entries = _build_timetable_entries_from_canonical(
@@ -491,7 +518,7 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
         if entries:
             client.insert("timetable_entries", entries)
 
-        # 5. Insert optimization_runs
+        # 5. Insert optimization_runs with canonical scope & cross-scope lock metadata
         db_run_status = "completed" if (is_feasible or not getattr(client, "has_column", lambda t, c: True)("timetable_entries", "slot_source")) else "needs_review"
         snapshot_data = (
             pipeline_result["assignments"]
@@ -512,6 +539,8 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
                 "execution_time_ms": exec_ms,
                 "parameters": {
                     "runStatus": "completed" if is_feasible else "needs_review",
+                    "scope": scope,
+                    "crossScopeLocks": cross_lock_summary,
                     "hyperparameters": hyperparams,
                     "objectiveWeights": objective_weights,
                     "fitnessHistory": hist,
@@ -527,7 +556,7 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
             },
         )
 
-        # 5. Insert optimization_scores
+        # 6. Insert optimization_scores
         batch_breakdown = fb.get("batchSatisfactionByBatch") or fb.get("batchBreakdown") or {}
         least_batch = fb.get("leastSatisfiedBatchScore") or (min(batch_breakdown.values()) if batch_breakdown else float(fb["studentSatisfaction"]))
         client.insert(
@@ -549,7 +578,7 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
             },
         )
 
-        # 6. Persist optimization_poll_traceability rows if any voting polls influenced this run
+        # 7. Persist optimization_poll_traceability rows if any voting polls influenced this run
         if voting_traceability:
             trace_rows = [
                 {
@@ -581,17 +610,23 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
             version_id,
             f"Generated {algorithm} schedule '{version_name}' ({hard_violations} hard violations)",
         )
-        try:
-            _generate_and_store_validation_report(client, uni_id, version_id)
-        except Exception as exc:
-            print(f"[optimization] Failed to generate validation report for {version_id}: {exc}", file=sys.stderr)
+        _generate_and_store_validation_report(client, uni_id, version_id)
     except SupabaseQueryError as err:
+        _rollback_run_artifacts()
         raise_supabase_http_error(err)
+    except HTTPException:
+        _rollback_run_artifacts()
+        raise
+    except Exception:
+        _rollback_run_artifacts()
+        raise
 
     return {
         "runId": run_id,
         "timetableVersionId": version_id,
         "status": version_status,
+        "scope": scope,
+        "crossScopeLocks": cross_lock_summary,
         "votingConfig": voting_config,
         "votingTraceability": voting_traceability,
         **pipeline_result,
@@ -603,7 +638,22 @@ async def validate_timetable_endpoint(request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
-    inputs = load_university_optimization_inputs(uni_id, body)
+    version_id = str(body.get("versionId") or "").strip() or None
+    has_simulation_catalog = any(
+        isinstance(body.get(k), list) and len(body.get(k) or []) > 0
+        for k in ("courses", "sections", "classrooms", "studentGroups", "instructors")
+    )
+    is_simulation = (not version_id) and (
+        bool(body.get("simulationMode")) or (isinstance(body.get("assignments"), dict) and has_simulation_catalog)
+    )
+    validation_mode = "simulation" if is_simulation else "persisted_version"
+
+    inputs = load_university_optimization_inputs(
+        uni_id,
+        body,
+        allow_payload_overrides=is_simulation,
+        exclude_version_id=version_id,
+    )
     norm_rooms = normalize_rooms_input(inputs["rooms_raw"])
     sessions = expand_sections_to_sessions(
         courses=inputs["courses"],
@@ -625,6 +675,8 @@ async def validate_timetable_endpoint(request: Request) -> Dict[str, Any]:
     )
     return {
         "valid": report.is_valid,
+        "validationMode": validation_mode,
+        "scope": inputs.get("scope"),
         "validationReport": report.to_dict(),
     }
 
@@ -634,7 +686,16 @@ async def compare_optimization(request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
-    inputs = load_university_optimization_inputs(uni_id, body)
+    has_simulation_catalog = any(
+        isinstance(body.get(k), list) and len(body.get(k) or []) > 0
+        for k in ("courses", "sections", "classrooms", "studentGroups", "instructors")
+    )
+    is_simulation = bool(body.get("simulationMode")) or has_simulation_catalog
+    inputs = load_university_optimization_inputs(
+        uni_id,
+        body,
+        allow_payload_overrides=is_simulation,
+    )
 
     comparison = compare_optimization_algorithms(
         sections=inputs["sections"],
@@ -649,6 +710,8 @@ async def compare_optimization(request: Request) -> Dict[str, Any]:
         unavailable_instructor_slots=inputs["unavailable_instructor_slots"],
         unavailable_room_slots=inputs["unavailable_room_slots"],
     )
+    comparison["evaluationMode"] = "simulation" if is_simulation else "authoritative"
+    comparison["scope"] = inputs.get("scope")
     return comparison
 
 

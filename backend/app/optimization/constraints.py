@@ -1051,12 +1051,18 @@ def expand_sections_to_sessions(
         for m_idx in range(meetings_count):
             sess_id = sec_id if (is_atomic or meetings_count == 1) else f"{sec_id}_m{m_idx}"
             pinned_tuple: Optional[Tuple[str, int, str]] = None
-            if locked_flag and isinstance(pinned, dict) and pinned.get("day") and pinned.get("roomId"):
+            sess_locked = locked_flag and (meetings_count == 1 or m_idx == 0)
+            if sess_locked and isinstance(pinned, dict) and pinned.get("day") and pinned.get("roomId"):
                 day_slots = cfg.get_day_slots(pinned["day"])
-                target_start = pinned.get("startTime") or pinned.get("period", "").split(" - ")[0]
+                target_start = (
+                    pinned.get("startTime24")
+                    or pinned.get("startTime")
+                    or pinned.get("timeSlot")
+                    or pinned.get("period", "").split(" - ")[0]
+                )
                 slot_idx = 0
                 if target_start:
-                    t_min = parse_time_to_minutes(target_start)
+                    t_min = parse_time_to_minutes(str(target_start))
                     best_diff = 10**9
                     for s in day_slots:
                         diff = abs(s.start_min - t_min)

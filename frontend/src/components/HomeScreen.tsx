@@ -4,8 +4,7 @@ import { RouteType } from './SmartGridNav';
 import {
   useInstitutionalData,
   institutionalStore,
-  useWorkspaceLoadState,
-  collapseSplitSectionsForSolver
+  useWorkspaceLoadState
 } from '../data/store';
 import { computeAcademicScheduleConfig, isUserAdminRole } from '../types/institutional';
 import {
@@ -89,62 +88,36 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     isQuickSolvingRef.current = true;
     setIsQuickSolving(true);
     const instId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
-    const runTitle = `${activeTerm?.name || 'Fall 2026'} — Full University Schedule`;
+    const runTitle = `${activeTerm?.name || 'Active Term'} — Full University Schedule`;
     try {
       const apiRes = await solveOptimizationApi(
         {
           universityId: instId,
           versionName: runTitle,
           algorithm: 'hybrid_dsatur_ga_sa',
-          courses: store.courses.map(c => ({
-            id: c.id,
-            code: c.code,
-            title: c.title,
-            type: c.requiredRoomType === 'lab' || c.labHours > 0 ? 'Lab' : 'Theory',
-            credits: c.creditHours || 3,
-            credit_hours: c.creditHours || 3,
-            requiredEquipment: []
-          })),
-          classrooms: store.rooms.map(r => ({
-            id: r.id,
-            code: r.code,
-            name: r.name,
-            capacity: r.capacity,
-            type: r.type,
-            equipment: r.equipment,
-            isAvailable: r.isAvailable
-          })),
-          studentGroups: store.studentGroups.map(g => ({
-            id: g.id,
-            code: g.code,
-            name: g.name,
-            size: g.size
-          })),
-          instructors: store.instructors.map(i => ({
-            id: i.id,
-            name: i.name,
-            email: i.email,
-            departmentId: i.departmentId,
-            staffRole: i.staffRole || 'faculty',
-            isActive: i.isActive !== false,
-            maxWeeklyHours: i.maxWeeklyHours,
-            maxConsecutiveHours: i.maxConsecutiveHours,
-            qualifiedCourseIds: i.qualifiedCourseIds || [],
-            unavailableSlots: i.unavailableSlots || []
-          })),
-          timeStructure: store.timeStructure as unknown as Record<string, unknown>,
-          sections: collapseSplitSectionsForSolver(store.sections, store.courses)
+          forceRescheduleAll: true,
+          scope: {
+            mode: 'whole_university',
+            termIds: activeTerm?.id ? [activeTerm.id] : [],
+            primaryTermId: activeTerm?.id || undefined
+          },
+          timeStructure: store.timeStructure as unknown as Record<string, unknown>
         },
         currentUser
       );
 
-      if (apiRes.assignments && Object.keys(apiRes.assignments).length > 0) {
+      if ((apiRes.entries && apiRes.entries.length > 0) || (apiRes.assignments && Object.keys(apiRes.assignments).length > 0)) {
+        const resolvedTermId =
+          typeof apiRes.scope?.primaryTermId === 'string' && apiRes.scope.primaryTermId
+            ? apiRes.scope.primaryTermId
+            : activeTerm?.id;
         institutionalStore.applyBackendOptimizationResult({
-          assignments: apiRes.assignments,
+          assignments: apiRes.assignments || {},
+          entries: apiRes.entries,
           strategyName: runTitle,
           algorithm: 'hybrid_dsatur_ga_sa',
           versionId: apiRes.timetableVersionId,
-          termId: activeTerm?.id,
+          termId: resolvedTermId,
           fitness: {
             totalScore: apiRes.metrics.totalScore,
             studentSatisfaction: apiRes.metrics.studentSatisfaction,

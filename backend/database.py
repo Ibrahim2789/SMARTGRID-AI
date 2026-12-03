@@ -118,9 +118,20 @@ def initialize_voting_database() -> None:
     Verifies Supabase PostgreSQL connectivity and schema reachability at startup
     without deleting, modifying, or seeding any institutional records.
     """
+    from app.core.config import settings
+
     client = get_supabase_client()
     if client is None:
         print("[SmartGrid] Supabase credentials not configured; skipping startup check.")
+        return
+
+    # Only skip the startup probe when a real SupabaseRestClient fell back to the anon key
+    # because SUPABASE_SERVICE_ROLE_KEY is missing or still a placeholder.
+    if isinstance(getattr(client, "api_key", None), str) and not settings.has_valid_service_role_key:
+        print(
+            "[SmartGrid] Supabase URL detected, but SUPABASE_SERVICE_ROLE_KEY is missing or still a placeholder. "
+            "Configure SUPABASE_SERVICE_ROLE_KEY in environment secrets to enable database reads and writes."
+        )
         return
 
     try:
@@ -128,8 +139,9 @@ def initialize_voting_database() -> None:
     except SupabaseQueryError as err:
         if err.status_code in (401, 403):
             print(
-                "[SmartGrid] Supabase RLS blocked startup check (ensure SUPABASE_SERVICE_ROLE_KEY is active): "
-                f"{err.message}"
+                "[SmartGrid] Supabase rejected startup check "
+                f"({err.status_code}): {err.message}. "
+                "Verify SUPABASE_SERVICE_ROLE_KEY matches this Supabase project and schema permissions are applied."
             )
         else:
             print(f"[SmartGrid] Supabase startup check warning ({err.status_code}): {err.message}")

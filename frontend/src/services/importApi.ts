@@ -1,4 +1,8 @@
-import type { AuthenticatedVotingUser } from './votingApi';
+import {
+  type AuthenticatedVotingUser,
+  parseJsonPayloadOrThrow,
+  resilientApiFetch
+} from './votingApi';
 import type {
   DuplicateHandlingMode,
   FieldDiffEntry,
@@ -96,9 +100,12 @@ function authHeaders(user: AuthenticatedVotingUser): Record<string, string> {
 async function handleResponse<T>(res: Response): Promise<T> {
   let parsed: Record<string, unknown> = {};
   try {
-    parsed = (await res.json()) as Record<string, unknown>;
-  } catch {
-    parsed = {};
+    parsed = await parseJsonPayloadOrThrow(res, `Import request failed (${res.status}).`);
+  } catch (err) {
+    throw new ImportApiError(
+      err instanceof Error ? err.message : `Import request failed (${res.status}).`,
+      res.status
+    );
   }
   if (!res.ok) {
     const detail = (parsed.detail as Record<string, unknown>) || parsed;
@@ -116,7 +123,7 @@ export async function fetchImportTemplateApi(
   user: AuthenticatedVotingUser,
   category: ImportCategory
 ): Promise<{ category: string; fileName: string; csvText: string }> {
-  const res = await fetch(`/api/imports/template?category=${encodeURIComponent(category)}`, {
+  const res = await resilientApiFetch(`/api/imports/template?category=${encodeURIComponent(category)}`, {
     method: 'GET',
     headers: authHeaders(user)
   });
@@ -127,7 +134,7 @@ export async function validateImportBackendApi(
   user: AuthenticatedVotingUser,
   payload: BackendImportValidateRequest
 ): Promise<BackendImportValidateResponse> {
-  const res = await fetch('/api/imports/validate', {
+  const res = await resilientApiFetch('/api/imports/validate', {
     method: 'POST',
     headers: authHeaders(user),
     body: JSON.stringify(payload)
@@ -139,7 +146,7 @@ export async function commitImportBackendApi(
   user: AuthenticatedVotingUser,
   payload: BackendImportCommitRequest
 ): Promise<BackendImportCommitResponse> {
-  const res = await fetch('/api/imports/commit', {
+  const res = await resilientApiFetch('/api/imports/commit', {
     method: 'POST',
     headers: authHeaders(user),
     body: JSON.stringify(payload)
@@ -155,7 +162,7 @@ export async function fetchImportHistoryBackendApi(
   const qs = new URLSearchParams();
   if (institutionId) qs.set('institutionId', institutionId);
   qs.set('limit', String(limit));
-  const res = await fetch(`/api/imports/history?${qs.toString()}`, {
+  const res = await resilientApiFetch(`/api/imports/history?${qs.toString()}`, {
     method: 'GET',
     headers: authHeaders(user)
   });

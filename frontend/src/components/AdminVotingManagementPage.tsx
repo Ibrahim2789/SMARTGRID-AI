@@ -1295,12 +1295,9 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                                 <div className="font-semibold text-[#171717]">
                                   {batch.maleRepresentative.name}
                                 </div>
-                                <div className="text-[11px] text-[#57564F] font-mono-tabular truncate max-w-[180px]">
-                                  {batch.maleRepresentative.email}
-                                </div>
-                                {batch.maleRepresentative.credentialHint && (
-                                  <div className="text-[10.5px] text-[#77766F] font-mono-tabular">
-                                    Pass: {batch.maleRepresentative.credentialHint}
+                                {batch.maleRepresentative.email && (
+                                  <div className="text-[11px] text-[#57564F] font-mono-tabular truncate max-w-[180px]">
+                                    {batch.maleRepresentative.email}
                                   </div>
                                 )}
                                 {onSwitchUser && (
@@ -1309,7 +1306,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                                     onClick={() =>
                                       handleTestLoginAsBr(
                                         batch.maleRepresentative!.email,
-                                        batch.maleRepresentative!.credentialHint
+                                        null
                                       )
                                     }
                                     className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#171717] underline cursor-pointer pt-0.5"
@@ -1347,18 +1344,13 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                                 <div className="text-[11px] text-[#57564F] font-mono-tabular truncate max-w-[180px]">
                                   {batch.femaleRepresentative.email}
                                 </div>
-                                {batch.femaleRepresentative.credentialHint && (
-                                  <div className="text-[10.5px] text-[#77766F] font-mono-tabular">
-                                    Pass: {batch.femaleRepresentative.credentialHint}
-                                  </div>
-                                )}
                                 {onSwitchUser && (
                                   <button
                                     type="button"
                                     onClick={() =>
                                       handleTestLoginAsBr(
                                         batch.femaleRepresentative!.email,
-                                        batch.femaleRepresentative!.credentialHint
+                                        null
                                       )
                                     }
                                     className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#171717] underline cursor-pointer pt-0.5"

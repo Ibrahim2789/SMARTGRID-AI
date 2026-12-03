@@ -18,6 +18,7 @@ from app.deps import (
     require_auth_user,
     resolve_batch_department_id,
     resolve_matching_batches_for_course,
+    resolve_program_for_batch,
     safe_json_loads,
     safe_select_optional,
     sanitize_building_id,
@@ -40,15 +41,45 @@ def _fetch_owned_row(client: Any, table: str, row_id: str, auth_user: Dict[str, 
     return row
 
 
+def _assert_no_duplicate_on_create(
+    client: Any,
+    table: str,
+    uni_id: str,
+    req_id: Optional[str],
+    filters: Dict[str, str],
+    message: str,
+) -> None:
+    dup = client.select_one(table, filters={"institution_id": f"eq.{uni_id}", **filters}, select="id")
+    if dup and (not req_id or str(dup.get("id") or "") != str(req_id)):
+        raise HTTPException(
+            status_code=409,
+            detail={"error": message, "existingId": dup.get("id")},
+        )
+
+
+def _load_published_timetable_entries(client: Any, uni_id: str) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    pub_versions = client.select(
+        "timetable_versions",
+        filters={"institution_id": f"eq.{uni_id}", "status": "eq.published"},
+        select="id,name,semester_id",
+    )
+    if not pub_versions:
+        return [], []
+    pub_ver_ids = {str(v["id"]) for v in pub_versions if v.get("id")}
+    all_entries = client.select("timetable_entries", filters={"institution_id": f"eq.{uni_id}"})
+    pub_entries = [e for e in all_entries if str(e.get("timetable_version_id") or "") in pub_ver_ids]
+    return pub_versions, pub_entries
+
+
 def _sync_instructor_availability(
     client: Any,
     uni_id: str,
     inst_id: str,
     unavailable_slots: List[Any],
 ) -> None:
-    client.delete(
+    existing_rows = client.select(
         "instructor_availability",
-        {"institution_id": f"eq.{uni_id}", "instructor_id": f"eq.{inst_id}"},
+        filters={"institution_id": f"eq.{uni_id}", "instructor_id": f"eq.{inst_id}"},
     )
     rows: List[Dict[str, Any]] = []
     seen = set()
@@ -81,8 +112,24 @@ def _sync_instructor_availability(
                 "reason": reason,
             }
         )
+    client.delete(
+        "instructor_availability",
+        {"institution_id": f"eq.{uni_id}", "instructor_id": f"eq.{inst_id}"},
+    )
     if rows:
-        client.insert("instructor_availability", rows)
+        try:
+            client.insert("instructor_availability", rows)
+        except Exception:
+            if existing_rows:
+                restore_payload = [
+                    {k: v for k, v in r.items() if k != "id"}
+                    for r in existing_rows
+                ]
+                try:
+                    client.insert("instructor_availability", restore_payload)
+                except Exception:
+                    pass
+            raise
 
 
 # ============================================================================
@@ -110,9 +157,18 @@ async def create_campus(request: Request) -> Dict[str, Any]:
     code = str(body.get("code") or "").strip().upper()
     if not name or not code:
         raise HTTPException(status_code=400, detail={"error": "Campus name and code are required."})
-    camp_id = str(body.get("id") or f"camp-{uuid.uuid4().hex[:8]}")
+    req_id = str(body.get("id") or "").strip() or None
+    camp_id = req_id or f"camp-{uuid.uuid4().hex[:8]}"
     client = require_supabase_client()
     try:
+        _assert_no_duplicate_on_create(
+            client,
+            "campuses",
+            uni_id,
+            req_id,
+            {"code": f"eq.{code}"},
+            f"A campus with code '{code}' already exists in this university.",
+        )
         inserted = client.insert(
             "campuses",
             {
@@ -167,9 +223,18 @@ async def create_building(request: Request) -> Dict[str, Any]:
     code = str(body.get("code") or "").strip().upper()
     if not name or not code:
         raise HTTPException(status_code=400, detail={"error": "Building name and code are required."})
-    bld_id = str(body.get("id") or f"bld-{uuid.uuid4().hex[:8]}")
+    req_id = str(body.get("id") or "").strip() or None
+    bld_id = req_id or f"bld-{uuid.uuid4().hex[:8]}"
     client = require_supabase_client()
     try:
+        _assert_no_duplicate_on_create(
+            client,
+            "buildings",
+            uni_id,
+            req_id,
+            {"code": f"eq.{code}"},
+            f"A building with code '{code}' already exists in this university.",
+        )
         inserted = client.insert(
             "buildings",
             {
@@ -230,13 +295,22 @@ async def create_semester(request: Request) -> Dict[str, Any]:
     if not name or not code:
         raise HTTPException(status_code=400, detail={"error": "Semester name and code are required."})
 
-    sem_id = str(body.get("id") or f"term-{uuid.uuid4().hex[:8]}")
+    req_id = str(body.get("id") or "").strip() or None
+    sem_id = req_id or f"term-{uuid.uuid4().hex[:8]}"
     status_val = str(body.get("status") or "active")
     if status_val not in ("draft", "active", "archived"):
         status_val = "active"
     is_active = bool(body.get("isActive", status_val == "active"))
     client = require_supabase_client()
     try:
+        _assert_no_duplicate_on_create(
+            client,
+            "semesters",
+            uni_id,
+            req_id,
+            {"code": f"eq.{code}"},
+            f"An academic term with code '{code}' already exists in this university.",
+        )
         inserted = client.insert(
             "semesters",
             {
@@ -317,8 +391,14 @@ def delete_semester(semesterId: str, request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
     try:
         existing = _fetch_owned_row(client, "semesters", semesterId, auth_user, "Semester")
-        client.delete("semesters", {"id": f"eq.{semesterId}"})
         uni_id = existing["institution_id"]
+        pub_versions, _ = _load_published_timetable_entries(client, uni_id)
+        if any(str(v.get("semester_id") or "") == semesterId for v in pub_versions):
+            raise HTTPException(
+                status_code=409,
+                detail={"error": f"Cannot delete academic term '{existing.get('name')}' while a published timetable belongs to it."},
+            )
+        client.delete("semesters", {"id": f"eq.{semesterId}"})
         inst = client.select_one("institutions", filters={"id": f"eq.{uni_id}"}, select="*")
         active_ids = safe_json_loads((inst or {}).get("active_term_ids"), [])
         if isinstance(active_ids, list) and semesterId in active_ids:
@@ -367,11 +447,20 @@ async def create_department(request: Request) -> Dict[str, Any]:
     if not code or not name:
         raise HTTPException(status_code=400, detail={"error": "Department code and name are required."})
 
-    dept_id = str(body.get("id") or f"dept-{uuid.uuid4().hex[:8]}")
+    req_id = str(body.get("id") or "").strip() or None
+    dept_id = req_id or f"dept-{uuid.uuid4().hex[:8]}"
     school = str(body.get("school") or body.get("facultyGroup") or body.get("facultyName") or "Engineering & Computing").strip()
     sub_depts = body.get("subDepartments") if isinstance(body.get("subDepartments"), list) else []
     client = require_supabase_client()
     try:
+        _assert_no_duplicate_on_create(
+            client,
+            "departments",
+            uni_id,
+            req_id,
+            {"code": f"eq.{code}"},
+            f"A department with code '{code}' already exists in this university.",
+        )
         inserted = client.insert(
             "departments",
             {
@@ -433,8 +522,15 @@ def delete_department(deptId: str, request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
     try:
         existing = _fetch_owned_row(client, "departments", deptId, auth_user, "Department")
+        uni_id = existing["institution_id"]
+        _, pub_entries = _load_published_timetable_entries(client, uni_id)
+        if any(str(e.get("department_id") or "") == deptId for e in pub_entries):
+            raise HTTPException(
+                status_code=409,
+                detail={"error": f"Cannot delete department '{existing.get('code')}' while it has classes in an active published timetable."},
+            )
         client.delete("departments", {"id": f"eq.{deptId}"})
-        write_audit_log(client, existing["institution_id"], auth_user, "delete", "department", deptId, f"Deleted department {existing.get('code')}")
+        write_audit_log(client, uni_id, auth_user, "delete", "department", deptId, f"Deleted department {existing.get('code')}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
     return {"message": "Department deleted."}
@@ -466,13 +562,22 @@ async def create_program(request: Request) -> Dict[str, Any]:
     if not code or not name:
         raise HTTPException(status_code=400, detail={"error": "Program code and name are required."})
 
-    prog_id = str(body.get("id") or f"prog-{uuid.uuid4().hex[:8]}")
+    req_id = str(body.get("id") or "").strip() or None
+    prog_id = req_id or f"prog-{uuid.uuid4().hex[:8]}"
     raw_level = str(body.get("degreeLevel") or "BS").strip()
     level_map = {"Undergraduate": "BS", "Graduate": "MS", "Postgraduate": "PhD"}
     mapped_level = level_map.get(raw_level, raw_level)
     level = mapped_level if mapped_level in ("BS", "BE", "MS", "PhD", "Diploma", "Associate") else "BS"
     client = require_supabase_client()
     try:
+        _assert_no_duplicate_on_create(
+            client,
+            "academic_programs",
+            uni_id,
+            req_id,
+            {"code": f"eq.{code}"},
+            f"An academic program with code '{code}' already exists in this university.",
+        )
         inserted = client.insert(
             "academic_programs",
             {
@@ -502,8 +607,18 @@ def delete_program(programId: str, request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
     try:
         existing = _fetch_owned_row(client, "academic_programs", programId, auth_user, "Program")
+        uni_id = existing["institution_id"]
+        _, pub_entries = _load_published_timetable_entries(client, uni_id)
+        if pub_entries:
+            prog_batches = client.select("batches", filters={"institution_id": f"eq.{uni_id}", "program_id": f"eq.{programId}"}, select="id")
+            prog_batch_ids = {str(b["id"]) for b in prog_batches if b.get("id")}
+            if any(str(e.get("batch_id") or "") in prog_batch_ids for e in pub_entries):
+                raise HTTPException(
+                    status_code=409,
+                    detail={"error": f"Cannot delete program '{existing.get('code')}' while its cohorts are in an active published timetable."},
+                )
         client.delete("academic_programs", {"id": f"eq.{programId}"})
-        write_audit_log(client, existing["institution_id"], auth_user, "delete", "program", programId, f"Deleted program {existing.get('code')}")
+        write_audit_log(client, uni_id, auth_user, "delete", "program", programId, f"Deleted program {existing.get('code')}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
     return {"message": "Program deleted."}
@@ -535,28 +650,58 @@ async def create_batch(request: Request) -> Dict[str, Any]:
     if not code:
         raise HTTPException(status_code=400, detail={"error": "Batch code is required."})
 
-    batch_id = str(body.get("id") or f"batch-{uuid.uuid4().hex[:8]}")
+    req_id = str(body.get("id") or "").strip() or None
+    batch_id = req_id or f"batch-{uuid.uuid4().hex[:8]}"
     dept_code = str(body.get("departmentCode") or "GEN").strip().upper()
+    prog_code = str(body.get("programCode") or "").strip().upper()
     prog_id = str(body.get("programId") or "").strip() or None
     client = require_supabase_client()
     try:
+        _assert_no_duplicate_on_create(
+            client,
+            "batches",
+            uni_id,
+            req_id,
+            {"code": f"eq.{code}"},
+            f"A batch/cohort with code '{code}' already exists in this university.",
+        )
         depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
         progs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
         sems = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id")
         valid_dept_ids = {d["id"] for d in depts if d.get("id")}
-        valid_prog_ids = {p["id"] for p in progs if p.get("id")}
+        prog_by_id = {p["id"]: p for p in progs if p.get("id")}
         valid_term_ids = {s["id"] for s in sems if s.get("id")}
 
+        if prog_id and prog_id not in prog_by_id:
+            prog_id = None
+
         req_dept_id = str(body.get("departmentId") or "").strip()
+        if req_dept_id and req_dept_id not in valid_dept_ids:
+            req_dept_id = ""
+
+        if req_dept_id and prog_id:
+            p_dept = str(prog_by_id[prog_id].get("department_id") or "")
+            if p_dept and p_dept != req_dept_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"error": "Selected program does not belong to the selected department."},
+                )
+
+        batch_probe = {
+            "code": code,
+            "department_id": req_dept_id or None,
+            "department_code": dept_code,
+            "program_id": prog_id,
+            "program_code": prog_code,
+        }
         resolved_dept_id = (
             req_dept_id
-            if req_dept_id and req_dept_id in valid_dept_ids
-            else (resolve_batch_department_id({"code": code, "department_code": dept_code, "program_id": prog_id}, depts, progs) or None)
+            or resolve_batch_department_id(batch_probe, depts, progs)
+            or None
         )
-        if prog_id and prog_id not in valid_prog_ids:
-            prog_id = None
-        if not prog_id and resolved_dept_id:
-            prog_id = next((p["id"] for p in progs if p.get("department_id") == resolved_dept_id), None)
+        if not prog_id:
+            matched_prog = resolve_program_for_batch(batch_probe, progs, resolved_dept_id or "")
+            prog_id = matched_prog["id"] if matched_prog else None
 
         inserted = client.insert(
             "batches",
@@ -607,20 +752,32 @@ async def update_batch(batchId: str, request: Request) -> Dict[str, Any]:
             patch["department_code"] = str(body["departmentCode"]).strip().upper()
         if "programId" in body:
             patch["program_id"] = str(body["programId"] or "").strip() or None
-        if "departmentId" in body or "departmentCode" in body or "programId" in body:
+        if "departmentId" in body or "departmentCode" in body or "programId" in body or "programCode" in body:
             depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
             progs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
             valid_dept_ids = {d["id"] for d in depts if d.get("id")}
+            prog_by_id = {p["id"]: p for p in progs if p.get("id")}
             req_dept = str(body.get("departmentId") or "").strip()
-            if req_dept and req_dept in valid_dept_ids:
-                patch["department_id"] = req_dept
-            else:
-                candidate = {
-                    "code": patch.get("code", existing.get("code")),
-                    "department_code": patch.get("department_code", existing.get("department_code")),
-                    "program_id": patch.get("program_id", existing.get("program_id")),
-                }
-                patch["department_id"] = resolve_batch_department_id(candidate, depts, progs) or None
+            eff_prog_id = patch.get("program_id", existing.get("program_id"))
+            if req_dept and req_dept in valid_dept_ids and eff_prog_id and eff_prog_id in prog_by_id:
+                p_dept = str(prog_by_id[eff_prog_id].get("department_id") or "")
+                if p_dept and p_dept != req_dept:
+                    raise HTTPException(
+                        status_code=400,
+                        detail={"error": "Selected program does not belong to the selected department."},
+                    )
+            candidate = {
+                "code": patch.get("code", existing.get("code")),
+                "department_id": req_dept if req_dept in valid_dept_ids else None,
+                "department_code": patch.get("department_code", existing.get("department_code")),
+                "program_id": eff_prog_id,
+                "program_code": str(body.get("programCode") or "").strip().upper(),
+            }
+            patch["department_id"] = req_dept if req_dept in valid_dept_ids else (resolve_batch_department_id(candidate, depts, progs) or None)
+            if "programCode" in body and "programId" not in body:
+                matched_p = resolve_program_for_batch(candidate, progs, patch["department_id"] or "")
+                if matched_p:
+                    patch["program_id"] = matched_p["id"]
         if "termId" in body:
             sems = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id")
             patch["term_id"] = sanitize_term_id(body["termId"], {s["id"] for s in sems if s.get("id")})
@@ -653,8 +810,15 @@ def delete_batch(batchId: str, request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
     try:
         existing = _fetch_owned_row(client, "batches", batchId, auth_user, "Batch")
+        uni_id = existing["institution_id"]
+        _, pub_entries = _load_published_timetable_entries(client, uni_id)
+        if any(str(e.get("batch_id") or "") == batchId for e in pub_entries):
+            raise HTTPException(
+                status_code=409,
+                detail={"error": f"Cannot delete cohort '{existing.get('code')}' while it has classes in an active published timetable."},
+            )
         client.delete("batches", {"id": f"eq.{batchId}"})
-        write_audit_log(client, existing["institution_id"], auth_user, "delete", "group", batchId, f"Deleted batch {existing.get('code')}")
+        write_audit_log(client, uni_id, auth_user, "delete", "group", batchId, f"Deleted batch {existing.get('code')}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
     return {"message": "Batch deleted."}
@@ -727,6 +891,7 @@ async def create_course(request: Request) -> Dict[str, Any]:
     title = str(body.get("title") or body.get("name") or "").strip()
     dept_id_input = str(body.get("departmentId") or "").strip()
     dept_code = str(body.get("departmentCode") or "BSCS").strip().upper()
+    prog_id_input = str(body.get("programId") or "").strip() or None
     batch_id = str(body.get("assignedBatchId") or body.get("batchId") or "").strip() or None
     instructor_id = str(body.get("assignedInstructorId") or body.get("instructorId") or "").strip() or None
     lab_engineer_id = str(body.get("assignedLabEngineerId") or body.get("labEngineerId") or "").strip() or None
@@ -775,11 +940,20 @@ async def create_course(request: Request) -> Dict[str, Any]:
     if not code or not title:
         raise HTTPException(status_code=400, detail={"error": "Course code and title are required."})
 
-    course_id = str(body.get("id") or f"crs-{uuid.uuid4().hex[:8]}")
+    req_id = str(body.get("id") or "").strip() or None
+    course_id = req_id or f"crs-{uuid.uuid4().hex[:8]}"
     current_iso = now_iso()
     client = require_supabase_client()
 
     try:
+        _assert_no_duplicate_on_create(
+            client,
+            "courses",
+            uni_id,
+            req_id,
+            {"code": f"eq.{code}"},
+            f"A course with code '{code}' already exists in this university.",
+        )
         resolved_dept_id = dept_id_input or None
         if not resolved_dept_id:
             dept = client.select_one(
@@ -789,10 +963,23 @@ async def create_course(request: Request) -> Dict[str, Any]:
             )
             resolved_dept_id = dept["id"] if dept else None
 
+        resolved_prog_id = prog_id_input
+        if resolved_prog_id:
+            prog_row = client.select_one(
+                "academic_programs",
+                filters={"id": f"eq.{resolved_prog_id}", "institution_id": f"eq.{uni_id}"},
+                select="id,department_id",
+            )
+            if not prog_row:
+                resolved_prog_id = None
+            elif not resolved_dept_id and prog_row.get("department_id"):
+                resolved_dept_id = prog_row["department_id"]
+
         course_row = {
             "id": course_id,
             "institution_id": uni_id,
             "department_id": resolved_dept_id,
+            "program_id": resolved_prog_id,
             "code": code,
             "title": title,
             "credit_hours": total_credits,
@@ -889,6 +1076,8 @@ async def update_course(courseId: str, request: Request) -> Dict[str, Any]:
             patch["title"] = str(body["title"]).strip()
         if "departmentId" in body:
             patch["department_id"] = body["departmentId"] or None
+        if "programId" in body:
+            patch["program_id"] = body["programId"] or None
         if "subDepartment" in body:
             patch["sub_department"] = str(body["subDepartment"] or "") or None
         if "courseType" in body:
@@ -932,8 +1121,23 @@ def delete_course(courseId: str, request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
     try:
         existing = _fetch_owned_row(client, "courses", courseId, auth_user, "Course")
+        uni_id = existing["institution_id"]
+        _, pub_entries = _load_published_timetable_entries(client, uni_id)
+        if pub_entries:
+            course_sessions = client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}", "course_id": f"eq.{courseId}"}, select="id")
+            cs_ids = {str(s["id"]) for s in course_sessions if s.get("id")}
+            c_code = str(existing.get("code") or "").strip().upper()
+            if any(
+                str(e.get("course_session_id") or "") in cs_ids
+                or (c_code and str(e.get("course_code") or "").strip().upper() == c_code)
+                for e in pub_entries
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail={"error": f"Cannot delete course '{existing.get('code')}' while it is scheduled in an active published timetable."},
+                )
         client.delete("courses", {"id": f"eq.{courseId}"})
-        write_audit_log(client, existing["institution_id"], auth_user, "delete", "course", courseId, f"Deleted course {existing.get('code')}")
+        write_audit_log(client, uni_id, auth_user, "delete", "course", courseId, f"Deleted course {existing.get('code')}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
     return {"message": "Course deleted."}
@@ -997,8 +1201,10 @@ async def create_instructor(request: Request) -> Dict[str, Any]:
     if not name:
         raise HTTPException(status_code=400, detail={"error": "Instructor name is required."})
 
-    inst_id = str(body.get("id") or f"inst-{uuid.uuid4().hex[:8]}")
-    email = str(body.get("email") or "").strip().lower() or f"{inst_id}@smartgrid.edu"
+    req_id = str(body.get("id") or "").strip() or None
+    inst_id = req_id or f"inst-{uuid.uuid4().hex[:8]}"
+    explicit_email = str(body.get("email") or "").strip().lower()
+    email = explicit_email or f"{inst_id}@smartgrid.edu"
     spec_raw = body.get("specializations") or body.get("specialization")
     if isinstance(spec_raw, list):
         specializations = [str(s) for s in spec_raw if s]
@@ -1012,6 +1218,15 @@ async def create_instructor(request: Request) -> Dict[str, Any]:
 
     client = require_supabase_client()
     try:
+        if explicit_email:
+            _assert_no_duplicate_on_create(
+                client,
+                "instructors",
+                uni_id,
+                req_id,
+                {"email": f"eq.{explicit_email}"},
+                f"An instructor with email '{explicit_email}' already exists in this university.",
+            )
         resolved_dept_id = dept_id_input or None
         if not resolved_dept_id:
             dept = client.select_one(
@@ -1150,8 +1365,18 @@ def delete_instructor(instId: str, request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
     try:
         existing = _fetch_owned_row(client, "instructors", instId, auth_user, "Instructor")
+        uni_id = existing["institution_id"]
+        _, pub_entries = _load_published_timetable_entries(client, uni_id)
+        if any(
+            str(e.get("instructor_id") or "") == instId or str(e.get("lab_engineer_id") or "") == instId
+            for e in pub_entries
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail={"error": f"Cannot delete instructor '{existing.get('name')}' while assigned to classes in an active published timetable."},
+            )
         client.delete("instructors", {"id": f"eq.{instId}"})
-        write_audit_log(client, existing["institution_id"], auth_user, "delete", "instructor", instId, f"Deleted instructor {existing.get('name')}")
+        write_audit_log(client, uni_id, auth_user, "delete", "instructor", instId, f"Deleted instructor {existing.get('name')}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
     return {"message": "Instructor deleted."}
@@ -1214,7 +1439,8 @@ async def create_classroom(request: Request) -> Dict[str, Any]:
     if not name:
         raise HTTPException(status_code=400, detail={"error": "Classroom name is required."})
 
-    room_id = str(body.get("id") or f"room-{uuid.uuid4().hex[:8]}")
+    req_id = str(body.get("id") or "").strip() or None
+    room_id = req_id or f"room-{uuid.uuid4().hex[:8]}"
     code = str(body.get("code") or name.split(" ")[0] or room_id).strip().upper()
     raw_type = str(body.get("type") or body.get("roomType") or "lecture").strip().lower()
     equipment = [str(e) for e in (body.get("equipment") or []) if e]
@@ -1222,6 +1448,15 @@ async def create_classroom(request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
 
     try:
+        target_tbl = "laboratories" if "lab" in raw_type else "classrooms"
+        _assert_no_duplicate_on_create(
+            client,
+            target_tbl,
+            uni_id,
+            req_id,
+            {"code": f"eq.{code}"},
+            f"A room/laboratory with code '{code}' already exists in this university.",
+        )
         buildings = safe_select_optional(client, "buildings", filters={"institution_id": f"eq.{uni_id}"}, select="id")
         valid_building_ids = {b["id"] for b in buildings if b.get("id")}
         clean_building_id = sanitize_building_id(body.get("buildingId"), uni_id, valid_building_ids)
@@ -1380,9 +1615,22 @@ def delete_classroom(roomId: str, request: Request) -> Dict[str, Any]:
             raise HTTPException(status_code=404, detail={"error": "Room not found."})
         assert_institution_access(auth_user, existing.get("institution_id"))
 
-        client.delete("room_equipment_capacities", {"institution_id": f"eq.{existing['institution_id']}", "room_id": f"eq.{roomId}"})
+        uni_id = existing["institution_id"]
+        _, pub_entries = _load_published_timetable_entries(client, uni_id)
+        if any(
+            str(e.get("classroom_id") or "") == roomId
+            or str(e.get("laboratory_id") or "") == roomId
+            or str(e.get("room_id") or "") == roomId
+            for e in pub_entries
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail={"error": f"Cannot delete room '{existing.get('code')}' while it is assigned to an active published timetable."},
+            )
+
+        client.delete("room_equipment_capacities", {"institution_id": f"eq.{uni_id}", "room_id": f"eq.{roomId}"})
         client.delete(table, {"id": f"eq.{roomId}"})
-        write_audit_log(client, existing["institution_id"], auth_user, "delete", "room", roomId, f"Deleted room {existing.get('code')}")
+        write_audit_log(client, uni_id, auth_user, "delete", "room", roomId, f"Deleted room {existing.get('code')}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
     return {"message": "Room deleted."}
@@ -1471,6 +1719,15 @@ async def update_section_slot(sectionId: str, request: Request) -> Dict[str, Any
     canonical_sec_id = strip_synthetic_session_suffix(sectionId)
     try:
         existing = _fetch_owned_row(client, "course_sessions", canonical_sec_id, auth_user, "Section")
+        uni_id = existing["institution_id"]
+        if bool(existing.get("is_locked", False)) and not bool(body.get("unlock") or body.get("force")):
+            raise HTTPException(status_code=422, detail={"error": "Cannot modify a locked section slot without unlocking it first."})
+        _, pub_entries = _load_published_timetable_entries(client, uni_id)
+        if any(str(e.get("course_session_id") or "") == canonical_sec_id for e in pub_entries):
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "This section belongs to an active published timetable version. Edit slots via the timetable version editor."},
+            )
         slot = body.get("assignedSlot") or body.get("slot")
         if slot is None:
             raise HTTPException(status_code=400, detail={"error": "assignedSlot object is required."})
@@ -1481,7 +1738,7 @@ async def update_section_slot(sectionId: str, request: Request) -> Dict[str, Any
             "assigned_slot_json": slot,
         }
         updated = client.update("course_sessions", {"id": f"eq.{canonical_sec_id}"}, patch)
-        write_audit_log(client, existing["institution_id"], auth_user, "update", "section", canonical_sec_id, f"Updated slot for section {canonical_sec_id}")
+        write_audit_log(client, uni_id, auth_user, "update", "section", canonical_sec_id, f"Updated slot for section {canonical_sec_id}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
     return {"message": "Section slot updated.", "section": updated[0] if updated else existing}
@@ -1515,6 +1772,15 @@ async def swap_section_slots(request: Request) -> Dict[str, Any]:
     try:
         sec_a = _fetch_owned_row(client, "course_sessions", sec_a_id, auth_user, "Section A")
         sec_b = _fetch_owned_row(client, "course_sessions", sec_b_id, auth_user, "Section B")
+        uni_id = sec_a["institution_id"]
+        if (bool(sec_a.get("is_locked")) or bool(sec_b.get("is_locked"))) and not bool(body.get("unlock") or body.get("force")):
+            raise HTTPException(status_code=422, detail={"error": "Cannot swap locked sections without unlocking them first."})
+        _, pub_entries = _load_published_timetable_entries(client, uni_id)
+        if any(str(e.get("course_session_id") or "") in (sec_a_id, sec_b_id) for e in pub_entries):
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "Sections belonging to an active published timetable must be edited via the timetable version editor."},
+            )
         slot_a = sec_a.get("assigned_slot_json")
         slot_b = sec_b.get("assigned_slot_json")
         client.update("course_sessions", {"id": f"eq.{sec_a_id}"}, {
@@ -1529,7 +1795,7 @@ async def swap_section_slots(request: Request) -> Dict[str, Any]:
             "assigned_room_id": sec_a.get("assigned_room_id"),
             "assigned_slot_json": slot_a,
         })
-        write_audit_log(client, sec_a["institution_id"], auth_user, "update", "section", sec_a_id, f"Swapped slots between {sec_a_id} and {sec_b_id}")
+        write_audit_log(client, uni_id, auth_user, "update", "section", sec_a_id, f"Swapped slots between {sec_a_id} and {sec_b_id}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
     return {"message": "Section slots swapped in Supabase."}
@@ -1553,10 +1819,10 @@ async def auto_generate_sections(request: Request) -> Dict[str, Any]:
         programs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
         instructors = client.select("instructors", filters={"institution_id": f"eq.{uni_id}"})
         existing_sessions = client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"})
-        try:
-            enrollments = client.select("course_enrollments", filters={"institution_id": f"eq.{uni_id}"})
-        except Exception:
-            enrollments = []
+        enrollments = client.select("course_enrollments", filters={"institution_id": f"eq.{uni_id}"})
+
+        if term_id:
+            batches = [b for b in batches if not b.get("term_id") or str(b.get("term_id")) == term_id]
 
         if not courses or not batches:
             return {"message": "Need at least one course and one batch to generate sections.", "createdCount": 0}
@@ -1660,8 +1926,15 @@ def delete_section(sectionId: str, request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
     try:
         existing = _fetch_owned_row(client, "course_sessions", sectionId, auth_user, "Section")
+        uni_id = existing["institution_id"]
+        _, pub_entries = _load_published_timetable_entries(client, uni_id)
+        if any(str(e.get("course_session_id") or "") == sectionId for e in pub_entries):
+            raise HTTPException(
+                status_code=409,
+                detail={"error": f"Cannot delete section '{sectionId}' while it belongs to an active published timetable."},
+            )
         client.delete("course_sessions", {"id": f"eq.{sectionId}"})
-        write_audit_log(client, existing["institution_id"], auth_user, "delete", "section", sectionId, f"Deleted section {sectionId}")
+        write_audit_log(client, uni_id, auth_user, "delete", "section", sectionId, f"Deleted section {sectionId}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
     return {"message": "Section deleted."}

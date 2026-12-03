@@ -453,7 +453,8 @@ async def activate_faculty(request: Request) -> Dict[str, Any]:
                 {
                     "name": clean_name,
                     "password_hash": hash_password(clean_password),
-                    "credential_hint": clean_password,
+                    "credential_hint": None,
+                    "must_reset_password": False,
                     "is_active": True,
                     "section": clean_dept,
                     "institution": resolved_inst_name,
@@ -476,7 +477,7 @@ async def activate_faculty(request: Request) -> Dict[str, Any]:
                     "section": clean_dept,
                     "is_active": True,
                     "must_reset_password": False,
-                    "credential_hint": clean_password,
+                    "credential_hint": None,
                     "institution": resolved_inst_name,
                     "institution_id": resolved_inst_id,
                     "created_at": now_iso(),
@@ -639,6 +640,8 @@ async def update_profile(request: Request) -> Dict[str, Any]:
                 detail={"error": "New password must be at least 6 characters long."},
             )
         updates["password_hash"] = hash_password(new_password)
+        updates["credential_hint"] = None
+        updates["must_reset_password"] = False
 
     client = require_supabase_client()
     try:

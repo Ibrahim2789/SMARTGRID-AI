@@ -329,7 +329,8 @@ test('DataImportWizard React component renders five-stage UI without runtime err
     React.createElement(DataImportWizard, { defaultCategory: 'courses' })
   );
   assert.ok(html.includes('Academic CSV Data Import'));
-  assert.ok(html.includes('Choose Academic Data Category'));
+  assert.ok(html.includes('Dataset Category'));
+  assert.ok(html.includes('Select Dataset'));
   assert.ok(html.includes('Import History'));
   assert.ok(html.includes('Course Assignments'));
 });

@@ -107,6 +107,7 @@ export interface Program extends BaseEntity {
 export interface Course extends BaseEntity {
   id: string;
   departmentId: string;
+  programId?: string;
   subDepartment?: string; // Optional internal department track/unit
   code: string;
   title: string;

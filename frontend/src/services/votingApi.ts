@@ -327,7 +327,7 @@ async function waitForBackendServerReady(
   return false;
 }
 
-async function resilientApiFetch(
+export async function resilientApiFetch(
   input: RequestInfo | URL,
   init?: RequestInit,
   maxWakeupWaitMs = 20000
@@ -340,7 +340,8 @@ async function resilientApiFetch(
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const res = await fetch(input, requestInit);
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
-    if (contentType.includes('application/json')) {
+    const isPossibleBootJson = res.status === 502 || res.status === 503;
+    if (contentType.includes('application/json') && !isPossibleBootJson) {
       return res;
     }
     // Clone before reading so callers can still read res.text()/res.json() normally
@@ -425,7 +426,7 @@ function describeHtmlApiResponse(res: Response, rawText: string, contentType: st
   return `Backend API returned an HTML page${pageTitle ? ` ("${pageTitle}")` : ''} instead of JSON (HTTP ${res.status}, content-type: ${contentType || 'unknown'}${responsePath ? `, path: ${responsePath}` : ''}). Refresh the preview and verify the backend server is running.`;
 }
 
-async function parseJsonPayloadOrThrow(
+export async function parseJsonPayloadOrThrow(
   res: Response,
   fallbackError: string
 ): Promise<Record<string, any>> {
@@ -1151,6 +1152,39 @@ export interface BackendPreValidationReport {
   warnings?: string[];
 }
 
+export type GenerationScopeMode = 'whole_university' | 'department_wise' | 'custom_cohorts';
+
+export interface GenerationScopePayload {
+  mode: GenerationScopeMode;
+  termIds?: string[];
+  primaryTermId?: string;
+  departmentId?: string;
+  programIds?: string[];
+  batchIds?: string[];
+}
+
+export interface SolveOptimizationPayload {
+  universityId?: string;
+  institutionId?: string;
+  versionName?: string;
+  algorithm?: string;
+  strategy?: string;
+  forceRescheduleAll?: boolean;
+  scope?: GenerationScopePayload;
+  timeStructure?: Record<string, unknown>;
+  weights?: Record<string, unknown>;
+  useVotingPreferences?: boolean;
+  votingPreferenceInfluence?: number;
+  lowParticipationThreshold?: number;
+  // Optional stateless simulation arrays (used only by /compare or /validate simulation mode)
+  courses?: Array<Record<string, unknown>>;
+  sections?: Array<Record<string, unknown>>;
+  classrooms?: Array<Record<string, unknown>>;
+  studentGroups?: Array<Record<string, unknown>>;
+  instructors?: Array<Record<string, unknown>>;
+  [key: string]: unknown;
+}
+
 export interface BackendOptimizationRunResult {
   runId: string;
   timetableVersionId: string;
@@ -1165,6 +1199,8 @@ export interface BackendOptimizationRunResult {
   executionTimeMs: number;
   fitness: BackendFitnessBreakdown;
   fitnessHistory: number[];
+  scope?: Record<string, unknown>;
+  crossScopeLocks?: Record<string, unknown>;
   validationReport?: Record<string, unknown>;
   preValidation?: BackendPreValidationReport;
   timeConfig?: Record<string, unknown>;
@@ -1452,7 +1488,10 @@ export async function resetInstitutionWorkspaceBackend(
   return authorizedFetch<{ message: string; workspace: Record<string, unknown> }>(
     `/api/institutions/${encodeURIComponent(institutionId)}/reset`,
     currentUser,
-    { method: 'POST' }
+    {
+      method: 'POST',
+      body: JSON.stringify({ confirmReset: true })
+    }
   );
 }
 
@@ -2224,6 +2263,8 @@ export interface SolveOptimizationApiResponse {
   status: string;
   runId?: string;
   timetableVersionId?: string;
+  scope?: Record<string, unknown>;
+  crossScopeLocks?: Record<string, unknown>;
   metrics: {
     placedCount: number;
     unplacedCount: number;
@@ -2262,7 +2303,7 @@ export async function validateTimetableBackend(
 }
 
 export async function solveOptimizationApi(
-  payload: Record<string, unknown>,
+  payload: SolveOptimizationPayload,
   currentUser?: AuthenticatedVotingUser | null,
   options?: { signal?: AbortSignal; timeoutMs?: number }
 ): Promise<SolveOptimizationApiResponse> {
@@ -2300,6 +2341,8 @@ export async function solveOptimizationApi(
     status: result.feasible ? 'feasible' : 'partial',
     runId: result.runId,
     timetableVersionId: result.timetableVersionId,
+    scope: result.scope,
+    crossScopeLocks: result.crossScopeLocks,
     metrics: {
       placedCount: result.placedCount ?? Object.keys(result.assignments || {}).length,
       unplacedCount: result.unplacedCount ?? 0,

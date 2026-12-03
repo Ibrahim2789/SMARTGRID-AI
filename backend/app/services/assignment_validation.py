@@ -19,6 +19,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from app.deps import (
     resolve_batch_department_id,
     resolve_matching_batches_for_course,
+    resolve_program_for_batch,
     safe_json_loads,
     safe_select_optional,
     sanitize_term_id,
@@ -62,40 +63,30 @@ def _infer_cohort_and_program(
 ) -> Dict[str, str]:
     dept_id = resolve_batch_department_id(batch, departments, programs)
     dept_by_id = {str(d.get("id") or ""): d for d in departments if d.get("id")}
-    prog_by_id = {str(p.get("id") or ""): p for p in programs if p.get("id")}
-    prog_by_code = {str(p.get("code") or "").strip().upper(): p for p in programs if p.get("code")}
 
     code_raw = str(batch.get("code") or batch.get("name") or "").strip()
     parts = [p.strip() for p in code_raw.replace("_", "-").split("-") if p.strip()]
     cohort_code = str(batch.get("batch_code") or (parts[0] if parts else code_raw) or "Cohort").strip()
 
     prog_id = str(batch.get("program_id") or "").strip()
-    matched_prog = prog_by_id.get(prog_id) if prog_id else None
-    if not matched_prog and len(parts) >= 2:
-        for seg in parts[1:]:
-            if seg.upper() in prog_by_code:
-                matched_prog = prog_by_code[seg.upper()]
-                break
-    if not matched_prog and dept_id:
-        dept_progs = [p for p in programs if str(p.get("department_id") or "") == dept_id]
-        if len(dept_progs) == 1:
-            matched_prog = dept_progs[0]
-        elif dept_progs:
-            b_dept_code = str(batch.get("department_code") or "").upper()
-            matched_prog = next(
-                (p for p in dept_progs if str(p.get("code") or "").upper() == b_dept_code),
-                dept_progs[0],
-            )
+    matched_prog = resolve_program_for_batch(batch, programs, dept_id)
 
     dept = dept_by_id.get(dept_id, {})
+    inferred_prog_code = str(
+        (matched_prog or {}).get("code")
+        or batch.get("program_code")
+        or (parts[1] if len(parts) >= 3 else "")
+        or batch.get("department_code")
+        or ""
+    ).upper()
     return {
         "departmentId": dept_id,
         "departmentCode": str(dept.get("code") or batch.get("department_code") or "").upper(),
         "departmentName": str(dept.get("name") or dept.get("code") or batch.get("department_code") or "Unassigned Dept"),
         "cohortCode": cohort_code,
         "programId": str((matched_prog or {}).get("id") or prog_id or ""),
-        "programCode": str((matched_prog or {}).get("code") or batch.get("department_code") or (parts[1] if len(parts) > 1 else "")).upper(),
-        "programName": str((matched_prog or {}).get("name") or (matched_prog or {}).get("code") or batch.get("department_code") or "General Program"),
+        "programCode": inferred_prog_code,
+        "programName": str((matched_prog or {}).get("name") or (matched_prog or {}).get("code") or inferred_prog_code or "General Program"),
         "sectionCode": strip_lab_suffix(str(batch.get("section") or (parts[-1] if len(parts) >= 3 else "A"))),
         "sectionLabel": code_raw or cohort_code,
     }

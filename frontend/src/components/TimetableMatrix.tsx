@@ -4,7 +4,6 @@ import {
   useInstitutionalData,
   useWorkspaceLoadState,
   institutionalStore,
-  collapseSplitSectionsForSolver,
   buildEntrySlotUpdatePayload,
   doesGroupMatchDepartment,
   doesCourseMatchDepartment
@@ -403,86 +402,42 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       const user = currentUser || getStoredUser();
       institutionalStore.autoGenerateMissingSections();
       const fresh = institutionalStore.get();
+      const activeTerm =
+        fresh.terms.find(t => t.id === fresh.scenarios[0]?.termId) ||
+        fresh.terms.find(t => t.status === 'active') ||
+        fresh.terms[0];
+      const useDeptScope =
+        (effectivePerspective === 'cohort' || effectivePerspective === 'master') &&
+        selectedDeptId !== 'all' &&
+        fresh.departments.some(d => d.id === selectedDeptId);
       const payload = {
         universityId: fresh.institutionProfile?.id || user?.institutionId || institutionalStore.getCurrentInstitutionId(),
         algorithm: 'hybrid_dsatur_ga_sa',
-        timeStructure: fresh.timeStructure,
-        instructors: fresh.instructors.map(i => ({
-          id: i.id,
-          name: i.name,
-          email: i.email,
-          staffCode: i.staffCode,
-          isActive: i.isActive !== false,
-          departmentId: i.departmentId,
-          subDepartment: i.subDepartment,
-          staffRole: i.staffRole || 'faculty',
-          qualifiedCourseIds: i.qualifiedCourseIds || [],
-          maxWeeklyHours: i.maxWeeklyHours,
-          maxConsecutiveHours: i.maxConsecutiveHours,
-          preferredDays: i.preferredDays,
-          unavailableSlots: i.unavailableSlots || []
-        })),
-        courses: fresh.courses.map(c => {
-          const courseType =
-            c.courseType ||
-            (c.requiredRoomType === 'lab' && c.lectureHours === 0
-              ? 'lab'
-              : c.labHours > 0
-              ? 'lecture_lab'
-              : 'lecture');
-          return {
-            id: c.id,
-            code: c.code,
-            title: c.title,
-            courseType,
-            type: courseType === 'lab' ? 'Lab' : 'Theory',
-            credits: c.creditHours || 3,
-            lectureCredits: c.lectureCredits ?? c.lectureHours ?? (courseType === 'lab' ? 0 : c.creditHours || 3),
-            labCredits: c.labCredits ?? (c.labHours > 0 ? Math.max(1, Math.round(c.labHours / 3)) : courseType === 'lab' ? 1 : 0),
-            lectureHours: c.lectureHours,
-            labHours: c.labHours,
-            departmentId: c.departmentId,
-            assignedInstructorId: c.assignedInstructorId,
-            assignedLabEngineerId: c.assignedLabEngineerId,
-            assignedBatchId: c.assignedBatchId,
-            semester: c.semester,
-            labSessionMode: c.labSessionMode || (fresh.timeStructure.labSplitAllowed ? 'split_allowed' : 'continuous'),
-            isElective: Boolean(c.isElective),
-            requiredRoomType: c.requiredRoomType,
-            requiredEquipment: []
-          };
-        }),
-        classrooms: fresh.rooms.map(r => ({
-          id: r.id,
-          code: r.code,
-          name: r.name,
-          capacity: r.capacity,
-          type: r.type,
-          equipment: r.equipment,
-          isAvailable: r.isAvailable,
-          assignedLabEngineerId: r.assignedLabEngineerId
-        })),
-        studentGroups: fresh.studentGroups.map(g => ({
-          id: g.id,
-          code: g.code,
-          name: g.name,
-          size: g.size,
-          batchCode: g.batchCode,
-          departmentCode: g.departmentCode,
-          semester: g.semester,
-          section: g.section
-        })),
-        sections: collapseSplitSectionsForSolver(fresh.sections, fresh.courses)
+        forceRescheduleAll: false,
+        scope: {
+          mode: (useDeptScope ? 'department_wise' : 'whole_university') as
+            | 'department_wise'
+            | 'whole_university',
+          termIds: activeTerm?.id ? [activeTerm.id] : [],
+          primaryTermId: activeTerm?.id || undefined,
+          ...(useDeptScope ? { departmentId: selectedDeptId } : {})
+        },
+        timeStructure: fresh.timeStructure as unknown as Record<string, unknown>
       };
 
       const res = await solveOptimizationApi(payload, user);
       if ((res.entries && res.entries.length > 0) || (res.assignments && Object.keys(res.assignments).length > 0)) {
+        const resolvedTermId =
+          typeof res.scope?.primaryTermId === 'string' && res.scope.primaryTermId
+            ? res.scope.primaryTermId
+            : activeTerm?.id;
         institutionalStore.applyBackendOptimizationResult({
           assignments: res.assignments || {},
           entries: res.entries,
           strategyName: 'Python Hybrid AI Re-Optimization',
           algorithm: 'hybrid_dsatur_ga_sa',
           versionId: res.timetableVersionId,
+          termId: resolvedTermId,
           fitness: {
             totalScore: res.metrics.totalScore,
             studentSatisfaction: res.metrics.studentSatisfaction,

@@ -41,6 +41,7 @@ def _is_placeholder(val: str) -> bool:
             "your-supabase",
             "example.com",
             "example-key",
+            "placeholder",
         )
     )
 
@@ -63,12 +64,22 @@ def _env_str(name: str, default: str) -> str:
 
 def _env_int(name: str, default: int) -> int:
     val = _clean_env(os.environ.get(name, ""))
-    return int(val) if val else default
+    if not val:
+        return default
+    try:
+        return int(val)
+    except ValueError:
+        return default
 
 
 def _env_float(name: str, default: float) -> float:
     val = _clean_env(os.environ.get(name, ""))
-    return float(val) if val else default
+    if not val:
+        return default
+    try:
+        return float(val)
+    except ValueError:
+        return default
 
 
 @dataclass

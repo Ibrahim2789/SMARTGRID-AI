@@ -1143,6 +1143,15 @@ class SmartGridBackendTests(unittest.TestCase):
                     "course_enrollments": [],
                     "timetable_versions": [],
                     "timetable_entries": [],
+                    "timetable_validation_reports": [],
+                    "optimization_runs": [],
+                    "optimization_scores": [],
+                    "optimization_poll_traceability": [],
+                    "rescheduling_disruptions": [],
+                    "rescheduling_proposals": [],
+                    "rescheduling_history": [],
+                    "scheduling_constraints": [],
+                    "institution_data": [],
                     "instructor_availability": [],
                     "instructor_preferences": [],
                     "student_preferences": [],
@@ -1162,8 +1171,23 @@ class SmartGridBackendTests(unittest.TestCase):
                     return True
                 for k, v in filters.items():
                     val = str(v)
+                    row_val = row.get(k)
                     if val.startswith("eq."):
-                        if str(row.get(k) or "") != val[3:]:
+                        if str(row_val if row_val is not None else "") != val[3:]:
+                            return False
+                    elif val.startswith("neq."):
+                        if str(row_val if row_val is not None else "") == val[4:]:
+                            return False
+                    elif val.startswith("ilike."):
+                        pattern = val[6:].strip("%").lower()
+                        if str(row_val or "").lower() != pattern:
+                            return False
+                    elif val.startswith("in.(") and val.endswith(")"):
+                        raw_items = [item.strip().strip('"').strip("'") for item in val[4:-1].split(",") if item.strip()]
+                        if str(row_val if row_val is not None else "") not in raw_items:
+                            return False
+                    elif val.startswith("lt."):
+                        if str(row_val or "") >= val[3:]:
                             return False
                 return True
 
@@ -1178,9 +1202,20 @@ class SmartGridBackendTests(unittest.TestCase):
             def insert(self, table, payload, chunk_size=250, upsert=False, on_conflict=None):
                 items = payload if isinstance(payload, list) else [payload]
                 inserted = []
+                tbl = self.tables.setdefault(table, [])
+                conflict_cols = [c.strip() for c in str(on_conflict or "").split(",") if c.strip()]
                 for it in items:
                     row = deepcopy(it)
-                    self.tables.setdefault(table, []).append(row)
+                    if upsert and conflict_cols:
+                        existing = next(
+                            (r for r in tbl if all(r.get(c) is not None and r.get(c) == row.get(c) for c in conflict_cols)),
+                            None,
+                        )
+                        if existing is not None:
+                            existing.update(row)
+                            inserted.append(deepcopy(existing))
+                            continue
+                    tbl.append(row)
                     inserted.append(deepcopy(row))
                 return inserted
 
@@ -1860,13 +1895,14 @@ class SmartGridBackendTests(unittest.TestCase):
             other_entries_after = [(e["id"], e["day_of_week"], e["start_time"]) for e in patched["timetableEntries"] if e["id"] != target_entry["id"]]
             self.assertEqual(other_entries_before, other_entries_after)
 
-    def test_30_validation_reports_institution_data_fallback_on_missing_table(self) -> None:
+    def test_30_validation_reports_propagate_db_errors_without_silent_fallback(self) -> None:
         from unittest.mock import patch
         from app.database.supabase import SupabaseQueryError
         from app.routers.timetables import (
             get_timetable_validation_report,
             list_validation_reports,
         )
+        from fastapi_compat import HTTPException
 
         FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
 
@@ -1889,29 +1925,8 @@ class SmartGridBackendTests(unittest.TestCase):
         client = _MissingReportTableClient()
         admin_auth = {"userId": "u-admin", "name": "Registrar", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
         client.tables["institution_data"] = [{"institution_id": "uni-1", "payload": {}}]
-        client.tables["courses"] = [client.tables["courses"][2]]
-        client.tables["courses"][0]["assigned_instructor_id"] = "inst-fac2"
-        client.tables["batches"] = [client.tables["batches"][0]]
-        client.tables["course_sessions"] = [
-            {
-                "id": "sec-os-a",
-                "institution_id": "uni-1",
-                "course_id": "crs-os",
-                "batch_id": "b-cs-a",
-                "section_code": "A",
-                "session_type": "Theory",
-                "component_type": "lecture",
-                "sessions_per_week": 3,
-                "instructor_id": "inst-fac2",
-            }
-        ]
         client.tables["timetable_versions"] = [
             {"id": "ttv-fb-1", "institution_id": "uni-1", "name": "Fallback Version", "status": "draft", "hard_violations_count": 0, "overall_fitness_score": 94.0}
-        ]
-        client.tables["timetable_entries"] = [
-            {"id": "ef1", "institution_id": "uni-1", "timetable_version_id": "ttv-fb-1", "course_session_id": "sec-os-a", "course_code": "CS-301", "batch_id": "b-cs-a", "instructor_id": "inst-fac2", "day_of_week": "Mon", "start_time": "09:00", "end_time": "09:50", "room_id": "rm-lh1"},
-            {"id": "ef2", "institution_id": "uni-1", "timetable_version_id": "ttv-fb-1", "course_session_id": "sec-os-a", "course_code": "CS-301", "batch_id": "b-cs-a", "instructor_id": "inst-fac2", "day_of_week": "Tue", "start_time": "09:00", "end_time": "09:50", "room_id": "rm-lh1"},
-            {"id": "ef3", "institution_id": "uni-1", "timetable_version_id": "ttv-fb-1", "course_session_id": "sec-os-a", "course_code": "CS-301", "batch_id": "b-cs-a", "instructor_id": "inst-fac2", "day_of_week": "Wed", "start_time": "09:00", "end_time": "09:50", "room_id": "rm-lh1"},
         ]
 
         with (
@@ -1919,14 +1934,11 @@ class SmartGridBackendTests(unittest.TestCase):
             patch("app.routers.timetables.require_supabase_client", return_value=client),
             patch("app.deps.require_supabase_client", return_value=client),
         ):
-            listed = list_validation_reports(make_req("GET", query={"universityId": "uni-1"}))
-            self.assertEqual(listed["summary"]["totalGenerated"], 1)
-            self.assertEqual(listed["summary"]["fullyValid"], 1)
-            stored_map = client.tables["institution_data"][0]["payload"].get("validationReports") or {}
-            self.assertIn("ttv-fb-1", stored_map)
-            fetched = get_timetable_validation_report("ttv-fb-1", make_req("GET"))
-            self.assertEqual(fetched["report"]["validation_status"], "VALID")
-            self.assertEqual(fetched["report"]["id"], stored_map["ttv-fb-1"]["id"])
+            with self.assertRaises(HTTPException):
+                list_validation_reports(make_req("GET", query={"universityId": "uni-1"}))
+            with self.assertRaises(HTTPException):
+                get_timetable_validation_report("ttv-fb-1", make_req("GET"))
+            self.assertNotIn("validationReports", client.tables["institution_data"][0]["payload"])
 
     def test_31_canonical_course_session_order_meeting_index_and_typed_room_fks(self) -> None:
         from unittest.mock import patch
@@ -1986,7 +1998,7 @@ class SmartGridBackendTests(unittest.TestCase):
                 "max_weekly_hours": 24,
             }
         )
-        client.tables["batches"] = [client.tables["batches"][0]]
+        client.tables["batches"] = [{**client.tables["batches"][0], "term_id": "sem-fall-2026"}]
         client.tables["laboratories"].append(
             {
                 "id": "rm-lab-dedicated",
@@ -2166,9 +2178,9 @@ class SmartGridBackendTests(unittest.TestCase):
                         "POST",
                         body={
                             "universityId": "uni-1",
-                            "code": "2K25-CS-B",
+                            "code": "2K25-CS-C",
                             "departmentCode": "CS",
-                            "section": "B",
+                            "section": "C",
                             "termId": "term-default",
                             "size": 50,
                         },
@@ -2315,6 +2327,405 @@ class SmartGridBackendTests(unittest.TestCase):
             self.assertIsNone(eq.get("classroom_id"))
             self.assertEqual(eq["room_kind"], "laboratory")
             self.assertEqual(eq["room_id"], eq["laboratory_id"])
+
+    def test_36_hierarchy_resolution_and_course_batch_matching(self) -> None:
+        from unittest.mock import patch
+        from app.deps import resolve_batch_department_id, resolve_matching_batches_for_course
+        from app.routers.catalog import create_batch
+        from fastapi_compat import HTTPException
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+        depts = [
+            {"id": "dept-cs", "institution_id": "uni-1", "code": "CS", "name": "Computer Science", "school": "SEECS"},
+            {"id": "dept-ee", "institution_id": "uni-1", "code": "EE", "name": "Electrical Engineering", "school": "SEECS"},
+        ]
+        progs = [
+            {"id": "prog-cs", "institution_id": "uni-1", "department_id": "dept-cs", "code": "BSCS", "name": "BS CS"},
+            {"id": "prog-ee", "institution_id": "uni-1", "department_id": "dept-ee", "code": "BSEE", "name": "BS EE"},
+        ]
+        batches = [
+            {"id": "b-cs", "institution_id": "uni-1", "program_id": "prog-cs", "code": "2K25-CS-A", "batch_code": "2K25", "department_code": "BSCS"},
+            {"id": "b-ee", "institution_id": "uni-1", "program_id": "prog-ee", "code": "2K25-EE-A", "batch_code": "2K25", "department_code": "BSEE"},
+        ]
+        self.assertEqual(resolve_batch_department_id(batches[0], depts, progs), "dept-cs")
+        self.assertEqual(resolve_batch_department_id(batches[1], depts, progs), "dept-ee")
+
+        ee_course = {"id": "crs-ee1", "department_id": "dept-ee", "program_id": "prog-ee", "assigned_batch_id": None}
+        matched = resolve_matching_batches_for_course(ee_course, batches, depts, progs)
+        self.assertEqual([b["id"] for b in matched], ["b-ee"])
+
+        client.tables["departments"] = depts
+        client.tables["academic_programs"] = progs
+        with (
+            patch("app.routers.catalog.require_auth_user", return_value=admin_auth),
+            patch("app.routers.catalog.require_supabase_client", return_value=client),
+        ):
+            with self.assertRaises(HTTPException) as ctx:
+                run_async(
+                    create_batch(
+                        make_req(
+                            "POST",
+                            body={
+                                "universityId": "uni-1",
+                                "code": "2K25-MISMATCH",
+                                "departmentId": "dept-cs",
+                                "programId": "prog-ee",
+                                "size": 45,
+                            },
+                        )
+                    )
+                )
+            self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_37_plaintext_credential_hint_not_stored_or_exposed(self) -> None:
+        from unittest.mock import patch
+        from app.routers.voting import create_br_account, get_voting_overview, update_br_account
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "name": "Registrar", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+        client.tables["br_assignments"] = []
+        client.tables["users"] = [u for u in client.tables["users"] if u["role"] != "br"]
+        for b in client.tables["batches"]:
+            b.setdefault("year", 1)
+        client.tables["polls"] = []
+        client.tables["poll_options"] = []
+        client.tables["poll_votes"] = []
+        client.tables["optimizer_configs"] = []
+
+        with (
+            patch("app.routers.voting.require_auth_user", return_value=admin_auth),
+            patch("app.routers.voting.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+        ):
+            created = run_async(
+                create_br_account(
+                    make_req(
+                        "POST",
+                        body={
+                            "name": "BR Two",
+                            "email": "br2@nu.edu",
+                            "password": "OneTimeSecret!99",
+                            "batchId": "b-cs-a",
+                            "genderRole": "male",
+                        },
+                    )
+                )
+            )
+            self.assertEqual(created["issuedCredentials"]["password"], "OneTimeSecret!99")
+            br_uid = created["issuedCredentials"]["userId"]
+            user_row = next(u for u in client.tables["users"] if u["id"] == br_uid)
+            self.assertIsNone(user_row.get("credential_hint"))
+            self.assertTrue(user_row.get("must_reset_password"))
+
+            run_async(
+                update_br_account(
+                    br_uid,
+                    make_req("PATCH", body={"action": "reset_password", "newPassword": "SecondSecret!88"}),
+                )
+            )
+            self.assertIsNone(user_row.get("credential_hint"))
+
+            overview = get_voting_overview(make_req("GET"))
+            for acct in overview.get("brAccounts") or []:
+                self.assertIsNone(acct.get("credentialHint"))
+                self.assertIsNone(acct.get("credential_hint"))
+
+    def test_38_optimization_run_is_db_authoritative_and_rolls_back_on_write_failure(self) -> None:
+        from unittest.mock import patch
+        from app.database.supabase import SupabaseQueryError
+        from app.routers.optimization import run_optimization
+        from fastapi_compat import HTTPException
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "name": "Registrar", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+        client.tables["courses"] = [
+            {
+                "id": "crs-db",
+                "institution_id": "uni-1",
+                "department_id": "dept-cs",
+                "code": "CS-202",
+                "title": "Database Systems",
+                "credit_hours": 3,
+                "course_type": "lecture",
+                "lecture_credit_hours": 3,
+                "lab_credit_hours": 0,
+                "lecture_hours_per_week": 3,
+                "lab_hours_per_week": 0,
+                "assigned_instructor_id": "inst-fac1",
+                "assigned_batch_id": "b-cs-a",
+                "required_room_type": "lecture",
+            }
+        ]
+        client.tables["batches"] = [client.tables["batches"][0]]
+
+        with (
+            patch("app.routers.optimization.require_auth_user", return_value=admin_auth),
+            patch("app.routers.optimization.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+            patch("app.routers.timetables.require_supabase_client", return_value=client),
+        ):
+            res = run_async(
+                run_optimization(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "algorithm": "dsatur_only",
+                            "scope": {"mode": "whole_university", "termIds": ["term-f26"]},
+                            "courses": [{"id": "crs-fake", "code": "FAKE-999", "title": "Tampered", "credits": 1}],
+                            "sections": [],
+                            "instructors": [],
+                        },
+                    )
+                )
+            )
+            self.assertEqual(res["scope"]["primaryTermId"], "term-f26")
+            vid = res["timetableVersionId"]
+            ver = next(v for v in client.tables["timetable_versions"] if v["id"] == vid)
+            self.assertEqual(ver["semester_id"], "term-f26")
+            entries = [e for e in client.tables["timetable_entries"] if e["timetable_version_id"] == vid]
+            self.assertTrue(all(e["course_code"] == "CS-202" for e in entries))
+
+            # Now test rollback if timetable_entries insert raises DB error
+            client2 = FakeClient()
+            client2.tables["courses"] = list(client.tables["courses"])
+            client2.tables["batches"] = list(client.tables["batches"])
+            orig_insert = client2.insert
+
+            def fail_entries_insert(table, payload, chunk_size=250, upsert=False, on_conflict=None):
+                if table == "timetable_entries":
+                    raise SupabaseQueryError(503, "Simulated write failure on timetable_entries")
+                return orig_insert(table, payload, chunk_size=chunk_size, upsert=upsert, on_conflict=on_conflict)
+
+            client2.insert = fail_entries_insert
+            with (
+                patch("app.routers.optimization.require_supabase_client", return_value=client2),
+                patch("app.deps.require_supabase_client", return_value=client2),
+            ):
+                with self.assertRaises(HTTPException):
+                    run_async(
+                        run_optimization(
+                            make_req(
+                                "POST",
+                                body={"universityId": "uni-1", "algorithm": "dsatur_only", "scope": {"mode": "whole_university", "termIds": ["term-f26"]}},
+                            )
+                        )
+                    )
+            self.assertEqual(client2.tables["timetable_versions"], [])
+            self.assertEqual(client2.tables["course_sessions"], [])
+
+    def test_39_scoped_coexistence_and_cross_scope_published_locks(self) -> None:
+        from unittest.mock import patch
+        from app.routers.optimization import run_optimization
+        from app.routers.timetables import publish_timetable_version
+        from fastapi_compat import HTTPException
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "name": "Registrar", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+        client.tables["departments"] = [
+            {"id": "dept-cs", "institution_id": "uni-1", "code": "CS", "name": "Computer Science"},
+            {"id": "dept-ee", "institution_id": "uni-1", "code": "EE", "name": "Electrical Engineering"},
+        ]
+        client.tables["academic_programs"] = [
+            {"id": "prog-cs", "institution_id": "uni-1", "department_id": "dept-cs", "code": "BSCS", "name": "BSCS"},
+            {"id": "prog-ee", "institution_id": "uni-1", "department_id": "dept-ee", "code": "BSEE", "name": "BSEE"},
+        ]
+        client.tables["batches"] = [
+            {"id": "b-cs-a", "institution_id": "uni-1", "program_id": "prog-cs", "department_id": "dept-cs", "term_id": "term-f26", "code": "2K25-CS-A", "name": "CS A", "size": 40, "semester": 1},
+            {"id": "b-ee-a", "institution_id": "uni-1", "program_id": "prog-ee", "department_id": "dept-ee", "term_id": "term-f26", "code": "2K25-EE-A", "name": "EE A", "size": 40, "semester": 1},
+        ]
+        client.tables["courses"] = [
+            {"id": "crs-cs", "institution_id": "uni-1", "department_id": "dept-cs", "code": "CS-101", "title": "Intro CS", "credit_hours": 1, "course_type": "lecture", "lecture_credit_hours": 1, "lab_credit_hours": 0, "lecture_hours_per_week": 1, "lab_hours_per_week": 0, "assigned_instructor_id": "inst-fac2", "assigned_batch_id": "b-cs-a", "required_room_type": "lecture"},
+            {"id": "crs-ee", "institution_id": "uni-1", "department_id": "dept-ee", "code": "EE-101", "title": "Intro EE", "credit_hours": 1, "course_type": "lecture", "lecture_credit_hours": 1, "lab_credit_hours": 0, "lecture_hours_per_week": 1, "lab_hours_per_week": 0, "assigned_instructor_id": "inst-fac2", "assigned_batch_id": "b-ee-a", "required_room_type": "lecture"},
+        ]
+        client.tables["classrooms"] = [
+            {"id": "rm-lh1", "institution_id": "uni-1", "code": "LH-101", "name": "LH-101", "room_type": "lecture", "capacity": 80, "is_available": True},
+        ]
+        client.tables["course_sessions"] = [
+            {"id": "cs-cs", "institution_id": "uni-1", "term_id": "term-f26", "course_id": "crs-cs", "batch_id": "b-cs-a", "section_code": "A", "session_type": "Theory", "component_type": "lecture", "sessions_per_week": 1, "duration_minutes": 50, "instructor_id": "inst-fac2"},
+            {"id": "cs-ee", "institution_id": "uni-1", "term_id": "term-f26", "course_id": "crs-ee", "batch_id": "b-ee-a", "section_code": "A", "session_type": "Theory", "component_type": "lecture", "sessions_per_week": 1, "duration_minutes": 50, "instructor_id": "inst-fac2"},
+        ]
+        client.tables["timetable_versions"] = [
+            {"id": "ttv-cs-pub", "institution_id": "uni-1", "semester_id": "term-f26", "name": "CS Published", "status": "published", "hard_violations_count": 0, "overall_fitness_score": 95.0}
+        ]
+        client.tables["timetable_entries"] = [
+            {"id": "ent-cs-1", "institution_id": "uni-1", "timetable_version_id": "ttv-cs-pub", "course_session_id": "cs-cs", "course_code": "CS-101", "batch_id": "b-cs-a", "department_id": "dept-cs", "instructor_id": "inst-fac2", "classroom_id": "rm-lh1", "room_id": "rm-lh1", "day_of_week": "Mon", "start_time": "09:00", "end_time": "09:50", "duration_minutes": 50, "component_type": "lecture"}
+        ]
+
+        with (
+            patch("app.routers.optimization.require_auth_user", return_value=admin_auth),
+            patch("app.routers.optimization.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+            patch("app.routers.timetables.require_auth_user", return_value=admin_auth),
+            patch("app.routers.timetables.require_supabase_client", return_value=client),
+            patch("app.routers.timetables._generate_and_store_validation_report", return_value={"validation_status": "VALID"}),
+        ):
+            ee_run = run_async(
+                run_optimization(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "algorithm": "dsatur_only",
+                            "scope": {"mode": "department_wise", "termIds": ["term-f26"], "departmentId": "dept-ee"},
+                        },
+                    )
+                )
+            )
+            self.assertEqual(ee_run["crossScopeLocks"]["lockedEntryCount"], 1)
+            ee_vid = ee_run["timetableVersionId"]
+            ee_entry = next(e for e in client.tables["timetable_entries"] if e["timetable_version_id"] == ee_vid)
+            self.assertFalse(ee_entry["day_of_week"] == "Mon" and ee_entry["start_time"] == "09:00")
+
+            # Publish EE without archiving disjoint CS published version
+            publish_timetable_version(ee_vid, make_req("POST"))
+            cs_ver = next(v for v in client.tables["timetable_versions"] if v["id"] == "ttv-cs-pub")
+            ee_ver = next(v for v in client.tables["timetable_versions"] if v["id"] == ee_vid)
+            self.assertEqual(cs_ver["status"], "published")
+            self.assertEqual(ee_ver["status"], "published")
+
+            # Draft EE colliding with CS Mon 09:00 must be blocked with 422 on publish
+            client.tables["timetable_versions"].append(
+                {"id": "ttv-ee-clash", "institution_id": "uni-1", "semester_id": "term-f26", "name": "EE Clash", "status": "draft", "hard_violations_count": 0, "overall_fitness_score": 90.0}
+            )
+            client.tables["timetable_entries"].append(
+                {"id": "ent-ee-clash", "institution_id": "uni-1", "timetable_version_id": "ttv-ee-clash", "course_session_id": "cs-ee", "course_code": "EE-101", "batch_id": "b-ee-a", "department_id": "dept-ee", "instructor_id": "inst-fac2", "classroom_id": "rm-lh1", "room_id": "rm-lh1", "day_of_week": "Mon", "start_time": "09:00", "end_time": "09:50", "duration_minutes": 50, "component_type": "lecture"}
+            )
+            with self.assertRaises(HTTPException) as ctx_pub:
+                publish_timetable_version("ttv-ee-clash", make_req("POST"))
+            self.assertEqual(ctx_pub.exception.status_code, 422)
+
+    def test_40_timetable_delete_and_patch_guards_and_rollback(self) -> None:
+        from unittest.mock import patch
+        from app.database.supabase import SupabaseQueryError
+        from app.routers.timetables import delete_timetable_version, update_timetable_version_entries
+        from fastapi_compat import HTTPException
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "name": "Registrar", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+        client.tables["timetable_versions"] = [
+            {"id": "ttv-pub", "institution_id": "uni-1", "semester_id": "term-f26", "name": "Published", "status": "published"},
+            {"id": "ttv-draft", "institution_id": "uni-1", "semester_id": "term-f26", "name": "Draft", "status": "draft"},
+        ]
+        client.tables["course_sessions"] = [
+            {"id": "sec-1", "institution_id": "uni-1", "course_id": "crs-db", "batch_id": "b-cs-a", "instructor_id": "inst-fac1", "assigned_day": "Mon", "assigned_start_time": "09:00", "assigned_room_id": "rm-lh1"},
+            {"id": "sec-2", "institution_id": "uni-1", "course_id": "crs-os", "batch_id": "b-cs-b", "instructor_id": "inst-fac2", "assigned_day": "Tue", "assigned_start_time": "10:00", "assigned_room_id": "rm-lh1"},
+        ]
+        client.tables["timetable_entries"] = [
+            {"id": "e-1", "institution_id": "uni-1", "timetable_version_id": "ttv-draft", "course_session_id": "sec-1", "course_code": "CS-202", "batch_id": "b-cs-a", "instructor_id": "inst-fac1", "classroom_id": "rm-lh1", "room_id": "rm-lh1", "day_of_week": "Mon", "start_time": "09:00", "end_time": "09:50", "duration_minutes": 50, "component_type": "lecture", "is_locked": True},
+            {"id": "e-2", "institution_id": "uni-1", "timetable_version_id": "ttv-draft", "course_session_id": "sec-2", "course_code": "CS-301", "batch_id": "b-cs-b", "instructor_id": "inst-fac2", "classroom_id": "rm-lh1", "room_id": "rm-lh1", "day_of_week": "Tue", "start_time": "10:00", "end_time": "10:50", "duration_minutes": 50, "component_type": "lecture", "is_locked": False},
+        ]
+
+        with (
+            patch("app.routers.timetables.require_auth_user", return_value=admin_auth),
+            patch("app.routers.timetables.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+            patch("app.routers.timetables._generate_and_store_validation_report", return_value={"validation_status": "VALID"}),
+        ):
+            with self.assertRaises(HTTPException) as ctx_del:
+                run_async(delete_timetable_version("ttv-pub", make_req("DELETE")))
+            self.assertEqual(ctx_del.exception.status_code, 409)
+
+            with self.assertRaises(HTTPException) as ctx_lock:
+                run_async(update_timetable_version_entries("ttv-draft", make_req("PATCH", body={"updates": [{"entryId": "e-1", "day": "Wed", "startTime": "11:00"}]})))
+            self.assertEqual(ctx_lock.exception.status_code, 422)
+
+            with self.assertRaises(HTTPException) as ctx_clash:
+                run_async(update_timetable_version_entries("ttv-draft", make_req("PATCH", body={"updates": [{"entryId": "e-2", "day": "Mon", "startTime": "09:00", "roomId": "rm-lh1"}]})))
+            self.assertEqual(ctx_clash.exception.status_code, 422)
+            # Confirm DB wasn't mutated on pre-validation failure
+            e2_row = next(e for e in client.tables["timetable_entries"] if e["id"] == "e-2")
+            self.assertEqual(e2_row["day_of_week"], "Tue")
+
+            # Simulate course_sessions failure during PATCH on a published version -> timetable_entries must roll back
+            client.tables["timetable_entries"].append(
+                {"id": "e-pub-2", "institution_id": "uni-1", "timetable_version_id": "ttv-pub", "course_session_id": "sec-2", "course_code": "CS-301", "batch_id": "b-cs-b", "instructor_id": "inst-fac2", "classroom_id": "rm-lh1", "room_id": "rm-lh1", "day_of_week": "Tue", "start_time": "10:00", "end_time": "10:50", "duration_minutes": 50, "component_type": "lecture", "is_locked": False}
+            )
+            client.fail_update_on_call = 1
+            with self.assertRaises(HTTPException):
+                run_async(update_timetable_version_entries("ttv-pub", make_req("PATCH", body={"updates": [{"entryId": "e-pub-2", "day": "Thu", "startTime": "14:00", "roomId": "rm-lh1"}]})))
+            e2_after = next(e for e in client.tables["timetable_entries"] if e["id"] == "e-pub-2")
+            self.assertEqual(e2_after["day_of_week"], "Tue")
+            self.assertEqual(e2_after["start_time"], "10:00")
+
+    def test_41_catalog_duplicate_published_delete_institution_guards_and_rollback(self) -> None:
+        from unittest.mock import patch
+        from app.database.supabase import SupabaseQueryError
+        from app.routers.catalog import create_course, delete_course, update_instructor
+        from app.routers.institutions import reset_institution_workspace, save_institution_data
+        from fastapi_compat import HTTPException
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "name": "Registrar", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+        client.tables["timetable_versions"] = [
+            {"id": "ttv-pub", "institution_id": "uni-1", "name": "Published", "status": "published"}
+        ]
+        client.tables["course_sessions"] = [
+            {"id": "sec-db", "institution_id": "uni-1", "course_id": "crs-db", "batch_id": "b-cs-a", "instructor_id": "inst-fac1"}
+        ]
+        client.tables["timetable_entries"] = [
+            {"id": "e-pub", "institution_id": "uni-1", "timetable_version_id": "ttv-pub", "course_session_id": "sec-db", "course_code": "CS-202", "batch_id": "b-cs-a", "instructor_id": "inst-fac1", "classroom_id": "rm-lh1", "room_id": "rm-lh1"}
+        ]
+        client.tables["instructor_availability"] = [
+            {"id": "avail-orig", "institution_id": "uni-1", "instructor_id": "inst-fac1", "day_of_week": "Fri", "start_time": "09:00", "end_time": "10:00", "is_available": False}
+        ]
+
+        with (
+            patch("app.routers.catalog.require_auth_user", return_value=admin_auth),
+            patch("app.routers.catalog.require_supabase_client", return_value=client),
+            patch("app.routers.institutions.require_auth_user", return_value=admin_auth),
+            patch("app.routers.institutions.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+        ):
+            with self.assertRaises(HTTPException) as ctx_dup:
+                run_async(create_course(make_req("POST", body={"universityId": "uni-1", "code": "CS-202", "title": "Dup Course", "departmentId": "dept-cs"})))
+            self.assertEqual(ctx_dup.exception.status_code, 409)
+
+            with self.assertRaises(HTTPException) as ctx_ref:
+                run_async(delete_course("crs-db", make_req("DELETE", query={"universityId": "uni-1"})))
+            self.assertEqual(ctx_ref.exception.status_code, 409)
+
+            # _sync_instructor_availability rollback on insert failure
+            orig_insert = client.insert
+
+            def fail_avail_insert(table, payload, chunk_size=250, upsert=False, on_conflict=None):
+                if table == "instructor_availability":
+                    items = payload if isinstance(payload, list) else [payload]
+                    if any(it.get("day_of_week") == "Mon" for it in items):
+                        raise SupabaseQueryError(503, "Simulated availability insert failure")
+                return orig_insert(table, payload, chunk_size=chunk_size, upsert=upsert, on_conflict=on_conflict)
+
+            client.insert = fail_avail_insert
+            with self.assertRaises(HTTPException):
+                run_async(
+                    update_instructor(
+                        "inst-fac1",
+                        make_req("PATCH", body={"universityId": "uni-1", "unavailableSlots": [{"day": "Mon", "timeSlot": "09:00 – 09:50 AM"}]}),
+                    )
+                )
+            restored_avail = [r for r in client.tables["instructor_availability"] if r.get("instructor_id") == "inst-fac1"]
+            self.assertEqual(len(restored_avail), 1)
+            self.assertEqual(restored_avail[0]["day_of_week"], "Fri")
+
+            client.insert = orig_insert
+            with self.assertRaises(HTTPException) as ctx_cat_snap:
+                run_async(save_institution_data("uni-1", make_req("POST", body={"data": {"courses": [{"id": "x"}], "instructors": []}})))
+            self.assertEqual(ctx_cat_snap.exception.status_code, 400)
+
+            with self.assertRaises(HTTPException) as ctx_reset_guard:
+                run_async(reset_institution_workspace("uni-1", make_req("POST", body={})))
+            self.assertEqual(ctx_reset_guard.exception.status_code, 400)
+
+            reset_ok = run_async(reset_institution_workspace("uni-1", make_req("POST", body={"confirmReset": True})))
+            self.assertIn("workspace", reset_ok)
+            self.assertEqual(client.tables["courses"], [])
 
 
 if __name__ == "__main__":

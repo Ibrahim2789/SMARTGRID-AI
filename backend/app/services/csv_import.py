@@ -21,6 +21,7 @@ from collections import defaultdict
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from app.database.supabase import SupabaseQueryError
+from app.deps import resolve_program_for_batch
 from database import now_iso
 
 MAX_IMPORT_BYTES = 5 * 1024 * 1024  # 5 MB
@@ -148,6 +149,7 @@ CATEGORY_DEFINITIONS: Dict[str, Dict[str, Any]] = {
             {"key": "code", "label": "Course Code", "required": True, "type": "string", "synonyms": ["course_code", "code", "subject_code", "course_id", "course_no", "subject_id"]},
             {"key": "title", "label": "Course Title", "required": True, "type": "string", "synonyms": ["title", "course_title", "course_name", "subject", "subject_name", "name"]},
             {"key": "departmentCode", "label": "Department Code", "required": True, "type": "fk:department", "synonyms": ["department_code", "dept_code", "department", "dept"]},
+            {"key": "programCode", "label": "Program Code", "required": False, "type": "string", "synonyms": ["program_code", "prog_code", "degree_code", "program"]},
             {"key": "courseType", "label": "Course Type (lecture/lab/lecture_lab)", "required": False, "type": "enum:lecture,lab,lecture_lab", "synonyms": ["course_type", "type", "category", "mode"]},
             {"key": "creditHours", "label": "Total Credit Hours", "required": False, "type": "int", "synonyms": ["credit_hours", "credits", "credit", "cr_hrs", "units"]},
             {"key": "lectureCredits", "label": "Lecture Credits", "required": False, "type": "int", "synonyms": ["lecture_credits", "theory_credits", "lec_credits", "lec_cr", "lecture_credit_hours"]},
@@ -175,7 +177,8 @@ CATEGORY_DEFINITIONS: Dict[str, Dict[str, Any]] = {
         "fields": [
             {"key": "code", "label": "Cohort / Batch Code", "required": True, "type": "string", "synonyms": ["cohort_code", "batch_code", "code", "class_code", "section_code", "group_code"]},
             {"key": "name", "label": "Batch / Section Name", "required": False, "type": "string", "synonyms": ["cohort_name", "batch_name", "name", "section_name", "class_name", "class", "student_group"]},
-            {"key": "departmentCode", "label": "Department Code", "required": True, "type": "fk:department", "synonyms": ["department_code", "dept_code", "department", "dept", "program_code"]},
+            {"key": "departmentCode", "label": "Department Code", "required": True, "type": "fk:department", "synonyms": ["department_code", "dept_code", "department", "dept"]},
+            {"key": "programCode", "label": "Program Code", "required": False, "type": "string", "synonyms": ["program_code", "prog_code", "degree_code", "program"]},
             {"key": "batchCode", "label": "Intake / Batch Year Code (e.g. 2K24)", "required": False, "type": "string", "synonyms": ["intake", "batch", "batch_year", "cohort_year"]},
             {"key": "section", "label": "Section Letter(s) (e.g. A)", "required": False, "type": "string", "synonyms": ["section", "section_letter", "sections", "sections_list", "sec"]},
             {"key": "year", "label": "Academic Year (1–8)", "required": False, "type": "int", "synonyms": ["year", "study_year", "academic_year", "level"]},
@@ -642,10 +645,7 @@ def split_list_value(raw: str) -> List[str]:
 # ---------------------------------------------------------------------------
 
 def _safe_select(client: Any, table: str, filters: Dict[str, str], select: str = "*") -> List[Dict[str, Any]]:
-    try:
-        return client.select(table, filters=filters, select=select)
-    except SupabaseQueryError:
-        return []
+    return client.select(table, filters=filters, select=select)
 
 
 def load_institution_context(client: Any, institution_id: str) -> Dict[str, Any]:
@@ -881,7 +881,12 @@ def validate_and_stage_import(
             return None
         return staged_depts_by_code.get(k.upper()) or ctx["dept_by_name"].get(k.lower())
 
-    def resolve_dept_and_program(dept_code_hint: str, batch_code_str: str) -> Tuple[Optional[str], Optional[str]]:
+    def resolve_dept_and_program(
+        dept_code_hint: str,
+        batch_code_str: str,
+        prog_code_hint: str = "",
+    ) -> Tuple[Optional[str], Optional[str]]:
+        progs_list = ctx.get("programs") or []
         dept_obj = resolve_dept(dept_code_hint)
         if not dept_obj and batch_code_str:
             for part in batch_code_str.upper().replace("_", "-").split("-"):
@@ -890,11 +895,18 @@ def validate_and_stage_import(
                     if dept_obj:
                         break
         dept_id_val = str(dept_obj.get("id") or "") or None if dept_obj else None
-        prog_id_val = None
-        if dept_id_val:
-            prog_obj = next((p for p in (ctx.get("programs") or []) if p.get("department_id") == dept_id_val), None)
-            if prog_obj:
-                prog_id_val = prog_obj.get("id")
+        matched_prog = resolve_program_for_batch(
+            {
+                "code": batch_code_str,
+                "program_code": prog_code_hint,
+                "department_code": dept_code_hint,
+            },
+            progs_list,
+            dept_id_val or "",
+        )
+        if not dept_id_val and matched_prog and matched_prog.get("department_id"):
+            dept_id_val = str(matched_prog["department_id"])
+        prog_id_val = str(matched_prog["id"]) if matched_prog else None
         return dept_id_val, prog_id_val
 
     def resolve_instructor(key: str) -> Optional[Dict[str, Any]]:
@@ -1293,6 +1305,7 @@ def validate_and_stage_import(
             code = mapped_vals.get("code", "").upper()
             title = mapped_vals.get("title", "")
             dept_raw = mapped_vals.get("departmentCode", "")
+            prog_raw = mapped_vals.get("programCode", "").strip().upper()
             ctype_raw = (mapped_vals.get("courseType", "") or "").lower()
             cr_raw = mapped_vals.get("creditHours", "")
             lec_raw = mapped_vals.get("lectureCredits", "")
@@ -1326,6 +1339,8 @@ def validate_and_stage_import(
                     add_err("departmentCode", "invalid_fk", f"Department '{dept_raw}' does not exist in this institution.", "Import/create the department first before importing courses.")
                 else:
                     dept_id = dept["id"]
+            course_prog_obj = resolve_program_for_batch({"program_code": prog_raw}, ctx.get("programs") or [], dept_id or "") if prog_raw else None
+            course_prog_id = str(course_prog_obj["id"]) if course_prog_obj else None
 
             if ctype_raw and ctype_raw not in ("lecture", "theory", "lab", "lecture_lab", "lecture+lab", "both"):
                 add_err("courseType", "invalid_type", f"Invalid course type '{ctype_raw}'.", "Allowed values: lecture, lab, lecture_lab.")
@@ -1422,6 +1437,7 @@ def validate_and_stage_import(
                         payload = {
                             "title": title,
                             "department_id": dept_id,
+                            "program_id": course_prog_id or existing.get("program_id"),
                             "credit_hours": effective_total_cr,
                             "lecture_hours_per_week": lec_cr,
                             "lab_hours_per_week": lab_cr * 3,
@@ -1445,6 +1461,7 @@ def validate_and_stage_import(
                         "id": new_id,
                         "institution_id": institution_id,
                         "department_id": dept_id,
+                        "program_id": course_prog_id,
                         "code": code,
                         "title": title,
                         "credit_hours": effective_total_cr,
@@ -1470,6 +1487,7 @@ def validate_and_stage_import(
             code = mapped_vals.get("code", "").upper()
             name = mapped_vals.get("name", "") or f"Cohort {code}"
             dept_raw = mapped_vals.get("departmentCode", "").upper()
+            prog_raw = mapped_vals.get("programCode", "").strip().upper()
             batch_code = mapped_vals.get("batchCode", "").upper()
             section = mapped_vals.get("section", "").upper() or (code.split("-")[-1] if "-" in code else "A")
             year_raw = mapped_vals.get("year", "")
@@ -1534,7 +1552,7 @@ def validate_and_stage_import(
                     else:
                         action = "update"
                         eff_batch_code = batch_code or (code.split("-")[0] if "-" in code else code)
-                        dept_id_val, prog_id_val = resolve_dept_and_program(dept_raw, code)
+                        dept_id_val, prog_id_val = resolve_dept_and_program(dept_raw, code, prog_raw)
                         payload = {
                             "name": name,
                             "batch_code": eff_batch_code,
@@ -1554,7 +1572,7 @@ def validate_and_stage_import(
                 elif not errors and action == "create":
                     new_id = f"batch-{uuid.uuid4().hex[:8]}"
                     eff_batch_code = batch_code or (code.split("-")[0] if "-" in code else code)
-                    dept_id_val, prog_id_val = resolve_dept_and_program(dept_raw, code)
+                    dept_id_val, prog_id_val = resolve_dept_and_program(dept_raw, code, prog_raw)
                     payload = {
                         "id": new_id,
                         "code": code,
@@ -2559,28 +2577,25 @@ def _sync_equipment_rows(
 ) -> None:
     if not equipment:
         return
-    try:
-        client.delete("room_equipment_capacities", {"institution_id": f"eq.{institution_id}", "room_id": f"eq.{room_id}"})
-        client.insert(
-            "room_equipment_capacities",
-            [
-                {
-                    "institution_id": institution_id,
-                    "classroom_id": room_id if room_kind == "classroom" else None,
-                    "laboratory_id": room_id if room_kind == "laboratory" else None,
-                    "room_id": room_id,
-                    "room_kind": room_kind,
-                    "equipment_name": item,
-                    "quantity": 1,
-                    "has_projector": "projector" in item.lower(),
-                    "has_smartboard": "smartboard" in item.lower(),
-                    "has_high_performance_pcs": any(k in item.lower() for k in ("workstation", "cluster", "gpu")),
-                }
-                for item in equipment
-            ],
-        )
-    except SupabaseQueryError:
-        pass
+    client.delete("room_equipment_capacities", {"institution_id": f"eq.{institution_id}", "room_id": f"eq.{room_id}"})
+    client.insert(
+        "room_equipment_capacities",
+        [
+            {
+                "institution_id": institution_id,
+                "classroom_id": room_id if room_kind == "classroom" else None,
+                "laboratory_id": room_id if room_kind == "laboratory" else None,
+                "room_id": room_id,
+                "room_kind": room_kind,
+                "equipment_name": item,
+                "quantity": 1,
+                "has_projector": "projector" in item.lower(),
+                "has_smartboard": "smartboard" in item.lower(),
+                "has_high_performance_pcs": any(k in item.lower() for k in ("workstation", "cluster", "gpu")),
+            }
+            for item in equipment
+        ],
+    )
 
 
 def _strip_optional_columns_and_insert(client: Any, table: str, rows: List[Dict[str, Any]]) -> None:

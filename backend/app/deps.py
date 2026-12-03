@@ -186,17 +186,30 @@ def safe_json_loads(raw: Any, default: Any) -> Any:
 
 
 def raise_supabase_http_error(err: SupabaseQueryError) -> NoReturn:
+    from app.core.config import settings
+
     msg = err.message or "Supabase database operation failed."
     low = msg.lower()
-    if err.status_code in (401, 403) and ("row-level security" in low or "permission denied" in low):
+    if err.status_code in (401, 403) and (
+        "row-level security" in low
+        or "permission denied" in low
+        or "invalid api key" in low
+        or "jwt" in low
+        or not settings.has_valid_service_role_key
+    ):
+        if not settings.has_valid_service_role_key:
+            detail_msg = (
+                "Supabase database operation blocked: SUPABASE_SERVICE_ROLE_KEY is missing or still set to a placeholder "
+                "in environment secrets. Set your real Supabase service_role secret key and refresh."
+            )
+        else:
+            detail_msg = (
+                f"Supabase rejected this database operation ({msg}). "
+                "Verify SUPABASE_SERVICE_ROLE_KEY matches this Supabase project and schema permissions are granted."
+            )
         raise HTTPException(
             status_code=503,
-            detail={
-                "error": (
-                    "Supabase row-level security blocked this database operation. "
-                    "Verify SUPABASE_SERVICE_ROLE_KEY is configured and active in the runtime."
-                )
-            },
+            detail={"error": detail_msg},
         )
     status = err.status_code if 400 <= err.status_code < 600 else 500
     raise HTTPException(status_code=status, detail={"error": msg})
@@ -595,6 +608,78 @@ def _strip_degree_prefix(code: str) -> str:
     return clean
 
 
+def resolve_program_for_batch(
+    batch: Dict[str, Any],
+    programs: Optional[List[Dict[str, Any]]] = None,
+    dept_id: str = "",
+) -> Optional[Dict[str, Any]]:
+    if not programs:
+        return None
+    prog_by_id = {str(p.get("id") or ""): p for p in programs if p.get("id")}
+    explicit_prog_id = str(batch.get("program_id") or batch.get("programId") or "").strip()
+    if explicit_prog_id and explicit_prog_id in prog_by_id:
+        p = prog_by_id[explicit_prog_id]
+        p_dept = str(p.get("department_id") or "")
+        if not dept_id or not p_dept or p_dept == dept_id:
+            return p
+
+    scoped_progs = (
+        [p for p in programs if str(p.get("department_id") or "") == dept_id]
+        if dept_id
+        else list(programs)
+    )
+    if not scoped_progs:
+        scoped_progs = list(programs)
+
+    prog_code_hint = str(batch.get("program_code") or batch.get("programCode") or "").strip().upper()
+    dept_code_hint = str(batch.get("department_code") or batch.get("departmentCode") or "").strip().upper()
+    b_code_parts = [p.strip().upper() for p in str(batch.get("code") or "").replace("_", "-").split("-") if p.strip()]
+
+    def _find_unique_program_match(candidates: List[str], progs_pool: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        for tok in candidates:
+            if not tok:
+                continue
+            exact = [p for p in progs_pool if str(p.get("code") or "").strip().upper() == tok]
+            if len(exact) == 1:
+                return exact[0]
+        for tok in candidates:
+            if not tok:
+                continue
+            stripped_tok = _strip_degree_prefix(tok)
+            if not stripped_tok:
+                continue
+            stripped_matches = [
+                p for p in progs_pool
+                if _strip_degree_prefix(str(p.get("code") or "").strip().upper()) == stripped_tok
+            ]
+            if len(stripped_matches) == 1:
+                return stripped_matches[0]
+        return None
+
+    # 1. Explicit programCode field
+    if prog_code_hint:
+        matched = _find_unique_program_match([prog_code_hint], scoped_progs)
+        if matched:
+            return matched
+
+    # 2. Inner/meaningful batch code segments (e.g. '2K25-CS-B' -> 'CS', ignoring year/section first)
+    inner_tokens = b_code_parts[1:-1] if len(b_code_parts) >= 3 else (b_code_parts[1:] if len(b_code_parts) == 2 else b_code_parts)
+    matched = _find_unique_program_match(inner_tokens + [p for p in b_code_parts if p not in inner_tokens], scoped_progs)
+    if matched:
+        return matched
+
+    # 3. Legacy batch.department_code hint matching program code (e.g. 'BSCS' or 'CS' -> 'BS-CS')
+    if dept_code_hint and dept_code_hint not in ("GEN", ""):
+        matched = _find_unique_program_match([dept_code_hint], scoped_progs)
+        if matched:
+            return matched
+
+    # 4. Only auto-select when the department has a single unique program
+    if dept_id and len(scoped_progs) == 1:
+        return scoped_progs[0]
+    return None
+
+
 def resolve_batch_department_id(
     batch: Dict[str, Any],
     departments: List[Dict[str, Any]],
@@ -610,32 +695,53 @@ def resolve_batch_department_id(
         if p.get("id") and p.get("department_id")
     }
 
+    # 1. Explicit valid department_id FK takes highest priority
+    explicit_dept_id = str(batch.get("department_id") or batch.get("departmentId") or "").strip()
+    if explicit_dept_id and explicit_dept_id in dept_by_id:
+        return explicit_dept_id
+
+    # 2. Authoritative program_id -> academic_programs.department_id link
+    prog_id = str(batch.get("program_id") or batch.get("programId") or "").strip()
+    if prog_id and prog_id in prog_dept_by_id and prog_dept_by_id[prog_id] in dept_by_id:
+        return prog_dept_by_id[prog_id]
+
     b_dept_code = str(batch.get("department_code") or batch.get("departmentCode") or "").strip().upper()
+    b_prog_code = str(batch.get("program_code") or batch.get("programCode") or "").strip().upper()
     b_code_parts = [p for p in str(batch.get("code") or "").upper().replace("_", "-").split("-") if p]
 
-    # 1. Explicit exact department code match takes top priority
+    # 3. Explicit exact department code match
     if b_dept_code and b_dept_code in dept_by_code:
         return str(dept_by_code[b_dept_code]["id"])
 
-    # 2. Check batch code segments against department codes
+    # 4. Exact batch code token match against department codes
     for part in b_code_parts:
         if part in dept_by_code:
             return str(dept_by_code[part]["id"])
 
-    # 3. Check program -> department link if program belongs to a valid department
-    prog_id = str(batch.get("program_id") or batch.get("programId") or "")
-    if prog_id and prog_id in prog_dept_by_id and prog_dept_by_id[prog_id] in dept_by_id:
-        return prog_dept_by_id[prog_id]
+    # 5. Match programCode / departmentCode / batch code tokens via academic_programs -> department_id
+    if programs:
+        inferred_prog = resolve_program_for_batch(
+            {"code": batch.get("code"), "program_code": b_prog_code, "department_code": b_dept_code},
+            programs,
+            dept_id="",
+        )
+        if inferred_prog:
+            p_dept = str(inferred_prog.get("department_id") or "")
+            if p_dept in dept_by_id:
+                return p_dept
 
-    # 4. Degree-prefix equivalence (e.g. BSCS <-> CS)
+    # 6. Legacy degree-prefix equivalence ONLY when no program match resolved it AND stripped match is unique
     stripped_dept = _strip_degree_prefix(b_dept_code)
-    if stripped_dept:
-        for d in departments:
-            d_code = str(d.get("code") or "").strip().upper()
-            if _strip_degree_prefix(d_code) == stripped_dept:
-                return str(d["id"])
+    if stripped_dept and stripped_dept not in ("GEN", ""):
+        prefix_matches = [
+            str(d["id"])
+            for d in departments
+            if _strip_degree_prefix(str(d.get("code") or "").strip().upper()) == stripped_dept
+        ]
+        if len(prefix_matches) == 1:
+            return prefix_matches[0]
 
-    # 5. Single-department fallback when batch code is GEN/blank
+    # 7. Single-department fallback when batch code is GEN/blank
     if len(departments) == 1 and b_dept_code in ("", "GEN"):
         return str(departments[0]["id"])
     return ""
@@ -682,6 +788,25 @@ def resolve_matching_batches_for_course(
     if not matched:
         return []
 
+    course_prog_id = str(course.get("program_id") or course.get("programId") or "").strip()
+    if course_prog_id:
+        prog_matched: List[Dict[str, Any]] = []
+        batches_with_prog = [
+            b for b in matched
+            if str(b.get("program_id") or b.get("programId") or "").strip()
+        ]
+        for b in matched:
+            b_prog_id = str(b.get("program_id") or b.get("programId") or "").strip()
+            if not b_prog_id and programs:
+                inferred = resolve_program_for_batch(b, programs, course_dept_id)
+                b_prog_id = str((inferred or {}).get("id") or "")
+            if b_prog_id == course_prog_id:
+                prog_matched.append(b)
+        if prog_matched or batches_with_prog:
+            matched = prog_matched
+        if not matched:
+            return []
+
     raw_course_sem = course.get("semester_number") if course.get("semester_number") is not None else course.get("semester")
     if raw_course_sem not in (None, "", 0, "0"):
         try:
@@ -703,17 +828,336 @@ def resolve_matching_batches_for_course(
     return matched
 
 
+def normalize_generation_scope(
+    university_id: str,
+    body: Optional[Dict[str, Any]],
+    inst_row: Dict[str, Any],
+    db_departments: List[Dict[str, Any]],
+    db_batches: List[Dict[str, Any]],
+    db_semesters: List[Dict[str, Any]],
+    db_programs: Optional[List[Dict[str, Any]]] = None,
+    allow_empty_batches: bool = False,
+) -> Dict[str, Any]:
+    raw_body = body or {}
+    scope_in = raw_body.get("scope") if isinstance(raw_body.get("scope"), dict) else {}
+
+    def _pick(key: str, *alts: str) -> Any:
+        if key in scope_in and scope_in[key] is not None:
+            return scope_in[key]
+        for a in alts:
+            if a in scope_in and scope_in[a] is not None:
+                return scope_in[a]
+        if key in raw_body and raw_body[key] is not None:
+            return raw_body[key]
+        for a in alts:
+            if a in raw_body and raw_body[a] is not None:
+                return raw_body[a]
+        return None
+
+    dept_by_id = {str(d.get("id") or ""): d for d in db_departments if d.get("id")}
+    dept_by_code = {str(d.get("code") or "").strip().upper(): d for d in db_departments if d.get("code")}
+    batch_by_id = {str(b.get("id") or ""): b for b in db_batches if b.get("id")}
+    valid_sem_ids = {str(s.get("id") or "") for s in db_semesters if s.get("id")}
+
+    # Resolve requested or active academic term IDs
+    raw_term_ids = _pick("termIds")
+    raw_single_term = _pick("termId", "semesterId")
+    req_term_ids: List[str] = []
+    if isinstance(raw_term_ids, list):
+        req_term_ids = [str(t).strip() for t in raw_term_ids if str(t or "").strip()]
+    elif raw_single_term and str(raw_single_term).strip():
+        req_term_ids = [str(raw_single_term).strip()]
+
+    term_ids: List[str] = []
+    if req_term_ids:
+        if valid_sem_ids:
+            term_ids = [t for t in req_term_ids if t in valid_sem_ids]
+            if not term_ids:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"error": "None of the selected academic terms belong to this university."},
+                )
+        else:
+            term_ids = req_term_ids
+    else:
+        inst_active_terms = safe_json_loads(inst_row.get("active_term_ids"), [])
+        if isinstance(inst_active_terms, list) and inst_active_terms:
+            term_ids = [
+                str(t).strip()
+                for t in inst_active_terms
+                if str(t or "").strip() and (not valid_sem_ids or str(t).strip() in valid_sem_ids)
+            ]
+        if not term_ids and db_semesters:
+            active_sems = [
+                str(s["id"])
+                for s in db_semesters
+                if s.get("id") and (s.get("status") == "active" or bool(s.get("is_active")))
+            ]
+            if active_sems:
+                term_ids = active_sems
+            else:
+                non_archived = [str(s["id"]) for s in db_semesters if s.get("id") and s.get("status") != "archived"]
+                term_ids = non_archived[:1] if non_archived else [str(db_semesters[0]["id"])]
+
+    raw_dept_id = str(_pick("departmentId") or "").strip()
+    raw_dept_code = str(_pick("departmentCode") or "").strip().upper()
+    if raw_dept_id == "all":
+        raw_dept_id = ""
+    if not raw_dept_id and raw_dept_code and raw_dept_code in dept_by_code:
+        raw_dept_id = str(dept_by_code[raw_dept_code]["id"])
+
+    raw_prog_ids = _pick("programIds")
+    raw_single_prog = _pick("programId")
+    req_prog_ids: List[str] = []
+    if isinstance(raw_prog_ids, list):
+        req_prog_ids = [str(p).strip() for p in raw_prog_ids if str(p or "").strip()]
+    elif raw_single_prog and str(raw_single_prog).strip():
+        req_prog_ids = [str(raw_single_prog).strip()]
+
+    raw_batch_ids = _pick("batchIds", "studentGroupIds")
+    req_batch_ids: List[str] = []
+    if isinstance(raw_batch_ids, list):
+        req_batch_ids = [str(b).strip() for b in raw_batch_ids if str(b or "").strip()]
+
+    raw_mode = str(_pick("mode", "scopeType") or "").strip().lower()
+    if not raw_mode:
+        if req_batch_ids:
+            raw_mode = "custom_cohorts"
+        elif raw_dept_id:
+            raw_mode = "department_wise"
+        else:
+            raw_mode = "whole_university"
+
+    if raw_mode not in ("whole_university", "department_wise", "custom_cohorts"):
+        raise HTTPException(
+            status_code=400,
+            detail={"error": f"Unsupported generation scope mode '{raw_mode}'. Allowed modes: whole_university, department_wise, custom_cohorts."},
+        )
+
+    term_set = set(term_ids)
+
+    def _batch_in_term(b: Dict[str, Any]) -> bool:
+        if not term_set:
+            return True
+        b_term = str(b.get("term_id") or b.get("termId") or "").strip()
+        if not b_term:
+            return True
+        return b_term in term_set
+
+    if raw_mode == "department_wise":
+        if not raw_dept_id or (dept_by_id and raw_dept_id not in dept_by_id):
+            raise HTTPException(
+                status_code=400,
+                detail={"error": "A valid departmentId is required for department_wise generation scope."},
+            )
+        scoped_batches = [
+            b for b in db_batches
+            if _batch_in_term(b)
+            and resolve_batch_department_id(b, db_departments, db_programs) == raw_dept_id
+            and (
+                not req_prog_ids
+                or str(b.get("program_id") or "") in req_prog_ids
+            )
+            and (not req_batch_ids or str(b.get("id") or "") in req_batch_ids)
+        ]
+    elif raw_mode == "custom_cohorts":
+        if req_batch_ids:
+            invalid_bids = [bid for bid in req_batch_ids if bid not in batch_by_id]
+            if invalid_bids and not allow_empty_batches:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"error": f"Selected batch/cohort IDs not found in this university: {', '.join(invalid_bids)}"},
+                )
+            scoped_batches = [
+                batch_by_id[bid]
+                for bid in req_batch_ids
+                if bid in batch_by_id and _batch_in_term(batch_by_id[bid])
+            ]
+        elif req_prog_ids:
+            scoped_batches = [
+                b for b in db_batches
+                if _batch_in_term(b) and str(b.get("program_id") or "") in req_prog_ids
+            ]
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail={"error": "custom_cohorts scope requires at least one batchId or programId."},
+            )
+    else:
+        scoped_batches = [b for b in db_batches if _batch_in_term(b)]
+        if req_prog_ids:
+            scoped_batches = [b for b in scoped_batches if str(b.get("program_id") or "") in req_prog_ids]
+
+    scoped_batch_ids = [str(b["id"]) for b in scoped_batches if b.get("id")]
+    if not req_prog_ids:
+        inferred_progs = []
+        for b in scoped_batches:
+            pid = str(b.get("program_id") or "").strip()
+            if pid and pid not in inferred_progs:
+                inferred_progs.append(pid)
+        req_prog_ids = inferred_progs
+
+    return {
+        "mode": raw_mode,
+        "termIds": term_ids,
+        "primaryTermId": term_ids[0] if term_ids else None,
+        "departmentId": raw_dept_id or None,
+        "programIds": req_prog_ids,
+        "batchIds": scoped_batch_ids,
+    }
+
+
+def collect_cross_scope_published_locks(
+    client: Any,
+    university_id: str,
+    scope: Dict[str, Any],
+    time_config: Any,
+    scoped_batch_ids: Set[str],
+    scoped_session_ids: Set[str],
+    exclude_version_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Collect occupied instructor/lab-engineer/room slots and workload counts from sibling
+    PUBLISHED timetable versions in overlapping terms whose entries belong outside the
+    active generation scope.
+    """
+    if not university_id or client is None:
+        return {
+            "unavailable_instructor_slots": {},
+            "unavailable_room_slots": {},
+            "instructor_weekly_hours": {},
+            "locked_version_ids": [],
+            "locked_entry_count": 0,
+        }
+
+    from app.optimization.constraints import parse_time_to_minutes
+
+    try:
+        pub_versions = client.select(
+            "timetable_versions",
+            filters={"institution_id": f"eq.{university_id}", "status": "eq.published"},
+        )
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    term_set = set(scope.get("termIds") or [])
+    sibling_ver_ids: List[str] = []
+    for v in pub_versions:
+        vid = str(v.get("id") or "")
+        if not vid or (exclude_version_id and vid == exclude_version_id):
+            continue
+        v_sem = str(v.get("semester_id") or "").strip()
+        if term_set and v_sem and v_sem not in term_set:
+            continue
+        sibling_ver_ids.append(vid)
+
+    if not sibling_ver_ids:
+        return {
+            "unavailable_instructor_slots": {},
+            "unavailable_room_slots": {},
+            "instructor_weekly_hours": {},
+            "locked_version_ids": [],
+            "locked_entry_count": 0,
+        }
+
+    try:
+        pub_entries = client.select(
+            "timetable_entries",
+            filters={"timetable_version_id": f"in.({','.join(sibling_ver_ids)})"},
+        )
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    unavail_inst: Dict[str, List[str]] = defaultdict(list)
+    unavail_room: Dict[str, List[str]] = defaultdict(list)
+    inst_weekly_mins: Dict[str, int] = defaultdict(int)
+    locked_entry_count = 0
+
+    sibling_ver_set = set(sibling_ver_ids)
+    for e in pub_entries:
+        if str(e.get("timetable_version_id") or "") not in sibling_ver_set:
+            continue
+        e_batch = str(e.get("batch_id") or "").strip()
+        e_sess = strip_synthetic_session_suffix(e.get("course_session_id"))
+        # Entries inside the active scope are being re-optimized in this run unless pinned
+        if (e_batch and e_batch in scoped_batch_ids) or (e_sess and e_sess in scoped_session_ids):
+            continue
+
+        day = str(e.get("day_of_week") or "").strip()[:3].capitalize()
+        s_raw = str(e.get("start_time") or "").strip()
+        if not day or not s_raw:
+            continue
+        e_raw = str(e.get("end_time") or "").strip()
+        try:
+            s_min = parse_time_to_minutes(s_raw)
+        except Exception:
+            continue
+        dur_mins = int(e.get("duration_minutes") or (180 if e.get("is_lab") else 50))
+        try:
+            e_min = parse_time_to_minutes(e_raw) if e_raw else (s_min + dur_mins)
+        except Exception:
+            e_min = s_min + dur_mins
+        if e_min <= s_min:
+            e_min = s_min + max(30, dur_mins)
+
+        # Expand entry interval across all covered TimeSlotConfig slots on that day
+        day_slots = time_config.get_day_slots(day) if time_config else []
+        slot_tokens = [
+            f"{day}-{sl.start_time}"
+            for sl in day_slots
+            if sl.start_min < e_min and sl.end_min > s_min
+        ]
+        fallback_tok = f"{day}-{s_raw[:5]}"
+        if fallback_tok not in slot_tokens:
+            slot_tokens.append(fallback_tok)
+
+        locked_entry_count += 1
+        inst_id = str(e.get("instructor_id") or "").strip()
+        eng_id = str(e.get("lab_engineer_id") or "").strip()
+        room_id = str(e.get("classroom_id") or e.get("laboratory_id") or e.get("room_id") or "").strip()
+
+        if inst_id:
+            for tok in slot_tokens:
+                if tok not in unavail_inst[inst_id]:
+                    unavail_inst[inst_id].append(tok)
+            inst_weekly_mins[inst_id] += max(0, e_min - s_min)
+        if eng_id and eng_id != inst_id:
+            for tok in slot_tokens:
+                if tok not in unavail_inst[eng_id]:
+                    unavail_inst[eng_id].append(tok)
+            inst_weekly_mins[eng_id] += max(0, e_min - s_min)
+        if room_id:
+            for tok in slot_tokens:
+                if tok not in unavail_room[room_id]:
+                    unavail_room[room_id].append(tok)
+
+    inst_weekly_hours = {iid: round(mins / 60.0, 2) for iid, mins in inst_weekly_mins.items()}
+    return {
+        "unavailable_instructor_slots": dict(unavail_inst),
+        "unavailable_room_slots": dict(unavail_room),
+        "instructor_weekly_hours": inst_weekly_hours,
+        "locked_version_ids": sibling_ver_ids,
+        "locked_entry_count": locked_entry_count,
+    }
+
+
 def load_university_optimization_inputs(
     university_id: str,
     override_body: Optional[Dict[str, Any]] = None,
     client: Optional[Any] = None,
+    allow_payload_overrides: bool = False,
+    exclude_version_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Loads courses, course_sessions, classrooms, laboratories, room_equipment_capacities,
     instructors, batches/student_groups, preferences, availability, and TimeSlotConfig
-    for the given university_id from Supabase PostgreSQL, allowing overrides in request body.
+    for the given university_id from Supabase PostgreSQL.
+
+    When allow_payload_overrides=False (authoritative generation/validation), request catalog
+    arrays (courses/sections/classrooms/studentGroups/instructors) are ignored and strict
+    canonical scope + term filtering + cross-scope published locks are enforced from DB.
     """
-    from app.optimization.constraints import TimeSlotConfig
+    from app.optimization.constraints import TimeSlotConfig, normalize_base_section_code
     from app.optimization.fitness import OptimizationWeights
 
     body = override_body or {}
@@ -780,24 +1224,51 @@ def load_university_optimization_inputs(
             if university_id
             else []
         )
+        db_semesters = (
+            client.select("semesters", filters={"institution_id": f"eq.{university_id}"})
+            if university_id
+            else []
+        )
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
-    db_enrollments: List[Dict[str, Any]] = []
-    if university_id:
-        try:
-            db_enrollments = client.select("course_enrollments", filters={"institution_id": f"eq.{university_id}"})
-        except Exception:
-            db_enrollments = []
+    db_enrollments = _select_for_uni("course_enrollments", {"institution_id": f"eq.{university_id}"})
 
+    # Compute canonical generation scope (for stateless overrides without DB batches, allow empty)
+    has_stateless_catalog = allow_payload_overrides and any(
+        isinstance(body.get(k), list) and len(body.get(k) or []) > 0
+        for k in ("courses", "sections", "classrooms", "studentGroups", "instructors")
+    )
+    scope = normalize_generation_scope(
+        university_id=university_id,
+        body=body,
+        inst_row=inst_row,
+        db_departments=db_departments,
+        db_batches=db_batches,
+        db_semesters=db_semesters,
+        db_programs=db_programs,
+        allow_empty_batches=has_stateless_catalog,
+    )
+    scoped_batch_ids: Set[str] = set(scope["batchIds"])
+    scoped_term_set: Set[str] = set(scope["termIds"])
+
+    # Filter enrollments to active scope (when scope has batches)
     enrolled_batches_by_course: Dict[str, Set[str]] = defaultdict(set)
     for enr in db_enrollments:
         cid = str(enr.get("course_id") or "")
         bid = str(enr.get("batch_id") or "")
-        if cid and bid:
-            enrolled_batches_by_course[cid].add(bid)
+        if not cid or not bid:
+            continue
+        if scoped_batch_ids and bid not in scoped_batch_ids:
+            continue
+        enrolled_batches_by_course[cid].add(bid)
 
     db_student_prefs = _select_for_uni("student_preferences", {"institution_id": f"eq.{university_id}"})
+    if scoped_batch_ids:
+        db_student_prefs = [
+            p for p in db_student_prefs
+            if str(p.get("batch_id") or p.get("batchId") or "") in scoped_batch_ids
+        ]
 
     # Integrate approved BR voting preferences if enabled in institution settings or body override
     use_voting = bool(
@@ -825,7 +1296,17 @@ def load_university_optimization_inputs(
 
     if use_voting and university_id and inf_weight > 0.0:
         from app.optimization.preference_aggregator import aggregate_approved_voting_preferences
-        agg_res = aggregate_approved_voting_preferences(university_id, inf_weight, low_thresh, client=client)
+        try:
+            agg_res = aggregate_approved_voting_preferences(
+                university_id,
+                inf_weight,
+                low_thresh,
+                client=client,
+                scoped_batch_ids=scoped_batch_ids if db_batches else None,
+                raise_on_error=True,
+            )
+        except SupabaseQueryError as err:
+            raise_supabase_http_error(err)
         batch_prefs_map = agg_res.get("batchPreferences", {})
         voting_traceability = list(agg_res.get("traceability") or [])
         voting_excluded = list(agg_res.get("excluded") or [])
@@ -872,278 +1353,7 @@ def load_university_optimization_inputs(
     unavail_inst: Dict[str, List[str]] = defaultdict(list)
     for av in db_inst_avails:
         if not av.get("is_available", True) and av.get("instructor_id"):
-            unavail_inst[av["instructor_id"]].append(f"{av['day_of_week']}-{av['start_time']}")
-
-    normalized_instructors: List[Dict[str, Any]] = []
-    for inst in db_instructors:
-        normalized_instructors.append(
-            {
-                **inst,
-                "isActive": bool(inst.get("is_active", True)),
-                "staffCode": inst.get("staff_code") or "",
-                "unavailable_slots": unavail_inst.get(inst["id"], []),
-            }
-        )
-
-    sessions_by_course: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    for s in db_sessions:
-        sessions_by_course[s["course_id"]].append(s)
-
-    default_batch_id = db_batches[0]["id"] if db_batches else ""
-
-    from app.optimization.constraints import normalize_base_section_code
-
-    ts_override = body.get("timeStructure") or body.get("timeConfig") or {}
-    lab_dur_cfg = int(ts_override.get("labDurationMinutes") or inst_row.get("lab_duration_minutes") or 180)
-    period_len_cfg = int(ts_override.get("periodLengthMinutes") or inst_row.get("period_length_minutes") or 50)
-
-    normalized_courses: List[Dict[str, Any]] = []
-    default_sections: List[Dict[str, Any]] = []
-
-    for c in db_courses:
-        req_eq = c.get("required_equipment") if isinstance(c.get("required_equipment"), list) else safe_json_loads(c.get("required_equipment"), [])
-        lec_hrs = int(c.get("lecture_hours_per_week") or 0)
-        lab_hrs = int(c.get("lab_hours_per_week") or 0)
-        lec_cr = int(c.get("lecture_credit_hours") if c.get("lecture_credit_hours") is not None else lec_hrs)
-        lab_cr = int(c.get("lab_credit_hours") if c.get("lab_credit_hours") is not None else (round(lab_hrs / 3) if lab_hrs > 0 else 0))
-
-        raw_ct = str(c.get("course_type") or "").strip().lower()
-        if raw_ct in ("lecture", "lab", "lecture_lab"):
-            course_type = raw_ct
-        elif lec_cr > 0 and lab_cr > 0:
-            course_type = "lecture_lab"
-        elif lab_cr > 0:
-            course_type = "lab"
-        else:
-            course_type = "lecture"
-
-        is_pure_lab = course_type == "lab"
-        legacy_ctype = "Lab" if is_pure_lab else "Theory"
-        assigned_inst_id = c.get("assigned_instructor_id") or ""
-        assigned_lab_eng_id = c.get("assigned_lab_engineer_id") or ""
-
-        normalized_courses.append(
-            {
-                **c,
-                "type": legacy_ctype,
-                "courseType": course_type,
-                "credits": int(c.get("credit_hours") or max(1, lec_cr + lab_cr)),
-                "lectureCredits": lec_cr,
-                "labCredits": lab_cr,
-                "lectureHours": lec_hrs or lec_cr,
-                "labHours": lab_hrs or (lab_cr * 3),
-                "assignedInstructorId": assigned_inst_id,
-                "assignedLabEngineerId": assigned_lab_eng_id,
-                "labSessionMode": c.get("lab_session_mode") or "continuous",
-                "required_equipment": req_eq,
-                "requiredEquipment": req_eq,
-            }
-        )
-        c_sessions = sessions_by_course.get(c["id"], [])
-        covered_pairs: set[tuple[str, str, str]] = set()
-        existing_batch_secs: Dict[tuple[str, str], Dict[str, Any]] = {}
-        for s in c_sessions:
-            raw_s_type = str(s.get("session_type") or legacy_ctype)
-            raw_comp_type = str(s.get("component_type") or "").lower()
-            s_is_lab = raw_s_type.lower() == "lab" or raw_comp_type == "lab"
-            raw_spw = s.get("sessions_per_week")
-            raw_dur = s.get("duration_minutes")
-            req_room_type = s.get("required_room_type")
-
-            # Reconcile stale imported course_sessions rows against authoritative parent course metadata
-            if is_pure_lab and lec_cr == 0 and lab_cr > 0 and not s_is_lab:
-                s_is_lab = True
-                raw_s_type = "Lab"
-                raw_comp_type = "lab"
-                raw_spw = lab_cr
-                raw_dur = lab_dur_cfg
-                req_room_type = "lab"
-            elif (not s_is_lab) and lec_cr in (1, 2) and raw_spw == 3 and (raw_dur is None or int(raw_dur) <= 60):
-                raw_spw = lec_cr
-                if raw_dur is None:
-                    raw_dur = period_len_cfg
-
-            comp_key = "lab" if s_is_lab else "lecture"
-            s_batch_id = str(s.get("batch_id") or default_batch_id)
-            s_sec_code = str(s.get("section_code") or "A")
-            base_sec = normalize_base_section_code(s_sec_code)
-            covered_pairs.add((s_batch_id, base_sec, comp_key))
-            existing_batch_secs.setdefault(
-                (s_batch_id, base_sec),
-                {
-                    "sectionCode": base_sec,
-                    "enrollment": int(s.get("expected_students") or 60),
-                    "termId": s.get("term_id") or "",
-                    "programId": s.get("program_id") or "",
-                    "instructorId": s.get("instructor_id") or assigned_inst_id or "",
-                    "labEngineerId": s.get("lab_engineer_id") or assigned_lab_eng_id or "",
-                    "assignedLabId": s.get("assigned_lab_id") or None,
-                },
-            )
-            default_sections.append(
-                {
-                    "id": s["id"],
-                    "courseId": c["id"],
-                    "courseCode": c["code"],
-                    "termId": s.get("term_id") or "",
-                    "programId": s.get("program_id") or "",
-                    "instructorId": s.get("instructor_id") or assigned_inst_id or "",
-                    "labEngineerId": s.get("lab_engineer_id") or assigned_lab_eng_id or "",
-                    "assignedLabId": s.get("assigned_lab_id") or None,
-                    "assignmentStatus": s.get("assignment_status") or "unassigned",
-                    "studentGroupId": s_batch_id,
-                    "sharedGroupIds": s.get("shared_group_ids") if isinstance(s.get("shared_group_ids"), list) else [],
-                    "sectionCode": s_sec_code,
-                    "sessionType": raw_s_type,
-                    "componentType": raw_comp_type or comp_key,
-                    "requiredRoomType": req_room_type or ("lab" if s_is_lab else "lecture"),
-                    "sessionsPerWeek": raw_spw,
-                    "durationMinutes": raw_dur,
-                    "enrollment": int(s.get("expected_students") or 60),
-                }
-            )
-
-        is_elective = bool(c.get("is_elective", not c.get("is_compulsory", True)))
-        if not is_elective:
-            if c_sessions:
-                batch_by_id = {b["id"]: b for b in db_batches}
-                for (b_id, base_sec), meta in existing_batch_secs.items():
-                    b_obj = batch_by_id.get(b_id, {})
-                    b_size = int(meta.get("enrollment") or b_obj.get("student_count") or 60)
-                    if lec_cr > 0 and (b_id, base_sec, "lecture") not in covered_pairs:
-                        covered_pairs.add((b_id, base_sec, "lecture"))
-                        default_sections.append(
-                            {
-                                "id": f"sec-{c['id']}-{b_id}-{base_sec}-lec",
-                                "courseId": c["id"],
-                                "courseCode": c["code"],
-                                "termId": meta.get("termId") or "",
-                                "programId": meta.get("programId") or "",
-                                "instructorId": meta.get("instructorId") or assigned_inst_id or "",
-                                "studentGroupId": b_id,
-                                "sectionCode": base_sec,
-                                "sessionType": "Theory",
-                                "componentType": "lecture",
-                                "sessionsPerWeek": lec_cr,
-                                "durationMinutes": period_len_cfg,
-                                "enrollment": b_size,
-                            }
-                        )
-                    if lab_cr > 0 and (b_id, base_sec, "lab") not in covered_pairs:
-                        covered_pairs.add((b_id, base_sec, "lab"))
-                        default_sections.append(
-                            {
-                                "id": f"sec-{c['id']}-{b_id}-{base_sec}-lab",
-                                "courseId": c["id"],
-                                "courseCode": c["code"],
-                                "termId": meta.get("termId") or "",
-                                "programId": meta.get("programId") or "",
-                                "instructorId": meta.get("instructorId") or assigned_inst_id or "",
-                                "labEngineerId": meta.get("labEngineerId") or assigned_lab_eng_id or "",
-                                "assignedLabId": meta.get("assignedLabId") or None,
-                                "studentGroupId": b_id,
-                                "sectionCode": base_sec,
-                                "sessionType": "Lab",
-                                "componentType": "lab",
-                                "requiredRoomType": "lab",
-                                "sessionsPerWeek": lab_cr,
-                                "durationMinutes": lab_dur_cfg,
-                                "enrollment": b_size,
-                            }
-                        )
-            else:
-                target_batches = resolve_matching_batches_for_course(
-                    c,
-                    db_batches,
-                    db_departments,
-                    db_programs,
-                    enrolled_batch_ids=enrolled_batches_by_course.get(c["id"]),
-                )
-                for b_obj in target_batches:
-                    b_id = b_obj["id"]
-                    b_sec = normalize_base_section_code(str(b_obj.get("section") or "A"))
-                    b_size = int(b_obj.get("student_count") or 60)
-                    if lec_cr > 0 and (b_id, b_sec, "lecture") not in covered_pairs:
-                        covered_pairs.add((b_id, b_sec, "lecture"))
-                        default_sections.append(
-                            {
-                                "id": f"sec-{c['id']}-{b_id}-lec",
-                                "courseId": c["id"],
-                                "courseCode": c["code"],
-                                "instructorId": assigned_inst_id or "",
-                                "studentGroupId": b_id,
-                                "sectionCode": b_sec,
-                                "sessionType": "Theory",
-                                "componentType": "lecture",
-                                "sessionsPerWeek": lec_cr,
-                                "durationMinutes": period_len_cfg,
-                                "enrollment": b_size,
-                            }
-                        )
-                    if lab_cr > 0 and (b_id, b_sec, "lab") not in covered_pairs:
-                        covered_pairs.add((b_id, b_sec, "lab"))
-                        default_sections.append(
-                            {
-                                "id": f"sec-{c['id']}-{b_id}-lab",
-                                "courseId": c["id"],
-                                "courseCode": c["code"],
-                                "instructorId": assigned_inst_id or "",
-                                "labEngineerId": assigned_lab_eng_id or "",
-                                "assignedLabId": None,
-                                "studentGroupId": b_id,
-                                "sectionCode": b_sec,
-                                "sessionType": "Lab",
-                                "componentType": "lab",
-                                "requiredRoomType": "lab",
-                                "sessionsPerWeek": lab_cr,
-                                "durationMinutes": lab_dur_cfg,
-                                "enrollment": b_size,
-                            }
-                        )
-
-    normalized_rooms: List[Dict[str, Any]] = []
-    for r in db_classrooms:
-        rtype = str(r.get("room_type") or "lecture").lower()
-        normalized_rooms.append(
-            {
-                "id": r["id"],
-                "code": r.get("code") or r["id"],
-                "name": r["name"],
-                "capacity": int(r.get("capacity") or 60),
-                "type": "lab" if "lab" in rtype else "lecture",
-                "equipment": equip_by_room.get(r["id"], ["Projector"]),
-                "isAvailable": bool(r.get("is_available", True)),
-            }
-        )
-    for lab in db_labs:
-        normalized_rooms.append(
-            {
-                "id": lab["id"],
-                "code": lab.get("code") or lab["id"],
-                "name": lab["name"],
-                "capacity": int(lab.get("capacity") or 40),
-                "type": "lab",
-                "assignedLabEngineerId": lab.get("assigned_lab_engineer_id"),
-                "equipment": equip_by_room.get(lab["id"], ["Workstations"]),
-                "isAvailable": bool(lab.get("is_available", True)),
-            }
-        )
-
-    normalized_groups: List[Dict[str, Any]] = []
-    for b in db_batches:
-        normalized_groups.append(
-            {
-                "id": b["id"],
-                "batchId": b["id"],
-                "code": b.get("code") or b["id"],
-                "name": b.get("name") or b.get("code") or b["id"],
-                "departmentId": resolve_batch_department_id(b, db_departments, db_programs),
-                "departmentCode": b.get("department_code") or "",
-                "semester": int(b.get("semester") or 1),
-                "section": str(b.get("section") or "A"),
-                "size": int(b.get("student_count") or 60),
-            }
-        )
+            unavail_inst[str(av["instructor_id"])].append(f"{av['day_of_week']}-{av['start_time']}")
 
     # Merge institution TimeSlotConfig with optional request-body timeStructure/timeConfig override
     ts_override = body.get("timeStructure") or body.get("timeConfig") or {}
@@ -1217,6 +1427,378 @@ def load_university_optimization_inputs(
     }
     time_config = TimeSlotConfig.from_dict(merged_ts)
 
+    # Filter batches & sessions to canonical scope + active term(s)
+    scoped_batches = [b for b in db_batches if str(b.get("id") or "") in scoped_batch_ids] if db_batches else []
+    batch_by_id = {b["id"]: b for b in scoped_batches}
+    default_batch_id = scoped_batches[0]["id"] if scoped_batches else ""
+
+    def _session_in_scope(s: Dict[str, Any]) -> bool:
+        s_term = str(s.get("term_id") or "").strip()
+        if scoped_term_set and s_term and s_term not in scoped_term_set:
+            return False
+        if not scoped_batch_ids:
+            return len(db_batches) == 0
+        s_bid = str(s.get("batch_id") or "").strip()
+        if s_bid in scoped_batch_ids:
+            return True
+        shared = s.get("shared_group_ids") or []
+        if isinstance(shared, list) and any(str(gid) in scoped_batch_ids for gid in shared):
+            return True
+        return False
+
+    scoped_db_sessions = [s for s in db_sessions if _session_in_scope(s)]
+    scoped_session_ids: Set[str] = {str(s["id"]) for s in scoped_db_sessions if s.get("id")}
+
+    # Collect cross-scope published locks from sibling published versions in overlapping terms
+    cross_locks = collect_cross_scope_published_locks(
+        client=client,
+        university_id=university_id,
+        scope=scope,
+        time_config=time_config,
+        scoped_batch_ids=scoped_batch_ids,
+        scoped_session_ids=scoped_session_ids,
+        exclude_version_id=exclude_version_id,
+    )
+    for iid, toks in (cross_locks.get("unavailable_instructor_slots") or {}).items():
+        for tok in toks:
+            if tok not in unavail_inst[iid]:
+                unavail_inst[iid].append(tok)
+    unavail_room: Dict[str, List[str]] = defaultdict(list)
+    for rid, toks in (cross_locks.get("unavailable_room_slots") or {}).items():
+        for tok in toks:
+            if tok not in unavail_room[rid]:
+                unavail_room[rid].append(tok)
+
+    sessions_by_course: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for s in scoped_db_sessions:
+        if s.get("course_id"):
+            sessions_by_course[s["course_id"]].append(s)
+
+    force_reschedule_all = bool(body.get("forceRescheduleAll", False))
+    lab_dur_cfg = int(ts_override.get("labDurationMinutes") or inst_row.get("lab_duration_minutes") or 180)
+    period_len_cfg = int(ts_override.get("periodLengthMinutes") or inst_row.get("period_length_minutes") or 50)
+
+    normalized_courses: List[Dict[str, Any]] = []
+    default_sections: List[Dict[str, Any]] = []
+    referenced_instructor_ids: Set[str] = set()
+    scoped_dept_id = scope.get("departmentId")
+
+    for c in db_courses:
+        c_sessions = sessions_by_course.get(c["id"], [])
+        # Keep courses that have in-scope sessions OR match scoped batches
+        target_batches = resolve_matching_batches_for_course(
+            c,
+            scoped_batches,
+            db_departments,
+            db_programs,
+            enrolled_batch_ids=enrolled_batches_by_course.get(c["id"]),
+        )
+        c_dept = str(c.get("department_id") or "").strip()
+        in_scope_course = bool(c_sessions) or bool(target_batches) or (
+            scope["mode"] == "whole_university" and (not scoped_dept_id or c_dept == scoped_dept_id)
+        )
+        if not in_scope_course:
+            continue
+
+        req_eq = c.get("required_equipment") if isinstance(c.get("required_equipment"), list) else safe_json_loads(c.get("required_equipment"), [])
+        lec_hrs = int(c.get("lecture_hours_per_week") or 0)
+        lab_hrs = int(c.get("lab_hours_per_week") or 0)
+        lec_cr = int(c.get("lecture_credit_hours") if c.get("lecture_credit_hours") is not None else lec_hrs)
+        lab_cr = int(c.get("lab_credit_hours") if c.get("lab_credit_hours") is not None else (round(lab_hrs / 3) if lab_hrs > 0 else 0))
+
+        raw_ct = str(c.get("course_type") or "").strip().lower()
+        if raw_ct in ("lecture", "lab", "lecture_lab"):
+            course_type = raw_ct
+        elif lec_cr > 0 and lab_cr > 0:
+            course_type = "lecture_lab"
+        elif lab_cr > 0:
+            course_type = "lab"
+        else:
+            course_type = "lecture"
+
+        is_pure_lab = course_type == "lab"
+        legacy_ctype = "Lab" if is_pure_lab else "Theory"
+        assigned_inst_id = c.get("assigned_instructor_id") or ""
+        assigned_lab_eng_id = c.get("assigned_lab_engineer_id") or ""
+        if assigned_inst_id:
+            referenced_instructor_ids.add(str(assigned_inst_id))
+        if assigned_lab_eng_id:
+            referenced_instructor_ids.add(str(assigned_lab_eng_id))
+
+        normalized_courses.append(
+            {
+                **c,
+                "type": legacy_ctype,
+                "courseType": course_type,
+                "credits": int(c.get("credit_hours") or max(1, lec_cr + lab_cr)),
+                "lectureCredits": lec_cr,
+                "labCredits": lab_cr,
+                "lectureHours": lec_hrs or lec_cr,
+                "labHours": lab_hrs or (lab_cr * 3),
+                "assignedInstructorId": assigned_inst_id,
+                "assignedLabEngineerId": assigned_lab_eng_id,
+                "labSessionMode": c.get("lab_session_mode") or "continuous",
+                "required_equipment": req_eq,
+                "requiredEquipment": req_eq,
+            }
+        )
+
+        covered_pairs: set[tuple[str, str, str]] = set()
+        existing_batch_secs: Dict[tuple[str, str], Dict[str, Any]] = {}
+        for s in c_sessions:
+            raw_s_type = str(s.get("session_type") or legacy_ctype)
+            raw_comp_type = str(s.get("component_type") or "").lower()
+            s_is_lab = raw_s_type.lower() == "lab" or raw_comp_type == "lab"
+            raw_spw = s.get("sessions_per_week")
+            raw_dur = s.get("duration_minutes")
+            req_room_type = s.get("required_room_type")
+
+            if is_pure_lab and lec_cr == 0 and lab_cr > 0 and not s_is_lab:
+                s_is_lab = True
+                raw_s_type = "Lab"
+                raw_comp_type = "lab"
+                raw_spw = lab_cr
+                raw_dur = lab_dur_cfg
+                req_room_type = "lab"
+            elif (not s_is_lab) and lec_cr in (1, 2) and raw_spw == 3 and (raw_dur is None or int(raw_dur) <= 60):
+                raw_spw = lec_cr
+                if raw_dur is None:
+                    raw_dur = period_len_cfg
+
+            comp_key = "lab" if s_is_lab else "lecture"
+            s_batch_id = str(s.get("batch_id") or default_batch_id)
+            s_sec_code = str(s.get("section_code") or "A")
+            base_sec = normalize_base_section_code(s_sec_code)
+            covered_pairs.add((s_batch_id, base_sec, comp_key))
+
+            eff_inst_id = s.get("instructor_id") or assigned_inst_id or ""
+            eff_eng_id = s.get("lab_engineer_id") or assigned_lab_eng_id or ""
+            if eff_inst_id:
+                referenced_instructor_ids.add(str(eff_inst_id))
+            if eff_eng_id:
+                referenced_instructor_ids.add(str(eff_eng_id))
+
+            pinned_slot = None
+            is_locked_row = bool(s.get("is_locked", False)) and not force_reschedule_all
+            if is_locked_row:
+                slot_json = safe_json_loads(s.get("assigned_slot_json"), None)
+                if not isinstance(slot_json, dict) and s.get("assigned_day") and s.get("assigned_start_time") and s.get("assigned_room_id"):
+                    slot_json = {
+                        "day": s["assigned_day"],
+                        "startTime24": s["assigned_start_time"],
+                        "roomId": s["assigned_room_id"],
+                    }
+                if isinstance(slot_json, dict) and slot_json.get("day") and slot_json.get("roomId"):
+                    pinned_slot = slot_json
+
+            existing_batch_secs.setdefault(
+                (s_batch_id, base_sec),
+                {
+                    "sectionCode": base_sec,
+                    "enrollment": int(s.get("expected_students") or 60),
+                    "termId": s.get("term_id") or "",
+                    "programId": s.get("program_id") or "",
+                    "instructorId": eff_inst_id,
+                    "labEngineerId": eff_eng_id,
+                    "assignedLabId": s.get("assigned_lab_id") or None,
+                },
+            )
+            default_sections.append(
+                {
+                    "id": s["id"],
+                    "courseId": c["id"],
+                    "courseCode": c["code"],
+                    "termId": s.get("term_id") or "",
+                    "programId": s.get("program_id") or "",
+                    "instructorId": eff_inst_id,
+                    "labEngineerId": eff_eng_id,
+                    "assignedLabId": s.get("assigned_lab_id") or None,
+                    "assignmentStatus": s.get("assignment_status") or "unassigned",
+                    "studentGroupId": s_batch_id,
+                    "sharedGroupIds": s.get("shared_group_ids") if isinstance(s.get("shared_group_ids"), list) else [],
+                    "sectionCode": s_sec_code,
+                    "sessionType": raw_s_type,
+                    "componentType": raw_comp_type or comp_key,
+                    "requiredRoomType": req_room_type or ("lab" if s_is_lab else "lecture"),
+                    "sessionsPerWeek": raw_spw,
+                    "durationMinutes": raw_dur,
+                    "enrollment": int(s.get("expected_students") or 60),
+                    "isLocked": is_locked_row,
+                    "pinnedSlot": pinned_slot,
+                }
+            )
+
+        is_elective = bool(c.get("is_elective", not c.get("is_compulsory", True)))
+        if not is_elective:
+            if c_sessions:
+                for (b_id, base_sec), meta in existing_batch_secs.items():
+                    b_obj = batch_by_id.get(b_id, {})
+                    b_size = int(meta.get("enrollment") or b_obj.get("student_count") or 60)
+                    if lec_cr > 0 and (b_id, base_sec, "lecture") not in covered_pairs:
+                        covered_pairs.add((b_id, base_sec, "lecture"))
+                        default_sections.append(
+                            {
+                                "id": f"sec-{c['id']}-{b_id}-{base_sec}-lec",
+                                "courseId": c["id"],
+                                "courseCode": c["code"],
+                                "termId": meta.get("termId") or "",
+                                "programId": meta.get("programId") or "",
+                                "instructorId": meta.get("instructorId") or assigned_inst_id or "",
+                                "studentGroupId": b_id,
+                                "sectionCode": base_sec,
+                                "sessionType": "Theory",
+                                "componentType": "lecture",
+                                "sessionsPerWeek": lec_cr,
+                                "durationMinutes": period_len_cfg,
+                                "enrollment": b_size,
+                            }
+                        )
+                    if lab_cr > 0 and (b_id, base_sec, "lab") not in covered_pairs:
+                        covered_pairs.add((b_id, base_sec, "lab"))
+                        default_sections.append(
+                            {
+                                "id": f"sec-{c['id']}-{b_id}-{base_sec}-lab",
+                                "courseId": c["id"],
+                                "courseCode": c["code"],
+                                "termId": meta.get("termId") or "",
+                                "programId": meta.get("programId") or "",
+                                "instructorId": meta.get("instructorId") or assigned_inst_id or "",
+                                "labEngineerId": meta.get("labEngineerId") or assigned_lab_eng_id or "",
+                                "assignedLabId": meta.get("assignedLabId") or None,
+                                "studentGroupId": b_id,
+                                "sectionCode": base_sec,
+                                "sessionType": "Lab",
+                                "componentType": "lab",
+                                "requiredRoomType": "lab",
+                                "sessionsPerWeek": lab_cr,
+                                "durationMinutes": lab_dur_cfg,
+                                "enrollment": b_size,
+                            }
+                        )
+            else:
+                for b_obj in target_batches:
+                    b_id = b_obj["id"]
+                    b_sec = normalize_base_section_code(str(b_obj.get("section") or "A"))
+                    b_size = int(b_obj.get("student_count") or 60)
+                    if lec_cr > 0 and (b_id, b_sec, "lecture") not in covered_pairs:
+                        covered_pairs.add((b_id, b_sec, "lecture"))
+                        default_sections.append(
+                            {
+                                "id": f"sec-{c['id']}-{b_id}-lec",
+                                "courseId": c["id"],
+                                "courseCode": c["code"],
+                                "termId": b_obj.get("term_id") or scope.get("primaryTermId") or "",
+                                "programId": b_obj.get("program_id") or "",
+                                "instructorId": assigned_inst_id or "",
+                                "studentGroupId": b_id,
+                                "sectionCode": b_sec,
+                                "sessionType": "Theory",
+                                "componentType": "lecture",
+                                "sessionsPerWeek": lec_cr,
+                                "durationMinutes": period_len_cfg,
+                                "enrollment": b_size,
+                            }
+                        )
+                    if lab_cr > 0 and (b_id, b_sec, "lab") not in covered_pairs:
+                        covered_pairs.add((b_id, b_sec, "lab"))
+                        default_sections.append(
+                            {
+                                "id": f"sec-{c['id']}-{b_id}-lab",
+                                "courseId": c["id"],
+                                "courseCode": c["code"],
+                                "termId": b_obj.get("term_id") or scope.get("primaryTermId") or "",
+                                "programId": b_obj.get("program_id") or "",
+                                "instructorId": assigned_inst_id or "",
+                                "labEngineerId": assigned_lab_eng_id or "",
+                                "assignedLabId": None,
+                                "studentGroupId": b_id,
+                                "sectionCode": b_sec,
+                                "sessionType": "Lab",
+                                "componentType": "lab",
+                                "requiredRoomType": "lab",
+                                "sessionsPerWeek": lab_cr,
+                                "durationMinutes": lab_dur_cfg,
+                                "enrollment": b_size,
+                            }
+                        )
+
+    normalized_instructors: List[Dict[str, Any]] = []
+    for inst in db_instructors:
+        iid = str(inst.get("id") or "")
+        inst_dept = str(inst.get("department_id") or "").strip()
+        if (
+            scope["mode"] != "whole_university"
+            and scoped_dept_id
+            and inst_dept
+            and inst_dept != scoped_dept_id
+            and iid not in referenced_instructor_ids
+        ):
+            # Still retain cross-dept instructors referenced by in-scope sessions; exclude unreferenced ones only if department_wise
+            if scope["mode"] == "department_wise":
+                continue
+        prior_hours = (cross_locks.get("instructor_weekly_hours") or {}).get(iid, 0.0)
+        eff_max_weekly = max(
+            0.0,
+            float(inst.get("max_weekly_hours") or 18) - float(prior_hours),
+        )
+        normalized_instructors.append(
+            {
+                **inst,
+                "isActive": bool(inst.get("is_active", True)),
+                "staffCode": inst.get("staff_code") or "",
+                "max_weekly_hours": eff_max_weekly,
+                "maxWeeklyHours": eff_max_weekly,
+                "priorPublishedHours": prior_hours,
+                "unavailable_slots": unavail_inst.get(iid, []),
+            }
+        )
+
+    normalized_rooms: List[Dict[str, Any]] = []
+    for r in db_classrooms:
+        rtype = str(r.get("room_type") or "lecture").lower()
+        normalized_rooms.append(
+            {
+                "id": r["id"],
+                "code": r.get("code") or r["id"],
+                "name": r["name"],
+                "capacity": int(r.get("capacity") or 60),
+                "type": "lab" if "lab" in rtype else "lecture",
+                "equipment": equip_by_room.get(r["id"], ["Projector"]),
+                "isAvailable": bool(r.get("is_available", True)),
+            }
+        )
+    for lab in db_labs:
+        normalized_rooms.append(
+            {
+                "id": lab["id"],
+                "code": lab.get("code") or lab["id"],
+                "name": lab["name"],
+                "capacity": int(lab.get("capacity") or 40),
+                "type": "lab",
+                "assignedLabEngineerId": lab.get("assigned_lab_engineer_id"),
+                "equipment": equip_by_room.get(lab["id"], ["Workstations"]),
+                "isAvailable": bool(lab.get("is_available", True)),
+            }
+        )
+
+    normalized_groups: List[Dict[str, Any]] = []
+    for b in scoped_batches:
+        normalized_groups.append(
+            {
+                "id": b["id"],
+                "batchId": b["id"],
+                "code": b.get("code") or b["id"],
+                "name": b.get("name") or b.get("code") or b["id"],
+                "departmentId": resolve_batch_department_id(b, db_departments, db_programs),
+                "programId": b.get("program_id") or "",
+                "termId": b.get("term_id") or "",
+                "departmentCode": b.get("department_code") or "",
+                "semester": int(b.get("semester") or 1),
+                "section": str(b.get("section") or "A"),
+                "size": int(b.get("student_count") or 60),
+            }
+        )
+
     w_raw = body.get("weights") or {}
     weights = OptimizationWeights(
         student_gap_minimization=float(w_raw.get("student_gap_minimization", 0.35)),
@@ -1226,13 +1808,26 @@ def load_university_optimization_inputs(
         preferences=float(w_raw.get("preferences", 0.15)),
     )
 
-    courses = body.get("courses") if isinstance(body.get("courses"), list) and body.get("courses") else normalized_courses
-    sections = body.get("sections") if isinstance(body.get("sections"), list) and body.get("sections") else default_sections
-    rooms_raw = body.get("classrooms") if isinstance(body.get("classrooms"), list) and body.get("classrooms") else normalized_rooms
-    student_groups = body.get("studentGroups") if isinstance(body.get("studentGroups"), list) and body.get("studentGroups") else normalized_groups
-    instructors = body.get("instructors") if isinstance(body.get("instructors"), list) and body.get("instructors") else normalized_instructors
-    student_prefs = body.get("studentPreferences") if isinstance(body.get("studentPreferences"), list) else db_student_prefs
-    inst_prefs = body.get("instructorPreferences") if isinstance(body.get("instructorPreferences"), list) else db_inst_prefs
+    if allow_payload_overrides:
+        courses = body.get("courses") if isinstance(body.get("courses"), list) and body.get("courses") else normalized_courses
+        sections = body.get("sections") if isinstance(body.get("sections"), list) and body.get("sections") else default_sections
+        rooms_raw = body.get("classrooms") if isinstance(body.get("classrooms"), list) and body.get("classrooms") else normalized_rooms
+        student_groups = body.get("studentGroups") if isinstance(body.get("studentGroups"), list) and body.get("studentGroups") else normalized_groups
+        instructors = body.get("instructors") if isinstance(body.get("instructors"), list) and body.get("instructors") else normalized_instructors
+        student_prefs = body.get("studentPreferences") if isinstance(body.get("studentPreferences"), list) else db_student_prefs
+        inst_prefs = body.get("instructorPreferences") if isinstance(body.get("instructorPreferences"), list) else db_inst_prefs
+        eff_unavail_inst = body.get("unavailableInstructorSlots") or dict(unavail_inst)
+        eff_unavail_room = body.get("unavailableRoomSlots") or dict(unavail_room)
+    else:
+        courses = normalized_courses
+        sections = default_sections
+        rooms_raw = normalized_rooms
+        student_groups = normalized_groups
+        instructors = normalized_instructors
+        student_prefs = db_student_prefs
+        inst_prefs = db_inst_prefs
+        eff_unavail_inst = dict(unavail_inst)
+        eff_unavail_room = dict(unavail_room)
 
     return {
         "sections": sections,
@@ -1242,11 +1837,13 @@ def load_university_optimization_inputs(
         "instructors": instructors,
         "student_preferences": student_prefs,
         "instructor_preferences": inst_prefs,
-        "unavailable_instructor_slots": body.get("unavailableInstructorSlots") or unavail_inst,
-        "unavailable_room_slots": body.get("unavailableRoomSlots") or {},
+        "unavailable_instructor_slots": eff_unavail_inst,
+        "unavailable_room_slots": eff_unavail_room,
         "time_config": time_config,
         "weights": weights,
         "voting_traceability": voting_traceability,
         "voting_excluded": voting_excluded,
         "voting_config": voting_config,
+        "scope": scope,
+        "cross_scope_locks": cross_locks,
     }

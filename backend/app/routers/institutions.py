@@ -18,6 +18,7 @@ from app.deps import (
     raise_supabase_http_error,
     require_auth_user,
     resolve_batch_department_id,
+    resolve_program_for_batch,
     safe_delete_optional,
     safe_insert_optional,
     safe_json_loads,
@@ -372,6 +373,7 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
             {
                 "id": c["id"],
                 "departmentId": c.get("department_id") or "",
+                "programId": c.get("program_id") or "",
                 "subDepartment": c.get("sub_department") or "",
                 "code": c["code"],
                 "title": c["title"],
@@ -399,7 +401,8 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
     for b in batches:
         d_code = str(b.get("department_code") or "").upper()
         resolved_dept_id = resolve_batch_department_id(b, departments, programs)
-        prog_id = b.get("program_id") or (prog_by_dept.get(resolved_dept_id, "") if resolved_dept_id else "")
+        resolved_prog = resolve_program_for_batch(b, programs, resolved_dept_id)
+        prog_id = b.get("program_id") or (resolved_prog["id"] if resolved_prog else "")
         mapped_groups.append(
             {
                 "id": b["id"],
@@ -712,7 +715,7 @@ async def register_institution(request: Request) -> Dict[str, Any]:
                 "section": None,
                 "is_active": True,
                 "must_reset_password": False,
-                "credential_hint": admin_password,
+                "credential_hint": None,
                 "institution": name,
                 "institution_id": inst_id,
                 "created_at": current_iso,
@@ -866,14 +869,47 @@ def get_institution_data(id: str, request: Request) -> Dict[str, Any]:
     return {"data": workspace}
 
 
+_BLOCKED_CATALOG_SNAPSHOT_KEYS = {
+    "courses",
+    "batches",
+    "sections",
+    "instructors",
+    "classrooms",
+    "laboratories",
+    "rooms",
+    "departments",
+    "programs",
+    "academicPrograms",
+    "enrollments",
+    "studentGroups",
+    "terms",
+    "semesters",
+    "constraints",
+    "scenarios",
+    "validationReports",
+}
+
+
 @router.post("/api/institutions/{id}/data")
 async def save_institution_data(id: str, request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
     scoped_uni_id(auth_user, id)
     body = await parse_json_body(request)
     data = body.get("data")
-    if data is None:
-        raise HTTPException(status_code=400, detail={"error": "Missing data payload."})
+    if data is None or not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail={"error": "Missing data payload object."})
+
+    sanitized_data = {k: v for k, v in data.items() if k not in _BLOCKED_CATALOG_SNAPSHOT_KEYS}
+    if data and not sanitized_data:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": (
+                    "Catalog records must be persisted via normalized REST endpoints rather than "
+                    "the institution_data snapshot blob."
+                )
+            },
+        )
 
     client = require_supabase_client()
     try:
@@ -881,7 +917,7 @@ async def save_institution_data(id: str, request: Request) -> Dict[str, Any]:
             "institution_data",
             {
                 "institution_id": id,
-                "payload": data,
+                "payload": sanitized_data,
                 "updated_at": now_iso(),
             },
             upsert=True,
@@ -890,7 +926,7 @@ async def save_institution_data(id: str, request: Request) -> Dict[str, Any]:
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
-    return {"success": True, "message": "Institutional snapshot archived."}
+    return {"success": True, "message": "Institutional preferences metadata saved."}
 
 
 @router.get("/api/universities")
@@ -1049,13 +1085,20 @@ async def update_university_settings(universityId: str, request: Request) -> Dic
 
 
 @router.post("/api/institutions/{id}/reset")
-def reset_institution_workspace(id: str, request: Request) -> Dict[str, Any]:
+async def reset_institution_workspace(id: str, request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request, allowed_roles=ADMIN_ROLES)
     uni_id = scoped_uni_id(auth_user, id)
+    body = await parse_json_body(request)
+    if not bool(body.get("confirmReset")):
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "Explicit confirmation (confirmReset: true) is required before resetting an institution workspace."},
+        )
     client = require_supabase_client()
 
     optional_tables = {
         "timetable_feedback",
+        "timetable_validation_reports",
         "optimization_poll_traceability",
         "buildings",
         "campuses",
@@ -1065,6 +1108,7 @@ def reset_institution_workspace(id: str, request: Request) -> Dict[str, Any]:
     }
     tables_to_clear = [
         "timetable_feedback",
+        "timetable_validation_reports",
         "optimization_poll_traceability",
         "optimization_scores",
         "timetable_entries",

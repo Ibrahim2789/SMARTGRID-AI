@@ -29,6 +29,7 @@ def compute_batch_preferences_from_records(
     batches: List[Dict[str, Any]],
     weights_influence: float = 0.65,
     low_participation_threshold: float = 25.0,
+    scoped_batch_ids: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     """
     Pure, deterministic aggregation function that filters closed + admin-approved polls,
@@ -141,6 +142,17 @@ def compute_batch_preferences_from_records(
             eligible_bids = [str(x) for x in target_batch_ids]
         else:
             eligible_bids = list(batch_student_counts.keys())
+
+        if scoped_batch_ids is not None:
+            eligible_bids = [bid for bid in eligible_bids if bid in scoped_batch_ids]
+            if not eligible_bids:
+                excluded.append({
+                    "pollId": p_id,
+                    "pollTitle": poll.get("title", ""),
+                    "pollCategory": p_cat,
+                    "reason": "outside_generation_scope",
+                })
+                continue
 
         opt_label_by_id = {str(o["id"]): str(o["label"]) for o in poll_opts}
 
@@ -277,6 +289,8 @@ def aggregate_approved_voting_preferences(
     weights_influence: float = 0.65,
     low_participation_threshold: float = 25.0,
     client: Optional[Any] = None,
+    scoped_batch_ids: Optional[Set[str]] = None,
+    raise_on_error: bool = False,
 ) -> Dict[str, Any]:
     """
     Fetches institution polls, computes participation confidence, option vote shares,
@@ -331,6 +345,7 @@ def aggregate_approved_voting_preferences(
                 batches=[],
                 weights_influence=weights_influence,
                 low_participation_threshold=low_participation_threshold,
+                scoped_batch_ids=scoped_batch_ids,
             )
 
         poll_ids_filter = f"in.({','.join(approved_closed_ids)})"
@@ -349,7 +364,12 @@ def aggregate_approved_voting_preferences(
             filters={"institution_id": f"eq.{institution_id}"},
             select="id,code,student_count",
         )
+        if scoped_batch_ids is not None:
+            batches = [b for b in batches if str(b.get("id") or "") in scoped_batch_ids]
+            votes = [v for v in votes if str(v.get("batch_id") or "") in scoped_batch_ids]
     except SupabaseQueryError:
+        if raise_on_error:
+            raise
         return {"batchPreferences": {}, "traceability": [], "excluded": []}
 
     return compute_batch_preferences_from_records(
@@ -359,5 +379,6 @@ def aggregate_approved_voting_preferences(
         batches=batches,
         weights_influence=weights_influence,
         low_participation_threshold=low_participation_threshold,
+        scoped_batch_ids=scoped_batch_ids,
     )
 

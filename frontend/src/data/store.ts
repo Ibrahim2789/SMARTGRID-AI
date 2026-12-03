@@ -162,26 +162,12 @@ export function resolveGroupDepartmentId(
     departments.filter(d => d.code).map(d => [d.code.trim().toUpperCase(), d])
   );
 
-  // 1. Exact departmentCode match
-  const rawDeptCode = String(group.departmentCode || '').trim().toUpperCase();
-  if (rawDeptCode && deptByCode.has(rawDeptCode)) {
-    return deptByCode.get(rawDeptCode)!.id;
-  }
-
-  // 2. Explicit departmentId resolved on group
+  // 1. Explicit departmentId resolved on group
   if (group.departmentId && deptById.has(group.departmentId)) {
     return group.departmentId;
   }
 
-  // 3. Batch code segments (e.g. '2K24-CS-A' -> 'CS')
-  const parts = String(group.code || '').toUpperCase().replace(/_/g, '-').split('-').filter(Boolean);
-  for (const part of parts) {
-    if (deptByCode.has(part)) {
-      return deptByCode.get(part)!.id;
-    }
-  }
-
-  // 4. Program -> department link
+  // 2. Authoritative Program -> Department link
   if (group.programId) {
     const prog = programs.find(p => p.id === group.programId);
     if (prog?.departmentId && deptById.has(prog.departmentId)) {
@@ -189,21 +175,46 @@ export function resolveGroupDepartmentId(
     }
   }
 
-  // 5. Degree-prefix stripped match (e.g. BSCS <-> CS)
-  const stripped = stripDegreePrefix(rawDeptCode);
-  if (stripped) {
-    const matchedDept = departments.find(d => stripDegreePrefix(d.code) === stripped);
-    if (matchedDept) return matchedDept.id;
+  // 3. Exact departmentCode match
+  const rawDeptCode = String(group.departmentCode || '').trim().toUpperCase();
+  if (rawDeptCode && deptByCode.has(rawDeptCode)) {
+    return deptByCode.get(rawDeptCode)!.id;
   }
+
+  // 4. Batch code segments (e.g. '2K24-CS-A' -> 'CS')
+  const parts = String(group.code || '').toUpperCase().replace(/_/g, '-').split('-').filter(Boolean);
   for (const part of parts) {
-    const strippedPart = stripDegreePrefix(part);
-    if (strippedPart) {
-      const matchedDept = departments.find(d => stripDegreePrefix(d.code) === strippedPart);
-      if (matchedDept) return matchedDept.id;
+    if (deptByCode.has(part)) {
+      return deptByCode.get(part)!.id;
     }
   }
 
-  // 6. Single-department fallback when group department is empty or GEN
+  // 5. Match against Program.code -> Department link before falling back to degree-prefix stripping
+  if (programs && programs.length > 0) {
+    for (const candidate of [rawDeptCode, ...parts]) {
+      if (!candidate) continue;
+      const exactProgs = programs.filter(p => String(p.code || '').trim().toUpperCase() === candidate);
+      if (exactProgs.length === 1 && exactProgs[0].departmentId && deptById.has(exactProgs[0].departmentId)) {
+        return exactProgs[0].departmentId;
+      }
+      const strippedCand = stripDegreePrefix(candidate);
+      if (strippedCand) {
+        const strippedProgs = programs.filter(p => stripDegreePrefix(p.code) === strippedCand);
+        if (strippedProgs.length === 1 && strippedProgs[0].departmentId && deptById.has(strippedProgs[0].departmentId)) {
+          return strippedProgs[0].departmentId;
+        }
+      }
+    }
+  }
+
+  // 6. Legacy degree-prefix stripped match ONLY when unambiguous
+  const stripped = stripDegreePrefix(rawDeptCode);
+  if (stripped && stripped !== 'GEN') {
+    const matchedDepts = departments.filter(d => stripDegreePrefix(d.code) === stripped);
+    if (matchedDepts.length === 1) return matchedDepts[0].id;
+  }
+
+  // 7. Single-department fallback when group department is empty or GEN
   if (departments.length === 1 && (rawDeptCode === '' || rawDeptCode === 'GEN')) {
     return departments[0].id;
   }
@@ -224,10 +235,7 @@ export function doesGroupMatchDepartment(
   if (deptObj?.code) {
     const targetCode = deptObj.code.trim().toUpperCase();
     const rawDeptCode = String(group.departmentCode || '').trim().toUpperCase();
-    if (
-      rawDeptCode === targetCode ||
-      (rawDeptCode !== '' && stripDegreePrefix(rawDeptCode) === stripDegreePrefix(targetCode))
-    ) {
+    if (rawDeptCode === targetCode) {
       return true;
     }
   }
@@ -235,20 +243,22 @@ export function doesGroupMatchDepartment(
 }
 
 export function doesCourseMatchDepartment(
-  course: Pick<Course, 'departmentId' | 'code'>,
+  course: Pick<Course, 'departmentId' | 'programId' | 'code'>,
   deptId: string,
-  allDepartments: Department[]
+  allDepartments: Department[],
+  allPrograms: Program[] = []
 ): boolean {
   if (!deptId || deptId === 'all') return true;
-  if (course.departmentId === deptId) return true;
+  if (course.departmentId) return course.departmentId === deptId;
+  if (course.programId && allPrograms.length > 0) {
+    const prog = allPrograms.find(p => p.id === course.programId);
+    if (prog?.departmentId) return prog.departmentId === deptId;
+  }
   if (!course.departmentId && allDepartments.length <= 1) return true;
   const deptObj = allDepartments.find(d => d.id === deptId);
   if (!course.departmentId && deptObj?.code) {
     const prefix = String(course.code || '').toUpperCase().split(/[-_\s]/)[0];
-    return (
-      prefix === deptObj.code.trim().toUpperCase() ||
-      stripDegreePrefix(prefix) === stripDegreePrefix(deptObj.code)
-    );
+    return prefix === deptObj.code.trim().toUpperCase();
   }
   return false;
 }

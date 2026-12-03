@@ -490,7 +490,14 @@ def _classify_key_format(val: str) -> str:
     if not s:
         return "empty"
     low = s.lower()
-    if low.startswith("your-") or "your-service-role" in low or "your-anon-key" in low or "[your-" in low:
+    if (
+        low.startswith("your-")
+        or "your-service-role" in low
+        or "your-anon-key" in low
+        or "[your-" in low
+        or "placeholder" in low
+        or "example-key" in low
+    ):
         return "placeholder"
     if s.startswith("eyJ"):
         return "jwt"
@@ -527,6 +534,6 @@ def get_database_connection_status() -> Dict[str, Any]:
         "supabaseServiceRoleKeyFormat": _classify_key_format(settings.supabase_service_role_key),
         "supabaseDbUrlProvided": bool(settings.supabase_db_url),
         "supabaseRestProbe": rest_probe,
-        "schemaFile": "supabase/schema.sql",
+        "schemaFile": "FINAL_SUPABASE_SCHEMA.sql",
         "activePersistenceEngine": "supabase-postgresql",
     }

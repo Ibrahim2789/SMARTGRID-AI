@@ -69,7 +69,6 @@ def get_voting_overview(request: Request) -> Dict[str, Any]:
                         "user_name": u.get("name") or "",
                         "user_email": u.get("email") or "",
                         "user_is_active": bool(u.get("is_active", True)),
-                        "credential_hint": u.get("credential_hint"),
                     }
                 )
         elif is_admin:
@@ -146,7 +145,7 @@ def get_voting_overview(request: Request) -> Dict[str, Any]:
                         "name": male_br["user_name"],
                         "email": male_br["user_email"],
                         "isActive": bool(male_br["user_is_active"]),
-                        "credentialHint": male_br.get("credential_hint") if is_admin else None,
+                        "credentialHint": None,
                         "assignedAt": male_br["assigned_at"],
                     }
                     if male_br
@@ -159,7 +158,7 @@ def get_voting_overview(request: Request) -> Dict[str, Any]:
                         "name": female_br["user_name"],
                         "email": female_br["user_email"],
                         "isActive": bool(female_br["user_is_active"]),
-                        "credentialHint": female_br.get("credential_hint") if is_admin else None,
+                        "credentialHint": None,
                         "assignedAt": female_br["assigned_at"],
                     }
                     if female_br
@@ -186,7 +185,7 @@ def get_voting_overview(request: Request) -> Dict[str, Any]:
                     "batchName": b_obj.get("name"),
                     "isActive": bool(u.get("is_active")),
                     "hasActiveAssignment": any(a["user_id"] == u["id"] for a in active_assignments),
-                    "credentialHint": u.get("credential_hint"),
+                    "credentialHint": None,
                     "questionsSubmittedCount": q_by_user.get(u["id"], 0),
                     "createdAt": u["created_at"],
                 }
@@ -623,8 +622,8 @@ async def create_br_account(request: Request) -> Dict[str, Any]:
                 "gender": gender_role,
                 "batch_id": batch_id,
                 "is_active": True,
-                "must_reset_password": False,
-                "credential_hint": clean_password,
+                "must_reset_password": True,
+                "credential_hint": None,
                 "institution": admin_inst_name,
                 "institution_id": admin_inst_id,
                 "created_at": current_iso,
@@ -713,7 +712,7 @@ async def update_br_account(userId: str, request: Request) -> Dict[str, Any]:
             client.update(
                 "users",
                 {"id": f"eq.{userId}"},
-                {"password_hash": hash_password(new_password), "credential_hint": new_password, "is_active": True},
+                {"password_hash": hash_password(new_password), "credential_hint": None, "must_reset_password": True, "is_active": True},
             )
             return {
                 "message": f'Password reset for "{br_user["name"]}".',

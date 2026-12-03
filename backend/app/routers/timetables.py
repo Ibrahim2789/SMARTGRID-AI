@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import re
 import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
@@ -15,10 +16,11 @@ from app.deps import (
     assert_institution_access,
     get_query_param,
     load_university_optimization_inputs,
+    normalize_generation_scope,
     parse_json_body,
     raise_supabase_http_error,
     require_auth_user,
-    safe_insert_optional,
+    resolve_batch_department_id,
     safe_select_optional,
     scoped_uni_id,
     strip_synthetic_session_suffix,
@@ -115,6 +117,269 @@ def _sync_sections_from_version_entries(client: Any, uni_id: str, entries: List[
         )
 
 
+def load_version_generation_scope(
+    client: Any,
+    uni_id: str,
+    version_row: Dict[str, Any],
+) -> Tuple[Dict[str, Any], str]:
+    version_id = str(version_row.get("id") or "")
+    ver_sem_id = str(version_row.get("semester_id") or "").strip()
+
+    opt_runs = client.select(
+        "optimization_runs",
+        filters={"timetable_version_id": f"eq.{version_id}"},
+        select="id,parameters",
+    )
+    for run in opt_runs:
+        params = run.get("parameters")
+        if isinstance(params, dict) and isinstance(params.get("scope"), dict):
+            raw_scope = copy.deepcopy(params["scope"])
+            term_ids = [str(t).strip() for t in (raw_scope.get("termIds") or []) if str(t or "").strip()]
+            if not term_ids and ver_sem_id:
+                term_ids = [ver_sem_id]
+            raw_scope["termIds"] = term_ids
+            raw_scope["primaryTermId"] = raw_scope.get("primaryTermId") or (term_ids[0] if term_ids else None)
+            raw_scope.setdefault("mode", "whole_university")
+            raw_scope.setdefault("departmentId", None)
+            raw_scope.setdefault("programIds", [])
+            raw_scope.setdefault("batchIds", [])
+            return raw_scope, "persisted_run"
+
+    inst_row = client.select_one("institutions", filters={"id": f"eq.{uni_id}"}) or {}
+    db_departments = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
+    db_batches = client.select("batches", filters={"institution_id": f"eq.{uni_id}"})
+    db_programs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
+    db_semesters = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"})
+    entries = client.select("timetable_entries", filters={"timetable_version_id": f"eq.{version_id}"})
+
+    entry_batch_ids: List[str] = []
+    for e in entries:
+        bid = str(e.get("batch_id") or "").strip()
+        if bid and bid not in entry_batch_ids:
+            entry_batch_ids.append(bid)
+
+    scope_body: Dict[str, Any] = {}
+    if ver_sem_id:
+        scope_body["termId"] = ver_sem_id
+
+    batch_by_id = {str(b.get("id") or ""): b for b in db_batches if b.get("id")}
+    known_entry_batches = [bid for bid in entry_batch_ids if bid in batch_by_id]
+
+    if known_entry_batches:
+        term_batches = [
+            b for b in db_batches
+            if not ver_sem_id or not b.get("term_id") or str(b.get("term_id")) == ver_sem_id
+        ]
+        term_batch_ids = {str(b["id"]) for b in term_batches if b.get("id")}
+        if term_batch_ids and set(known_entry_batches) >= term_batch_ids:
+            scope_body["mode"] = "whole_university"
+            scope_source = "inferred_from_entries"
+        else:
+            dept_ids_for_entries = {
+                resolve_batch_department_id(batch_by_id[bid], db_departments, db_programs)
+                for bid in known_entry_batches
+            } - {""}
+            if len(dept_ids_for_entries) == 1:
+                only_dept = next(iter(dept_ids_for_entries))
+                dept_term_batch_ids = {
+                    str(b["id"])
+                    for b in term_batches
+                    if b.get("id") and resolve_batch_department_id(b, db_departments, db_programs) == only_dept
+                }
+                if dept_term_batch_ids and set(known_entry_batches) == dept_term_batch_ids:
+                    scope_body["mode"] = "department_wise"
+                    scope_body["departmentId"] = only_dept
+                else:
+                    scope_body["mode"] = "custom_cohorts"
+                    scope_body["batchIds"] = known_entry_batches
+            else:
+                scope_body["mode"] = "custom_cohorts"
+                scope_body["batchIds"] = known_entry_batches
+            scope_source = "inferred_from_entries"
+    else:
+        scope_body["mode"] = "whole_university"
+        scope_source = "default_whole_university"
+
+    normalized = normalize_generation_scope(
+        university_id=uni_id,
+        body={"scope": scope_body},
+        inst_row=inst_row,
+        db_departments=db_departments,
+        db_batches=db_batches,
+        db_semesters=db_semesters,
+        db_programs=db_programs,
+        allow_empty_batches=True,
+    )
+    return normalized, scope_source
+
+
+def scopes_overlap(scope_a: Dict[str, Any], scope_b: Dict[str, Any]) -> bool:
+    terms_a = {str(t).strip() for t in (scope_a.get("termIds") or []) if str(t or "").strip()}
+    if scope_a.get("primaryTermId"):
+        terms_a.add(str(scope_a["primaryTermId"]).strip())
+    terms_b = {str(t).strip() for t in (scope_b.get("termIds") or []) if str(t or "").strip()}
+    if scope_b.get("primaryTermId"):
+        terms_b.add(str(scope_b["primaryTermId"]).strip())
+    if terms_a and terms_b and terms_a.isdisjoint(terms_b):
+        return False
+
+    batches_a = {str(b).strip() for b in (scope_a.get("batchIds") or []) if str(b or "").strip()}
+    batches_b = {str(b).strip() for b in (scope_b.get("batchIds") or []) if str(b or "").strip()}
+    if batches_a and batches_b:
+        return bool(batches_a & batches_b)
+
+    mode_a = str(scope_a.get("mode") or "whole_university")
+    mode_b = str(scope_b.get("mode") or "whole_university")
+    if mode_a == "whole_university" or mode_b == "whole_university":
+        return True
+    dept_a = str(scope_a.get("departmentId") or "").strip()
+    dept_b = str(scope_b.get("departmentId") or "").strip()
+    if dept_a and dept_b:
+        return dept_a == dept_b
+    return True
+
+
+def _entry_interval(e: Dict[str, Any]) -> Optional[Tuple[str, int, int]]:
+    day = str(e.get("day_of_week") or "").strip()[:3].capitalize()
+    start_raw = str(e.get("start_time") or "").strip()
+    if not day or not start_raw:
+        return None
+    try:
+        s_min = parse_time_to_minutes(start_raw)
+    except Exception:
+        return None
+    end_raw = str(e.get("end_time") or "").strip()
+    dur_mins = int(e.get("duration_minutes") or 50)
+    try:
+        e_min = parse_time_to_minutes(end_raw) if end_raw else (s_min + dur_mins)
+    except Exception:
+        e_min = s_min + dur_mins
+    if e_min <= s_min:
+        e_min = s_min + max(30, dur_mins)
+    return day, s_min, e_min
+
+
+def find_cross_scope_published_conflicts(
+    client: Any,
+    uni_id: str,
+    candidate_entries: List[Dict[str, Any]],
+    target_scope: Dict[str, Any],
+    exclude_version_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    pub_versions = client.select(
+        "timetable_versions",
+        filters={"institution_id": f"eq.{uni_id}", "status": "eq.published"},
+    )
+    target_terms = {str(t).strip() for t in (target_scope.get("termIds") or []) if str(t or "").strip()}
+    if target_scope.get("primaryTermId"):
+        target_terms.add(str(target_scope["primaryTermId"]).strip())
+
+    sibling_versions: Dict[str, Dict[str, Any]] = {}
+    for pv in pub_versions:
+        pid = str(pv.get("id") or "")
+        if not pid or (exclude_version_id and pid == exclude_version_id):
+            continue
+        pv_sem = str(pv.get("semester_id") or "").strip()
+        if target_terms and pv_sem and pv_sem not in target_terms:
+            continue
+        pv_scope, _ = load_version_generation_scope(client, uni_id, pv)
+        # Skip published versions that will be completely superseded (overlapping batch scopes)
+        if scopes_overlap(target_scope, pv_scope):
+            continue
+        sibling_versions[pid] = pv
+
+    if not sibling_versions or not candidate_entries:
+        return []
+
+    sib_entries = client.select(
+        "timetable_entries",
+        filters={"timetable_version_id": f"in.({','.join(sibling_versions.keys())})"},
+    )
+    sib_by_day: Dict[str, List[Tuple[int, int, Dict[str, Any]]]] = defaultdict(list)
+    for se in sib_entries:
+        svid = str(se.get("timetable_version_id") or "")
+        if svid not in sibling_versions:
+            continue
+        iv = _entry_interval(se)
+        if iv:
+            sib_by_day[iv[0]].append((iv[1], iv[2], se))
+
+    conflicts: List[Dict[str, Any]] = []
+    for ce in candidate_entries:
+        iv = _entry_interval(ce)
+        if not iv:
+            continue
+        day, cs, ce_end = iv
+        c_inst = str(ce.get("instructor_id") or "").strip()
+        c_eng = str(ce.get("lab_engineer_id") or "").strip()
+        c_room = str(ce.get("classroom_id") or ce.get("laboratory_id") or ce.get("room_id") or "").strip()
+        c_staff = {x for x in (c_inst, c_eng) if x}
+        c_code = str(ce.get("course_code") or ce.get("course_session_id") or "")
+
+        for ss, se_end, se in sib_by_day.get(day, []):
+            if not (cs < se_end and ss < ce_end):
+                continue
+            s_inst = str(se.get("instructor_id") or "").strip()
+            s_eng = str(se.get("lab_engineer_id") or "").strip()
+            s_room = str(se.get("classroom_id") or se.get("laboratory_id") or se.get("room_id") or "").strip()
+            s_staff = {x for x in (s_inst, s_eng) if x}
+            sv_name = str(sibling_versions[str(se.get("timetable_version_id") or "")].get("name") or "Published Timetable")
+            s_code = str(se.get("course_code") or se.get("course_session_id") or "")
+
+            shared_staff = sorted(c_staff & s_staff)
+            if shared_staff:
+                conflicts.append(
+                    {
+                        "type": "cross_scope_staff_conflict",
+                        "resourceId": shared_staff[0],
+                        "day": day,
+                        "startTime": ce.get("start_time"),
+                        "message": (
+                            f"Staff {shared_staff[0]} for {c_code} clashes on {day} ({ce.get('start_time')}) "
+                            f"with {s_code} in published timetable '{sv_name}'."
+                        ),
+                    }
+                )
+            if c_room and c_room == s_room:
+                conflicts.append(
+                    {
+                        "type": "cross_scope_room_conflict",
+                        "resourceId": c_room,
+                        "day": day,
+                        "startTime": ce.get("start_time"),
+                        "message": (
+                            f"Room {c_room} for {c_code} clashes on {day} ({ce.get('start_time')}) "
+                            f"with {s_code} in published timetable '{sv_name}'."
+                        ),
+                    }
+                )
+    return conflicts
+
+
+def _archive_overlapping_published_versions(
+    client: Any,
+    uni_id: str,
+    target_version_id: str,
+    target_scope: Dict[str, Any],
+    current_iso: str,
+) -> None:
+    pub_versions = client.select(
+        "timetable_versions",
+        filters={"institution_id": f"eq.{uni_id}", "status": "eq.published"},
+    )
+    for pv in pub_versions:
+        pid = str(pv.get("id") or "")
+        if not pid or pid == target_version_id:
+            continue
+        pv_scope, _ = load_version_generation_scope(client, uni_id, pv)
+        if scopes_overlap(target_scope, pv_scope):
+            client.update(
+                "timetable_versions",
+                {"id": f"eq.{pid}"},
+                {"status": "archived", "updated_at": current_iso},
+            )
+
+
 @router.get("/api/timetables")
 def list_timetable_versions(request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request)
@@ -208,6 +473,26 @@ def publish_timetable_version(versionId: str, request: Request) -> Dict[str, Any
                 detail={"error": f"Cannot publish timetable '{existing['name']}' because it has no scheduled entries."},
             )
 
+        target_scope, _ = load_version_generation_scope(client, target_uni_id, existing)
+        cross_conflicts = find_cross_scope_published_conflicts(
+            client,
+            target_uni_id,
+            entries,
+            target_scope,
+            exclude_version_id=versionId,
+        )
+        if cross_conflicts:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": (
+                        f"Cannot publish timetable '{existing['name']}': {len(cross_conflicts)} "
+                        "cross-scope conflict(s) with another active published timetable."
+                    ),
+                    "crossScopeConflicts": cross_conflicts,
+                },
+            )
+
         val_rep = _generate_and_store_validation_report(client, target_uni_id, versionId)
         val_status = str(val_rep.get("validation_status") or "").upper()
         hard_rep = int(val_rep.get("total_hard_violations", 0) or 0)
@@ -226,11 +511,7 @@ def publish_timetable_version(versionId: str, request: Request) -> Dict[str, Any
                 },
             )
 
-        client.update(
-            "timetable_versions",
-            {"institution_id": f"eq.{target_uni_id}", "status": "eq.published"},
-            {"status": "archived", "updated_at": current_iso},
-        )
+        _archive_overlapping_published_versions(client, target_uni_id, versionId, target_scope, current_iso)
         updated = client.update(
             "timetable_versions",
             {"id": f"eq.{versionId}"},
@@ -298,6 +579,26 @@ def restore_timetable_version(versionId: str, request: Request) -> Dict[str, Any
                 detail={"error": f"Cannot restore empty timetable version '{existing['name']}'."},
             )
 
+        target_scope, _ = load_version_generation_scope(client, target_uni_id, existing)
+        cross_conflicts = find_cross_scope_published_conflicts(
+            client,
+            target_uni_id,
+            entries,
+            target_scope,
+            exclude_version_id=versionId,
+        )
+        if cross_conflicts:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": (
+                        f"Cannot restore timetable '{existing['name']}': {len(cross_conflicts)} "
+                        "cross-scope conflict(s) with another active published timetable."
+                    ),
+                    "crossScopeConflicts": cross_conflicts,
+                },
+            )
+
         val_rep = _generate_and_store_validation_report(client, target_uni_id, versionId)
         val_status = str(val_rep.get("validation_status") or "").upper()
         hard_rep = int(val_rep.get("total_hard_violations", 0) or 0)
@@ -316,11 +617,7 @@ def restore_timetable_version(versionId: str, request: Request) -> Dict[str, Any
                 },
             )
 
-        client.update(
-            "timetable_versions",
-            {"institution_id": f"eq.{target_uni_id}", "status": "eq.published"},
-            {"status": "archived", "updated_at": current_iso},
-        )
+        _archive_overlapping_published_versions(client, target_uni_id, versionId, target_scope, current_iso)
         updated = client.update(
             "timetable_versions",
             {"id": f"eq.{versionId}"},
@@ -386,6 +683,11 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
             if l.get("id")
         }
 
+        allow_unlock = bool(body.get("unlock", False) or body.get("force", False))
+        simulated_entries = copy.deepcopy(version_entries)
+        planned_ops: List[Dict[str, Any]] = []
+        moved_sim_indices: List[int] = []
+
         for item in updates_list:
             entry_id = str(item.get("entryId") or "").strip()
             raw_sec_id = str(item.get("sectionId") or "").strip()
@@ -423,29 +725,49 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
 
             prev_day = str(item.get("previousDay") or "")[:3]
             prev_start = _normalize_time_24(item.get("previousStartTime"))
-            target_entry = None
+            target_indices: List[int] = []
             if entry_id:
-                target_entry = next((e for e in version_entries if str(e.get("id") or "") == entry_id), None)
-            if target_entry is None and sec_id and req_meeting_idx is not None:
-                target_entry = next(
-                    (
-                        e for e in version_entries
-                        if str(e.get("course_session_id") or "") == sec_id
-                        and e.get("meeting_index") is not None
-                        and int(e.get("meeting_index")) == req_meeting_idx
-                    ),
-                    None,
+                target_indices = [idx for idx, e in enumerate(simulated_entries) if str(e.get("id") or "") == entry_id]
+            if not target_indices and sec_id and req_meeting_idx is not None:
+                target_indices = [
+                    idx for idx, e in enumerate(simulated_entries)
+                    if str(e.get("course_session_id") or "") == sec_id
+                    and e.get("meeting_index") is not None
+                    and int(e.get("meeting_index")) == req_meeting_idx
+                ]
+            if not target_indices and sec_id and prev_day and prev_start:
+                target_indices = [
+                    idx for idx, e in enumerate(simulated_entries)
+                    if str(e.get("course_session_id") or "") == sec_id
+                    and str(e.get("day_of_week") or "")[:3] == prev_day
+                    and _normalize_time_24(e.get("start_time")) == prev_start
+                ]
+            if not target_indices and sec_id and not prev_day and req_meeting_idx is None:
+                target_indices = [
+                    idx for idx, e in enumerate(simulated_entries)
+                    if str(e.get("course_session_id") or "") == sec_id
+                ]
+
+            target_entry = simulated_entries[target_indices[0]] if target_indices else None
+
+            if target_entry is not None and bool(target_entry.get("is_locked", False)):
+                item_unlock = allow_unlock or bool(item.get("unlock") or item.get("force")) or (is_locked is False)
+                changing_slot = bool(
+                    (day and day != str(target_entry.get("day_of_week") or "")[:3])
+                    or (start_24 and start_24 != _normalize_time_24(target_entry.get("start_time")))
+                    or (room_id and room_id != str(target_entry.get("classroom_id") or target_entry.get("laboratory_id") or target_entry.get("room_id") or ""))
                 )
-            if target_entry is None and sec_id and prev_day and prev_start:
-                target_entry = next(
-                    (
-                        e for e in version_entries
-                        if str(e.get("course_session_id") or "") == sec_id
-                        and str(e.get("day_of_week") or "")[:3] == prev_day
-                        and _normalize_time_24(e.get("start_time")) == prev_start
-                    ),
-                    None,
-                )
+                if changing_slot and not item_unlock:
+                    raise HTTPException(
+                        status_code=422,
+                        detail={
+                            "error": (
+                                f"Entry '{target_entry.get('course_code') or target_entry.get('id')}' is locked. "
+                                "Unlock the entry before moving it."
+                            ),
+                            "entryId": target_entry.get("id"),
+                        },
+                    )
 
             entry_patch: Dict[str, Any] = {}
             sec_patch: Dict[str, Any] = {}
@@ -485,34 +807,163 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
                 entry_patch["is_locked"] = bool(is_locked)
                 sec_patch["is_locked"] = bool(is_locked)
 
-            if entry_patch:
-                if target_entry is not None and target_entry.get("id"):
-                    client.update(
-                        "timetable_entries",
-                        {"timetable_version_id": f"eq.{versionId}", "id": f"eq.{target_entry['id']}"},
-                        entry_patch,
-                    )
-                    target_entry.update(entry_patch)
-                    if not sec_id:
-                        sec_id = str(target_entry.get("course_session_id") or "")
-                elif sec_id:
-                    client.update(
-                        "timetable_entries",
-                        {"timetable_version_id": f"eq.{versionId}", "course_session_id": f"eq.{sec_id}"},
-                        entry_patch,
-                    )
-
-            if sec_patch and sec_id and str(existing.get("status") or "").lower() == "published":
-                client.update(
-                    "course_sessions",
-                    {"id": f"eq.{sec_id}", "institution_id": f"eq.{target_uni_id}"},
-                    sec_patch,
+            resolved_sec_id = sec_id or (str(target_entry.get("course_session_id") or "") if target_entry else "")
+            if entry_patch or sec_patch:
+                planned_ops.append(
+                    {
+                        "target_entry_id": str(target_entry["id"]) if (target_entry and target_entry.get("id")) else None,
+                        "sec_id": resolved_sec_id,
+                        "entry_patch": entry_patch,
+                        "sec_patch": sec_patch,
+                    }
                 )
+            for tidx in target_indices:
+                if entry_patch:
+                    simulated_entries[tidx].update(entry_patch)
+                    if any(k in entry_patch for k in ("day_of_week", "start_time", "end_time", "room_id", "classroom_id", "laboratory_id")):
+                        if tidx not in moved_sim_indices:
+                            moved_sim_indices.append(tidx)
 
-        updated_entries = client.select("timetable_entries", filters={"timetable_version_id": f"eq.{versionId}"})
+        # Pre-validate moved entries against intra-version conflicts & cross-scope published locks BEFORE mutating DB
+        patch_conflicts: List[Dict[str, Any]] = []
+        moved_entries_for_cross: List[Dict[str, Any]] = []
+        for tidx in moved_sim_indices:
+            cand = simulated_entries[tidx]
+            moved_entries_for_cross.append(cand)
+            c_iv = _entry_interval(cand)
+            if not c_iv:
+                continue
+            c_day, cs, ce = c_iv
+            c_room = str(cand.get("classroom_id") or cand.get("laboratory_id") or cand.get("room_id") or "").strip()
+            c_staff = {x for x in (str(cand.get("instructor_id") or "").strip(), str(cand.get("lab_engineer_id") or "").strip()) if x}
+            c_batch = str(cand.get("batch_id") or "").strip()
+            c_sec = str(cand.get("section_code") or "").strip()
+            c_id = str(cand.get("id") or f"idx-{tidx}")
 
-        # Keep optimization_runs.assignments_snapshot synchronized when it holds a list of entries
+            for oidx, other in enumerate(simulated_entries):
+                if oidx == tidx:
+                    continue
+                o_iv = _entry_interval(other)
+                if not o_iv or o_iv[0] != c_day:
+                    continue
+                os_min, oe_min = o_iv[1], o_iv[2]
+                if not (cs < oe_min and os_min < ce):
+                    continue
+                o_room = str(other.get("classroom_id") or other.get("laboratory_id") or other.get("room_id") or "").strip()
+                o_staff = {x for x in (str(other.get("instructor_id") or "").strip(), str(other.get("lab_engineer_id") or "").strip()) if x}
+                o_batch = str(other.get("batch_id") or "").strip()
+                o_sec = str(other.get("section_code") or "").strip()
+
+                if c_room and c_room == o_room:
+                    patch_conflicts.append({
+                        "type": "room_conflict",
+                        "entryId": c_id,
+                        "message": f"Room {c_room} is already occupied on {c_day} at {cand.get('start_time')} by {other.get('course_code')}.",
+                    })
+                shared_st = sorted(c_staff & o_staff)
+                if shared_st:
+                    patch_conflicts.append({
+                        "type": "staff_conflict",
+                        "entryId": c_id,
+                        "message": f"Staff {shared_st[0]} is already scheduled on {c_day} at {cand.get('start_time')} for {other.get('course_code')}.",
+                    })
+                if c_batch and c_batch == o_batch and (not c_sec or not o_sec or c_sec == o_sec):
+                    patch_conflicts.append({
+                        "type": "student_group_conflict",
+                        "entryId": c_id,
+                        "message": f"Cohort section {c_batch} ({c_sec or 'All'}) has an overlapping class on {c_day} at {cand.get('start_time')}.",
+                    })
+
+        if moved_entries_for_cross:
+            target_scope, _ = load_version_generation_scope(client, target_uni_id, existing)
+            cross_conflicts = find_cross_scope_published_conflicts(
+                client,
+                target_uni_id,
+                moved_entries_for_cross,
+                target_scope,
+                exclude_version_id=versionId,
+            )
+            patch_conflicts.extend(cross_conflicts)
+
+        if patch_conflicts:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": patch_conflicts[0]["message"],
+                    "conflicts": patch_conflicts,
+                },
+            )
+
+        # Snapshot pre-mutation entries & sessions for rollback if DB persistence fails mid-operation
+        original_entries_by_id = {
+            str(e["id"]): copy.deepcopy(e)
+            for e in version_entries
+            if e.get("id")
+        }
+        mutated_entry_ids: List[str] = []
+        mutated_sessions_backup: Dict[str, Dict[str, Any]] = {}
+        is_published_ver = str(existing.get("status") or "").lower() == "published"
+
+        def _rollback_patch_mutations() -> None:
+            for eid in mutated_entry_ids:
+                orig = original_entries_by_id.get(eid)
+                if orig:
+                    restore_payload = {
+                        k: orig.get(k)
+                        for k in ("day_of_week", "start_time", "end_time", "classroom_id", "laboratory_id", "room_id", "is_locked")
+                        if k in orig
+                    }
+                    try:
+                        client.update("timetable_entries", {"timetable_version_id": f"eq.{versionId}", "id": f"eq.{eid}"}, restore_payload)
+                    except Exception:
+                        pass
+            for sid, s_orig in mutated_sessions_backup.items():
+                restore_sec = {
+                    k: s_orig.get(k)
+                    for k in ("assigned_day", "assigned_start_time", "assigned_room_id", "assigned_slot_json", "is_locked")
+                    if k in s_orig
+                }
+                if restore_sec:
+                    try:
+                        client.update("course_sessions", {"id": f"eq.{sid}", "institution_id": f"eq.{target_uni_id}"}, restore_sec)
+                    except Exception:
+                        pass
+
         try:
+            for op in planned_ops:
+                e_patch = op["entry_patch"]
+                s_patch = op["sec_patch"]
+                op_eid = op["target_entry_id"]
+                op_sid = op["sec_id"]
+                if e_patch:
+                    if op_eid:
+                        client.update(
+                            "timetable_entries",
+                            {"timetable_version_id": f"eq.{versionId}", "id": f"eq.{op_eid}"},
+                            e_patch,
+                        )
+                        if op_eid not in mutated_entry_ids:
+                            mutated_entry_ids.append(op_eid)
+                    elif op_sid:
+                        client.update(
+                            "timetable_entries",
+                            {"timetable_version_id": f"eq.{versionId}", "course_session_id": f"eq.{op_sid}"},
+                            e_patch,
+                        )
+                if s_patch and op_sid and is_published_ver:
+                    if op_sid not in mutated_sessions_backup:
+                        orig_s = client.select_one("course_sessions", filters={"id": f"eq.{op_sid}", "institution_id": f"eq.{target_uni_id}"})
+                        if orig_s:
+                            mutated_sessions_backup[op_sid] = orig_s
+                    client.update(
+                        "course_sessions",
+                        {"id": f"eq.{op_sid}", "institution_id": f"eq.{target_uni_id}"},
+                        s_patch,
+                    )
+
+            updated_entries = client.select("timetable_entries", filters={"timetable_version_id": f"eq.{versionId}"})
+
+            # Keep optimization_runs.assignments_snapshot synchronized when it holds a list of entries
             opt_runs = client.select("optimization_runs", filters={"timetable_version_id": f"eq.{versionId}"})
             for run in opt_runs:
                 snap = run.get("assignments_snapshot")
@@ -541,25 +992,26 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
                         for e in updated_entries
                     ]
                     client.update("optimization_runs", {"id": f"eq.{run['id']}"}, {"assignments_snapshot": canonical_snap})
-        except SupabaseQueryError:
-            pass
 
-        val_rep = _generate_and_store_validation_report(client, target_uni_id, versionId)
-        hard_rep = int(val_rep.get("total_hard_violations", existing.get("hard_violations_count") or 0) or 0)
-        client.update(
-            "timetable_versions",
-            {"id": f"eq.{versionId}"},
-            {"updated_at": current_iso, "hard_violations_count": hard_rep},
-        )
-        write_audit_log(
-            client,
-            target_uni_id,
-            auth_user,
-            "update",
-            "scenario",
-            versionId,
-            f"Updated {len(updates_list)} schedule entry slot(s) in version '{existing['name']}'",
-        )
+            val_rep = _generate_and_store_validation_report(client, target_uni_id, versionId)
+            hard_rep = int(val_rep.get("total_hard_violations", existing.get("hard_violations_count") or 0) or 0)
+            client.update(
+                "timetable_versions",
+                {"id": f"eq.{versionId}"},
+                {"updated_at": current_iso, "hard_violations_count": hard_rep},
+            )
+            write_audit_log(
+                client,
+                target_uni_id,
+                auth_user,
+                "update",
+                "scenario",
+                versionId,
+                f"Updated {len(updates_list)} schedule entry slot(s) in version '{existing['name']}'",
+            )
+        except SupabaseQueryError as inner_err:
+            _rollback_patch_mutations()
+            raise_supabase_http_error(inner_err)
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -581,6 +1033,17 @@ def delete_timetable_version(versionId: str, request: Request) -> Dict[str, Any]
         assert_institution_access(auth_user, existing.get("institution_id"))
         target_uni_id = existing["institution_id"]
 
+        if str(existing.get("status") or "").lower() == "published":
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error": (
+                        f"Cannot delete active published timetable version '{existing['name']}'. "
+                        "Archive or supersede it with another published version first."
+                    )
+                },
+            )
+
         client.delete("timetable_entries", {"timetable_version_id": f"eq.{versionId}"})
         client.delete("timetable_versions", {"id": f"eq.{versionId}"})
         write_audit_log(
@@ -597,49 +1060,20 @@ def delete_timetable_version(versionId: str, request: Request) -> Dict[str, Any]
     return {"message": f"Timetable version '{existing['name']}' deleted."}
 
 
-def _load_validation_reports_from_institution_data(client: Any, uni_id: str) -> List[Dict[str, Any]]:
-    try:
-        inst_data = client.select_one("institution_data", filters={"institution_id": f"eq.{uni_id}"})
-        payload = (inst_data or {}).get("payload")
-        if isinstance(payload, dict) and isinstance(payload.get("validationReports"), dict):
-            return [dict(r) for r in payload["validationReports"].values() if isinstance(r, dict)]
-    except Exception:
-        pass
-    return []
-
-
-def _store_validation_report_in_institution_data(client: Any, uni_id: str, version_id: str, db_row: Dict[str, Any]) -> None:
-    try:
-        inst_data = client.select_one("institution_data", filters={"institution_id": f"eq.{uni_id}"})
-        payload = dict((inst_data or {}).get("payload") or {})
-        reports_map = dict(payload.get("validationReports") or {})
-        existing = reports_map.get(version_id)
-        if isinstance(existing, dict) and existing.get("id"):
-            db_row["id"] = existing["id"]
-        reports_map[version_id] = db_row
-        payload["validationReports"] = reports_map
-        if inst_data:
-            client.update(
-                "institution_data",
-                {"institution_id": f"eq.{uni_id}"},
-                {"payload": payload, "updated_at": db_row.get("validation_timestamp") or now_iso()},
-            )
-        else:
-            client.insert(
-                "institution_data",
-                {"institution_id": uni_id, "payload": payload, "updated_at": db_row.get("validation_timestamp") or now_iso()},
-            )
-    except Exception:
-        pass
-
-
 def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: str) -> Dict[str, Any]:
     version_row = client.select_one("timetable_versions", filters={"id": f"eq.{version_id}"})
     if not version_row:
         return {}
 
     entries = client.select("timetable_entries", filters={"timetable_version_id": f"eq.{version_id}"})
-    inputs = load_university_optimization_inputs(uni_id, {}, client=client)
+    version_scope, scope_source = load_version_generation_scope(client, uni_id, version_row)
+    inputs = load_university_optimization_inputs(
+        uni_id,
+        {"scope": version_scope},
+        client=client,
+        allow_payload_overrides=False,
+        exclude_version_id=version_id,
+    )
     norm_rooms = normalize_rooms_input(inputs["rooms_raw"])
     sessions = expand_sections_to_sessions(
         courses=inputs["courses"],
@@ -778,10 +1212,13 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
     }
 
     report_dict = report.to_dict()
+    report_dict["scope"] = version_scope
+    report_dict["scopeSource"] = scope_source
     db_row = {
         "id": report_id,
         "institution_id": uni_id,
         "timetable_version_id": version_id,
+        "academic_term_id": version_scope.get("primaryTermId"),
         "validation_status": status,
         "total_required_sessions": total_req,
         "total_scheduled_sessions": total_sch,
@@ -800,15 +1237,12 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
         "created_at": current_iso,
     }
 
-    try:
-        existing_rep = client.select_one("timetable_validation_reports", filters={"timetable_version_id": f"eq.{version_id}"})
-        if existing_rep:
-            client.update("timetable_validation_reports", {"id": f"eq.{existing_rep['id']}"}, db_row)
-            db_row["id"] = existing_rep["id"]
-        else:
-            client.insert("timetable_validation_reports", [db_row])
-    except SupabaseQueryError:
-        _store_validation_report_in_institution_data(client, uni_id, version_id, db_row)
+    existing_rep = client.select_one("timetable_validation_reports", filters={"timetable_version_id": f"eq.{version_id}"})
+    if existing_rep:
+        client.update("timetable_validation_reports", {"id": f"eq.{existing_rep['id']}"}, db_row)
+        db_row["id"] = existing_rep["id"]
+    else:
+        client.insert("timetable_validation_reports", [db_row])
 
     return db_row
 
@@ -822,34 +1256,27 @@ def list_validation_reports(request: Request) -> Dict[str, Any]:
         versions = client.select(
             "timetable_versions",
             filters={"institution_id": f"eq.{uni_id}"},
-            select="id,name,status,overall_fitness_score,hard_violations_count,created_at",
+            select="id,name,status,semester_id,overall_fitness_score,hard_violations_count,created_at",
             order="created_at.desc",
             limit=50,
         )
-    except SupabaseQueryError as err:
-        raise_supabase_http_error(err)
-
-    try:
         reports = client.select(
             "timetable_validation_reports",
             filters={"institution_id": f"eq.{uni_id}"},
             order="validation_timestamp.desc",
             limit=50,
         )
-    except SupabaseQueryError:
-        reports = _load_validation_reports_from_institution_data(client, uni_id)
 
-    reported_version_ids = {str(r.get("timetable_version_id") or "") for r in reports}
-    for v in versions:
-        vid = str(v.get("id") or "")
-        if vid and vid not in reported_version_ids:
-            try:
+        reported_version_ids = {str(r.get("timetable_version_id") or "") for r in reports}
+        for v in versions:
+            vid = str(v.get("id") or "")
+            if vid and vid not in reported_version_ids:
                 generated = _generate_and_store_validation_report(client, uni_id, vid)
                 if generated:
                     reports.append(generated)
                     reported_version_ids.add(vid)
-            except Exception:
-                pass
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
 
     reports.sort(key=lambda r: str(r.get("validation_timestamp") or r.get("created_at") or ""), reverse=True)
     version_map = {v["id"]: v for v in versions}
@@ -904,12 +1331,7 @@ def get_timetable_validation_report(versionId: str, request: Request) -> Dict[st
         assert_institution_access(auth_user, version_row.get("institution_id"))
         inst_id = str(version_row["institution_id"])
 
-        rep = None
-        try:
-            rep = client.select_one("timetable_validation_reports", filters={"timetable_version_id": f"eq.{versionId}"})
-        except SupabaseQueryError:
-            fallback_list = _load_validation_reports_from_institution_data(client, inst_id)
-            rep = next((r for r in fallback_list if r.get("timetable_version_id") == versionId), None)
+        rep = client.select_one("timetable_validation_reports", filters={"timetable_version_id": f"eq.{versionId}"})
         if not rep:
             rep = _generate_and_store_validation_report(client, inst_id, versionId)
     except SupabaseQueryError as err:

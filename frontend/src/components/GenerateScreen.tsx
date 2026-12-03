@@ -5,8 +5,6 @@ import {
   useInstitutionalData,
   useWorkspaceLoadState,
   institutionalStore,
-  InstitutionalDataStore,
-  collapseSplitSectionsForSolver,
   doesGroupMatchDepartment,
   doesCourseMatchDepartment
 } from '../data/store';
@@ -209,16 +207,30 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
   }, [store.departments, scopeMode, selectedDeptId]);
 
   const scopedGroups = useMemo(() => {
+    const selectedTermSet = new Set(selectedTermIds);
+    const matchesTerm = (g: (typeof store.studentGroups)[number]) =>
+      selectedTermSet.size === 0 || !g.termId || selectedTermSet.has(g.termId);
+
     if (scopeMode === 'whole_university') {
-      return store.studentGroups;
+      return store.studentGroups.filter(matchesTerm);
     }
     if (scopeMode === 'department_wise') {
-      return store.studentGroups.filter(g =>
-        doesGroupMatchDepartment(g, selectedDeptId, store.programs, store.departments)
+      return store.studentGroups.filter(
+        g =>
+          matchesTerm(g) &&
+          doesGroupMatchDepartment(g, selectedDeptId, store.programs, store.departments)
       );
     }
-    return store.studentGroups.filter(g => selectedGroupIds.includes(g.id));
-  }, [store.studentGroups, store.programs, store.departments, scopeMode, selectedDeptId, selectedGroupIds]);
+    return store.studentGroups.filter(g => matchesTerm(g) && selectedGroupIds.includes(g.id));
+  }, [
+    store.studentGroups,
+    store.programs,
+    store.departments,
+    scopeMode,
+    selectedDeptId,
+    selectedGroupIds,
+    selectedTermIds
+  ]);
 
   const scopedCourses = useMemo(() => {
     if (scopeMode === 'department_wise' && selectedDeptId && selectedDeptId !== 'all') {
@@ -238,10 +250,13 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
 
   const scopedSections = useMemo(() => {
     const groupSet = new Set(scopedGroups.map(g => g.id));
+    const selectedTermSet = new Set(selectedTermIds);
     return store.sections.filter(
-      s => groupSet.has(s.studentGroupId) || (s.sharedGroupIds || []).some(gid => groupSet.has(gid))
+      s =>
+        (selectedTermSet.size === 0 || !s.termId || selectedTermSet.has(s.termId)) &&
+        (groupSet.has(s.studentGroupId) || (s.sharedGroupIds || []).some(gid => groupSet.has(gid)))
     );
-  }, [store.sections, scopedGroups]);
+  }, [store.sections, scopedGroups, selectedTermIds]);
 
   useEffect(() => {
     return () => {
@@ -267,7 +282,8 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
       institutionalStore.getCurrentInstitutionId();
     fetchAssignmentWorkspaceApi(currentUser, {
       universityId: targetInstId,
-      departmentId: scopeMode === 'department_wise' ? selectedDeptId : undefined
+      termId: selectedTermIds.length === 1 ? selectedTermIds[0] : undefined,
+      departmentId: scopeMode === 'department_wise' && selectedDeptId !== 'all' ? selectedDeptId : undefined
     })
       .then(res => {
         if (cancelled) return;
@@ -293,6 +309,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     store.institutionProfile?.id,
     scopeMode,
     selectedDeptId,
+    selectedTermIds,
     store.sections.length
   ]);
 
@@ -435,86 +452,35 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     }
   };
 
-  const buildFullBackendPayload = (
-    targetStore: InstitutionalDataStore,
-    targetGroups: typeof scopedGroups,
-    targetCourses: typeof scopedCourses,
-    targetSections: typeof scopedSections,
+  const buildAuthoritativeGenerationPayload = (
+    universityId: string,
+    timeStructure: typeof store.timeStructure,
+    targetGroupIds: string[],
     versionTitle: string,
     algo: string
-  ) => ({
-    universityId: targetStore.institutionProfile?.id || institutionalStore.getCurrentInstitutionId(),
-    versionName: versionTitle,
-    algorithm: algo,
-    timeStructure: targetStore.timeStructure,
-    instructors: targetStore.instructors.map(i => ({
-      id: i.id,
-      name: i.name,
-      email: i.email,
-      departmentId: i.departmentId,
-      subDepartment: i.subDepartment,
-      staffRole: i.staffRole || 'faculty',
-      staffCode: i.staffCode,
-      isActive: i.isActive !== false,
-      qualifiedCourseIds: i.qualifiedCourseIds || [],
-      maxWeeklyHours: i.maxWeeklyHours,
-      maxConsecutiveHours: i.maxConsecutiveHours,
-      preferredDays: i.preferredDays,
-      unavailableSlots: i.unavailableSlots || []
-    })),
-    courses: targetCourses.map(c => {
-      const courseType =
-        c.courseType ||
-        (c.requiredRoomType === 'lab' && c.lectureHours === 0
-          ? 'lab'
-          : c.labHours > 0
-          ? 'lecture_lab'
-          : 'lecture');
-      return {
-        id: c.id,
-        code: c.code,
-        title: c.title,
-        courseType,
-        type: courseType === 'lab' ? 'Lab' : 'Theory',
-        credits: c.creditHours || 3,
-        credit_hours: c.creditHours || 3,
-        lectureCredits: c.lectureCredits ?? c.lectureHours ?? (courseType === 'lab' ? 0 : c.creditHours || 3),
-        labCredits: c.labCredits ?? (c.labHours > 0 ? Math.max(1, Math.round(c.labHours / 3)) : courseType === 'lab' ? 1 : 0),
-        lectureHours: c.lectureHours,
-        labHours: c.labHours,
-        departmentId: c.departmentId,
-        assignedInstructorId: c.assignedInstructorId,
-        assignedLabEngineerId: c.assignedLabEngineerId,
-        assignedBatchId: c.assignedBatchId,
-        semester: c.semester,
-        labSessionMode: c.labSessionMode || (targetStore.timeStructure.labSplitAllowed ? 'split_allowed' : 'continuous'),
-        isElective: Boolean(c.isElective),
-        requiredRoomType: c.requiredRoomType,
-        requiredEquipment: []
-      };
-    }),
-    classrooms: targetStore.rooms.map(r => ({
-      id: r.id,
-      code: r.code,
-      name: r.name,
-      capacity: r.capacity,
-      type: r.type,
-      equipment: r.equipment,
-      isAvailable: r.isAvailable,
-      assignedLabEngineerId: r.assignedLabEngineerId
-    })),
-    studentGroups: targetGroups.map(g => ({
-      id: g.id,
-      code: g.code,
-      name: g.name,
-      size: g.size,
-      batchCode: g.batchCode,
-      departmentCode: g.departmentCode,
-      semester: g.semester,
-      section: g.section
-    })),
-    sections: collapseSplitSectionsForSolver(targetSections, targetStore.courses)
-  });
+  ) => {
+    const resolvedDeptId =
+      scopeMode === 'department_wise'
+        ? selectedDeptId !== 'all'
+          ? selectedDeptId
+          : store.departments[0]?.id
+        : undefined;
+
+    return {
+      universityId,
+      versionName: versionTitle,
+      algorithm: algo,
+      forceRescheduleAll,
+      scope: {
+        mode: scopeMode,
+        termIds: selectedTermIds,
+        primaryTermId: selectedTermIds[0] || undefined,
+        ...(resolvedDeptId ? { departmentId: resolvedDeptId } : {}),
+        ...(scopeMode === 'custom_cohorts' ? { batchIds: targetGroupIds } : {})
+      },
+      timeStructure: timeStructure as unknown as Record<string, unknown>
+    };
+  };
 
   const stopGenerationTimer = () => {
     if (elapsedTimerRef.current !== null) {
@@ -587,14 +553,22 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
       const freshStore = institutionalStore.get();
       const freshTiming = computeAcademicScheduleConfig(freshStore.timeStructure);
 
+      const selectedTermSet = new Set(selectedTermIds);
+      const matchesFreshTerm = (item: { termId?: string }) =>
+        selectedTermSet.size === 0 || !item.termId || selectedTermSet.has(item.termId);
+
       const freshGroups =
         scopeMode === 'whole_university'
-          ? freshStore.studentGroups
+          ? freshStore.studentGroups.filter(matchesFreshTerm)
           : scopeMode === 'department_wise'
-          ? freshStore.studentGroups.filter(g =>
-              doesGroupMatchDepartment(g, selectedDeptId, freshStore.programs, freshStore.departments)
+          ? freshStore.studentGroups.filter(
+              g =>
+                matchesFreshTerm(g) &&
+                doesGroupMatchDepartment(g, selectedDeptId, freshStore.programs, freshStore.departments)
             )
-          : freshStore.studentGroups.filter(g => selectedGroupIds.includes(g.id));
+          : freshStore.studentGroups.filter(
+              g => matchesFreshTerm(g) && selectedGroupIds.includes(g.id)
+            );
 
       const freshCourses =
         scopeMode === 'department_wise' && selectedDeptId && selectedDeptId !== 'all'
@@ -605,7 +579,10 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
 
       const freshGroupSet = new Set(freshGroups.map(g => g.id));
       const freshSections = freshStore.sections.filter(
-        s => freshGroupSet.has(s.studentGroupId) || (s.sharedGroupIds || []).some(gid => freshGroupSet.has(gid))
+        s =>
+          matchesFreshTerm(s) &&
+          (freshGroupSet.has(s.studentGroupId) ||
+            (s.sharedGroupIds || []).some(gid => freshGroupSet.has(gid)))
       );
 
       if (freshGroups.length === 0) {
@@ -683,11 +660,10 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
         institutionalStore.getCurrentInstitutionId();
 
       const apiRes = await solveOptimizationApi(
-        buildFullBackendPayload(
-          freshStore,
-          freshGroups,
-          freshCourses,
-          freshSections,
+        buildAuthoritativeGenerationPayload(
+          targetInstId,
+          freshStore.timeStructure,
+          targetGroupIds,
           defaultRunTitle,
           backendStrategy
         ),
@@ -715,13 +691,18 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
 
       updateStageState('save', 'active', 'Syncing draft and validation report from server...');
 
+      const resolvedTermId =
+        typeof apiRes.scope?.primaryTermId === 'string' && apiRes.scope.primaryTermId
+          ? apiRes.scope.primaryTermId
+          : selectedTermsList[0]?.id;
+
       const res = institutionalStore.applyBackendOptimizationResult({
         assignments: apiRes.assignments || {},
         entries: apiRes.entries,
         strategyName: `${defaultRunTitle} (${backendStrategy})`,
         algorithm: backendStrategy,
         versionId: apiRes.timetableVersionId,
-        termId: selectedTermsList[0]?.id,
+        termId: resolvedTermId,
         fitness: {
           totalScore: apiRes.metrics.totalScore,
           studentSatisfaction: apiRes.metrics.studentSatisfaction,
