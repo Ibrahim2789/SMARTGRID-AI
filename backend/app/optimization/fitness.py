@@ -177,16 +177,18 @@ def _subtract_intervals(gap_start: int, gap_end: int, excluded: List[Tuple[int, 
 def evaluate_student_gaps(
     sessions_by_group: Dict[str, List[Tuple[ScheduleSession, SessionGene]]],
     time_config: TimeSlotConfig,
+    max_continuous_mins: int = 240,
 ) -> Dict[str, Any]:
     """
     Evaluate student idle gaps, daily compactness, continuous marathons, early/late classes, and attendance days.
-    Excludes official midday/Jummah breaks and normal transition short breaks from gap penalties.
+    Excludes official midday/Jummah/custom breaks and normal transition short breaks from gap penalties.
     """
     per_batch: Dict[str, Dict[str, Any]] = {}
     total_idle_mins_all = 0
     total_gap_count_all = 0
     longest_gap_all = 0
     compactness_ratios: List[float] = []
+    max_run_limit = max(60, int(max_continuous_mins or 240))
 
     for gid, pairs in sessions_by_group.items():
         day_buckets: Dict[str, List[Tuple[int, int, ScheduleSession, SessionGene]]] = defaultdict(list)
@@ -216,45 +218,55 @@ def evaluate_student_gaps(
             last_end = max(x[1] for x in items)
             total_class_mins = sum(max(1, x[1] - x[0]) for x in items)
 
-            # Check early (< 08:30) and late (>= 16:30)
+            # Check early (< 08:30) and late (>= 16:45)
             for s_m, e_m, _, _ in items:
                 if s_m < 8 * 60 + 30:
                     batch_early_count += 1
                 if e_m >= 16 * 60 + 45:
                     batch_late_count += 1
 
-            # Continuous uninterrupted class run tracking
-            run_mins = items[0][1] - items[0][0]
+            # Continuous uninterrupted class run tracking (handles overlaps & single-session marathons cleanly)
+            prev_s, prev_e = items[0][0], items[0][1]
+            run_mins = max(0, prev_e - prev_s)
+            run_flagged = run_mins > max_run_limit
+            if run_flagged:
+                batch_overlong_runs += 1
             day_idle = 0
-            for idx in range(1, len(items)):
-                prev_s, prev_e, _, _ = items[idx - 1]
-                curr_s, curr_e, _, _ = items[idx]
+
+            for curr_s, curr_e, _, _ in items[1:]:
                 if curr_s <= prev_e:
                     run_mins += max(0, curr_e - prev_e)
+                    prev_e = max(prev_e, curr_e)
+                    if run_mins > max_run_limit and not run_flagged:
+                        batch_overlong_runs += 1
+                        run_flagged = True
                     continue
 
-                raw_gap = curr_s - prev_e
-                # Allow normal inter-class transition + official midday/Jummah break
+                # Allow normal inter-class transition + official midday/Jummah/custom break
                 non_break_gap = _subtract_intervals(prev_e, curr_s, official_breaks)
                 unnecessary_idle = max(0, non_break_gap - trans_break)
+                had_official_break = (curr_s - prev_e) > (non_break_gap + 10)
 
                 if unnecessary_idle > 5:
                     day_idle += unnecessary_idle
                     batch_gap_count += 1
                     batch_longest_gap = max(batch_longest_gap, unnecessary_idle)
-                    run_mins = curr_e - curr_s
+                    run_mins = max(0, curr_e - curr_s)
+                    run_flagged = run_mins > max_run_limit
+                    if run_flagged:
+                        batch_overlong_runs += 1
+                elif had_official_break:
+                    run_mins = max(0, curr_e - curr_s)
+                    run_flagged = run_mins > max_run_limit
+                    if run_flagged:
+                        batch_overlong_runs += 1
                 else:
-                    # Back-to-back or separated by official break
-                    if non_break_gap <= trans_break + 2:
-                        run_mins += curr_e - curr_s
-                    else:
-                        run_mins = curr_e - curr_s
+                    run_mins += max(0, curr_e - curr_s)
+                    if run_mins > max_run_limit and not run_flagged:
+                        batch_overlong_runs += 1
+                        run_flagged = True
 
-                if run_mins > 240:
-                    batch_overlong_runs += 1
-
-            if len(items) == 1 and (items[0][1] - items[0][0]) > 240:
-                batch_overlong_runs += 1
+                prev_s, prev_e = curr_s, curr_e
 
             batch_idle += day_idle
             span_without_official = _subtract_intervals(first_start, last_end, official_breaks)
@@ -280,7 +292,7 @@ def evaluate_student_gaps(
             "compactness": round(mean_compactness * 100.0, 2),
         }
 
-    avg_compactness = (sum(compactness_ratios) / max(1, len(compactness_ratios))) * 100.0 if compactness_ratios else 100.0
+    avg_compactness = (sum(compactness_ratios) / max(1, len(compactness_ratios))) * 100.0 if compactness_ratios else (100.0 if not sessions_by_group else 0.0)
     avg_idle_per_batch = total_idle_mins_all / max(1, len(per_batch))
 
     return {
@@ -304,10 +316,11 @@ def evaluate_timetable_fitness(
     instructor_preferences: Optional[List[Dict[str, Any]]] = None,
     unavailable_instructor_slots: Optional[Dict[str, List[str]]] = None,
     unavailable_room_slots: Optional[Dict[str, List[str]]] = None,
+    constraints_config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Evaluate all hard constraints + rich student-centric compactness/gap/fairness objectives.
-    Never awards high score to schedules with gaps, worst-batch hardship, or hard violations.
+    Never awards high score to schedules with gaps, unplaced classes, worst-batch hardship, or hard violations.
     """
     w = weights or {}
     w_student_gap = float(w.get("student_gap_minimization", 0.35))
@@ -315,15 +328,30 @@ def evaluate_timetable_fitness(
     w_inst_load = float(w.get("instructor_balance", 0.20))
     w_room_util = float(w.get("room_utilization", 0.15))
     w_pref = float(w.get("preferences", 0.15))
+    c_cfg = constraints_config or {}
+    max_continuous_mins = int(c_cfg.get("max_continuous_minutes") or 240)
+    enforce_unavail = bool(c_cfg.get("respect_instructor_unavailability", True))
+    enforce_same_day_dup = bool(c_cfg.get("prevent_same_day_duplicate_course", True))
+    enforce_friday_policy = bool(c_cfg.get("enforce_friday_policy", True))
 
     room_by_id = {r["id"]: r for r in rooms if r.get("id")}
     unavail_inst = normalize_unavailable_slots_map(unavailable_instructor_slots, instructors)
     unavail_room = _coerce_slot_dict(unavailable_room_slots)
-    parsed_unavail_inst = preparse_unavailable_map(unavail_inst)
+    parsed_unavail_inst = preparse_unavailable_map(unavail_inst) if enforce_unavail else {}
     parsed_unavail_room = preparse_unavailable_map(unavail_room)
 
     hard_violations = 0
     violation_reasons: List[str] = []
+
+    expected_sessions_by_group: Dict[str, int] = defaultdict(int)
+    placed_sessions_by_group: Dict[str, int] = defaultdict(int)
+    expected_sessions_by_inst: Dict[str, int] = defaultdict(int)
+    placed_sessions_by_inst: Dict[str, int] = defaultdict(int)
+    for s in sessions:
+        for gk in s.student_group_keys:
+            expected_sessions_by_group[gk] += 1
+        for sid in s.staff_ids:
+            expected_sessions_by_inst[sid] += 1
 
     unplaced_count = sum(1 for s in sessions if s.session_id not in chromosome.genes)
     hard_violations += unplaced_count
@@ -339,7 +367,6 @@ def evaluate_timetable_fitness(
     group_day_genes: Dict[Tuple[str, str], List[SessionGene]] = defaultdict(list)
     course_day_counts: Dict[Tuple[str, str, str], int] = defaultdict(int)
     lecture_section_days: Dict[Tuple[str, str], str] = {}
-    working_days_set = set(time_config.working_days)
     non_fri_days_cnt = sum(1 for d in time_config.working_days if d != "Fri")
     all_days_cnt = len(time_config.working_days)
 
@@ -349,12 +376,16 @@ def evaluate_timetable_fitness(
             continue
         gene.sync_timing(sess, time_config)
         placed_pairs.append((sess, gene))
+        for gk in sess.student_group_keys:
+            placed_sessions_by_group[gk] += 1
+        for sid in sess.staff_ids:
+            placed_sessions_by_inst[sid] += 1
 
         # 1. Working day + Friday policy check
         if gene.day not in time_config.working_days:
             hard_violations += 1
             violation_reasons.append(f"{sess.course_code} placed on non-working day {gene.day}.")
-        elif gene.day == "Fri" and not sess.friday_eligible:
+        elif enforce_friday_policy and gene.day == "Fri" and not sess.friday_eligible:
             hard_violations += 1
             violation_reasons.append(
                 f"{sess.course_code} ({sess.batch_code}) placed on Friday despite Friday restriction/disablement."
@@ -415,7 +446,7 @@ def evaluate_timetable_fitness(
             violation_reasons.append(f"Room {gene.room_id} unavailable on {gene.day}.")
 
         # 6. Same-course single-period lectures on the same day (hard when enough distinct eligible days exist)
-        if not sess.is_lab and sess.duration_minutes < 95:
+        if enforce_same_day_dup and not sess.is_lab and sess.duration_minutes < 95:
             eligible_days = all_days_cnt if sess.friday_eligible else non_fri_days_cnt
             if sess.meetings_total <= max(1, eligible_days):
                 sec_day_key = (f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}", gene.day)
@@ -427,7 +458,7 @@ def evaluate_timetable_fitness(
                 else:
                     lecture_section_days[sec_day_key] = sess.session_id
 
-        # 6. Exact interval collisions (day-bucketed): Instructor(s), Lab Engineer, Room, Student Group(s)
+        # 7. Exact interval collisions (day-bucketed): Instructor(s), Lab Engineer, Room, Student Group(s)
         g_start = gene.start_min
         g_end = gene.end_min
         g_day = gene.day
@@ -455,7 +486,11 @@ def evaluate_timetable_fitness(
             course_day_counts[(grp_key, sess.course_id, g_day)] += 1
 
     # --- Student-Centric Gap, Compactness & Workload Evaluation ---
-    gap_report = evaluate_student_gaps(group_schedule, time_config)
+    gap_report = evaluate_student_gaps(
+        group_schedule,
+        time_config,
+        max_continuous_mins=max_continuous_mins,
+    )
     per_batch_gaps = gap_report["perBatch"]
 
     # Index student preferences by batch
@@ -470,63 +505,95 @@ def evaluate_timetable_fitness(
 
     batch_scores: Dict[str, float] = {}
     same_course_bunching = sum(max(0, cnt - 1) for cnt in course_day_counts.values() if cnt > 1)
+    soft_penalty_breakdown: Dict[str, float] = {
+        "idleGaps": 0.0,
+        "overlongRuns": 0.0,
+        "earlyLateSlots": 0.0,
+        "sameCourseBunching": round(same_course_bunching * 2.5, 2),
+        "studentPreferenceMismatch": 0.0,
+        "instructorPreferenceMismatch": 0.0,
+        "instructorOverload": 0.0,
+        "unplacedPenalty": round(unplaced_count * 18.0, 2),
+        "fairnessSpread": 0.0,
+    }
 
     for gid, gstats in per_batch_gaps.items():
         b_score = 100.0
-        # Heavy gap penalty (idle minutes + separate gap count + longest single gap)
-        b_score -= min(45.0, gstats["totalIdleMinutes"] * 0.22)
-        b_score -= min(20.0, gstats["gapCount"] * 4.5)
+        gap_pen = min(45.0, gstats["totalIdleMinutes"] * 0.22) + min(20.0, gstats["gapCount"] * 4.5)
         if gstats["longestGapMinutes"] > 90:
-            b_score -= min(18.0, (gstats["longestGapMinutes"] - 90) * 0.12)
-        # Marathon / early / late / compactness
-        b_score -= gstats["overlongRuns"] * 7.0
-        b_score -= gstats["earlyCount"] * 2.5
-        b_score -= gstats["lateCount"] * 3.0
-        b_score -= max(0.0, (100.0 - gstats["compactness"]) * 0.25)
+            gap_pen += min(18.0, (gstats["longestGapMinutes"] - 90) * 0.12)
+        run_pen = gstats["overlongRuns"] * 7.0
+        el_pen = gstats["earlyCount"] * 2.5 + gstats["lateCount"] * 3.0
+        comp_pen = max(0.0, (100.0 - gstats["compactness"]) * 0.25)
 
-        # Student submitted & voted preferences
+        b_score -= (gap_pen + run_pen + el_pen + comp_pen)
+        soft_penalty_breakdown["idleGaps"] += gap_pen + comp_pen
+        soft_penalty_breakdown["overlongRuns"] += run_pen
+        soft_penalty_breakdown["earlyLateSlots"] += el_pen
+
+        # Student submitted & voted preferences (neutral unless explicitly set)
         batch_prefs = prefs_by_batch.get(gid) or global_student_prefs
         if batch_prefs:
             batch_items = group_schedule[gid]
+            day_lecture_counts: Dict[str, int] = defaultdict(int)
+            for sess_obj, g in batch_items:
+                if not sess_obj.is_lab:
+                    day_lecture_counts[g.day] += 1
             pref_pen = 0.0
             for sp in batch_prefs:
                 raw_strength = sp.get("preferenceStrength", sp.get("preference_strength"))
                 base_mult = 1.0 if raw_strength is None else max(0.0, float(raw_strength) / 0.65)
-                if base_mult <= 0.0:
+                source_tag = str(sp.get("source") or "")
+                manual_mult = 1.0 if source_tag in ("student_preferences", "manual+voting_poll") else base_mult
+                if base_mult <= 0.0 and manual_mult <= 0.0:
                     continue
                 cat_strengths = sp.get("categoryStrengths") or {}
 
                 def _cat_mult(cat_key: str) -> float:
                     if cat_key in cat_strengths:
                         return max(0.0, float(cat_strengths[cat_key]) / 0.65)
-                    return base_mult
+                    return manual_mult
 
-                pref_win = str(sp.get("preferred_time_window") or sp.get("preferredTimeWindow") or "balanced")
-                avoid_early = bool(sp.get("avoid_early_8am", sp.get("avoidEarly8am", True)))
-                avoid_late = bool(sp.get("avoid_late_after_4pm", sp.get("avoidLateAfter4pm", True)))
-                max_gap_pref = int(sp.get("max_acceptable_gap_minutes") or sp.get("maxAcceptableGapMinutes") or 60)
-                pref_free_day = str(sp.get("preferred_free_day") or sp.get("preferredFreeDay") or "").strip()[:3].capitalize()
+                pref_win = str(sp.get("preferred_time_window") or sp.get("preferredTimeWindow") or "").strip().lower()
+                avoid_early = sp.get("avoid_early_8am") if "avoid_early_8am" in sp else sp.get("avoidEarly8am", sp.get("avoidEarlyMorning"))
+                avoid_late = sp.get("avoid_late_after_4pm") if "avoid_late_after_4pm" in sp else sp.get("avoidLateAfter4pm", sp.get("avoidLateAfternoon"))
+                raw_gap = sp.get("max_acceptable_gap_minutes") if sp.get("max_acceptable_gap_minutes") is not None else sp.get("maxAcceptableGapMinutes")
+                max_gap_pref = int(raw_gap) if raw_gap is not None else None
+                raw_daily = sp.get("max_daily_lectures") if sp.get("max_daily_lectures") is not None else sp.get("maxDailyLectures")
+                max_daily_pref = int(raw_daily) if raw_daily is not None else None
+                raw_free = str(sp.get("preferred_free_day") or sp.get("preferredFreeDay") or "").strip()
+                pref_free_day = raw_free[:3].capitalize() if raw_free else ""
                 pref_lab_win = str(sp.get("preferred_lab_window") or sp.get("preferredLabWindow") or "").strip().lower()
                 pref_break = str(sp.get("break_schedule_preference") or sp.get("breakSchedulePreference") or "").strip().lower()
+                prefer_compact = sp.get("prefer_compact_schedule") if "prefer_compact_schedule" in sp else sp.get("preferCompactSchedule")
+                pref_days_raw = sp.get("preferred_days") or sp.get("preferredDays") or []
+                pref_days_set = {str(d).strip()[:3].capitalize() for d in pref_days_raw if str(d).strip()}
 
                 win_m = _cat_mult("preferred_lecture_timing")
                 free_m = _cat_mult("preferred_free_day")
                 lab_m = _cat_mult("lab_timing_preferences")
                 brk_m = _cat_mult("break_schedule_preference")
 
-                if gstats["longestGapMinutes"] > max_gap_pref:
+                if max_gap_pref is not None and gstats["longestGapMinutes"] > max_gap_pref:
                     pref_pen += 4.0 * brk_m
-                if pref_break == "compact" and gstats["compactness"] < 92.0:
+                if (pref_break == "compact" or prefer_compact is True) and gstats["compactness"] < 92.0:
                     pref_pen += (92.0 - gstats["compactness"]) * 0.25 * brk_m
                 elif pref_break == "balanced" and gstats["overlongRuns"] > 0:
                     pref_pen += gstats["overlongRuns"] * 3.0 * brk_m
                 if pref_free_day and any(g.day == pref_free_day for _, g in batch_items):
                     pref_pen += 4.5 * free_m
+                if max_daily_pref is not None:
+                    cap_d = max(1, max_daily_pref)
+                    for d_cnt in day_lecture_counts.values():
+                        if d_cnt > cap_d:
+                            pref_pen += (d_cnt - cap_d) * 2.5 * manual_mult
                 for sess_obj, g in batch_items:
-                    if avoid_early and g.start_min < 9 * 60:
-                        pref_pen += 1.5 * base_mult
-                    if avoid_late and g.end_min > 16 * 60 + 15:
-                        pref_pen += 1.5 * base_mult
+                    if pref_days_set and g.day not in pref_days_set:
+                        pref_pen += 1.5 * win_m
+                    if avoid_early is True and g.start_min < 9 * 60:
+                        pref_pen += 1.5 * win_m
+                    if avoid_late is True and g.end_min > 16 * 60 + 15:
+                        pref_pen += 1.5 * win_m
                     if sess_obj.is_lab and pref_lab_win:
                         if pref_lab_win == "morning" and g.start_min >= 12 * 60:
                             pref_pen += 2.2 * lab_m
@@ -534,12 +601,16 @@ def evaluate_timetable_fitness(
                             pref_pen += 2.2 * lab_m
                         elif pref_lab_win == "continuous_block" and sess_obj.is_split_lab:
                             pref_pen += 2.5 * lab_m
-                    else:
+                    elif not sess_obj.is_lab and pref_win:
                         if pref_win == "morning" and g.start_min >= 12 * 60 + 30:
+                            pref_pen += 1.4 * win_m
+                        elif pref_win == "midday" and (g.start_min < 11 * 60 or g.start_min >= 14 * 60 + 30):
                             pref_pen += 1.4 * win_m
                         elif pref_win == "afternoon" and g.start_min < 12 * 60:
                             pref_pen += 1.4 * win_m
-            b_score -= min(22.0, pref_pen / max(1, len(batch_prefs)))
+            norm_pref_pen = min(22.0, pref_pen / max(1, len(batch_prefs)))
+            b_score -= norm_pref_pen
+            soft_penalty_breakdown["studentPreferenceMismatch"] += norm_pref_pen
 
         # Reward keeping attendance days compact when weekly load is small
         weekly_session_count = len(group_schedule[gid])
@@ -548,7 +619,18 @@ def evaluate_timetable_fitness(
         elif weekly_session_count <= 4 and gstats["attendedDays"] > 2:
             b_score -= (gstats["attendedDays"] - 2) * 3.0
 
-        batch_scores[gid] = round(max(0.0, min(100.0, b_score)), 2)
+        # Penalize batches that had expected sessions unplaced
+        exp_cnt = expected_sessions_by_group.get(gid, 0)
+        pl_cnt = placed_sessions_by_group.get(gid, 0)
+        clamped = max(0.0, min(100.0, b_score))
+        if exp_cnt > 0 and pl_cnt < exp_cnt:
+            clamped *= pl_cnt / exp_cnt
+        batch_scores[gid] = round(clamped, 2)
+
+    # Ensure groups whose sessions were 100% unplaced are accounted for honestly at 0.0 (never dropped!)
+    for gid, exp_cnt in expected_sessions_by_group.items():
+        if exp_cnt > 0 and gid not in batch_scores:
+            batch_scores[gid] = 0.0
 
     if batch_scores:
         sorted_scores = sorted(batch_scores.values())
@@ -557,36 +639,45 @@ def evaluate_timetable_fitness(
         bottom_pair_mean = sum(sorted_scores[: min(2, len(sorted_scores))]) / min(2, len(sorted_scores))
         score_spread = sorted_scores[-1] - sorted_scores[0]
         idle_values = [v["totalIdleMinutes"] for v in per_batch_gaps.values()]
-        fairness_spread = max(idle_values) - min(idle_values) if idle_values else 0
+        fairness_spread = (max(idle_values) - min(idle_values)) if idle_values else 0
+        fairness_penalty = fairness_spread * 0.05 + score_spread * 0.10
+        soft_penalty_breakdown["fairnessSpread"] = round(fairness_penalty, 2)
         fairness_score = max(
             0.0,
             min(
                 100.0,
                 least_satisfied_batch * 0.70
                 + avg_student_sat * 0.30
-                - fairness_spread * 0.05
-                - score_spread * 0.10,
+                - fairness_penalty,
             ),
         )
     else:
-        avg_student_sat = 100.0
-        least_satisfied_batch = 100.0
-        bottom_pair_mean = 100.0
+        avg_student_sat = 0.0 if sessions else 0.0
+        least_satisfied_batch = 0.0
+        bottom_pair_mean = 0.0
         score_spread = 0.0
-        fairness_score = 100.0
+        fairness_score = 0.0
 
     # Same-course daily spread penalty
     avg_student_sat = max(0.0, avg_student_sat - same_course_bunching * 2.5)
 
     # --- Instructor Balance & Preferences ---
-    inst_prefs_by_id = {p.get("instructor_id"): p for p in (instructor_preferences or []) if p.get("instructor_id")}
+    inst_prefs_by_id = {
+        str(p.get("instructor_id") or p.get("instructorId")): p
+        for p in (instructor_preferences or [])
+        if p.get("instructor_id") or p.get("instructorId")
+    }
     inst_scores: List[float] = []
+    inst_pref_penalties: List[float] = []
     for inst in instructors:
-        i_id = inst.get("id")
+        i_id = str(inst.get("id") or "")
         if not i_id:
             continue
         assigned = staff_schedule.get(i_id, [])
+        exp_inst = expected_sessions_by_inst.get(i_id, 0)
         if not assigned:
+            if exp_inst > 0:
+                inst_scores.append(0.0)
             continue
         i_score = 100.0
         by_day: Dict[str, List[Tuple[int, int]]] = defaultdict(list)
@@ -597,80 +688,177 @@ def evaluate_timetable_fitness(
 
         max_weekly = float(inst.get("max_weekly_hours") or inst.get("maxWeeklyHours") or 18)
         if total_hrs > max_weekly:
-            i_score -= (total_hrs - max_weekly) * 8.0
+            ov = (total_hrs - max_weekly) * 8.0
+            i_score -= ov
+            soft_penalty_breakdown["instructorOverload"] += ov
 
         max_daily = int(inst.get("max_daily_classes") or inst.get("maxLecturesPerDay") or 4)
         for day_slots_list in by_day.values():
             if len(day_slots_list) > max_daily:
-                i_score -= (len(day_slots_list) - max_daily) * 6.0
+                ov_d = (len(day_slots_list) - max_daily) * 6.0
+                i_score -= ov_d
+                soft_penalty_breakdown["instructorOverload"] += ov_d
 
-        pref = inst_prefs_by_id.get(i_id)
-        if pref:
-            pref_days = {str(d)[:3].capitalize() for d in (pref.get("preferred_days") or [])}
-            if pref_days:
-                for day in by_day:
-                    if day not in pref_days:
-                        i_score -= 4.0
+        pref = inst_prefs_by_id.get(i_id) or {}
+        pref_days_raw = pref.get("preferred_days") or inst.get("preferred_days") or []
+        pref_start_raw = pref.get("preferred_start_time") or inst.get("preferred_start_time")
+        pref_end_raw = pref.get("preferred_end_time") or inst.get("preferred_end_time")
+        max_consec_hrs = pref.get("max_consecutive_hours") or pref.get("avoid_back_to_back_more_than") or inst.get("max_consecutive_hours")
+        prefer_compact = bool(pref.get("prefer_compact_schedule", inst.get("prefer_compact_schedule", False)))
 
-        inst_scores.append(max(0.0, min(100.0, i_score)))
+        ip_pen = 0.0
+        pref_days = {str(d).strip()[:3].capitalize() for d in pref_days_raw if str(d).strip()}
+        if pref_days:
+            for day in by_day:
+                if day not in pref_days:
+                    ip_pen += 4.0
 
-    instructor_sat = sum(inst_scores) / max(1, len(inst_scores)) if inst_scores else 95.0
+        p_start_min = None
+        p_end_min = None
+        if pref_start_raw:
+            try:
+                p_start_min = parse_time_to_minutes(str(pref_start_raw))
+            except Exception:
+                p_start_min = None
+        if pref_end_raw:
+            try:
+                p_end_min = parse_time_to_minutes(str(pref_end_raw))
+            except Exception:
+                p_end_min = None
 
-    # --- Room Utilization ---
+        for day, intervals in by_day.items():
+            intervals_sorted = sorted(intervals)
+            day_breaks = list(time_config.get_day_breaks(day))
+            trans_b = time_config.friday_short_break if day == "Fri" else time_config.short_break_minutes
+
+            if p_start_min is not None or p_end_min is not None:
+                for s_m, e_m in intervals_sorted:
+                    if p_start_min is not None and s_m < p_start_min:
+                        ip_pen += 3.0
+                    if p_end_min is not None and e_m > p_end_min:
+                        ip_pen += 3.0
+
+            if max_consec_hrs is not None:
+                max_consec_mins = max(30, int(float(max_consec_hrs) * 60))
+                run_m = intervals_sorted[0][1] - intervals_sorted[0][0]
+                prev_e = intervals_sorted[0][1]
+                for c_s, c_e in intervals_sorted[1:]:
+                    gap_nb = _subtract_intervals(prev_e, c_s, day_breaks)
+                    had_brk = (c_s - prev_e) > (gap_nb + 10)
+                    if c_s <= prev_e:
+                        run_m += max(0, c_e - prev_e)
+                        prev_e = max(prev_e, c_e)
+                    elif gap_nb <= trans_b + 5 and not had_brk:
+                        run_m += (c_e - c_s)
+                        prev_e = c_e
+                    else:
+                        if run_m > max_consec_mins:
+                            ip_pen += 4.5
+                        run_m = c_e - c_s
+                        prev_e = c_e
+                if run_m > max_consec_mins:
+                    ip_pen += 4.5
+
+            if prefer_compact and len(intervals_sorted) > 1:
+                for idx in range(1, len(intervals_sorted)):
+                    g_nb = _subtract_intervals(intervals_sorted[idx - 1][1], intervals_sorted[idx][0], day_breaks)
+                    idle_m = max(0, g_nb - trans_b)
+                    if idle_m > 5:
+                        ip_pen += min(6.0, idle_m * 0.08)
+
+        if ip_pen > 0.0:
+            i_score -= ip_pen
+            soft_penalty_breakdown["instructorPreferenceMismatch"] += ip_pen
+            inst_pref_penalties.append(min(60.0, ip_pen))
+
+        pl_inst = placed_sessions_by_inst.get(i_id, len(assigned))
+        clamped_i = max(0.0, min(100.0, i_score))
+        if exp_inst > 0 and pl_inst < exp_inst:
+            clamped_i *= pl_inst / exp_inst
+        inst_scores.append(clamped_i)
+
+    if inst_scores:
+        instructor_sat = sum(inst_scores) / len(inst_scores)
+    elif sessions:
+        instructor_sat = max(0.0, 100.0 * (len(placed_pairs) / len(sessions)))
+    else:
+        instructor_sat = 0.0
+
+    # --- Room Utilization (raw honest occupancy percentage, no synthetic +55 floor) ---
     total_room_capacity_slots = max(1, len(rooms) * sum(len(time_config.get_day_slots(d)) for d in time_config.working_days))
     occupied_room_slot_units = sum(max(1, round(s.duration_minutes / max(1, time_config.period_length_minutes))) for s, _ in placed_pairs)
     raw_util = min(100.0, (occupied_room_slot_units / total_room_capacity_slots) * 100.0)
-    room_util_score = min(100.0, 55.0 + raw_util * 0.9) if placed_pairs else 0.0
+    room_util_score = round(raw_util, 2) if placed_pairs else 0.0
 
     # --- Preference Satisfaction Metric (incorporating student & instructor preference weights) ---
-    pref_score = 100.0
-    if batch_scores or inst_scores:
-        pref_penalties: List[float] = []
+    pref_score = 100.0 if placed_pairs else 0.0
+    if (batch_scores or inst_scores) and placed_pairs:
+        pref_penalties: List[float] = list(inst_pref_penalties)
         for gid in per_batch_gaps:
             batch_prefs = prefs_by_batch.get(gid) or global_student_prefs
             if not batch_prefs:
                 continue
             batch_items = group_schedule[gid]
+            day_lecture_counts_p: Dict[str, int] = defaultdict(int)
+            for sess_obj, g in batch_items:
+                if not sess_obj.is_lab:
+                    day_lecture_counts_p[g.day] += 1
             gstats = per_batch_gaps[gid]
             for sp in batch_prefs:
                 raw_strength = sp.get("preferenceStrength", sp.get("preference_strength"))
                 base_mult = 1.0 if raw_strength is None else max(0.0, float(raw_strength) / 0.65)
-                if base_mult <= 0.0:
+                source_tag = str(sp.get("source") or "")
+                manual_mult = 1.0 if source_tag in ("student_preferences", "manual+voting_poll") else base_mult
+                if base_mult <= 0.0 and manual_mult <= 0.0:
                     continue
                 cat_strengths = sp.get("categoryStrengths") or {}
 
                 def _cat_m(cat_key: str) -> float:
                     if cat_key in cat_strengths:
                         return max(0.0, float(cat_strengths[cat_key]) / 0.65)
-                    return base_mult
+                    return manual_mult
 
                 p_pen = 0.0
-                pref_win = str(sp.get("preferred_time_window") or sp.get("preferredTimeWindow") or "balanced")
-                avoid_early = bool(sp.get("avoid_early_8am", sp.get("avoidEarly8am", True)))
-                avoid_late = bool(sp.get("avoid_late_after_4pm", sp.get("avoidLateAfter4pm", True)))
-                max_gap_pref = int(sp.get("max_acceptable_gap_minutes") or sp.get("maxAcceptableGapMinutes") or 60)
-                pref_free_day = str(sp.get("preferred_free_day") or sp.get("preferredFreeDay") or "").strip()[:3].capitalize()
+                pref_win = str(sp.get("preferred_time_window") or sp.get("preferredTimeWindow") or "").strip().lower()
+                avoid_early = sp.get("avoid_early_8am") if "avoid_early_8am" in sp else sp.get("avoidEarly8am", sp.get("avoidEarlyMorning"))
+                avoid_late = sp.get("avoid_late_after_4pm") if "avoid_late_after_4pm" in sp else sp.get("avoidLateAfter4pm", sp.get("avoidLateAfternoon"))
+                raw_gap = sp.get("max_acceptable_gap_minutes") if sp.get("max_acceptable_gap_minutes") is not None else sp.get("maxAcceptableGapMinutes")
+                max_gap_pref = int(raw_gap) if raw_gap is not None else None
+                raw_daily = sp.get("max_daily_lectures") if sp.get("max_daily_lectures") is not None else sp.get("maxDailyLectures")
+                max_daily_pref = int(raw_daily) if raw_daily is not None else None
+                raw_free = str(sp.get("preferred_free_day") or sp.get("preferredFreeDay") or "").strip()
+                pref_free_day = raw_free[:3].capitalize() if raw_free else ""
                 pref_lab_win = str(sp.get("preferred_lab_window") or sp.get("preferredLabWindow") or "").strip().lower()
                 pref_break = str(sp.get("break_schedule_preference") or sp.get("breakSchedulePreference") or "").strip().lower()
+                prefer_compact = sp.get("prefer_compact_schedule") if "prefer_compact_schedule" in sp else sp.get("preferCompactSchedule")
+                pref_days_raw = sp.get("preferred_days") or sp.get("preferredDays") or []
+                pref_days_set = {str(d).strip()[:3].capitalize() for d in pref_days_raw if str(d).strip()}
 
                 win_m = _cat_m("preferred_lecture_timing")
                 free_m = _cat_m("preferred_free_day")
                 lab_m = _cat_m("lab_timing_preferences")
                 brk_m = _cat_m("break_schedule_preference")
 
-                if gstats["longestGapMinutes"] > max_gap_pref:
+                if max_gap_pref is not None and gstats["longestGapMinutes"] > max_gap_pref:
                     p_pen += 10.0 * brk_m
-                if pref_break == "compact" and gstats["compactness"] < 92.0:
+                if (pref_break == "compact" or prefer_compact is True) and gstats["compactness"] < 92.0:
                     p_pen += (92.0 - gstats["compactness"]) * 0.5 * brk_m
                 elif pref_break == "balanced" and gstats["overlongRuns"] > 0:
                     p_pen += gstats["overlongRuns"] * 5.0 * brk_m
                 if pref_free_day and any(g.day == pref_free_day for _, g in batch_items):
                     p_pen += 10.0 * free_m
+                if max_daily_pref is not None:
+                    cap_d = max(1, max_daily_pref)
+                    for d_cnt in day_lecture_counts_p.values():
+                        if d_cnt > cap_d:
+                            p_pen += (d_cnt - cap_d) * 5.0 * manual_mult
                 for sess_obj, g in batch_items:
-                    if avoid_early and g.start_min < 9 * 60:
-                        p_pen += 4.0 * base_mult
-                    if avoid_late and g.end_min > 16 * 60 + 15:
-                        p_pen += 4.0 * base_mult
+                    if pref_days_set and g.day not in pref_days_set:
+                        p_pen += 3.0 * win_m
+                    if avoid_early is True and g.start_min < 9 * 60:
+                        p_pen += 4.0 * win_m
+                    if avoid_late is True and g.end_min > 16 * 60 + 15:
+                        p_pen += 4.0 * win_m
                     if sess_obj.is_lab and pref_lab_win:
                         if pref_lab_win == "morning" and g.start_min >= 12 * 60:
                             p_pen += 5.0 * lab_m
@@ -678,14 +866,20 @@ def evaluate_timetable_fitness(
                             p_pen += 5.0 * lab_m
                         elif pref_lab_win == "continuous_block" and sess_obj.is_split_lab:
                             p_pen += 5.0 * lab_m
-                    else:
+                    elif not sess_obj.is_lab and pref_win:
                         if pref_win == "morning" and g.start_min >= 12 * 60 + 30:
+                            p_pen += 3.5 * win_m
+                        elif pref_win == "midday" and (g.start_min < 11 * 60 or g.start_min >= 14 * 60 + 30):
                             p_pen += 3.5 * win_m
                         elif pref_win == "afternoon" and g.start_min < 12 * 60:
                             p_pen += 3.5 * win_m
                 pref_penalties.append(min(60.0, p_pen))
         if pref_penalties:
             pref_score = max(0.0, 100.0 - (sum(pref_penalties) / len(pref_penalties)))
+
+    if unplaced_count > 0 and sessions:
+        completion_ratio = len(placed_pairs) / len(sessions)
+        pref_score = min(pref_score, completion_ratio * 100.0)
 
     # Combine Student-First Total Score (zero hidden baseline leakage when student_fairness == 0.0)
     w_gap_term = 0.42 + max(0.0, w_student_gap) * 0.15
@@ -706,12 +900,15 @@ def evaluate_timetable_fitness(
         + pref_score * w_pref_term
     )
     weight_norm = w_gap_term + w_fair_term + w_inst_term + w_room_term + w_comp_term + w_pref_term
-    normalized_soft = max(0.0, min(100.0, soft_score / max(0.1, weight_norm)))
+    normalized_soft = max(0.0, min(100.0, soft_score / max(0.1, weight_norm))) if placed_pairs else 0.0
 
     # Hard penalty strictly dominates so any conflict drops score sharply below feasible schedules
-    total_score = round(max(0.0, normalized_soft - hard_violations * 18.0), 2)
+    total_score = round(max(0.0, normalized_soft - hard_violations * 18.0), 2) if sessions else 0.0
 
-    best_batch_score = max(batch_scores.values()) if batch_scores else 100.0
+    soft_penalty_rounded = {k: round(float(v), 2) for k, v in soft_penalty_breakdown.items()}
+    soft_penalty_total = round(sum(soft_penalty_rounded.values()), 2)
+
+    best_batch_score = max(batch_scores.values()) if batch_scores else 0.0
     objective_breakdown = {
         "weights": {
             "studentGapTerm": round(w_gap_term, 4),
@@ -752,6 +949,8 @@ def evaluate_timetable_fitness(
         "batchSatisfactionByBatch": batch_scores,
         "batchGapBreakdown": per_batch_gaps,
         "objectiveBreakdown": objective_breakdown,
+        "softPenaltyTotal": soft_penalty_total,
+        "softPenaltyBreakdown": soft_penalty_rounded,
         "hardViolations": hard_violations,
         "violationReasons": violation_reasons[:25],
     }
@@ -816,6 +1015,7 @@ def evaluate_chromosome_fitness(
     instructor_preferences: Optional[List[Dict[str, Any]]] = None,
     unavailable_instructor_slots: Optional[Any] = None,
     unavailable_room_slots: Optional[Any] = None,
+    constraints_config: Optional[Dict[str, Any]] = None,
 ) -> FitnessBreakdown:
     """Compatibility wrapper converting legacy tuple/RoomResource arguments into evaluate_timetable_fitness."""
     from .chromosome import SessionGene
@@ -866,6 +1066,7 @@ def evaluate_chromosome_fitness(
         instructor_preferences=instructor_preferences,
         unavailable_instructor_slots=unavail_inst,
         unavailable_room_slots=unavail_room,
+        constraints_config=constraints_config,
     )
     chromosome.fitness_score = work_chrom.fitness_score
     chromosome.hard_violations = work_chrom.hard_violations

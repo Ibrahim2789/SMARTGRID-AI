@@ -41,10 +41,15 @@ def _repair_conflicts(
     unavail_inst: Optional[Dict[str, List[Any]]] = None,
     unavail_room: Optional[Dict[str, List[Any]]] = None,
     compatible_rooms_by_session: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    constraints_config: Optional[Dict[str, Any]] = None,
 ) -> TimetableChromosome:
     """Preserve locked genes & repair colliding/blocked/duplicate-day genes without altering assigned staff."""
     repaired = chromo.clone()
-    u_inst = unavail_inst or {}
+    c_cfg = constraints_config or {}
+    enforce_unavail = bool(c_cfg.get("respect_instructor_unavailability", True))
+    enforce_same_day_dup = bool(c_cfg.get("prevent_same_day_duplicate_course", True))
+    enforce_friday_policy = bool(c_cfg.get("enforce_friday_policy", True))
+    u_inst = (unavail_inst or {}) if enforce_unavail else {}
     u_room = unavail_room or {}
     comp_map = compatible_rooms_by_session or _build_compatible_rooms_map(sessions, rooms)
     room_by_id = {r["id"]: r for r in rooms if r.get("id")}
@@ -63,7 +68,7 @@ def _repair_conflicts(
         if not gene:
             needs_relocation.append(sess)
             continue
-        if gene.day not in time_config.working_days or (gene.day == "Fri" and not sess.friday_eligible):
+        if gene.day not in time_config.working_days or (enforce_friday_policy and gene.day == "Fri" and not sess.friday_eligible):
             if not sess.is_locked:
                 needs_relocation.append(sess)
                 continue
@@ -78,8 +83,8 @@ def _repair_conflicts(
         rm = room_by_id.get(gene.room_id)
         room_ok = bool(rm and _is_room_compatible(sess, rm))
         sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
-        eligible_days = len([d for d in time_config.working_days if not (d == "Fri" and not sess.friday_eligible)])
-        enforces_unique_day = (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, eligible_days)
+        eligible_days = len([d for d in time_config.working_days if not (enforce_friday_policy and d == "Fri" and not sess.friday_eligible)])
+        enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, eligible_days)
         same_day_dup = enforces_unique_day and lecture_section_day_used[(sec_key, gene.day)] > 0
 
         staff_blocked = any(
@@ -113,8 +118,8 @@ def _repair_conflicts(
         if not comp_rooms:
             continue
         sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
-        eligible_days = [d for d in time_config.working_days if not (d == "Fri" and not sess.friday_eligible)]
-        enforces_unique_day = (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, len(eligible_days))
+        eligible_days = [d for d in time_config.working_days if not (enforce_friday_policy and d == "Fri" and not sess.friday_eligible)]
+        enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, len(eligible_days))
 
         # Two passes: pass 0 strictly forbids same-day duplicate lectures; pass 1 relaxes only if impossible
         placed = False
@@ -184,6 +189,7 @@ def crossover_chromosomes(
     unavail_inst: Optional[Dict[str, List[Any]]] = None,
     unavail_room: Optional[Dict[str, List[Any]]] = None,
     compatible_rooms_by_session: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    constraints_config: Optional[Dict[str, Any]] = None,
 ) -> TimetableChromosome:
     child = TimetableChromosome()
     for sess in sessions:
@@ -207,6 +213,7 @@ def crossover_chromosomes(
         unavail_inst=unavail_inst,
         unavail_room=unavail_room,
         compatible_rooms_by_session=compatible_rooms_by_session,
+        constraints_config=constraints_config,
     )
 
 
@@ -632,10 +639,15 @@ def mutate_chromosome(
     compatible_rooms_by_session: Optional[Dict[str, List[Dict[str, Any]]]] = None,
     weights: Optional[Dict[str, float]] = None,
     student_preferences: Optional[List[Dict[str, Any]]] = None,
+    constraints_config: Optional[Dict[str, Any]] = None,
 ) -> TimetableChromosome:
     """Gap- and fairness-aware mutation: performs disadvantaged-batch swaps/relocations when student_fairness > 0 plus compact block moves."""
     mutated = chromo.clone()
-    u_inst = unavail_inst or {}
+    c_cfg = constraints_config or {}
+    enforce_unavail = bool(c_cfg.get("respect_instructor_unavailability", True))
+    enforce_same_day_dup = bool(c_cfg.get("prevent_same_day_duplicate_course", True))
+    enforce_friday_policy = bool(c_cfg.get("enforce_friday_policy", True))
+    u_inst = (unavail_inst or {}) if enforce_unavail else {}
     u_room = unavail_room or {}
     comp_map = compatible_rooms_by_session or _build_compatible_rooms_map(sessions, rooms)
 
@@ -678,12 +690,12 @@ def mutate_chromosome(
         comp_rooms = comp_map.get(sess.session_id, [])
         if not comp_rooms:
             continue
-        eligible_days = [d for d in time_config.working_days if not (d == "Fri" and not sess.friday_eligible)]
+        eligible_days = [d for d in time_config.working_days if not (enforce_friday_policy and d == "Fri" and not sess.friday_eligible)]
         if not eligible_days:
             continue
 
         sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
-        enforces_unique_day = (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, len(eligible_days))
+        enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, len(eligible_days))
         valid_days = [
             d
             for d in eligible_days
@@ -772,6 +784,7 @@ def mutate_chromosome(
         unavail_inst=u_inst,
         unavail_room=u_room,
         compatible_rooms_by_session=comp_map,
+        constraints_config=constraints_config,
     )
 
 
@@ -783,9 +796,12 @@ def _construct_random_individual(
     unavail_inst: Dict[str, List[Any]],
     unavail_room: Dict[str, List[Any]],
     comp_map: Dict[str, List[Dict[str, Any]]],
+    constraints_config: Optional[Dict[str, Any]] = None,
 ) -> TimetableChromosome:
     """Create a randomized valid chromosome without DSatur ordering (for true unseeded GA baseline)."""
     chromo = TimetableChromosome()
+    c_cfg = constraints_config or {}
+    enforce_friday_policy = bool(c_cfg.get("enforce_friday_policy", True))
     shuffled = list(sessions)
     rng.shuffle(shuffled)
     for sess in shuffled:
@@ -807,7 +823,7 @@ def _construct_random_individual(
                 )
                 continue
 
-        days = [d for d in time_config.working_days if not (d == "Fri" and not sess.friday_eligible)]
+        days = [d for d in time_config.working_days if not (enforce_friday_policy and d == "Fri" and not sess.friday_eligible)]
         if not days:
             continue
         day = rng.choice(days)
@@ -844,6 +860,7 @@ def _construct_random_individual(
         unavail_inst=unavail_inst,
         unavail_room=u_room_val(unavail_room),
         compatible_rooms_by_session=comp_map,
+        constraints_config=constraints_config,
     )
 
 
@@ -867,13 +884,24 @@ def run_genetic_algorithm(
     generations: int = 12,
     seed: int = 42,
     deadline: Optional[float] = None,
+    crossover_rate: float = 0.70,
+    mutation_rate: float = 0.22,
+    elitism_count: int = 2,
+    constraints_config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     rng = random.Random(seed)
-    unavail_inst = normalize_unavailable_slots_map(unavailable_instructor_slots, instructors)
+    c_cfg = constraints_config or {}
+    enforce_unavail = bool(c_cfg.get("respect_instructor_unavailability", True))
+    unavail_inst = normalize_unavailable_slots_map(unavailable_instructor_slots, instructors) if enforce_unavail else {}
     unavail_room = normalize_unavailable_slots_map(unavailable_room_slots, None)
     parsed_u_inst = preparse_unavailable_map(unavail_inst)
     parsed_u_room = preparse_unavailable_map(unavail_room)
     comp_map = _build_compatible_rooms_map(sessions, rooms)
+
+    pop_size = max(2, int(population_size))
+    gens = max(1, int(generations))
+    cx_rate = max(0.0, min(1.0, float(crossover_rate)))
+    mut_rate = max(0.0, min(1.0, float(mutation_rate)))
 
     population: List[TimetableChromosome] = []
 
@@ -883,7 +911,7 @@ def run_genetic_algorithm(
     use_dsatur_seeds = seed_with_dsatur or (initial_seed_chromo is not None)
     shared_graph = build_conflict_graph(sessions) if use_dsatur_seeds else None
 
-    for i in range(population_size - len(population)):
+    for i in range(pop_size - len(population)):
         if deadline is not None and len(population) >= 1 and time.perf_counter() >= deadline:
             break
         if use_dsatur_seeds:
@@ -903,6 +931,7 @@ def run_genetic_algorithm(
                 parsed_unavail_inst=parsed_u_inst,
                 parsed_unavail_room=parsed_u_room,
                 deadline=deadline,
+                constraints_config=constraints_config,
             )
         else:
             chromo = _construct_random_individual(
@@ -913,6 +942,7 @@ def run_genetic_algorithm(
                 unavail_inst=unavail_inst,
                 unavail_room=unavail_room,
                 comp_map=comp_map,
+                constraints_config=constraints_config,
             )
         population.append(chromo)
 
@@ -928,25 +958,28 @@ def run_genetic_algorithm(
             instructor_preferences=instructor_preferences,
             unavailable_instructor_slots=unavail_inst,
             unavailable_room_slots=unavail_room,
+            constraints_config=constraints_config,
         )
 
     population.sort(key=lambda c: (c.hard_violations, -c.fitness_score))
     best = population[0].clone()
     history: List[float] = [best.fitness_score]
 
-    for _gen in range(generations):
+    elite_k = max(1, min(len(population), int(elitism_count)))
+
+    for _gen in range(gens):
         if deadline is not None and time.perf_counter() >= deadline:
             break
-        next_gen: List[TimetableChromosome] = [population[0].clone()]
-        if len(population) > 1:
-            next_gen.append(population[1].clone())
+        next_gen: List[TimetableChromosome] = [
+            population[idx].clone() for idx in range(min(elite_k, len(population)))
+        ]
 
-        while len(next_gen) < population_size:
+        while len(next_gen) < pop_size:
             if deadline is not None and time.perf_counter() >= deadline:
                 break
             p1 = min(rng.sample(population, min(3, len(population))), key=lambda c: (c.hard_violations, -c.fitness_score))
             p2 = min(rng.sample(population, min(3, len(population))), key=lambda c: (c.hard_violations, -c.fitness_score))
-            if rng.random() < 0.70:
+            if rng.random() < cx_rate:
                 child = crossover_chromosomes(
                     p1,
                     p2,
@@ -957,25 +990,27 @@ def run_genetic_algorithm(
                     unavail_inst=unavail_inst,
                     unavail_room=unavail_room,
                     compatible_rooms_by_session=comp_map,
+                    constraints_config=constraints_config,
                 )
-                do_mutate = rng.random() < 0.65
+                do_mutate = rng.random() < max(0.35, min(0.90, mut_rate * 2.5))
             else:
                 child = p1.clone()
-                do_mutate = True
+                do_mutate = mut_rate > 0.0
 
-            if do_mutate:
+            if do_mutate and mut_rate > 0.0:
                 child = mutate_chromosome(
                     child,
                     sessions,
                     rooms,
                     time_config,
                     rng,
-                    mutation_rate=0.22,
+                    mutation_rate=mut_rate,
                     unavail_inst=unavail_inst,
                     unavail_room=unavail_room,
                     compatible_rooms_by_session=comp_map,
                     weights=weights,
                     student_preferences=student_preferences,
+                    constraints_config=constraints_config,
                 )
             evaluate_timetable_fitness(
                 child,
@@ -988,6 +1023,7 @@ def run_genetic_algorithm(
                 instructor_preferences=instructor_preferences,
                 unavailable_instructor_slots=unavail_inst,
                 unavailable_room_slots=unavail_room,
+                constraints_config=constraints_config,
             )
             next_gen.append(child)
 

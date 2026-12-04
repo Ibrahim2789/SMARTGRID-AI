@@ -12,9 +12,15 @@ export type PollStatus = 'Pending' | 'Approved' | 'Rejected' | 'Published' | 'Cl
 export type ResultVisibility = 'always' | 'after_vote' | 'after_close';
 export type PollCategory =
   | 'preferred_lecture_timing'
+  | 'lecture_timing'
   | 'preferred_free_day'
   | 'lab_timing_preferences'
+  | 'lab_timing'
   | 'break_schedule_preference'
+  | 'break_and_daily_schedule_preferences'
+  | 'break_preferences'
+  | 'compactness'
+  | 'alternative_scheduling'
   | 'general_suggestion';
 export type OptimizerApprovalStatus =
   | 'pending_review'
@@ -73,8 +79,11 @@ export interface PollDTO {
   batchCode: string;
   batchName: string;
   departmentCode: string;
-  targetScope: 'all_batches' | 'submitting_batch';
+  targetScope: 'all_batches' | 'submitting_batch' | 'selected_batches';
   targetBatchIds?: string[];
+  termId?: string | null;
+  sectionCode?: string | null;
+  expiresAt?: string | null;
   pollCategory?: PollCategory;
   optimizerApprovalStatus?: OptimizerApprovalStatus;
   optimizerRejectionReason?: string | null;
@@ -774,8 +783,13 @@ export async function submitBrQuestion(
     title: string;
     description: string;
     options: string[];
+    startAt?: string | null;
     endAt?: string | null;
-    targetScope?: 'all_batches' | 'submitting_batch';
+    expiresAt?: string | null;
+    termId?: string | null;
+    sectionCode?: string | null;
+    targetBatchIds?: string[];
+    targetScope?: 'all_batches' | 'submitting_batch' | 'selected_batches';
     pollCategory?: PollCategory;
   }
 ): Promise<{ message: string; poll: PollDTO }> {
@@ -785,6 +799,19 @@ export async function submitBrQuestion(
     {
       method: 'POST',
       body: JSON.stringify(payload)
+    }
+  );
+}
+
+export async function closeBrPoll(
+  currentUser: AuthenticatedVotingUser,
+  pollId: string
+): Promise<{ message: string; poll: PollDTO }> {
+  return authorizedFetch<{ message: string; poll: PollDTO }>(
+    `/api/voting/br/polls/${encodeURIComponent(pollId)}/close`,
+    currentUser,
+    {
+      method: 'PATCH'
     }
   );
 }
@@ -944,15 +971,21 @@ export async function updateOptimizerVotingConfigAdmin(
 }
 
 export async function fetchActiveVotingPreferencesAdmin(
-  currentUser: AuthenticatedVotingUser
+  currentUser: AuthenticatedVotingUser,
+  termId?: string
 ): Promise<{
   useVotingPreferences: boolean;
   votingPreferenceInfluence: number;
   lowParticipationThreshold: number;
   batchPreferences: Record<string, Record<string, unknown>>;
   traceability: Array<Record<string, unknown>>;
+  excluded?: Array<Record<string, unknown>>;
+  conflicts?: Array<Record<string, unknown>>;
+  lowParticipationAlerts?: Array<Record<string, unknown>>;
+  advisorySuggestions?: Array<Record<string, unknown>>;
 }> {
-  return authorizedFetch('/api/voting/admin/active-preferences', currentUser);
+  const qs = termId ? `?termId=${encodeURIComponent(termId)}` : '';
+  return authorizedFetch(`/api/voting/admin/active-preferences${qs}`, currentUser);
 }
 
 // =========================================================
@@ -1176,6 +1209,18 @@ export interface SolveOptimizationPayload {
   useVotingPreferences?: boolean;
   votingPreferenceInfluence?: number;
   lowParticipationThreshold?: number;
+  hyperparameters?: {
+    populationSize?: number;
+    generations?: number;
+    crossoverRate?: number;
+    mutationRate?: number;
+    elitismCount?: number;
+    saIterations?: number;
+    initialTemp?: number;
+    coolingRate?: number;
+    tabuIterations?: number;
+    tabuTenure?: number;
+  };
   // Optional stateless simulation arrays (used only by /compare or /validate simulation mode)
   courses?: Array<Record<string, unknown>>;
   sections?: Array<Record<string, unknown>>;
@@ -1183,6 +1228,30 @@ export interface SolveOptimizationPayload {
   studentGroups?: Array<Record<string, unknown>>;
   instructors?: Array<Record<string, unknown>>;
   [key: string]: unknown;
+}
+
+export interface UnplacedDiagnosticItem {
+  sessionId?: string;
+  sectionId?: string;
+  courseCode?: string;
+  batchCode?: string;
+  sectionCode?: string;
+  isLab?: boolean;
+  reasonCode?: string;
+  message?: string;
+}
+
+export interface AlgorithmExecutionSummary {
+  algorithm?: string;
+  seed?: number;
+  hyperparameters?: Record<string, unknown>;
+  stages?: Array<{
+    stage: string;
+    score: number;
+    hardViolations: number;
+    elapsedMs: number;
+  }>;
+  totalElapsedMs?: number;
 }
 
 export interface BackendOptimizationRunResult {
@@ -1196,6 +1265,13 @@ export interface BackendOptimizationRunResult {
   placedSessions: number;
   placedCount: number;
   unplacedCount: number;
+  fullyPlacedSections?: number;
+  partialSections?: Array<{ sectionId: string; placedMeetings: number; requiredMeetings: number }>;
+  unplacedSessions?: string[];
+  unplacedDiagnostics?: UnplacedDiagnosticItem[];
+  softPenaltyTotal?: number;
+  softPenaltyBreakdown?: Record<string, number>;
+  algorithmExecution?: AlgorithmExecutionSummary;
   executionTimeMs: number;
   fitness: BackendFitnessBreakdown;
   fitnessHistory: number[];
@@ -1367,17 +1443,34 @@ export interface BackendAnalyticsOverviewDTO {
   };
 }
 
+export interface StudentPreferenceHistoryItemDTO {
+  termId?: string | null;
+  savedAt: string;
+  cleared?: boolean;
+  summary: string;
+}
+
 export interface BackendStudentPreferenceDTO {
   id?: string;
   institution_id?: string;
   user_id?: string;
   batch_id?: string | null;
-  preferred_time_window: 'morning' | 'midday' | 'afternoon' | 'balanced';
-  avoid_early_8am: boolean;
-  avoid_late_after_4pm: boolean;
-  max_acceptable_gap_minutes: number;
-  max_daily_lectures: number;
+  termId?: string | null;
+  sectionCode?: string | null;
+  hasPreferences?: boolean;
+  preferred_time_window: 'morning' | 'midday' | 'afternoon' | 'balanced' | null;
+  avoid_early_8am: boolean | null;
+  avoid_late_after_4pm: boolean | null;
+  prefer_compact_schedule?: boolean | null;
+  max_acceptable_gap_minutes: number | null;
+  max_daily_lectures: number | null;
+  preferred_lab_window?: 'morning' | 'afternoon' | 'continuous_block' | null;
+  preferred_days?: string[] | null;
   preferred_free_day: string | null;
+  break_schedule_preference?: 'compact' | 'balanced' | null;
+  generalSuggestion?: string;
+  preferenceHistory?: StudentPreferenceHistoryItemDTO[];
+  uiPreferences?: Record<string, unknown>;
   updated_at?: string;
 }
 
@@ -1385,13 +1478,25 @@ export interface BackendInstructorPreferenceDTO {
   id?: string;
   institution_id?: string;
   instructor_id: string;
+  hasSavedPreferences?: boolean;
   preferred_days: string[];
   preferred_start_time: string;
   preferred_end_time: string;
   avoid_back_to_back_more_than: number;
   max_consecutive_hours?: number;
+  max_weekly_hours?: number;
+  max_daily_classes?: number;
   prefer_compact_schedule: boolean;
   notes?: string;
+  unavailable_slots?: string[];
+  unavailableSlotItems?: Array<{
+    day: string;
+    startTime: string;
+    endTime: string;
+    timeSlot: string;
+    reason?: string;
+    token?: string;
+  }>;
   updated_at?: string;
 }
 
@@ -2047,10 +2152,12 @@ export async function fetchStudentsBackend(
 }
 
 export async function fetchStudentPreferencesBackend(
-  currentUser: AuthenticatedVotingUser
+  currentUser: AuthenticatedVotingUser,
+  termId?: string
 ): Promise<BackendStudentPreferenceDTO[]> {
+  const qs = termId ? `?termId=${encodeURIComponent(termId)}` : '';
   const res = await authorizedFetch<{ preferences: BackendStudentPreferenceDTO[] }>(
-    '/api/preferences/student',
+    `/api/preferences/student${qs}`,
     currentUser
   );
   return res.preferences || [];
@@ -2283,6 +2390,11 @@ export interface SolveOptimizationApiResponse {
   fitnessHistory?: number[];
   preValidation?: BackendPreValidationReport;
   validationReport?: Record<string, unknown>;
+  unplacedSessions?: string[];
+  unplacedDiagnostics?: UnplacedDiagnosticItem[];
+  softPenaltyTotal?: number;
+  softPenaltyBreakdown?: Record<string, number>;
+  algorithmExecution?: AlgorithmExecutionSummary;
   timeConfig?: Record<string, unknown>;
   entries?: BackendOptimizationEntry[];
   assignments?: Record<string, BackendOptimizationAssignment>;
@@ -2347,7 +2459,7 @@ export async function solveOptimizationApi(
       placedCount: result.placedCount ?? Object.keys(result.assignments || {}).length,
       unplacedCount: result.unplacedCount ?? 0,
       conflictCount: result.hardConstraintViolations ?? 0,
-      roomUtilization: result.fitness?.roomUtilization ?? 82.0,
+      roomUtilization: result.fitness?.roomUtilization ?? 0,
       solverEngine: `Python FastAPI (${result.algorithm})`,
       totalScore: result.fitness?.totalScore,
       studentSatisfaction: result.fitness?.studentSatisfaction,
@@ -2362,6 +2474,11 @@ export async function solveOptimizationApi(
     fitnessHistory: result.fitnessHistory,
     preValidation: result.preValidation,
     validationReport: result.validationReport,
+    unplacedSessions: result.unplacedSessions,
+    unplacedDiagnostics: result.unplacedDiagnostics,
+    softPenaltyTotal: result.softPenaltyTotal,
+    softPenaltyBreakdown: result.softPenaltyBreakdown,
+    algorithmExecution: result.algorithmExecution,
     timeConfig: result.timeConfig,
     entries: result.entries,
     assignments: result.assignments
@@ -2705,6 +2822,7 @@ export interface ValidationReportDTO {
       message: string;
     }>;
     creditSummary: Record<string, any>;
+    unplacedDiagnostics?: UnplacedDiagnosticItem[];
   };
   versionName?: string;
   versionStatus?: string;

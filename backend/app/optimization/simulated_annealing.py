@@ -29,13 +29,18 @@ def _generate_gap_aware_neighbor(
     comp_map: Optional[Dict[str, List[Dict[str, Any]]]] = None,
     weights: Optional[Dict[str, float]] = None,
     student_preferences: Optional[List[Dict[str, Any]]] = None,
+    constraints_config: Optional[Dict[str, Any]] = None,
 ) -> Optional[TimetableChromosome]:
     """Propose a valid move (fairness swap/relocation when student_fairness > 0, or gap/preference-aware move) without changing staff."""
     unlocked = [s for s in sessions if not s.is_locked and s.session_id in chromo.genes]
     if not unlocked:
         return None
 
-    u_inst = unavail_inst or {}
+    c_cfg = constraints_config or {}
+    enforce_unavail = bool(c_cfg.get("respect_instructor_unavailability", True))
+    enforce_same_day_dup = bool(c_cfg.get("prevent_same_day_duplicate_course", True))
+    enforce_friday_policy = bool(c_cfg.get("enforce_friday_policy", True))
+    u_inst = (unavail_inst or {}) if enforce_unavail else {}
     u_room = unavail_room or {}
     room_map = comp_map or _build_compatible_rooms_map(sessions, rooms)
 
@@ -84,12 +89,12 @@ def _generate_gap_aware_neighbor(
 
     sess = rng.choice(unlocked)
     cur_gene = chromo.genes[sess.session_id]
-    eligible_days = [d for d in time_config.working_days if not (d == "Fri" and not sess.friday_eligible)]
+    eligible_days = [d for d in time_config.working_days if not (enforce_friday_policy and d == "Fri" and not sess.friday_eligible)]
     if not eligible_days:
         return None
 
     sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
-    enforces_unique_day = (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, len(eligible_days))
+    enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, len(eligible_days))
     candidate_days = [
         d
         for d in eligible_days
@@ -200,9 +205,12 @@ def run_simulated_annealing(
     max_iterations: int = 70,
     seed: int = 42,
     deadline: Optional[float] = None,
+    constraints_config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     rng = random.Random(seed)
-    unavail_inst = normalize_unavailable_slots_map(unavailable_instructor_slots, instructors)
+    c_cfg = constraints_config or {}
+    enforce_unavail = bool(c_cfg.get("respect_instructor_unavailability", True))
+    unavail_inst = normalize_unavailable_slots_map(unavailable_instructor_slots, instructors) if enforce_unavail else {}
     unavail_room = normalize_unavailable_slots_map(unavailable_room_slots, None)
     comp_map = _build_compatible_rooms_map(sessions, rooms)
 
@@ -218,12 +226,14 @@ def run_simulated_annealing(
         instructor_preferences=instructor_preferences,
         unavailable_instructor_slots=unavail_inst,
         unavailable_room_slots=unavail_room,
+        constraints_config=constraints_config,
     )
     best = current.clone()
-    temp = initial_temp
+    temp = max(0.1, float(initial_temp))
+    cool = max(0.5, min(0.999, float(cooling_rate)))
     history: List[float] = [best.fitness_score]
 
-    for _ in range(max_iterations):
+    for _ in range(max(1, int(max_iterations))):
         if deadline is not None and time.perf_counter() >= deadline:
             break
         neighbor = _generate_gap_aware_neighbor(
@@ -237,9 +247,10 @@ def run_simulated_annealing(
             comp_map=comp_map,
             weights=weights,
             student_preferences=student_preferences,
+            constraints_config=constraints_config,
         )
         if neighbor is None:
-            temp *= cooling_rate
+            temp *= cool
             history.append(best.fitness_score)
             continue
 
@@ -254,11 +265,12 @@ def run_simulated_annealing(
             instructor_preferences=instructor_preferences,
             unavailable_instructor_slots=unavail_inst,
             unavailable_room_slots=unavail_room,
+            constraints_config=constraints_config,
         )
 
-        # Never accept an increase in hard violations over feasible current
-        if neighbor.hard_violations > current.hard_violations:
-            temp *= cooling_rate
+        # Never accept an increase in hard violations (including 0 -> >0)
+        if neighbor.hard_violations > current.hard_violations or (current.hard_violations == 0 and neighbor.hard_violations > 0):
+            temp *= cool
             history.append(best.fitness_score)
             continue
 
@@ -268,7 +280,7 @@ def run_simulated_annealing(
             if (current.hard_violations, -current.fitness_score) < (best.hard_violations, -best.fitness_score):
                 best = current.clone()
 
-        temp *= cooling_rate
+        temp *= cool
         history.append(best.fitness_score)
 
     return {

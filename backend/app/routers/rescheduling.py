@@ -125,6 +125,7 @@ async def report_disruption_and_reschedule(request: Request) -> Dict[str, Any]:
             unavailable_instructor_slots=inputs["unavailable_instructor_slots"],
             unavailable_room_slots=inputs["unavailable_room_slots"],
             algorithm="hybrid_dsatur_ga_sa",
+            constraints_config=inputs.get("constraints_config"),
         )
         current_assignments = initial_run["assignments"]
 
@@ -132,11 +133,73 @@ async def report_disruption_and_reschedule(request: Request) -> Dict[str, Any]:
         body.get("affectedResourceId")
         or body.get("instructorId")
         or body.get("roomId")
-        or "inst-turing"
-    )
-    affected_days = body.get("affectedDays") or ([body["day"]] if body.get("day") else ["Mon"])
-    affected_start_times = body.get("affectedStartTimes") or body.get("slots") or ["09:00", "10:00"]
+        or body.get("courseId")
+        or ""
+    ).strip()
 
+    valid_inst_ids = {str(i.get("id")) for i in (inputs.get("instructors") or []) if i.get("id")}
+    valid_room_ids = {str(r.get("id") or r.get("code")) for r in (inputs.get("rooms_raw") or []) if (r.get("id") or r.get("code"))}
+    valid_course_refs = {
+        str(x)
+        for c in (inputs.get("courses") or [])
+        for x in (c.get("id"), c.get("code"))
+        if x
+    }
+    valid_section_refs = {
+        str(x)
+        for s in (inputs.get("sections") or [])
+        for x in (s.get("id"), s.get("courseId"), s.get("courseCode"))
+        if x
+    }
+
+    if disruption_type in ("instructor_unavailable", "lab_engineer_unavailable"):
+        if not affected_resource_id or affected_resource_id not in valid_inst_ids:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": f"Valid affectedResourceId (instructor/lab engineer ID in institution {uni_id}) is required for {disruption_type}.",
+                    "disruptionType": disruption_type,
+                },
+            )
+    elif disruption_type in ("room_unavailable", "lab_unavailable"):
+        if not affected_resource_id or affected_resource_id not in valid_room_ids:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": f"Valid affectedResourceId (classroom/laboratory ID in institution {uni_id}) is required for {disruption_type}.",
+                    "disruptionType": disruption_type,
+                },
+            )
+    elif disruption_type == "forced_course_move":
+        if not affected_resource_id or (affected_resource_id not in valid_course_refs and affected_resource_id not in valid_section_refs):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": f"Valid affectedResourceId (course or section ID in institution {uni_id}) is required for {disruption_type}.",
+                    "disruptionType": disruption_type,
+                },
+            )
+    elif disruption_type == "capacity_or_equipment_changed":
+        if affected_resource_id and affected_resource_id not in valid_room_ids:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": f"Room/laboratory '{affected_resource_id}' not found in institution {uni_id}.",
+                    "disruptionType": disruption_type,
+                },
+            )
+
+    raw_days = body.get("affectedDays")
+    if not raw_days:
+        raw_days = [body["day"]] if body.get("day") else list(inputs["time_config"].working_days[:1] or ["Mon"])
+    affected_days = [str(d).strip()[:3].capitalize() for d in raw_days if str(d).strip()]
+
+    raw_times = body.get("affectedStartTimes") or body.get("slots")
+    if not raw_times:
+        raw_times = list(inputs["time_config"].generate_daily_lecture_slots())
+    affected_start_times = [str(s).strip() for s in raw_times if str(s).strip()]
+
+    hp = body.get("hyperparameters") if isinstance(body.get("hyperparameters"), dict) else {}
     proposal_result = generate_rescheduling_proposal(
         disruption_type=disruption_type,
         affected_resource_id=affected_resource_id,
@@ -153,6 +216,9 @@ async def report_disruption_and_reschedule(request: Request) -> Dict[str, Any]:
         instructors=inputs["instructors"],
         unavailable_instructor_slots=inputs["unavailable_instructor_slots"],
         unavailable_room_slots=inputs["unavailable_room_slots"],
+        max_iterations=max(1, min(100, int(hp.get("tabuIterations") or hp.get("maxIterations") or body.get("maxIterations") or 25))),
+        tabu_tenure=max(1, min(30, int(hp.get("tabuTenure") or body.get("tabuTenure") or 7))),
+        constraints_config=inputs.get("constraints_config"),
     )
 
     disruption_id = f"disr-{uuid.uuid4().hex[:8]}"
@@ -408,17 +474,25 @@ def approve_rescheduling_proposal(proposalId: str, request: Request) -> Dict[str
                     },
                 )
 
-        client.update(
-            "rescheduling_proposals",
-            {"id": f"eq.{proposalId}"},
-            {"status": "approved", "reviewed_by": auth_user.get("userId"), "updated_at": current_iso},
-        )
-        if prop.get("disruption_id"):
-            client.update("disruptions", {"id": f"eq.{prop['disruption_id']}"}, {"status": "resolved"})
+        remaining_hard = int(prop.get("remaining_hard_violations") or 0)
+        if remaining_hard > 0:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": f"Cannot approve rescheduling proposal {proposalId}: {remaining_hard} remaining hard constraint violation(s).",
+                    "remainingHardViolations": remaining_hard,
+                },
+            )
 
-        # Archive ONLY overlapping published timetable versions in this institution
-        _archive_overlapping_published_versions(client, uni_id, new_tt_id, target_scope, current_iso)
+        if not entries:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": f"Cannot approve rescheduling proposal {proposalId}: proposal contains zero valid timetable entries.",
+                },
+            )
 
+        # Insert proposed version as draft first and run authoritative validation before archiving/publishing
         client.insert(
             "timetable_versions",
             {
@@ -427,21 +501,64 @@ def approve_rescheduling_proposal(proposalId: str, request: Request) -> Dict[str
                 "semester_id": target_semester_id,
                 "name": f"Adaptive Rescheduled Timetable ({current_iso[:10]})",
                 "version_number": "1.1.0",
-                "status": "published",
+                "status": "draft",
                 "algorithm_used": "tabu_search",
-                "hard_violations_count": int(prop.get("remaining_hard_violations") or 0),
+                "hard_violations_count": remaining_hard,
                 "overall_fitness_score": float(prop.get("proposed_quality_score") or 0.0),
                 "created_by": auth_user.get("userId"),
-                "approved_by": auth_user.get("userId"),
-                "published_at": current_iso,
+                "published_at": None,
                 "created_at": current_iso,
             },
         )
+        client.insert("timetable_entries", entries)
+        validation_row = _generate_and_store_validation_report(client, uni_id, new_tt_id)
 
-        if entries:
-            client.insert("timetable_entries", entries)
-            _sync_sections_from_version_entries(client, uni_id, entries)
-            _generate_and_store_validation_report(client, uni_id, new_tt_id)
+        val_status = str(validation_row.get("validation_status") or "").upper()
+        val_hard = int(validation_row.get("total_hard_violations") or 0)
+        val_unsched = int(validation_row.get("total_unscheduled_sessions") or 0)
+        if val_status in ("INVALID", "INCOMPLETE") or val_hard > 0 or val_unsched > 0:
+            for tbl, flt in (
+                ("timetable_validation_reports", {"timetable_version_id": f"eq.{new_tt_id}"}),
+                ("timetable_entries", {"timetable_version_id": f"eq.{new_tt_id}"}),
+                ("timetable_versions", {"id": f"eq.{new_tt_id}"}),
+            ):
+                try:
+                    client.delete(tbl, flt)
+                except Exception:
+                    pass
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": (
+                        f"Cannot publish rescheduling proposal {proposalId}: validation failed with status "
+                        f"'{val_status}' ({val_hard} hard violation(s), {val_unsched} unscheduled session(s))."
+                    ),
+                    "validationStatus": val_status,
+                    "hardViolations": val_hard,
+                    "unscheduledSessions": val_unsched,
+                    "validationReport": validation_row.get("report_data"),
+                },
+            )
+
+        # Archive ONLY overlapping published timetable versions, then promote verified draft -> published
+        _archive_overlapping_published_versions(client, uni_id, new_tt_id, target_scope, current_iso)
+        client.update(
+            "timetable_versions",
+            {"id": f"eq.{new_tt_id}"},
+            {
+                "status": "published",
+                "approved_by": auth_user.get("userId"),
+                "published_at": current_iso,
+            },
+        )
+        _sync_sections_from_version_entries(client, uni_id, entries)
+        client.update(
+            "rescheduling_proposals",
+            {"id": f"eq.{proposalId}"},
+            {"status": "approved", "reviewed_by": auth_user.get("userId"), "updated_at": current_iso},
+        )
+        if prop.get("disruption_id"):
+            client.update("disruptions", {"id": f"eq.{prop['disruption_id']}"}, {"status": "resolved"})
 
         if isinstance(proposed_assign, dict) and proposed_assign:
             client.insert(

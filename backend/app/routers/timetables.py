@@ -27,6 +27,7 @@ from app.deps import (
     write_audit_log,
 )
 from app.optimization.constraints import (
+    diagnose_unplaceable_session,
     expand_sections_to_sessions,
     format_minutes_24h,
     normalize_rooms_input,
@@ -1137,15 +1138,18 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
                     )
                     entry_metadata[sess.session_id] = e
 
+    unavail_inst_dict = _coerce_slot_dict(inputs["unavailable_instructor_slots"])
+    unavail_room_dict = _coerce_slot_dict(inputs["unavailable_room_slots"])
     report = validate_timetable_assignments(
         candidate_assignments,
         sessions,
         norm_rooms,
         inputs["time_config"],
         instructors=inputs["instructors"],
-        unavailable_instructor_slots=_coerce_slot_dict(inputs["unavailable_instructor_slots"]),
-        unavailable_room_slots=_coerce_slot_dict(inputs["unavailable_room_slots"]),
+        unavailable_instructor_slots=unavail_inst_dict,
+        unavailable_room_slots=unavail_room_dict,
         entry_metadata=entry_metadata,
+        constraints_config=inputs.get("constraints_config"),
     )
 
     total_req = len(sessions) if sessions else len(entries)
@@ -1193,10 +1197,9 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
     current_iso = now_iso()
     report_id = f"tvr-{uuid.uuid4().hex[:10]}"
 
-    assigned_staff_sessions = sum(
-        1 for s in sessions
-        if s.instructor_id and (not s.is_lab or s.lab_engineer_id or s.instructor_id)
-    )
+    assigned_lecture_sessions = sum(1 for s in sessions if not s.is_lab and bool(s.instructor_id))
+    assigned_lab_sessions = sum(1 for s in sessions if s.is_lab and bool(s.lab_engineer_id or s.instructor_id))
+    assigned_staff_sessions = assigned_lecture_sessions + assigned_lab_sessions
     credit_fulfillment = {
         "requiredSessions": total_req,
         "scheduledSessions": total_sch,
@@ -1207,13 +1210,28 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
     staff_integrity = {
         "totalInstructors": len(inputs["instructors"]),
         "assignedSessions": assigned_staff_sessions,
+        "assignedLectureSessions": assigned_lecture_sessions,
+        "assignedLabSessions": assigned_lab_sessions,
         "unassignedSessions": max(0, len(sessions) - assigned_staff_sessions),
         "scheduledSessions": total_sch,
     }
 
+    unplaced_diagnostics = [
+        diagnose_unplaceable_session(
+            sess=s,
+            rooms=norm_rooms,
+            time_config=inputs["time_config"],
+            unavailable_instructor_slots=unavail_inst_dict,
+            unavailable_room_slots=unavail_room_dict,
+        )
+        for s in sessions
+        if s.session_id not in candidate_assignments
+    ]
+
     report_dict = report.to_dict()
     report_dict["scope"] = version_scope
     report_dict["scopeSource"] = scope_source
+    report_dict["unplacedDiagnostics"] = unplaced_diagnostics
     db_row = {
         "id": report_id,
         "institution_id": uni_id,

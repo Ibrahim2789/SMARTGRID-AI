@@ -501,15 +501,21 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
   );
 
   const avgSoftSatisfaction = useMemo(() => {
-    const enabledSoft = softConstraintsList.filter(c => c.enabled);
-    if (enabledSoft.length === 0) return 96;
-    const avgWeight =
-      enabledSoft.reduce((acc, c) => acc + c.weight, 0) / enabledSoft.length;
-    return Math.min(99, Math.max(88, Math.round(91 + (avgWeight / 100) * 7)));
-  }, [softConstraintsList]);
+    if (publishedScenario?.metrics?.satisfactionScore !== undefined) {
+      return Math.round(publishedScenario.metrics.satisfactionScore);
+    }
+    const backendSat = backendAnalytics?.latestOptimizationRun?.metrics?.studentSatisfaction;
+    if (backendSat !== undefined && backendSat !== null) {
+      return Math.round(Number(backendSat));
+    }
+    if (store.sections.length === 0) return 0;
+    return Math.round((allScheduledSections.length / store.sections.length) * 100);
+  }, [publishedScenario, backendAnalytics, allScheduledSections.length, store.sections.length]);
 
   const stabilityScore =
-    store.sections.length > 0 ? Math.min(99, 90 + pinnedSections * 2) : 96;
+    store.sections.length > 0
+      ? Math.round((allScheduledSections.length / store.sections.length) * 100)
+      : 0;
 
   // =========================================================================
   // COMPUTED DATA FOR SCREEN 3: SCHEDULE HISTORY & PROPOSALS
@@ -1485,7 +1491,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                         </span>
                         <span className="text-[#E4E2DA]">·</span>
                         <span className={rule.enabled ? 'font-semibold text-[#171717]' : 'text-[#77766F]'}>
-                          {rule.enabled ? `${Math.min(99, 86 + Math.round(rule.weight / 8))}% Met` : 'Paused'}
+                          {rule.enabled ? 'Active' : 'Paused'}
                         </span>
                       </div>
                     </div>
@@ -1584,13 +1590,15 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                       Hard Resource Clashes (Faculty / Room / Cohort)
                     </td>
                     <td className="py-3 px-4 font-mono-tabular text-[#77766F]">
-                      14 overlapping slots
+                      {backendAnalytics?.latestOptimizationRun?.dsaturInitialFitness != null
+                        ? `DSatur seed: ${Number(backendAnalytics.latestOptimizationRun.dsaturInitialFitness).toFixed(1)}`
+                        : 'No separate prior snapshot'}
                     </td>
                     <td className="py-3 px-4 font-mono-tabular font-bold text-[#171717]">
                       {conflicts.length} clashes
                     </td>
-                    <td className="py-3 px-5 text-right font-mono-tabular font-semibold text-[#1B5E20]">
-                      -100% Resolved
+                    <td className="py-3 px-5 text-right font-mono-tabular font-semibold text-[#171717]">
+                      {conflicts.length === 0 ? '0 Remaining' : `${conflicts.length} Unresolved`}
                     </td>
                   </tr>
 
@@ -1599,13 +1607,13 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                       Continuous {computedTiming.labDurationHoursLabel} Laboratory Blocks
                     </td>
                     <td className="py-3 px-4 font-mono-tabular text-[#77766F]">
-                      Fragmented single-period slots
+                      {totalLabs} lab offering{totalLabs === 1 ? '' : 's'}
                     </td>
                     <td className="py-3 px-4 font-mono-tabular font-bold text-[#171717]">
-                      {placedLabs} / {totalLabs} continuous 3-slot blocks
+                      {placedLabs} / {totalLabs} continuous blocks
                     </td>
-                    <td className="py-3 px-5 text-right font-mono-tabular font-semibold text-[#1B5E20]">
-                      100% Contiguous
+                    <td className="py-3 px-5 text-right font-mono-tabular font-semibold text-[#171717]">
+                      {totalLabs > 0 ? `${Math.round((placedLabs / totalLabs) * 100)}% Placed` : 'None Scheduled'}
                     </td>
                   </tr>
 
@@ -1613,12 +1621,16 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                     <td className="py-3 px-5 font-semibold text-[#171717]">
                       Faculty Preferred Day &amp; Window Alignment
                     </td>
-                    <td className="py-3 px-4 font-mono-tabular text-[#77766F]">71.5% match</td>
+                    <td className="py-3 px-4 font-mono-tabular text-[#77766F]">—</td>
                     <td className="py-3 px-4 font-mono-tabular font-bold text-[#171717]">
-                      {publishedScenario?.metrics.instructorSatisfaction || 98.8}% match
+                      {Number(
+                        backendAnalytics?.latestOptimizationRun?.metrics?.instructorSatisfaction ??
+                          publishedScenario?.metrics.instructorSatisfaction ??
+                          0
+                      ).toFixed(1)}% match
                     </td>
                     <td className="py-3 px-5 text-right font-mono-tabular font-semibold text-[#171717]">
-                      +27.3% Alignment
+                      Measured by Solver
                     </td>
                   </tr>
 
@@ -1626,12 +1638,16 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                     <td className="py-3 px-5 font-semibold text-[#171717]">
                       Student Cohort Compactness &amp; Transit Score
                     </td>
-                    <td className="py-3 px-4 font-mono-tabular text-[#77766F]">74.0% compactness</td>
+                    <td className="py-3 px-4 font-mono-tabular text-[#77766F]">—</td>
                     <td className="py-3 px-4 font-mono-tabular font-bold text-[#171717]">
-                      {publishedScenario?.metrics.studentTransitScore || 96.5}% compactness
+                      {Number(
+                        backendAnalytics?.latestOptimizationRun?.metrics?.compactnessScore ??
+                          publishedScenario?.metrics.studentTransitScore ??
+                          0
+                      ).toFixed(1)}% compactness
                     </td>
                     <td className="py-3 px-5 text-right font-mono-tabular font-semibold text-[#171717]">
-                      +22.5% Gap Reduction
+                      Measured by Solver
                     </td>
                   </tr>
                 </tbody>
@@ -1709,7 +1725,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                 </div>
                 <div className="flex items-baseline gap-2">
                   <span className="font-serif-editorial text-2xl font-bold text-[#171717] font-mono-tabular">
-                    {publishedScenario?.metrics.satisfactionScore || 99.4}%
+                    {publishedScenario?.metrics.satisfactionScore ?? 0}%
                   </span>
                   <span className="text-xs font-mono-tabular text-[#1B5E20] font-semibold">
                     ({publishedScenario?.metrics.clashCount ?? 0} clashes)

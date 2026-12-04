@@ -40,6 +40,14 @@ export interface GenerationResultSummary {
   validationStatus: string;
   reportId?: string;
   statusNote?: string;
+  algorithmSummary?: string;
+  unplacedDiagnostics?: Array<{
+    courseCode?: string;
+    batchCode?: string;
+    sectionCode?: string;
+    reasonCode?: string;
+    message?: string;
+  }>;
 }
 
 interface GenerationProgressScreenProps {
@@ -284,8 +292,32 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
             </div>
           </div>
 
+          {resultSummary.algorithmSummary && (
+            <p className="text-[11px] font-mono-tabular text-[#57564F]">
+              {resultSummary.algorithmSummary}
+            </p>
+          )}
+
           {resultSummary.statusNote && (
             <p className="text-[11px] text-[#57564F]">{resultSummary.statusNote}</p>
+          )}
+
+          {resultSummary.unplacedDiagnostics && resultSummary.unplacedDiagnostics.length > 0 && (
+            <div className="p-3 rounded-lg bg-white border border-[#E4E2DA] space-y-1.5">
+              <div className="text-[11px] font-semibold text-[#8B1E1E]">
+                Unplaced Session Diagnostics ({resultSummary.unplacedDiagnostics.length})
+              </div>
+              <ul className="list-disc list-inside space-y-1 text-[11px] text-[#57564F]">
+                {resultSummary.unplacedDiagnostics.slice(0, 6).map((d, idx) => (
+                  <li key={idx}>
+                    <span className="font-mono-tabular font-semibold text-[#171717]">
+                      {d.courseCode || 'Course'} ({d.batchCode || d.sectionCode || 'Batch'})
+                    </span>
+                    : {d.message || d.reasonCode || 'Unable to place session'}
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
         </div>
       )}

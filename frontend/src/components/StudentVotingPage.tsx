@@ -11,6 +11,7 @@ import {
   RefreshCw,
   EyeOff
 } from 'lucide-react';
+import { useInstitutionalData } from '../data/store';
 import {
   AuthenticatedVotingUser,
   PollDTO,
@@ -20,6 +21,28 @@ import {
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
 import { SkeletonBlock, InlineButtonLoader } from './loading';
+
+function formatPollCategoryLabel(cat?: string): string {
+  switch (cat) {
+    case 'preferred_lecture_timing':
+    case 'lecture_timing':
+      return 'Lecture Timing';
+    case 'preferred_free_day':
+      return 'Free Day';
+    case 'lab_timing_preferences':
+    case 'lab_timing':
+      return 'Lab Timing';
+    case 'break_schedule_preference':
+    case 'break_and_daily_schedule_preferences':
+    case 'break_preferences':
+    case 'compactness':
+      return 'Break & Compactness';
+    case 'alternative_scheduling':
+      return 'Alternative Scheduling';
+    default:
+      return 'Advisory Suggestion';
+  }
+}
 
 interface StudentVotingPageProps {
   currentUser: AuthenticatedVotingUser;
@@ -32,6 +55,7 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
   currentUser,
   onUserSynced
 }) => {
+  const store = useInstitutionalData();
   const [polls, setPolls] = useState<PollDTO[]>([]);
   const [batches, setBatches] = useState<BatchDTO[]>([]);
   const [syncedUser, setSyncedUser] = useState<AuthenticatedVotingUser>(currentUser);
@@ -319,10 +343,26 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
             const currentSelectedOption =
               selectedOptions[poll.id] || poll.myVotedOptionId || '';
 
+            const isEligibleBatch =
+              poll.targetScope === 'all_batches' ||
+              (poll.targetScope === 'submitting_batch' && syncedUser.batchId === poll.batchId) ||
+              (poll.targetScope === 'selected_batches' &&
+                (!poll.targetBatchIds?.length ||
+                  (syncedUser.batchId ? poll.targetBatchIds.includes(syncedUser.batchId) : false)));
+            const isEligibleSection =
+              !poll.sectionCode ||
+              !syncedUser.section ||
+              syncedUser.section.trim().toUpperCase() === poll.sectionCode.trim().toUpperCase();
+            const isEligibleVoter = isEligibleBatch && isEligibleSection;
+
             const canCastVoteNow =
               isStudentRole &&
+              isEligibleVoter &&
               poll.isActiveVotingWindow &&
               !poll.hasVoted;
+
+            const pollTerm = poll.termId ? store.terms.find(t => t.id === poll.termId) : null;
+            const isAdvisory = poll.pollCategory === 'general_suggestion';
 
             return (
               <article
@@ -335,6 +375,18 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
                     <span className="font-mono-tabular font-bold text-[#171717]">
                       {poll.batchCode}
                     </span>
+                    {pollTerm && (
+                      <>
+                        <span>·</span>
+                        <span className="font-semibold text-[#171717]">{pollTerm.code || pollTerm.name}</span>
+                      </>
+                    )}
+                    {poll.sectionCode && (
+                      <>
+                        <span>·</span>
+                        <span className="font-mono-tabular text-[#171717]">Sec {poll.sectionCode}</span>
+                      </>
+                    )}
                     <span>·</span>
                     <span>
                       {poll.brGenderRole === 'female'
@@ -345,7 +397,24 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
                     <span>{poll.submittedByName}</span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-3 text-xs font-semibold">
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs font-semibold">
+                    <span className="px-2 py-0.5 rounded-md bg-[#F7F6EF] border border-[#E4E2DA] text-[#57564F] text-[11px]">
+                      {formatPollCategoryLabel(poll.pollCategory)}
+                    </span>
+                    {isAdvisory ? (
+                      <span className="px-2 py-0.5 rounded-md bg-[#EDEAE0] text-[#57564F] text-[11px]">
+                        Advisory Only
+                      </span>
+                    ) : poll.optimizerApprovalStatus === 'approved_for_optimizer' ? (
+                      <span className="px-2 py-0.5 rounded-md bg-[#E8F8E0] text-[#1B5E20] text-[11px]">
+                        Approved for Optimizer
+                      </span>
+                    ) : poll.optimizerApprovalStatus === 'rejected_from_optimizer' ? (
+                      <span className="px-2 py-0.5 rounded-md bg-[#FDE8E8] text-[#8B1E1E] text-[11px]">
+                        Excluded from Optimizer
+                      </span>
+                    ) : null}
+
                     {poll.hasVoted && (
                       <span className="inline-flex items-center gap-1 text-[#1B5E20]">
                         <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
@@ -585,6 +654,20 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
                       >
                         <Lock className="w-4 h-4" />
                         <span>Voting Closed</span>
+                      </button>
+                    ) : isStudentRole && !isEligibleVoter ? (
+                      <button
+                        type="button"
+                        disabled
+                        title={!isEligibleBatch ? `Restricted to ${poll.batchCode}` : `Restricted to Section ${poll.sectionCode}`}
+                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#EDEAE0] text-[#57564F] text-xs font-semibold cursor-not-allowed"
+                      >
+                        <Lock className="w-4 h-4" />
+                        <span>
+                          {!isEligibleBatch
+                            ? `Restricted to ${poll.batchCode}`
+                            : `Restricted to Section ${poll.sectionCode}`}
+                        </span>
                       </button>
                     ) : isStudentRole ? (
                       <button

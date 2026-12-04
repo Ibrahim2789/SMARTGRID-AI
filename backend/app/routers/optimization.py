@@ -327,6 +327,7 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
     requested_algo = str(body.get("algorithm") or "hybrid_dsatur_ga_sa").strip()
     algorithm = requested_algo if requested_algo in ALLOWED_ALGORITHMS else "hybrid_dsatur_ga_sa"
 
+    seed_val = int(body.get("seed") or 42)
     pipeline_result = run_hybrid_timetable_pipeline(
         sections=inputs["sections"],
         courses=inputs["courses"],
@@ -340,6 +341,10 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
         instructor_preferences=inputs["instructor_preferences"],
         unavailable_instructor_slots=inputs["unavailable_instructor_slots"],
         unavailable_room_slots=inputs["unavailable_room_slots"],
+        seed=seed_val,
+        constraints_config=inputs.get("constraints_config"),
+        hyperparameters=hyperparams,
+        current_assignments=body.get("currentAssignments"),
     )
 
     run_id = f"opt-{uuid.uuid4().hex[:8]}"
@@ -547,6 +552,10 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
                     "summaryMetrics": fb,
                     "timeConfig": pipeline_result.get("timeConfig"),
                     "preValidation": pipeline_result.get("preValidation"),
+                    "algorithmExecution": pipeline_result.get("algorithmExecution"),
+                    "unplacedDiagnostics": pipeline_result.get("unplacedDiagnostics"),
+                    "softPenaltyTotal": pipeline_result.get("softPenaltyTotal"),
+                    "softPenaltyBreakdown": pipeline_result.get("softPenaltyBreakdown"),
                     "votingConfig": voting_config,
                     "votingTraceability": voting_traceability,
                 },
@@ -672,6 +681,7 @@ async def validate_timetable_endpoint(request: Request) -> Dict[str, Any]:
         instructors=inputs["instructors"],
         unavailable_instructor_slots=_coerce_slot_dict(inputs["unavailable_instructor_slots"]),
         unavailable_room_slots=_coerce_slot_dict(inputs["unavailable_room_slots"]),
+        constraints_config=inputs.get("constraints_config"),
     )
     return {
         "valid": report.is_valid,
@@ -709,6 +719,9 @@ async def compare_optimization(request: Request) -> Dict[str, Any]:
         instructor_preferences=inputs["instructor_preferences"],
         unavailable_instructor_slots=inputs["unavailable_instructor_slots"],
         unavailable_room_slots=inputs["unavailable_room_slots"],
+        seed=int(body.get("seed") or 42),
+        constraints_config=inputs.get("constraints_config"),
+        hyperparameters=body.get("hyperparameters"),
     )
     comparison["evaluationMode"] = "simulation" if is_simulation else "authoritative"
     comparison["scope"] = inputs.get("scope")

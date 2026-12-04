@@ -29,6 +29,8 @@ def compare_optimization_algorithms(
     unavailable_instructor_slots: Optional[Any] = None,
     unavailable_room_slots: Optional[Any] = None,
     seed: int = 42,
+    constraints_config: Optional[Dict[str, Any]] = None,
+    hyperparameters: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     algorithms = [
         ("dsatur_only", "DSatur Graph Coloring Initial Schedule"),
@@ -56,6 +58,8 @@ def compare_optimization_algorithms(
             unavailable_instructor_slots=unavailable_instructor_slots,
             unavailable_room_slots=unavailable_room_slots,
             seed=seed,
+            constraints_config=constraints_config,
+            hyperparameters=hyperparameters,
         )
         score = float(res["fitness"]["totalScore"])
         if baseline_score is None:
@@ -77,6 +81,8 @@ def compare_optimization_algorithms(
                 "fairnessScore": res["fitness"]["fairnessScore"],
                 "leastSatisfiedBatchScore": res["fitness"]["leastSatisfiedBatchScore"],
                 "roomUtilization": res["fitness"]["roomUtilization"],
+                "softPenaltyTotal": res.get("softPenaltyTotal", 0.0),
+                "unplacedSessionsCount": len(res.get("unplacedSessions") or []),
                 "executionTimeMs": res["executionTimeMs"],
             }
         )
@@ -89,6 +95,7 @@ def compare_optimization_algorithms(
                 "executionTimeMs": res["executionTimeMs"],
                 "placedSessions": res["placedSessions"],
                 "totalSessions": res["totalSessions"],
+                "softPenaltyTotal": res.get("softPenaltyTotal", 0.0),
                 "fitness": res["fitness"],
             }
         )

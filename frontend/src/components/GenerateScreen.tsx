@@ -155,6 +155,13 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
   const backendStrategy = 'hybrid_dsatur_ga_sa' as const;
   const [scenarioName, setScenarioName] = useState<string>('');
   const [forceRescheduleAll, setForceRescheduleAll] = useState<boolean>(true);
+  const [populationSize, setPopulationSize] = useState<number>(12);
+  const [gaGenerations, setGaGenerations] = useState<number>(12);
+  const [crossoverRate, setCrossoverRate] = useState<number>(0.70);
+  const [mutationRate, setMutationRate] = useState<number>(0.22);
+  const [elitismCount, setElitismCount] = useState<number>(2);
+  const [saIterations, setSaIterations] = useState<number>(70);
+  const [coolingRate, setCoolingRate] = useState<number>(0.94);
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [generationViewActive, setGenerationViewActive] = useState(false);
@@ -196,6 +203,14 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     compactnessScore?: number;
     worstBatchSatisfaction?: number;
     warnings?: string[];
+    unplacedDiagnostics?: Array<{
+      courseCode?: string;
+      batchCode?: string;
+      sectionCode?: string;
+      reasonCode?: string;
+      message?: string;
+    }>;
+    algorithmSummary?: string;
   } | null>(null);
 
   // Derive scoped academic hierarchy (Departments -> Semesters -> Batches -> Sections)
@@ -478,6 +493,15 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
         ...(resolvedDeptId ? { departmentId: resolvedDeptId } : {}),
         ...(scopeMode === 'custom_cohorts' ? { batchIds: targetGroupIds } : {})
       },
+      hyperparameters: {
+        populationSize,
+        generations: gaGenerations,
+        crossoverRate,
+        mutationRate,
+        elitismCount,
+        saIterations,
+        coolingRate
+      },
       timeStructure: timeStructure as unknown as Record<string, unknown>
     };
   };
@@ -731,6 +755,13 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
         ...(apiRes.preValidation?.errors || []),
         ...(apiRes.preValidation?.warnings || [])
       ];
+      const stageSummary =
+        apiRes.algorithmExecution?.stages && apiRes.algorithmExecution.stages.length > 0
+          ? apiRes.algorithmExecution.stages
+              .map(st => `${st.stage}: ${st.score} (${st.hardViolations} clashes)`)
+              .join(' → ')
+          : undefined;
+      const unplacedDiags = apiRes.unplacedDiagnostics || [];
 
       setSolverCompleted(true);
       setLastSolverStats({
@@ -747,6 +778,8 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
           apiRes.metrics.compactnessScore ?? res.scenario.metrics.studentTransitScore,
         worstBatchSatisfaction: apiRes.metrics.worstBatchSatisfaction,
         warnings: warningsList,
+        unplacedDiagnostics: unplacedDiags,
+        algorithmSummary: stageSummary,
         policyLabel:
           scopeMode === 'whole_university'
             ? 'Whole-University Integrated Policy'
@@ -763,11 +796,12 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
         clashCount: res.conflictCount,
         unplacedCount: res.unplacedCount,
         placedCount: res.placedCount,
-        validationStatus: res.conflictCount === 0 && res.unplacedCount === 0 ? 'passed' : 'issues',
-        statusNote:
-          res.conflictCount === 0 && res.unplacedCount === 0
-            ? 'Zero hard conflicts detected. Review draft in Timetables and publish when ready.'
-            : `${res.conflictCount} hard conflicts and ${res.unplacedCount} unassigned sessions require review before publishing.`
+        validationStatus: isFullyValid ? 'passed' : 'issues',
+        algorithmSummary: stageSummary,
+        unplacedDiagnostics: unplacedDiags,
+        statusNote: isFullyValid
+          ? 'Zero hard conflicts detected. Review draft in Timetables and publish when ready.'
+          : `${res.conflictCount} hard conflicts and ${res.unplacedCount} unassigned sessions require review before publishing.`
       });
 
       showAppPopup({
@@ -1376,6 +1410,96 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                 </div>
               </div>
 
+              {/* Hybrid Solver Hyperparameters (GA + SA) */}
+              <div className="pt-3 border-t border-[#E4E2DA] space-y-2.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                  Hybrid Solver Hyperparameters (GA &amp; SA)
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+                  <div>
+                    <label className="block text-[11px] text-[#57564F] mb-1">GA Population</label>
+                    <input
+                      type="number"
+                      min={2}
+                      max={40}
+                      value={populationSize}
+                      onChange={e => setPopulationSize(Math.max(2, Math.min(40, Number(e.target.value) || 12)))}
+                      className="input-field h-8 text-xs font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#57564F] mb-1">GA Generations</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={40}
+                      value={gaGenerations}
+                      onChange={e => setGaGenerations(Math.max(1, Math.min(40, Number(e.target.value) || 12)))}
+                      className="input-field h-8 text-xs font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#57564F] mb-1">GA Elitism</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={elitismCount}
+                      onChange={e => setElitismCount(Math.max(1, Math.min(10, Number(e.target.value) || 2)))}
+                      className="input-field h-8 text-xs font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#57564F] mb-1">Crossover Rate</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={crossoverRate}
+                      onChange={e => setCrossoverRate(Math.max(0, Math.min(1, Number(e.target.value) || 0.7)))}
+                      className="input-field h-8 text-xs font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#57564F] mb-1">Mutation Rate</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={mutationRate}
+                      onChange={e => setMutationRate(Math.max(0, Math.min(1, Number(e.target.value) || 0.22)))}
+                      className="input-field h-8 text-xs font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#57564F] mb-1">SA Iterations</label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={300}
+                      step={5}
+                      value={saIterations}
+                      onChange={e => setSaIterations(Math.max(5, Math.min(300, Number(e.target.value) || 70)))}
+                      className="input-field h-8 text-xs font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#57564F] mb-1">SA Cooling Rate</label>
+                    <input
+                      type="number"
+                      min={0.80}
+                      max={0.995}
+                      step={0.01}
+                      value={coolingRate}
+                      onChange={e => setCoolingRate(Math.max(0.80, Math.min(0.995, Number(e.target.value) || 0.94)))}
+                      className="input-field h-8 text-xs font-mono-tabular"
+                    />
+                  </div>
+                </div>
+              </div>
+
 
 
               {/* Soft Constraint Sliders */}
@@ -1670,6 +1794,23 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                       {lastSolverStats.worstBatchSatisfaction !== undefined ? `${Number(lastSolverStats.worstBatchSatisfaction).toFixed(1)}%` : '—'}
                     </strong>
                   </div>
+                </div>
+              )}
+
+              {lastSolverStats.algorithmSummary && (
+                <div className="text-[11px] font-mono-tabular text-[#171717]/80 bg-white/60 rounded-lg px-2.5 py-1.5 border border-black/10">
+                  {lastSolverStats.algorithmSummary}
+                </div>
+              )}
+
+              {lastSolverStats.unplacedDiagnostics && lastSolverStats.unplacedDiagnostics.length > 0 && (
+                <div className="text-[11px] text-[#8B1E1E] bg-[#FDE8E8]/80 rounded-lg p-2.5 border border-[#F5B5B5] space-y-1">
+                  <div className="font-semibold">Unplaced Session Diagnostics:</div>
+                  {lastSolverStats.unplacedDiagnostics.slice(0, 4).map((d, idx) => (
+                    <div key={idx}>
+                      • {d.courseCode || 'Course'} ({d.batchCode || d.sectionCode || 'Batch'}): {d.message || d.reasonCode}
+                    </div>
+                  ))}
                 </div>
               )}
 

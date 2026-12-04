@@ -55,8 +55,26 @@ def compute_stability_metrics(
     return changed, unchanged, round(pct, 2)
 
 
+def _normalize_gene_tuple(val: Any, time_config: TimeSlotConfig) -> Optional[Tuple[str, str, str]]:
+    if isinstance(val, SessionGene):
+        start_m = val.start_min
+        if start_m <= 0 and val.slot_index >= 0:
+            sl = time_config.get_slot(val.day, val.slot_index)
+            if sl is not None:
+                start_m = sl.start_min
+        return (val.day, format_minutes_24h(start_m), str(val.room_id))
+    if isinstance(val, tuple) and len(val) >= 3:
+        raw_t = str(val[1])
+        try:
+            norm_t = format_minutes_24h(parse_time_to_minutes(raw_t))
+        except Exception:
+            norm_t = raw_t
+        return (str(val[0]), norm_t, str(val[2]))
+    return None
+
+
 def run_tabu_search_reschedule(
-    original_genes: Dict[str, Tuple[str, str, str]],
+    original_genes: Dict[str, Any],
     affected_session_ids: Set[str],
     sessions: List[ScheduleSession],
     rooms: List[Any],
@@ -67,26 +85,38 @@ def run_tabu_search_reschedule(
     instructors: Optional[List[Dict[str, Any]]] = None,
     max_iterations: int = 25,
     tabu_tenure: int = 7,
+    constraints_config: Optional[Dict[str, Any]] = None,
 ) -> TimetableChromosome:
     """Uses Tabu Search to repair `affected_session_ids` with minimal changes to `original_genes`."""
     norm_rooms = normalize_rooms_input(rooms)
     inst_list = instructors or []
-    unavail_inst = normalize_unavailable_slots_map(unavailable_instructor_slots, inst_list)
+    c_cfg = constraints_config or {}
+    enforce_unavail = bool(c_cfg.get("respect_instructor_unavailability", True))
+    enforce_same_day_dup = bool(c_cfg.get("prevent_same_day_duplicate_course", True))
+    enforce_friday_policy = bool(c_cfg.get("enforce_friday_policy", True))
+    unavail_inst = normalize_unavailable_slots_map(unavailable_instructor_slots, inst_list) if enforce_unavail else {}
     unavail_room = normalize_unavailable_slots_map(unavailable_room_slots, None)
 
     session_map = {s.session_id: s for s in sessions}
     days = list(time_config.working_days)
     default_slots = time_config.generate_daily_lecture_slots()
 
+    normalized_orig: Dict[str, Tuple[str, str, str]] = {}
+    for sid, val in (original_genes or {}).items():
+        tup = _normalize_gene_tuple(val, time_config)
+        if tup is not None:
+            normalized_orig[sid] = tup
+
     # Pre-resolve slot index map and compatible rooms per session
     compat_rooms_map = {s.session_id: get_compatible_rooms(s, norm_rooms) for s in sessions}
+    compat_room_ids_map = {sid: {r.room_id for r in rms} for sid, rms in compat_rooms_map.items()}
     slot_idx_lookup: Dict[Tuple[str, str], int] = {
         (d, sl.start_time): sl.slot_index
         for d in days
         for sl in time_config.get_day_slots(d)
     }
 
-    current = TimetableChromosome(genes=dict(original_genes))
+    current = TimetableChromosome(genes=dict(normalized_orig))
 
     def score_candidate(chrom: TimetableChromosome) -> float:
         fb = evaluate_chromosome_fitness(
@@ -98,17 +128,18 @@ def run_tabu_search_reschedule(
             instructors=inst_list,
             unavailable_instructor_slots=unavail_inst,
             unavailable_room_slots=unavail_room,
+            constraints_config=constraints_config,
         )
-        _changed, _unchanged, stability_pct = compute_stability_metrics(original_genes, chrom.genes)
+        _changed, _unchanged, stability_pct = compute_stability_metrics(normalized_orig, chrom.genes)
         return fb.total_score + 0.5 * stability_pct - (fb.hard_violation_count * 40.0)
 
     current_obj = score_candidate(current)
     best = current.clone()
     best_obj = current_obj
 
-    tabu_queue: Deque[Tuple[str, str, str, str]] = deque(maxlen=tabu_tenure)
+    tabu_queue: Deque[Tuple[str, str, str, str]] = deque(maxlen=max(1, int(tabu_tenure)))
 
-    for _it in range(max_iterations):
+    for _it in range(max(1, int(max_iterations))):
         val_report = validate_timetable_assignments(
             current.genes,
             sessions,
@@ -117,6 +148,7 @@ def run_tabu_search_reschedule(
             instructors=inst_list,
             unavailable_instructor_slots=unavail_inst,
             unavailable_room_slots=unavail_room,
+            constraints_config=constraints_config,
         )
         if val_report.is_valid:
             best = current.clone()
@@ -131,19 +163,19 @@ def run_tabu_search_reschedule(
         if not violating_sids:
             break
 
-        # Build fast interval occupancy lookup for current schedule
+        # Build fast interval occupancy lookup for current schedule (normalizing both tuple and SessionGene)
         staff_busy: Dict[Tuple[str, str], List[Tuple[str, int, int]]] = defaultdict(list)
         room_busy: Dict[Tuple[str, str], List[Tuple[str, int, int]]] = defaultdict(list)
         group_busy: Dict[Tuple[str, str], List[Tuple[str, int, int]]] = defaultdict(list)
         sec_day_used: Dict[Tuple[str, str], Set[str]] = defaultdict(set)
 
         for s in sessions:
-            gene_tuple = current.genes.get(s.session_id)
-            if not isinstance(gene_tuple, tuple) or len(gene_tuple) < 3:
+            gene_tuple = _normalize_gene_tuple(current.genes.get(s.session_id), time_config)
+            if gene_tuple is None:
                 continue
-            g_day, g_st, g_rm = str(gene_tuple[0]), str(gene_tuple[1]), str(gene_tuple[2])
-            g_st_norm = format_minutes_24h(parse_time_to_minutes(g_st))
-            s_idx = slot_idx_lookup.get((g_day, g_st_norm), slot_idx_lookup.get((g_day, g_st), 0))
+            current.genes[s.session_id] = gene_tuple
+            g_day, g_st, g_rm = gene_tuple
+            s_idx = slot_idx_lookup.get((g_day, g_st), 0)
             win = time_config.compute_session_window(g_day, s_idx, s.duration_minutes, s.is_lab)
             if win:
                 st_m, en_m, _cov = win
@@ -168,14 +200,15 @@ def run_tabu_search_reschedule(
             sess = session_map.get(sid)
             if not sess or sess.is_locked:
                 continue
-            orig_gene = original_genes.get(sid, (days[0], default_slots[0] if default_slots else "09:00", norm_rooms[0]["id"] if norm_rooms else ""))
+            fallback_gene = (days[0], default_slots[0] if default_slots else "09:00", norm_rooms[0]["id"] if norm_rooms else "")
+            orig_gene = normalized_orig.get(sid, fallback_gene)
             orig_day, orig_slot, _orig_room = orig_gene
             orig_slot_norm = format_minutes_24h(parse_time_to_minutes(orig_slot)) if orig_slot else ""
             compat_rooms = compat_rooms_map.get(sid) or []
 
-            eligible_days = [d for d in days if not (d == "Fri" and not sess.friday_eligible)]
+            eligible_days = [d for d in days if not (enforce_friday_policy and d == "Fri" and not sess.friday_eligible)]
             sec_key = f"{sess.batch_id}::{sess.course_id}::{normalize_base_section_code(sess.section_code)}"
-            enforces_unique_day = (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, len(eligible_days))
+            enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, len(eligible_days))
 
             candidate_assignments: List[Tuple[str, str, str]] = []
             # 1) Same day & same time, alternate compatible room
@@ -238,6 +271,67 @@ def run_tabu_search_reschedule(
                     best_neighbor_obj = n_obj
                     best_move_sig = move_sig
 
+        # 2-session swap fallback when no single-session move resolves tight bottlenecks
+        if best_neighbor is None:
+            unlocked_others = [s for s in sessions if not s.is_locked and s.session_id in current.genes]
+            for sid in ordered_violating:
+                sess = session_map.get(sid)
+                g1 = current.genes.get(sid)
+                if not sess or sess.is_locked or not isinstance(g1, tuple):
+                    continue
+                d1, st1, rm1 = g1
+                for other in unlocked_others:
+                    oid = other.session_id
+                    if oid == sid or other.is_lab != sess.is_lab or other.duration_minutes != sess.duration_minutes:
+                        continue
+                    g2 = current.genes.get(oid)
+                    if not isinstance(g2, tuple) or g1 == g2:
+                        continue
+                    d2, st2, rm2 = g2
+                    if rm2 not in compat_room_ids_map.get(sid, set()) or rm1 not in compat_room_ids_map.get(oid, set()):
+                        continue
+                    if enforce_friday_policy and ((d2 == "Fri" and not sess.friday_eligible) or (d1 == "Fri" and not other.friday_eligible)):
+                        continue
+                    s_idx1 = slot_idx_lookup.get((d2, st2), -1)
+                    s_idx2 = slot_idx_lookup.get((d1, st1), -1)
+                    if s_idx1 < 0 or s_idx2 < 0:
+                        continue
+                    w1 = time_config.compute_session_window(d2, s_idx1, sess.duration_minutes, sess.is_lab)
+                    w2 = time_config.compute_session_window(d1, s_idx2, other.duration_minutes, other.is_lab)
+                    if w1 is None or w2 is None:
+                        continue
+                    if any(is_slot_blocked(unavail_inst.get(st_id, []), d2, w1[0], w1[1], w1[2]) for st_id in sess.staff_ids):
+                        continue
+                    if is_slot_blocked(unavail_room.get(rm2, []), d2, w1[0], w1[1], w1[2]):
+                        continue
+                    if any(is_slot_blocked(unavail_inst.get(st_id, []), d1, w2[0], w2[1], w2[2]) for st_id in other.staff_ids):
+                        continue
+                    if is_slot_blocked(unavail_room.get(rm1, []), d1, w2[0], w2[1], w2[2]):
+                        continue
+                    excl = {sid, oid}
+                    if any(osid not in excl and w1[0] < ex_e and ex_s < w1[1] for st_id in sess.staff_ids for osid, ex_s, ex_e in staff_busy[(st_id, d2)]):
+                        continue
+                    if any(osid not in excl and w1[0] < ex_e and ex_s < w1[1] for gk in sess.student_group_keys for osid, ex_s, ex_e in group_busy[(gk, d2)]):
+                        continue
+                    if any(osid not in excl and w1[0] < ex_e and ex_s < w1[1] for osid, ex_s, ex_e in room_busy[(rm2, d2)]):
+                        continue
+                    if any(osid not in excl and w2[0] < ex_e and ex_s < w2[1] for st_id in other.staff_ids for osid, ex_s, ex_e in staff_busy[(st_id, d1)]):
+                        continue
+                    if any(osid not in excl and w2[0] < ex_e and ex_s < w2[1] for gk in other.student_group_keys for osid, ex_s, ex_e in group_busy[(gk, d1)]):
+                        continue
+                    if any(osid not in excl and w2[0] < ex_e and ex_s < w2[1] for osid, ex_s, ex_e in room_busy[(rm1, d1)]):
+                        continue
+                    neighbor = current.clone()
+                    neighbor.genes[sid] = (d2, st2, rm2)
+                    neighbor.genes[oid] = (d1, st1, rm1)
+                    n_obj = score_candidate(neighbor)
+                    move_sig = (sid, d2, st2, rm2)
+                    aspiration = (neighbor.hard_violations < best.hard_violations or (neighbor.hard_violations == 0 and n_obj > best_obj))
+                    if (move_sig not in tabu_queue or aspiration) and n_obj > best_neighbor_obj:
+                        best_neighbor = neighbor
+                        best_neighbor_obj = n_obj
+                        best_move_sig = move_sig
+
         if best_neighbor is None:
             break
 
@@ -262,5 +356,6 @@ def run_tabu_search_reschedule(
         instructors=inst_list,
         unavailable_instructor_slots=unavail_inst,
         unavailable_room_slots=unavail_room,
+        constraints_config=constraints_config,
     )
     return best

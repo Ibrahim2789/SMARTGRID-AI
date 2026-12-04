@@ -255,6 +255,20 @@ async def cast_vote(pollId: str, request: Request) -> Dict[str, Any]:
                     status_code=403,
                     detail={"error": "This poll is restricted to selected batches."},
                 )
+        poll_meta_row = client.select_one(
+            "feedback",
+            filters={"institution_id": f"eq.{poll['institution_id']}", "category": f"eq.poll_meta:{pollId}"},
+            order="created_at.desc",
+        )
+        poll_meta = safe_json_loads((poll_meta_row or {}).get("comment"), {}) if poll_meta_row else {}
+        if isinstance(poll_meta, dict) and poll_meta.get("section_code"):
+            user_sec = str(auth_user.get("section") or "").strip().upper()
+            req_sec = str(poll_meta.get("section_code") or "").strip().upper()
+            if req_sec and user_sec and user_sec != req_sec:
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error": f"This poll is restricted to Section {req_sec} students."},
+                )
 
         option_row = client.select_one(
             "poll_options",
@@ -319,19 +333,33 @@ async def submit_br_poll(request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
 
     try:
-        assign_row = client.select_one(
+        assign_rows = client.select(
             "br_assignments",
             filters={"user_id": f"eq.{auth_user['userId']}", "is_active": "eq.true"},
             select="batch_id,gender_role,user_id",
         )
-        if not assign_row:
+        if not assign_rows:
             raise HTTPException(
                 status_code=403,
                 detail={
                     "error": "You do not have an active Batch Representative assignment. Please contact the Administrator."
                 },
             )
-        batch_row = client.select_one("batches", filters={"id": f"eq.{assign_row['batch_id']}"}, select="code,name,institution_id")
+        assigned_by_batch = {str(r["batch_id"]): r for r in assign_rows if r.get("batch_id")}
+        requested_batch_id = str(body.get("requestedBatchId") or body.get("batchId") or "").strip()
+        if requested_batch_id:
+            if requested_batch_id not in assigned_by_batch:
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "error": "Batch Representatives can only submit questions for their own assigned batch(es)."
+                    },
+                )
+            assign_row = assigned_by_batch[requested_batch_id]
+        else:
+            assign_row = assign_rows[0]
+
+        batch_row = client.select_one("batches", filters={"id": f"eq.{assign_row['batch_id']}"}, select="code,name,institution_id,term_id")
         if batch_row:
             assert_institution_access(auth_user, batch_row.get("institution_id"))
         user_row = client.select_one("users", filters={"id": f"eq.{auth_user['userId']}"}, select="name")
@@ -346,20 +374,18 @@ async def submit_br_poll(request: Request) -> Dict[str, Any]:
         "user_name": (user_row or {}).get("name") or auth_user.get("name") or "BR",
     }
 
-    requested_batch_id = body.get("requestedBatchId")
-    if requested_batch_id and requested_batch_id != assignment["batch_id"]:
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": f"Batch Representatives can only submit questions for their own assigned batch ({assignment['batch_code']})."
-            },
-        )
-
     clean_title = str(body.get("title") or "").strip()
     clean_description = str(body.get("description") or "").strip()
     options = body.get("options")
-    end_at = body.get("endAt")
+    start_at = str(body.get("startAt") or "").strip() or None
+    end_at = str(body.get("endAt") or "").strip() or None
+    expires_at = str(body.get("expiresAt") or "").strip() or None
+    term_id = str(body.get("termId") or (batch_row or {}).get("term_id") or "").strip() or None
+    section_code = str(body.get("sectionCode") or "").strip() or None
     target_scope = body.get("targetScope")
+
+    if start_at and end_at and start_at >= end_at:
+        raise HTTPException(status_code=400, detail={"error": "Poll start date/time must be earlier than end deadline."})
 
     if len(clean_title) < 5:
         raise HTTPException(status_code=400, detail={"error": "Question title must be at least 5 characters long."})
@@ -402,7 +428,27 @@ async def submit_br_poll(request: Request) -> Dict[str, Any]:
             status_code=400,
             detail={"error": f"Invalid poll category '{raw_cat}'. Allowed: {', '.join(sorted(ALLOWED_POLL_CATEGORIES))}."},
         )
-    target_batch_ids = body.get("targetBatchIds") if isinstance(body.get("targetBatchIds"), list) else []
+
+    raw_target_batches = body.get("targetBatchIds") if isinstance(body.get("targetBatchIds"), list) else []
+    target_batch_ids = [str(x).strip() for x in raw_target_batches if str(x).strip()]
+    if scope == "submitting_batch":
+        target_batch_ids = [assignment["batch_id"]]
+    elif scope == "selected_batches":
+        if not target_batch_ids:
+            target_batch_ids = [assignment["batch_id"]]
+        inst_batches = client.select("batches", filters={"institution_id": f"eq.{user_inst_id}"}, select="id")
+        valid_inst_bids = {str(b["id"]) for b in inst_batches}
+        invalid_bids = [bid for bid in target_batch_ids if bid not in valid_inst_bids]
+        if invalid_bids:
+            raise HTTPException(
+                status_code=400,
+                detail={"error": f"Selected batches do not belong to this institution: {', '.join(invalid_bids)}."},
+            )
+
+    if term_id:
+        t_row = client.select_one("semesters", filters={"id": f"eq.{term_id}", "institution_id": f"eq.{user_inst_id}"}, select="id")
+        if not t_row:
+            raise HTTPException(status_code=400, detail={"error": "Selected academic term does not belong to this institution."})
 
     poll_row = {
         "id": poll_id,
@@ -419,8 +465,8 @@ async def submit_br_poll(request: Request) -> Dict[str, Any]:
         "status": "Pending",
         "rejection_reason": None,
         "result_visibility": "after_vote",
-        "start_at": None,
-        "end_at": end_at or None,
+        "start_at": start_at,
+        "end_at": end_at,
         "published_at": None,
         "closed_at": None,
         "institution_id": user_inst_id,
@@ -442,7 +488,7 @@ async def submit_br_poll(request: Request) -> Dict[str, Any]:
                 for idx, label in enumerate(clean_options)
             ],
         )
-        if not has_poll_ext:
+        if (not has_poll_ext) or term_id or section_code or expires_at:
             client.insert(
                 "feedback",
                 {
@@ -458,6 +504,9 @@ async def submit_br_poll(request: Request) -> Dict[str, Any]:
                             "target_batch_ids": target_batch_ids,
                             "target_scope": target_scope or scope,
                             "optimizer_approval_status": "pending_review",
+                            "term_id": term_id,
+                            "section_code": section_code,
+                            "expires_at": expires_at,
                         }
                     ),
                     "created_at": current_iso,
@@ -472,6 +521,69 @@ async def submit_br_poll(request: Request) -> Dict[str, Any]:
     return {
         "message": "Question submitted to the Administrator for review and approval.",
         "poll": created_poll,
+    }
+
+
+@router.patch("/api/voting/br/polls/{pollId}/close")
+def close_br_poll(pollId: str, request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request, allowed_roles=["br"])
+    client = require_supabase_client()
+    current_iso = now_iso()
+
+    try:
+        assign_rows = client.select(
+            "br_assignments",
+            filters={"user_id": f"eq.{auth_user['userId']}", "is_active": "eq.true"},
+            select="batch_id",
+        )
+        assigned_bids = {str(r["batch_id"]) for r in assign_rows if r.get("batch_id")}
+        if not assigned_bids:
+            raise HTTPException(
+                status_code=403,
+                detail={"error": "You do not have an active Batch Representative assignment."},
+            )
+
+        poll = client.select_one("polls", filters={"id": f"eq.{pollId}"})
+        if not poll:
+            raise HTTPException(status_code=404, detail={"error": "Poll not found."})
+        assert_institution_access(auth_user, poll.get("institution_id"))
+
+        if str(poll.get("batch_id") or "") not in assigned_bids:
+            raise HTTPException(
+                status_code=403,
+                detail={"error": "Batch Representatives can only close polls created for their own assigned batch."},
+            )
+
+        if poll.get("status") == "Closed":
+            raise HTTPException(status_code=400, detail={"error": "This poll is already closed."})
+        if poll.get("status") != "Published":
+            raise HTTPException(
+                status_code=400,
+                detail={"error": f"Only published polls can be closed by a BR (current status: {poll.get('status')})."},
+            )
+
+        client.update(
+            "polls",
+            {"id": f"eq.{pollId}"},
+            {"status": "Closed", "closed_at": current_iso, "updated_at": current_iso},
+        )
+        write_audit_log(
+            client,
+            poll.get("institution_id") or "",
+            auth_user,
+            "update",
+            "poll",
+            pollId,
+            f"BR closed poll '{poll.get('title', pollId)}'",
+        )
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    updated_polls = build_enriched_polls_for_user(auth_user)
+    updated_poll = next((p for p in updated_polls if p["id"] == pollId), None)
+    return {
+        "message": "Poll closed. Recorded votes are now locked.",
+        "poll": updated_poll,
     }
 
 
@@ -789,6 +901,8 @@ async def update_poll_status(pollId: str, request: Request) -> Dict[str, Any]:
         next_start_at = body["startAt"] if "startAt" in body else existing.get("start_at")
         next_end_at = body["endAt"] if "endAt" in body else existing.get("end_at")
         next_scope = body.get("targetScope") or existing["target_scope"]
+        if next_start_at and next_end_at and str(next_start_at) >= str(next_end_at):
+            raise HTTPException(status_code=400, detail={"error": "startAt must be earlier than endAt."})
 
         published_at = (
             current_iso
@@ -930,17 +1044,25 @@ async def update_poll_optimizer_approval(pollId: str, request: Request) -> Dict[
 def get_active_preferences_overview(request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request)
     uni_id = scoped_uni_id(auth_user, get_query_param(request, "universityId", ""))
+    term_id = get_query_param(request, "termId", "").strip()
+    scoped_term_ids = {term_id} if term_id else None
     client = require_supabase_client()
     try:
         inst = client.select_one("institutions", filters={"id": f"eq.{uni_id}"}) or {}
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
-    inf_weight = float(inst.get("voting_preference_influence") or 0.65)
-    low_thresh = float(inst.get("low_participation_threshold") or 25.0)
+    inf_weight = float(inst.get("voting_preference_influence") if inst.get("voting_preference_influence") is not None else 0.65)
+    low_thresh = float(inst.get("low_participation_threshold") if inst.get("low_participation_threshold") is not None else 25.0)
 
     from app.optimization.preference_aggregator import aggregate_approved_voting_preferences
-    agg = aggregate_approved_voting_preferences(uni_id, inf_weight, low_thresh)
+    agg = aggregate_approved_voting_preferences(
+        uni_id,
+        inf_weight,
+        low_thresh,
+        client=client,
+        scoped_term_ids=scoped_term_ids,
+    )
 
     return {
         "useVotingPreferences": bool(inst.get("use_voting_preferences", True)),
@@ -948,6 +1070,10 @@ def get_active_preferences_overview(request: Request) -> Dict[str, Any]:
         "lowParticipationThreshold": low_thresh,
         "batchPreferences": agg.get("batchPreferences", {}),
         "traceability": agg.get("traceability", []),
+        "excluded": agg.get("excluded", []),
+        "conflicts": agg.get("conflicts", []),
+        "lowParticipationAlerts": agg.get("lowParticipationAlerts", []),
+        "advisorySuggestions": agg.get("advisorySuggestions", []),
     }
 
 
@@ -963,8 +1089,8 @@ def get_optimizer_voting_config(request: Request) -> Dict[str, Any]:
 
     return {
         "useVotingPreferences": bool(inst.get("use_voting_preferences", True)),
-        "votingPreferenceInfluence": float(inst.get("voting_preference_influence") or 0.65),
-        "lowParticipationThreshold": float(inst.get("low_participation_threshold") or 25.0),
+        "votingPreferenceInfluence": float(inst.get("voting_preference_influence") if inst.get("voting_preference_influence") is not None else 0.65),
+        "lowParticipationThreshold": float(inst.get("low_participation_threshold") if inst.get("low_participation_threshold") is not None else 25.0),
     }
 
 
@@ -978,9 +1104,15 @@ async def update_optimizer_voting_config(request: Request) -> Dict[str, Any]:
     if "useVotingPreferences" in body:
         patch_data["use_voting_preferences"] = bool(body["useVotingPreferences"])
     if "votingPreferenceInfluence" in body:
-        patch_data["voting_preference_influence"] = float(body["votingPreferenceInfluence"])
+        inf = float(body["votingPreferenceInfluence"])
+        if inf < 0.0 or inf > 1.0:
+            raise HTTPException(status_code=400, detail={"error": "votingPreferenceInfluence must be between 0.0 and 1.0."})
+        patch_data["voting_preference_influence"] = round(inf, 2)
     if "lowParticipationThreshold" in body:
-        patch_data["low_participation_threshold"] = float(body["lowParticipationThreshold"])
+        thresh = float(body["lowParticipationThreshold"])
+        if thresh < 1.0 or thresh > 100.0:
+            raise HTTPException(status_code=400, detail={"error": "lowParticipationThreshold must be between 1 and 100."})
+        patch_data["low_participation_threshold"] = round(thresh, 2)
 
     client = require_supabase_client()
     try:

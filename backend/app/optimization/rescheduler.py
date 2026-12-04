@@ -14,11 +14,34 @@ from .constraints import (
     RoomResource,
     SchedulingSession,
     TimeSlotConfig,
+    diagnose_unplaceable_session,
     expand_sections_to_sessions,
+    format_minutes_24h,
+    get_compatible_rooms,
+    normalize_rooms_input,
+    parse_time_to_minutes,
 )
 from .fitness import OptimizationWeights, evaluate_chromosome_fitness
 from .tabu_search import compute_stability_metrics, run_tabu_search_reschedule
 from .validator import validate_timetable_assignments
+
+
+def _normalize_disruption_day(raw_day: str) -> str:
+    txt = str(raw_day or "").strip()
+    if not txt:
+        return "Mon"
+    return txt[:3].capitalize()
+
+
+def _normalize_disruption_time(raw_time: str) -> str:
+    txt = str(raw_time or "").strip()
+    if not txt:
+        return "09:00"
+    start_part = txt.split("-")[0].strip()
+    try:
+        return format_minutes_24h(parse_time_to_minutes(start_part))
+    except Exception:
+        return start_part
 
 
 def generate_rescheduling_proposal(
@@ -37,6 +60,9 @@ def generate_rescheduling_proposal(
     instructors: Optional[List[Dict[str, Any]]] = None,
     unavailable_instructor_slots: Optional[Any] = None,
     unavailable_room_slots: Optional[Any] = None,
+    max_iterations: int = 25,
+    tabu_tenure: int = 7,
+    constraints_config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     t0 = time.perf_counter()
 
@@ -65,10 +91,11 @@ def generate_rescheduling_proposal(
         enriched_sections.append(s_copy)
 
     inst_list = instructors or []
+    norm_rooms = normalize_rooms_input(rooms_raw)
     sessions = expand_sections_to_sessions(
         courses=courses,
         sections=enriched_sections,
-        rooms=rooms_raw,
+        rooms=norm_rooms,
         instructors=inst_list,
         time_config=time_config,
     )
@@ -82,7 +109,7 @@ def generate_rescheduling_proposal(
             equipment=list(r.get("equipment") or []),
             is_available=bool(r.get("is_available", r.get("isAvailable", True))),
         )
-        for r in rooms_raw
+        for r in norm_rooms
     ]
 
     # Build lookup if canonical entries list was supplied
@@ -101,8 +128,8 @@ def generate_rescheduling_proposal(
         if sess.session_id in entry_by_session_id:
             ent = entry_by_session_id[sess.session_id]
             original_genes[sess.session_id] = (
-                str(ent.get("day") or time_config.working_days[0]),
-                str(ent.get("startTime") or "09:00"),
+                _normalize_disruption_day(str(ent.get("day") or time_config.working_days[0])),
+                _normalize_disruption_time(str(ent.get("startTime") or "09:00")),
                 str(ent.get("roomId") or (rooms[0].room_id if rooms else "room-1")),
             )
             continue
@@ -133,7 +160,11 @@ def generate_rescheduling_proposal(
             else:
                 day = str(sec_assign.get("thirdDay") or sec_assign.get("day") or time_config.working_days[-1])
                 st = str(sec_assign.get("thirdStartTime") or sec_assign.get("startTime") or "09:00")
-        original_genes[sess.session_id] = (day, st, room_id)
+        original_genes[sess.session_id] = (
+            _normalize_disruption_day(day),
+            _normalize_disruption_time(st),
+            room_id,
+        )
 
     # Evaluate baseline quality before disruption
     from .fitness import normalize_unavailable_slots_map
@@ -151,6 +182,7 @@ def generate_rescheduling_proposal(
         instructors=inst_list,
         unavailable_instructor_slots=base_unavail_inst,
         unavailable_room_slots=base_unavail_room,
+        constraints_config=constraints_config,
     )
 
     # Build unavailability constraints from the reported disruption (merged with existing unavailability)
@@ -158,21 +190,35 @@ def generate_rescheduling_proposal(
     disr_unavail_room: Dict[str, List[Any]] = {k: list(v) for k, v in base_unavail_room.items()}
     disr_inst_tuples: Set[Tuple[str, str, str]] = set()
     disr_room_tuples: Set[Tuple[str, str, str]] = set()
-    target_days = affected_days or list(time_config.working_days)
-    target_slots = affected_start_times or time_config.generate_daily_lecture_slots()
 
-    if disruption_type in ("instructor_unavailable", "lab_engineer_unavailable"):
+    raw_days = [_normalize_disruption_day(d) for d in (affected_days or []) if str(d).strip()]
+    target_days = raw_days or list(time_config.working_days)
+
+    raw_times = [_normalize_disruption_time(st) for st in (affected_start_times or []) if str(st).strip()]
+    if raw_times:
+        target_slots = raw_times
+    else:
+        all_day_starts: List[str] = []
+        seen_t: Set[str] = set()
+        for d in target_days:
+            for sl in time_config.get_day_slots(d):
+                if sl.start_time not in seen_t:
+                    seen_t.add(sl.start_time)
+                    all_day_starts.append(sl.start_time)
+        target_slots = all_day_starts or time_config.generate_daily_lecture_slots()
+
+    if disruption_type in ("instructor_unavailable", "lab_engineer_unavailable") and affected_resource_id:
         for d in target_days:
             for st in target_slots:
                 disr_inst_tuples.add((affected_resource_id, d, st))
                 disr_unavail_inst.setdefault(affected_resource_id, []).append(f"{d}-{st}")
-    elif disruption_type in ("room_unavailable", "lab_unavailable"):
+    elif disruption_type in ("room_unavailable", "lab_unavailable") and affected_resource_id:
         for d in target_days:
             for st in target_slots:
                 disr_room_tuples.add((affected_resource_id, d, st))
                 disr_unavail_room.setdefault(affected_resource_id, []).append(f"{d}-{st}")
 
-    # Identify directly affected sessions (instructor, lab engineer, room, or forced course/section move)
+    # Identify directly affected sessions (instructor, lab engineer, room, operating hours, capacity/equipment, or forced move)
     affected_session_ids: Set[str] = set()
     for sess in sessions:
         day, st, rm_id = original_genes[sess.session_id]
@@ -183,17 +229,44 @@ def generate_rescheduling_proposal(
         elif disruption_type in ("room_unavailable", "lab_unavailable") and rm_id == affected_resource_id:
             if any((rm_id, day, c_st) in disr_room_tuples for c_st in covered):
                 affected_session_ids.add(sess.session_id)
-        elif disruption_type in ("forced_course_move", "admin_slot_adjustment") and affected_resource_id in (
-            sess.course_id,
-            sess.course_code,
-            sess.section_id,
-            sess.session_id,
+        elif disruption_type in ("forced_course_move", "admin_slot_adjustment") and (
+            not affected_resource_id
+            or affected_resource_id in (
+                sess.course_id,
+                sess.course_code,
+                sess.section_id,
+                sess.session_id,
+            )
         ):
             if day in target_days and any(c_st in target_slots for c_st in covered):
                 affected_session_ids.add(sess.session_id)
                 for st_id in sess.staff_ids:
                     for c_st in covered:
                         disr_unavail_inst.setdefault(st_id, []).append(f"{day}-{c_st}")
+        elif disruption_type == "operating_hours_changed":
+            day_valid = day in time_config.working_days and not (day == "Fri" and not sess.friday_eligible)
+            if not day_valid:
+                affected_session_ids.add(sess.session_id)
+            else:
+                try:
+                    t_min = parse_time_to_minutes(st)
+                except Exception:
+                    t_min = -1
+                matched_slot_idx = -1
+                best_diff = 10**9
+                for sl in time_config.get_day_slots(day):
+                    diff = abs(sl.start_min - t_min)
+                    if diff < best_diff:
+                        best_diff = diff
+                        matched_slot_idx = sl.slot_index
+                if matched_slot_idx < 0 or best_diff > 2:
+                    affected_session_ids.add(sess.session_id)
+                elif time_config.compute_session_window(day, matched_slot_idx, sess.duration_minutes, sess.is_lab) is None:
+                    affected_session_ids.add(sess.session_id)
+        elif disruption_type == "capacity_or_equipment_changed":
+            compat_ids = {r.room_id for r in get_compatible_rooms(sess, norm_rooms)}
+            if (affected_resource_id and rm_id == affected_resource_id) or (rm_id not in compat_ids):
+                affected_session_ids.add(sess.session_id)
 
     # Run Tabu Search repair
     repaired_chrom = run_tabu_search_reschedule(
@@ -206,6 +279,9 @@ def generate_rescheduling_proposal(
         unavailable_room_slots=disr_unavail_room,
         weights=weights,
         instructors=inst_list,
+        max_iterations=max_iterations,
+        tabu_tenure=tabu_tenure,
+        constraints_config=constraints_config,
     )
 
     proposed_fitness = evaluate_chromosome_fitness(
@@ -217,6 +293,7 @@ def generate_rescheduling_proposal(
         instructors=inst_list,
         unavailable_instructor_slots=disr_unavail_inst,
         unavailable_room_slots=disr_unavail_room,
+        constraints_config=constraints_config,
     )
     validation = validate_timetable_assignments(
         repaired_chrom.genes,
@@ -226,7 +303,20 @@ def generate_rescheduling_proposal(
         instructors=inst_list,
         unavailable_instructor_slots=disr_unavail_inst,
         unavailable_room_slots=disr_unavail_room,
+        constraints_config=constraints_config,
     )
+
+    unplaced_diagnostics = [
+        diagnose_unplaceable_session(
+            sess=sess,
+            rooms=norm_rooms,
+            time_config=time_config,
+            unavailable_instructor_slots=disr_unavail_inst,
+            unavailable_room_slots=disr_unavail_room,
+        )
+        for sess in sessions
+        if sess.session_id not in repaired_chrom.genes
+    ]
 
     changed_count, unchanged_count, stability_pct = compute_stability_metrics(
         original_genes, repaired_chrom.genes
@@ -328,6 +418,8 @@ def generate_rescheduling_proposal(
         "affectedStudentsTotal": affected_students_total,
         "affectedInstructors": sorted(affected_instructors_set),
         "repairExecutionTimeMs": elapsed_ms,
+        "validationReport": validation.to_dict(),
+        "unplacedDiagnostics": unplaced_diagnostics,
         "changes": changes_list,
         "originalAssignments": current_section_assignments,
         "proposedAssignments": proposed_section_assignments,

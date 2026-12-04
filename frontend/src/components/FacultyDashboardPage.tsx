@@ -71,22 +71,33 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
   const [preferredDays, setPreferredDays] = useState<DayOfWeek[]>(
     matchedInstructor?.preferredDays || ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']
   );
+  const [preferredStartTime, setPreferredStartTime] = useState<string>(
+    matchedInstructor?.preferredStartTime || '09:00'
+  );
+  const [preferredEndTime, setPreferredEndTime] = useState<string>(
+    matchedInstructor?.preferredEndTime || '17:00'
+  );
+  const [preferCompactSchedule, setPreferCompactSchedule] = useState<boolean>(
+    matchedInstructor?.preferCompactSchedule ?? true
+  );
   const [maxWeeklyHours, setMaxWeeklyHours] = useState<number>(
     matchedInstructor?.maxWeeklyHours || 16
+  );
+  const [maxDailyClasses, setMaxDailyClasses] = useState<number>(
+    matchedInstructor?.maxDailyClasses || 3
   );
   const [maxConsecutiveHours, setMaxConsecutiveHours] = useState<number>(
     matchedInstructor?.maxConsecutiveHours || 3
   );
+  const [notes, setNotes] = useState<string>(matchedInstructor?.notes || '');
   const [unavailableSlots, setUnavailableSlots] = useState<
     Array<{ day: DayOfWeek; timeSlot: string; reason?: string }>
-  >(matchedInstructor?.unavailableSlots || [
-    { day: 'Wed', timeSlot: '14:00 – 14:50', reason: 'Department Research Colloquium' }
-  ]);
+  >(matchedInstructor?.unavailableSlots || []);
 
   // Form for adding blocked window
   const [newBlockDay, setNewBlockDay] = useState<DayOfWeek>('Fri');
   const [newBlockSlot, setNewBlockSlot] = useState<string>(computedTiming.periods[0] || '09:00 – 09:50');
-  const [newBlockReason, setNewBlockReason] = useState<string>('Faculty Board Meeting');
+  const [newBlockReason, setNewBlockReason] = useState<string>('');
 
   useEffect(() => {
     if (!currentUser?.token) return;
@@ -112,20 +123,52 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
   useEffect(() => {
     if (!matchedInstructor || !currentUser?.token) return;
     setPreferredDays(matchedInstructor.preferredDays || ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']);
+    setPreferredStartTime(matchedInstructor.preferredStartTime || '09:00');
+    setPreferredEndTime(matchedInstructor.preferredEndTime || '17:00');
+    setPreferCompactSchedule(matchedInstructor.preferCompactSchedule ?? true);
     setMaxWeeklyHours(matchedInstructor.maxWeeklyHours || 16);
+    setMaxDailyClasses(matchedInstructor.maxDailyClasses || 3);
     setMaxConsecutiveHours(matchedInstructor.maxConsecutiveHours || 3);
+    setNotes(matchedInstructor.notes || '');
     setUnavailableSlots(matchedInstructor.unavailableSlots || []);
     fetchInstructorPreferencesBackend(currentUser)
       .then(prefsList => {
-        const mine = prefsList.find(p => p.instructor_id === matchedInstructor.id);
+        const mine = prefsList.find(p => p.instructor_id === matchedInstructor.id) || prefsList[0];
         if (mine) {
           if (Array.isArray(mine.preferred_days) && mine.preferred_days.length > 0) {
             setPreferredDays(mine.preferred_days as DayOfWeek[]);
+          }
+          if (mine.preferred_start_time) {
+            setPreferredStartTime(mine.preferred_start_time);
+          }
+          if (mine.preferred_end_time) {
+            setPreferredEndTime(mine.preferred_end_time);
+          }
+          if (typeof mine.prefer_compact_schedule === 'boolean') {
+            setPreferCompactSchedule(mine.prefer_compact_schedule);
+          }
+          if (typeof mine.max_weekly_hours === 'number') {
+            setMaxWeeklyHours(mine.max_weekly_hours);
+          }
+          if (typeof mine.max_daily_classes === 'number') {
+            setMaxDailyClasses(mine.max_daily_classes);
           }
           if (typeof mine.max_consecutive_hours === 'number') {
             setMaxConsecutiveHours(mine.max_consecutive_hours);
           } else if (typeof mine.avoid_back_to_back_more_than === 'number') {
             setMaxConsecutiveHours(mine.avoid_back_to_back_more_than);
+          }
+          if (typeof mine.notes === 'string') {
+            setNotes(mine.notes);
+          }
+          if (Array.isArray(mine.unavailableSlotItems)) {
+            setUnavailableSlots(
+              mine.unavailableSlotItems.map(item => ({
+                day: item.day as DayOfWeek,
+                timeSlot: item.timeSlot || `${item.startTime} – ${item.endTime}`,
+                reason: item.reason
+              }))
+            );
           }
         }
       })
@@ -191,17 +234,28 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
       });
       return;
     }
+    if (preferredStartTime >= preferredEndTime) {
+      showAppPopup({
+        title: 'Invalid Time Window',
+        message: 'Preferred start time must be earlier than preferred end time.',
+        variant: 'error'
+      });
+      return;
+    }
     setIsSavingPrefs(true);
     try {
       await Promise.all([
         saveInstructorPreferenceBackend(currentUser, {
           instructorId: matchedInstructor.id,
           preferredDays,
-          preferredStartTime: '09:00',
-          preferredEndTime: '17:00',
+          preferredStartTime,
+          preferredEndTime,
+          maxWeeklyHours,
+          maxDailyClasses,
           avoidBackToBackMoreThan: maxConsecutiveHours,
           maxConsecutiveHours,
-          preferCompactSchedule: true
+          preferCompactSchedule,
+          notes: notes.trim()
         }),
         updateInstructorAvailabilityBackend(
           currentUser,
@@ -211,8 +265,13 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
       ]);
       institutionalStore.updateInstructorPreferences(matchedInstructor.id, {
         preferredDays,
+        preferredStartTime,
+        preferredEndTime,
+        preferCompactSchedule,
         maxWeeklyHours,
+        maxDailyClasses,
         maxConsecutiveHours,
+        notes: notes.trim(),
         unavailableSlots
       });
       showAppPopup({
@@ -599,8 +658,47 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
               </div>
             </div>
 
-            {/* Teaching Hours Limits */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-4 border-t border-[#E4E2DA]">
+            {/* Preferred Teaching Window & Compactness */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t border-[#E4E2DA]">
+              <div>
+                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                  Preferred Start Time
+                </label>
+                <input
+                  type="time"
+                  value={preferredStartTime}
+                  onChange={e => setPreferredStartTime(e.target.value)}
+                  className="input-field h-9 text-xs font-mono-tabular"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                  Preferred End Time
+                </label>
+                <input
+                  type="time"
+                  value={preferredEndTime}
+                  onChange={e => setPreferredEndTime(e.target.value)}
+                  className="input-field h-9 text-xs font-mono-tabular"
+                />
+              </div>
+
+              <div className="flex items-end">
+                <label className="flex items-center justify-between gap-3 w-full px-3.5 h-9 rounded-xl border border-[#E4E2DA] bg-[#F7F6EF] cursor-pointer text-xs font-semibold text-[#171717]">
+                  <span>Prefer Compact Daily Blocks</span>
+                  <input
+                    type="checkbox"
+                    checked={preferCompactSchedule}
+                    onChange={e => setPreferCompactSchedule(e.target.checked)}
+                    className="rounded border-[#E4E2DA]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* Teaching Hours & Daily Limits */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 pt-4 border-t border-[#E4E2DA]">
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs font-semibold text-[#171717]">
                   <span>Maximum Weekly Teaching Load</span>
@@ -608,11 +706,27 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
                 </div>
                 <input
                   type="range"
-                  min="6"
-                  max="24"
+                  min="1"
+                  max="40"
                   step="1"
                   value={maxWeeklyHours}
                   onChange={e => setMaxWeeklyHours(Number(e.target.value))}
+                  className="w-full accent-[#171717]"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs font-semibold text-[#171717]">
+                  <span>Maximum Daily Classes</span>
+                  <span className="font-mono-tabular">{maxDailyClasses} / day</span>
+                </div>
+                <input
+                  type="range"
+                  min="1"
+                  max="8"
+                  step="1"
+                  value={maxDailyClasses}
+                  onChange={e => setMaxDailyClasses(Number(e.target.value))}
                   className="w-full accent-[#171717]"
                 />
               </div>
@@ -622,7 +736,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
                   Maximum Consecutive Hours
                 </label>
                 <div className="flex items-center gap-2">
-                  {[2, 3, 4].map(hours => (
+                  {[2, 3, 4, 5].map(hours => (
                     <button
                       key={hours}
                       type="button"
@@ -633,11 +747,25 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
                           : 'bg-[#F7F6EF] text-[#57564F] border-[#E4E2DA]'
                       }`}
                     >
-                      {hours} Hours Max
+                      {hours}h Max
                     </button>
                   ))}
                 </div>
               </div>
+            </div>
+
+            <div className="pt-2">
+              <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                Scheduling Notes (Optional)
+              </label>
+              <textarea
+                rows={2}
+                maxLength={500}
+                placeholder="Note research commitments, office hour clustering preferences, or lab coordination notes..."
+                value={notes}
+                onChange={e => setNotes(e.target.value)}
+                className="input-field py-2 text-xs"
+              />
             </div>
 
             {/* Blocked Unavailability / Research Windows */}

@@ -18,7 +18,8 @@ import {
   RefreshCw,
   LogIn,
   TrendingUp,
-  PieChart as PieChartIcon
+  PieChart as PieChartIcon,
+  AlertTriangle
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -33,6 +34,7 @@ import {
   Pie,
   Cell
 } from 'recharts';
+import { useInstitutionalData } from '../data/store';
 import {
   AuthenticatedVotingUser,
   PollDTO,
@@ -51,6 +53,7 @@ import {
   updatePollOptimizerApprovalAdmin,
   fetchOptimizerVotingConfigAdmin,
   updateOptimizerVotingConfigAdmin,
+  fetchActiveVotingPreferencesAdmin,
   deletePollAdmin,
   loginWithBackend
 } from '../services/votingApi';
@@ -68,6 +71,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
   initialSubView = 'voting',
   onSwitchUser
 }) => {
+  const store = useInstitutionalData();
   const [subView, setSubView] = useState<'voting' | 'analytics' | 'br-management'>(initialSubView);
   const [polls, setPolls] = useState<PollDTO[]>([]);
   const [batches, setBatches] = useState<BatchDTO[]>([]);
@@ -135,11 +139,26 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
   const [resettingBr, setResettingBr] = useState<BrAccountDTO | null>(null);
   const [resetPasswordInput, setResetPasswordInput] = useState('BR-Reset@2026');
 
-  // Optimizer Voting Integration Config
+  // Optimizer Voting Integration Config & Active Aggregated Signals
   const [optConfig, setOptConfig] = useState<OptimizerVotingConfigDTO>({
     useVotingPreferences: true,
     votingPreferenceInfluence: 0.65,
     lowParticipationThreshold: 25
+  });
+  const [activePrefsReport, setActivePrefsReport] = useState<{
+    batchPreferences: Record<string, Record<string, unknown>>;
+    traceability: Array<Record<string, unknown>>;
+    excluded: Array<Record<string, unknown>>;
+    conflicts: Array<Record<string, unknown>>;
+    lowParticipationAlerts: Array<Record<string, unknown>>;
+    advisorySuggestions: Array<Record<string, unknown>>;
+  }>({
+    batchPreferences: {},
+    traceability: [],
+    excluded: [],
+    conflicts: [],
+    lowParticipationAlerts: [],
+    advisorySuggestions: []
   });
   const [savingOptConfig, setSavingOptConfig] = useState(false);
 
@@ -151,6 +170,22 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
   const currentUserRef = React.useRef(currentUser);
   currentUserRef.current = currentUser;
 
+  const refreshActivePrefsReport = useCallback(async () => {
+    try {
+      const report = await fetchActiveVotingPreferencesAdmin(currentUserRef.current);
+      setActivePrefsReport({
+        batchPreferences: report.batchPreferences || {},
+        traceability: report.traceability || [],
+        excluded: report.excluded || [],
+        conflicts: report.conflicts || [],
+        lowParticipationAlerts: report.lowParticipationAlerts || [],
+        advisorySuggestions: report.advisorySuggestions || []
+      });
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
   const loadAdminOverview = useCallback(async () => {
     if (!hasLoadedOnceRef.current) {
       setLoading(true);
@@ -158,9 +193,10 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
       setRefreshing(true);
     }
     try {
-      const [data, cfg] = await Promise.all([
+      const [data, cfg, report] = await Promise.all([
         fetchVotingOverview(currentUserRef.current),
-        fetchOptimizerVotingConfigAdmin(currentUserRef.current).catch(() => null)
+        fetchOptimizerVotingConfigAdmin(currentUserRef.current).catch(() => null),
+        fetchActiveVotingPreferencesAdmin(currentUserRef.current).catch(() => null)
       ]);
       hasLoadedOnceRef.current = true;
       setPolls(data.polls);
@@ -169,6 +205,16 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
       setBrFormBatchId(prev => prev || (data.batches.length > 0 ? data.batches[0].id : ''));
       if (cfg) {
         setOptConfig(cfg);
+      }
+      if (report) {
+        setActivePrefsReport({
+          batchPreferences: report.batchPreferences || {},
+          traceability: report.traceability || [],
+          excluded: report.excluded || [],
+          conflicts: report.conflicts || [],
+          lowParticipationAlerts: report.lowParticipationAlerts || [],
+          advisorySuggestions: report.advisorySuggestions || []
+        });
       }
     } catch (err) {
       showAdminPopup(
@@ -220,6 +266,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
       setPreviewPoll(null);
       setRejectingPoll(null);
       setRejectionReasonInput('');
+      refreshActivePrefsReport();
     } catch (err) {
       showAdminPopup(
         'error',
@@ -237,6 +284,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
       const res = await deletePollAdmin(currentUser, pollId);
       setPolls(prev => prev.filter(p => p.id !== pollId));
       showAdminPopup('success', res.message, 'Question Removed');
+      refreshActivePrefsReport();
     } catch (err) {
       showAdminPopup(
         'error',
@@ -263,6 +311,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
       });
       setPolls(prev => prev.map(p => (p.id === pollId ? res.poll : p)));
       showAdminPopup('success', res.message, 'Optimizer Integration Updated');
+      refreshActivePrefsReport();
     } catch (err) {
       showAdminPopup(
         'error',
@@ -275,10 +324,25 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
 
   const handleSaveOptimizerConfig = async () => {
     if (savingOptConfig) return;
+    const inf = Number(optConfig.votingPreferenceInfluence);
+    const thresh = Number(optConfig.lowParticipationThreshold);
+    if (!Number.isFinite(inf) || inf < 0 || inf > 1) {
+      showAdminPopup('error', 'Influence Weight must be between 0.0 and 1.0.', 'Invalid Weight');
+      return;
+    }
+    if (!Number.isFinite(thresh) || thresh < 1 || thresh > 100) {
+      showAdminPopup('error', 'Low-Turnout Threshold must be between 1% and 100%.', 'Invalid Threshold');
+      return;
+    }
     setSavingOptConfig(true);
     try {
-      const res = await updateOptimizerVotingConfigAdmin(currentUser, optConfig);
+      const res = await updateOptimizerVotingConfigAdmin(currentUser, {
+        useVotingPreferences: optConfig.useVotingPreferences,
+        votingPreferenceInfluence: Math.round(inf * 100) / 100,
+        lowParticipationThreshold: Math.round(thresh * 100) / 100
+      });
       showAdminPopup('success', res.message, 'Optimizer Config Saved');
+      await refreshActivePrefsReport();
     } catch (err) {
       showAdminPopup(
         'error',
@@ -409,15 +473,11 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
   const batchParticipationChartData = batches.map(batch => {
     const votesCast = batch.totalVotesCast || 0;
     const uniqueVoters = batch.uniqueVoters || 0;
-    // Engagement rate relative to active cohort participation across open polls
-    const rawEngagementPct =
+    // Genuine student participation rate from unique voters relative to enrolled cohort size
+    const effectiveVoters = uniqueVoters > 0 ? uniqueVoters : votesCast;
+    const realEngagementPct =
       batch.studentCount > 0
-        ? Math.min(
-            100,
-            Math.round(
-              ((votesCast * 12) / Math.max(1, batch.studentCount)) * 10
-            ) / 10
-          )
+        ? Math.min(100, Math.round((effectiveVoters / Math.max(1, batch.studentCount)) * 1000) / 10)
         : 0;
 
     return {
@@ -427,7 +487,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
       studentCount: batch.studentCount,
       votesCast,
       uniqueVoters,
-      participationRate: rawEngagementPct,
+      participationRate: realEngagementPct,
       maleBrQuestions: batch.maleBrQuestions || 0,
       femaleBrQuestions: batch.femaleBrQuestions || 0,
       totalQuestions: batch.questionsSubmitted || 0
@@ -782,6 +842,113 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
               </div>
             </div>
           </div>
+
+          {/* Optimizer Preference Signals, Conflicts & Turnout Alerts */}
+          <div className="bg-white border border-[#E4E2DA] rounded-2xl p-5 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E2DA] pb-3.5">
+              <div>
+                <h3 className="font-serif-editorial text-xl text-[#171717]">
+                  Optimizer Preference Signals &amp; Conflict Inspector
+                </h3>
+                <p className="text-xs text-[#77766F] mt-0.5">
+                  Only approved closed polls with structured scheduling categories influence optimization ({Math.round(optConfig.votingPreferenceInfluence * 100)}% max influence · {optConfig.lowParticipationThreshold}% low-turnout threshold).
+                </p>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                  optConfig.useVotingPreferences
+                    ? 'bg-[#E8F8E0] text-[#1B5E20]'
+                    : 'bg-[#EDEAE0] text-[#57564F]'
+                }`}
+              >
+                {optConfig.useVotingPreferences ? 'Optimizer Integration Enabled' : 'Paused'}
+              </span>
+            </div>
+
+            {activePrefsReport.conflicts.length > 0 && (
+              <div className="p-4 rounded-xl bg-[#FDE8E8]/60 border border-[#F5B5B5] space-y-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#8B1E1E]">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>Conflicting or Tied Poll Signals ({activePrefsReport.conflicts.length})</span>
+                </div>
+                <div className="space-y-1 text-xs text-[#8B1E1E]">
+                  {activePrefsReport.conflicts.map((c, idx) => (
+                    <div key={idx}>
+                      · <strong>{String(c.batchCode || c.batchId || 'Batch')}</strong>: {String(c.message || c.type || 'Preference conflict')}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {activePrefsReport.lowParticipationAlerts.length > 0 && (
+              <div className="p-4 rounded-xl bg-[#FFF8E1] border border-[#FFE082] space-y-1.5 text-xs text-[#6E5100]">
+                <div className="font-bold">Low-Participation Polls Scaled Down ({activePrefsReport.lowParticipationAlerts.length})</div>
+                {activePrefsReport.lowParticipationAlerts.map((a, idx) => (
+                  <div key={idx}>
+                    · <strong>{String(a.batchCode || '')}</strong> — {String(a.pollTitle || '')} ({String(a.participationRate ?? 0)}% turnout vs {optConfig.lowParticipationThreshold}% threshold)
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                  Active Traceable Decisions ({activePrefsReport.traceability.length})
+                </div>
+                {activePrefsReport.traceability.length === 0 ? (
+                  <div className="p-4 rounded-xl border border-[#E4E2DA] text-xs text-[#77766F]">
+                    No closed &amp; optimizer-approved scheduling polls are currently active.
+                  </div>
+                ) : (
+                  <div className="border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] text-xs">
+                    {activePrefsReport.traceability.map((item, idx) => (
+                      <div key={idx} className="p-3 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-[#171717]">
+                            {String(item.batchCode || '')} · {String(item.pollTitle || '')}
+                          </span>
+                          <span className="font-mono-tabular text-[11px] text-[#1B5E20] font-semibold">
+                            {String(item.participationRate ?? 0)}% turnout
+                          </span>
+                        </div>
+                        <div className="text-[#57564F]">
+                          Winner: <strong className="text-[#171717]">{String(item.winningOption || '')}</strong> · Weight {String(item.effectiveWeight ?? '')}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                  Excluded &amp; Advisory Polls ({activePrefsReport.excluded.length + activePrefsReport.advisorySuggestions.length})
+                </div>
+                {activePrefsReport.excluded.length === 0 && activePrefsReport.advisorySuggestions.length === 0 ? (
+                  <div className="p-4 rounded-xl border border-[#E4E2DA] text-xs text-[#77766F]">
+                    No excluded or advisory-only polls recorded.
+                  </div>
+                ) : (
+                  <div className="border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] text-xs max-h-64 overflow-y-auto">
+                    {activePrefsReport.advisorySuggestions.map((adv, idx) => (
+                      <div key={`adv-${idx}`} className="p-3 flex items-center justify-between gap-2">
+                        <span className="font-medium text-[#171717]">{String(adv.pollTitle || adv.title || '')}</span>
+                        <span className="text-[11px] text-[#57564F] shrink-0">Advisory Only</span>
+                      </div>
+                    ))}
+                    {activePrefsReport.excluded.map((ex, idx) => (
+                      <div key={`ex-${idx}`} className="p-3 flex items-center justify-between gap-2">
+                        <span className="font-medium text-[#171717]">{String(ex.pollTitle || '')}</span>
+                        <span className="text-[11px] text-[#77766F] shrink-0">{String(ex.reason || 'Excluded')}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -927,6 +1094,14 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                     </span>
                     <span className="text-[#E4E2DA]">·</span>
                     <span className="font-bold text-[#171717]">{poll.batchCode}</span>
+                    {poll.termId && (
+                      <>
+                        <span className="text-[#E4E2DA]">·</span>
+                        <span className="text-[#171717] font-semibold">
+                          {store.terms.find(t => t.id === poll.termId)?.code || poll.termId}
+                        </span>
+                      </>
+                    )}
                     <span className="text-[#E4E2DA]">·</span>
                     <span className="font-medium text-[#57564F]">
                       {poll.brGenderRole === 'female' ? 'Female BR' : 'Male BR'}
@@ -935,6 +1110,14 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                     <span className="text-[#57564F]">
                       {poll.submittedByName}
                     </span>
+                    {poll.pollCategory && (
+                      <>
+                        <span className="text-[#E4E2DA]">·</span>
+                        <span className="px-2 py-0.5 rounded bg-[#F7F6EF] border border-[#E4E2DA] text-[11px] font-semibold text-[#57564F]">
+                          {poll.pollCategory.replace(/_/g, ' ')}
+                        </span>
+                      </>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-3 text-xs text-[#77766F]">

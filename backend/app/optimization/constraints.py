@@ -111,6 +111,7 @@ class TimeSlotConfig:
         friday_short_break: int = 5,
         friday_allowed_batches: Optional[List[str]] = None,
         friday_allowed_departments: Optional[List[str]] = None,
+        custom_breaks: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         self.friday_enabled = bool(friday_enabled)
         if working_days is not None and "Fri" not in [str(d).strip()[:3].capitalize() for d in working_days]:
@@ -133,6 +134,9 @@ class TimeSlotConfig:
         self.midday_break_end_min = self.midday_break_start_min + self.midday_break_duration
         self.lab_duration_minutes = max(self.period_length_minutes, int(lab_duration_minutes))
         self.lab_split_allowed = bool(lab_split_allowed)
+        self.custom_breaks: List[Dict[str, Any]] = [
+            dict(b) for b in (custom_breaks or []) if isinstance(b, dict)
+        ]
 
         # Friday settings
         self.friday_mode = friday_mode if friday_mode in ("jummah_break", "morning_only", "standard") else "jummah_break"
@@ -160,7 +164,7 @@ class TimeSlotConfig:
         self.day_slots_by_day: Dict[str, List[TimeSlot]] = {}
         self.breaks_by_day: Dict[str, List[Tuple[int, int]]] = {}
 
-        regular_slots, regular_breaks = self._build_day_slots("Mon")
+        regular_slots, _regular_breaks = self._build_day_slots("Mon")
         self.slots = regular_slots
         self.friday_slots: List[TimeSlot] = []
 
@@ -194,6 +198,11 @@ class TimeSlotConfig:
         friday_enabled = raw.get("fridayEnabled", raw.get("friday_enabled"))
         if friday_enabled is None:
             friday_enabled = "Fri" in (raw_days or ["Mon", "Tue", "Wed", "Thu", "Fri"])
+        raw_breaks = raw.get("breaks")
+        if raw_breaks is None:
+            raw_breaks = raw.get("custom_breaks")
+        if raw_breaks is None:
+            raw_breaks = raw.get("customBreaks")
         return cls(
             working_days=raw_days,
             day_start_time=raw.get("dayStartTime") or raw.get("day_start_time") or "09:00",
@@ -244,27 +253,91 @@ class TimeSlotConfig:
             friday_allowed_departments=raw.get("fridayAllowedDepartments")
             or raw.get("friday_allowed_departments")
             or [],
+            custom_breaks=list(raw_breaks) if isinstance(raw_breaks, list) else [],
         )
+
+    def _get_custom_breaks_for_day(self, day: str) -> List[Tuple[int, int]]:
+        day_norm = str(day).strip()[:3].capitalize()
+        parsed: List[Tuple[int, int]] = []
+        for item in self.custom_breaks:
+            if not isinstance(item, dict):
+                continue
+            if item.get("enabled") is False:
+                continue
+            raw_days = item.get("days")
+            if raw_days is None and item.get("day"):
+                raw_days = [item.get("day")]
+            if isinstance(raw_days, str):
+                raw_days = [d.strip() for d in raw_days.split(",") if d.strip()]
+            if isinstance(raw_days, list) and raw_days:
+                allowed = {str(d).strip()[:3].capitalize() for d in raw_days if str(d).strip()}
+                if allowed and day_norm not in allowed:
+                    continue
+            start_raw = item.get("startTime") or item.get("start_time") or item.get("start")
+            if not start_raw:
+                continue
+            try:
+                b_start = parse_time_to_minutes(str(start_raw))
+            except Exception:
+                continue
+            end_raw = item.get("endTime") or item.get("end_time") or item.get("end")
+            dur_raw = item.get("durationMinutes") or item.get("duration_minutes") or item.get("duration")
+            if end_raw:
+                try:
+                    b_end = parse_time_to_minutes(str(end_raw))
+                except Exception:
+                    continue
+            elif dur_raw is not None:
+                try:
+                    b_end = b_start + max(0, int(dur_raw))
+                except Exception:
+                    continue
+            else:
+                continue
+            if b_end > b_start:
+                parsed.append((b_start, b_end))
+        return parsed
+
+    @staticmethod
+    def _merge_breaks(intervals: List[Tuple[int, int]], low_bound: int, high_bound: int) -> List[Tuple[int, int]]:
+        clipped = [
+            (max(low_bound, s), min(high_bound, e))
+            for s, e in intervals
+            if e > low_bound and s < high_bound and e > s
+        ]
+        if not clipped:
+            return []
+        clipped.sort(key=lambda pair: (pair[0], pair[1]))
+        merged: List[Tuple[int, int]] = [clipped[0]]
+        for s, e in clipped[1:]:
+            prev_s, prev_e = merged[-1]
+            if s <= prev_e:
+                merged[-1] = (prev_s, max(prev_e, e))
+            else:
+                merged.append((s, e))
+        return merged
 
     def _build_day_slots(self, day: str) -> Tuple[List[TimeSlot], List[Tuple[int, int]]]:
         slots: List[TimeSlot] = []
-        breaks: List[Tuple[int, int]] = []
+        raw_breaks: List[Tuple[int, int]] = []
         if self.midday_break_enabled and self.midday_break_duration > 0:
-            breaks.append((self.midday_break_start_min, self.midday_break_end_min))
+            raw_breaks.append((self.midday_break_start_min, self.midday_break_end_min))
+        raw_breaks.extend(self._get_custom_breaks_for_day(day))
+        breaks = self._merge_breaks(raw_breaks, self.day_start_min, self.day_end_min)
 
         cursor = self.day_start_min
         idx = 0
         while cursor + self.period_length_minutes <= self.day_end_min:
-            if (
-                self.midday_break_enabled
-                and self.midday_break_duration > 0
-                and cursor < self.midday_break_end_min
-                and cursor + self.period_length_minutes > self.midday_break_start_min
-            ):
-                cursor = self.midday_break_end_min
+            end_min = cursor + self.period_length_minutes
+            hit_break_end: Optional[int] = None
+            for b_start, b_end in breaks:
+                if cursor < b_end and end_min > b_start:
+                    hit_break_end = b_end
+                    break
+            if hit_break_end is not None:
+                cursor = max(cursor + 1, hit_break_end)
                 continue
 
-            end_min = cursor + self.period_length_minutes
             cycle_end = min(self.day_end_min, end_min + self.short_break_minutes)
             session = (
                 "Afternoon"
@@ -292,18 +365,28 @@ class TimeSlotConfig:
             return self._build_day_slots("Fri")
 
         slots: List[TimeSlot] = []
-        breaks: List[Tuple[int, int]] = []
+        raw_breaks: List[Tuple[int, int]] = []
+        raw_breaks.extend(self._get_custom_breaks_for_day("Fri"))
         idx = 0
         start_m = self.friday_start_min
 
         if self.friday_mode == "morning_only":
             closing = min(self.friday_end_min, parse_time_to_minutes(self.friday_closing_time))
+            breaks = self._merge_breaks(raw_breaks, start_m, closing)
             compress = self.friday_compression_scope in ("before_jummah", "all_day")
             plen = self.friday_period_length if compress else self.period_length_minutes
             sbrk = min(self.short_break_minutes, self.friday_short_break) if compress else self.short_break_minutes
             cursor = start_m
             while cursor + plen <= closing:
                 end_m = cursor + plen
+                hit_break_end: Optional[int] = None
+                for b_start, b_end in breaks:
+                    if cursor < b_end and end_m > b_start:
+                        hit_break_end = b_end
+                        break
+                if hit_break_end is not None:
+                    cursor = max(cursor + 1, hit_break_end)
+                    continue
                 slots.append(
                     TimeSlot(
                         day="Fri",
@@ -324,7 +407,8 @@ class TimeSlotConfig:
         j_start = self.friday_break_start_min if self.friday_mode == "jummah_break" else self.midday_break_start_min
         j_end = self.friday_break_end_min if self.friday_mode == "jummah_break" else self.midday_break_end_min
         if j_end > j_start:
-            breaks.append((j_start, j_end))
+            raw_breaks.append((j_start, j_end))
+        breaks = self._merge_breaks(raw_breaks, start_m, self.friday_end_min)
 
         # Morning window
         compress_am = self.friday_compression_scope in ("before_jummah", "all_day")
@@ -333,6 +417,14 @@ class TimeSlotConfig:
         cursor = start_m
         while cursor + plen_am <= min(j_start, self.friday_end_min):
             end_m = cursor + plen_am
+            hit_break_end = None
+            for b_start, b_end in breaks:
+                if cursor < b_end and end_m > b_start:
+                    hit_break_end = b_end
+                    break
+            if hit_break_end is not None:
+                cursor = max(cursor + 1, hit_break_end)
+                continue
             slots.append(
                 TimeSlot(
                     day="Fri",
@@ -355,6 +447,14 @@ class TimeSlotConfig:
         cursor = max(j_end, start_m)
         while cursor + plen_pm <= self.friday_end_min:
             end_m = cursor + plen_pm
+            hit_break_end = None
+            for b_start, b_end in breaks:
+                if cursor < b_end and end_m > b_start:
+                    hit_break_end = b_end
+                    break
+            if hit_break_end is not None:
+                cursor = max(cursor + 1, hit_break_end)
+                continue
             slots.append(
                 TimeSlot(
                     day="Fri",
@@ -565,6 +665,7 @@ class TimeSlotConfig:
             "fridayShortBreak": self.friday_short_break,
             "fridayAllowedBatches": list(self.friday_allowed_batches),
             "fridayAllowedDepartments": list(self.friday_allowed_departments),
+            "breaks": list(self.custom_breaks),
             "slotsPerDay": self.get_slots_per_day("Mon"),
             "slots": [
                 {
@@ -1008,12 +1109,8 @@ def expand_sections_to_sessions(
             or course.get("lab_engineer_id")
         )
 
-        if is_lab:
-            primary_staff_id = str(assigned_course_lab_eng or assigned_course_inst or "")
-            lab_eng_id = str(assigned_course_lab_eng or primary_staff_id or "") or None
-        else:
-            primary_staff_id = str(assigned_course_inst or "")
-            lab_eng_id = str(assigned_course_lab_eng) if assigned_course_lab_eng else None
+        primary_staff_id = str(assigned_course_inst or "")
+        lab_eng_id = str(assigned_course_lab_eng) if assigned_course_lab_eng else None
 
         primary_staff_name = (
             inst_by_id.get(primary_staff_id, {}).get("name")
@@ -1023,7 +1120,7 @@ def expand_sections_to_sessions(
         lab_eng_name = (
             (inst_by_id.get(lab_eng_id, {}).get("name") if lab_eng_id else None)
             or sec.get("labEngineerName")
-            or (primary_staff_name if is_lab else None)
+            or (lab_eng_id if lab_eng_id else None)
         )
 
         batch_id = str(
@@ -1156,66 +1253,223 @@ def expand_sections_to_sessions(
     return expanded
 
 
+def diagnose_unplaceable_session(
+    sess: ScheduleSession,
+    rooms: List[Any],
+    time_config: TimeSlotConfig,
+    unavailable_instructor_slots: Optional[Dict[str, List[Any]]] = None,
+    unavailable_room_slots: Optional[Dict[str, List[Any]]] = None,
+) -> Dict[str, Any]:
+    """Identify the specific structural blocker or resource exhaustion preventing a session from placement."""
+    from .fitness import is_parsed_slot_blocked, preparse_unavailable_map
+
+    norm_rooms = normalize_rooms_input(rooms)
+    room_by_id = {r["id"]: r for r in norm_rooms if r.get("id")}
+    compat_rooms = get_compatible_rooms(sess, norm_rooms)
+
+    eligible_days = [
+        d for d in time_config.working_days
+        if not (d == "Fri" and not sess.friday_eligible)
+    ]
+
+    reason_code = "resource_conflict_exhaustion"
+    message = (
+        f"{sess.course_code} ({sess.batch_code} Sec {sess.section_code}) could not be placed due to simultaneous staff/cohort/room conflicts."
+    )
+
+    if not eligible_days:
+        reason_code = "friday_policy_blocked"
+        message = f"{sess.course_code} ({sess.batch_code}) has no eligible operating days (Friday restriction or empty workingDays)."
+    elif sess.duration_minutes <= 0:
+        reason_code = "no_valid_slots"
+        message = f"{sess.course_code} has invalid duration ({sess.duration_minutes}m)."
+    else:
+        valid_windows: List[Tuple[str, int, int, int, List[int]]] = []
+        for d in eligible_days:
+            for slot_idx in time_config.get_valid_start_slots_for_session(sess, d):
+                win = time_config.compute_session_window(d, slot_idx, sess.duration_minutes, sess.is_lab)
+                if win is not None:
+                    valid_windows.append((d, slot_idx, win[0], win[1], win[2]))
+
+        if not valid_windows:
+            reason_code = "no_valid_slots"
+            message = (
+                f"{sess.course_code} ({sess.batch_code}) duration ({sess.duration_minutes}m) cannot fit inside any continuous operating window without crossing breaks or closing time."
+            )
+        elif sess.is_lab and sess.assigned_lab_id and not compat_rooms:
+            reason_code = "assigned_lab_invalid"
+            assigned = room_by_id.get(sess.assigned_lab_id)
+            if not assigned:
+                message = f"Lab {sess.course_code} requires missing laboratory {sess.assigned_lab_id}."
+            elif not assigned.get("is_available", True):
+                message = f"Lab {sess.course_code} requires unavailable laboratory {assigned.get('code', sess.assigned_lab_id)}."
+            else:
+                message = f"Lab {sess.course_code} assigned laboratory {sess.assigned_lab_id} is incompatible."
+        elif not compat_rooms:
+            avail_type_rooms = [
+                r for r in norm_rooms
+                if r.get("is_available", True)
+                and (("lab" in str(r.get("type") or "").lower()) if sess.is_lab else ("lab" not in str(r.get("type") or "").lower()))
+            ]
+            max_cap = max((int(r.get("capacity") or 0) for r in avail_type_rooms), default=0)
+            if not avail_type_rooms or max_cap < sess.expected_students:
+                reason_code = "no_compatible_rooms_capacity"
+                message = (
+                    f"{sess.course_code} ({sess.batch_code}, {sess.expected_students} students) has no available {'laboratory' if sess.is_lab else 'lecture'} room with sufficient capacity (max={max_cap})."
+                )
+            else:
+                reason_code = "no_compatible_rooms_equipment"
+                message = (
+                    f"{sess.course_code} ({sess.batch_code}) has no room matching required equipment {sess.required_equipment}."
+                )
+        else:
+            parsed_inst = preparse_unavailable_map(unavailable_instructor_slots or {})
+            parsed_room = preparse_unavailable_map(unavailable_room_slots or {})
+            staff_open_windows = [
+                win for win in valid_windows
+                if not any(
+                    is_parsed_slot_blocked(parsed_inst.get(sid), win[0], win[2], win[3], win[4])
+                    for sid in sess.staff_ids
+                )
+            ]
+            if not staff_open_windows:
+                reason_code = "all_slots_blocked_by_staff_unavailability"
+                message = (
+                    f"All valid time slots for {sess.course_code} ({sess.batch_code}) are blocked by staff unavailability ({', '.join(sess.staff_ids) or 'unassigned'})."
+                )
+            else:
+                any_room_open = any(
+                    not is_parsed_slot_blocked(parsed_room.get(rm.room_id), win[0], win[2], win[3], win[4])
+                    for win in staff_open_windows
+                    for rm in compat_rooms
+                )
+                if not any_room_open:
+                    reason_code = "all_slots_blocked_by_room_unavailability"
+                    message = (
+                        f"All compatible rooms for {sess.course_code} ({sess.batch_code}) are blocked during staff-available slots."
+                    )
+
+    return {
+        "sessionId": sess.session_id,
+        "sectionId": sess.section_id,
+        "courseCode": sess.course_code,
+        "batchCode": sess.batch_code,
+        "sectionCode": sess.section_code,
+        "isLab": sess.is_lab,
+        "reasonCode": reason_code,
+        "message": message,
+    }
+
+
 def validate_pre_generation_inputs(
     sessions: List[ScheduleSession],
     rooms: List[Any],
     instructors: Optional[List[Dict[str, Any]]] = None,
     time_config: Optional[TimeSlotConfig] = None,
+    unavailable_instructor_slots: Optional[Dict[str, List[Any]]] = None,
+    unavailable_room_slots: Optional[Dict[str, List[Any]]] = None,
+    constraints_config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Validate academic configuration, instructor/lab-engineer presence, and resource feasibility before generation."""
+    from .fitness import is_parsed_slot_blocked, normalize_unavailable_slots_map, preparse_unavailable_map
+
     errors: List[str] = []
     warnings: List[str] = []
+    blockers: List[Dict[str, Any]] = []
     cfg = time_config or TimeSlotConfig()
     norm_rooms = normalize_rooms_input(rooms)
 
     if not sessions:
-        errors.append("No active course sessions or credit-hour blocks were provided to schedule.")
-        return {"valid": False, "errors": errors, "warnings": warnings}
+        msg = "No active course sessions or credit-hour blocks were provided to schedule."
+        errors.append(msg)
+        blockers.append({"reasonCode": "no_sessions", "message": msg})
+        return {"valid": False, "errors": errors, "warnings": warnings, "blockers": blockers}
 
     avail_rooms = [r for r in norm_rooms if r.get("is_available", r.get("isAvailable", True))]
     if not avail_rooms:
-        errors.append("No available classrooms or laboratories exist.")
-        return {"valid": False, "errors": errors, "warnings": warnings}
+        msg = "No available classrooms or laboratories exist."
+        errors.append(msg)
+        blockers.append({"reasonCode": "no_available_rooms", "message": msg})
+        return {"valid": False, "errors": errors, "warnings": warnings, "blockers": blockers}
 
     lab_rooms = [r for r in avail_rooms if "lab" in str(r.get("type") or r.get("room_type") or "").lower()]
     lec_rooms = [r for r in avail_rooms if "lab" not in str(r.get("type") or r.get("room_type") or "").lower()]
 
     total_slots_per_week = sum(len(cfg.get_day_slots(d)) for d in cfg.working_days)
     if total_slots_per_week == 0:
-        errors.append("Zero teaching slots exist in the configured academic schedule.")
+        msg = "Zero teaching slots exist in the configured academic schedule."
+        errors.append(msg)
+        blockers.append({"reasonCode": "no_valid_slots", "message": msg})
 
     inst_hours: Dict[str, float] = {}
     group_minutes: Dict[str, int] = {}
     inst_by_id = {i["id"]: i for i in (instructors or []) if i.get("id")}
+    merged_unavail_inst = normalize_unavailable_slots_map(unavailable_instructor_slots, instructors)
+    parsed_unavail_inst = preparse_unavailable_map(merged_unavail_inst)
+    parsed_unavail_room = preparse_unavailable_map(unavailable_room_slots or {})
+
+    # Track pinned locks to detect mutual collisions among locked sessions
+    locked_windows: List[Tuple[ScheduleSession, str, int, int, str]] = []
 
     room_by_id = {r["id"]: r for r in norm_rooms if r.get("id")}
     for sess in sessions:
         if sess.is_lab:
             if not sess.lab_engineer_id and not sess.instructor_id:
-                errors.append(
-                    f"Lab session {sess.course_code} ({sess.batch_code}) has no assigned Lab Engineer."
-                )
+                msg = f"Lab session {sess.course_code} ({sess.batch_code}) has no assigned Lab Engineer."
+                errors.append(msg)
+                blockers.append({"sessionId": sess.session_id, "reasonCode": "missing_lab_engineer", "message": msg})
             if not lab_rooms:
-                errors.append(
-                    f"Lab session {sess.course_code} requires a Laboratory room, but zero laboratories are available."
-                )
+                msg = f"Lab session {sess.course_code} requires a Laboratory room, but zero laboratories are available."
+                errors.append(msg)
+                blockers.append({"sessionId": sess.session_id, "reasonCode": "no_lab_rooms", "message": msg})
             if sess.assigned_lab_id:
                 assigned_lab = room_by_id.get(sess.assigned_lab_id)
                 if not assigned_lab or not assigned_lab.get("is_available", True):
-                    errors.append(
-                        f"Lab session {sess.course_code} ({sess.batch_code}) references unavailable or missing laboratory ({sess.assigned_lab_id})."
+                    msg = f"Lab session {sess.course_code} ({sess.batch_code}) references unavailable or missing laboratory ({sess.assigned_lab_id})."
+                    errors.append(msg)
+                    blockers.append({"sessionId": sess.session_id, "reasonCode": "assigned_lab_invalid", "message": msg})
+                elif int(assigned_lab.get("capacity") or 0) < sess.expected_students:
+                    msg = (
+                        f"Lab session {sess.course_code} ({sess.batch_code}) assigned laboratory "
+                        f"{assigned_lab.get('code', sess.assigned_lab_id)} has capacity {assigned_lab.get('capacity')} < enrollment {sess.expected_students}."
                     )
+                    errors.append(msg)
+                    blockers.append({"sessionId": sess.session_id, "reasonCode": "assigned_lab_capacity", "message": msg})
         else:
             if not sess.instructor_id:
-                errors.append(
-                    f"Lecture session {sess.course_code} ({sess.batch_code}) has no assigned Instructor."
-                )
+                msg = f"Lecture session {sess.course_code} ({sess.batch_code}) has no assigned Instructor."
+                errors.append(msg)
+                blockers.append({"sessionId": sess.session_id, "reasonCode": "missing_instructor", "message": msg})
             if not lec_rooms and not avail_rooms:
-                errors.append(
-                    f"Lecture session {sess.course_code} has no available classroom."
+                msg = f"Lecture session {sess.course_code} has no available classroom."
+                errors.append(msg)
+                blockers.append({"sessionId": sess.session_id, "reasonCode": "no_lecture_rooms", "message": msg})
+
+        # Slot-window & duration feasibility check
+        eligible_days = [
+            d for d in cfg.working_days
+            if not (d == "Fri" and not sess.friday_eligible)
+        ]
+        valid_windows: List[Tuple[str, int, int, int, List[int]]] = []
+        if sess.duration_minutes <= 0:
+            msg = f"Session {sess.course_code} ({sess.batch_code}) has invalid duration ({sess.duration_minutes}m)."
+            errors.append(msg)
+            blockers.append({"sessionId": sess.session_id, "reasonCode": "invalid_duration", "message": msg})
+        else:
+            for d in eligible_days:
+                for slot_idx in cfg.get_valid_start_slots_for_session(sess, d):
+                    win = cfg.compute_session_window(d, slot_idx, sess.duration_minutes, sess.is_lab)
+                    if win is not None:
+                        valid_windows.append((d, slot_idx, win[0], win[1], win[2]))
+            if not valid_windows and total_slots_per_week > 0:
+                msg = (
+                    f"{sess.course_code} ({sess.batch_code} Sec {sess.section_code}, {sess.duration_minutes}m) has zero valid continuous slots across eligible working days."
                 )
+                errors.append(msg)
+                blockers.append({"sessionId": sess.session_id, "reasonCode": "no_valid_slots", "message": msg})
 
         # Room capacity + equipment feasibility check
+        compat_rooms = get_compatible_rooms(sess, norm_rooms)
         candidate_pool = lab_rooms if sess.is_lab else (lec_rooms or avail_rooms)
         req_eq = {e.lower() for e in sess.required_equipment if e}
         fitting_rooms = [
@@ -1235,28 +1489,94 @@ def validate_pre_generation_inputs(
                     f"{sess.course_code} requires equipment [{', '.join(sess.required_equipment)}] not matched cleanly in candidate rooms."
                 )
 
+        # Staff / Room unavailability exhaustion checks
+        if valid_windows and compat_rooms:
+            staff_open = [
+                win for win in valid_windows
+                if not any(
+                    is_parsed_slot_blocked(parsed_unavail_inst.get(sid), win[0], win[2], win[3], win[4])
+                    for sid in sess.staff_ids
+                )
+            ]
+            if not staff_open:
+                msg = f"All valid slots for {sess.course_code} ({sess.batch_code}) are blocked by staff unavailability."
+                errors.append(msg)
+                blockers.append({"sessionId": sess.session_id, "reasonCode": "all_slots_blocked_by_staff_unavailability", "message": msg})
+            elif parsed_unavail_room:
+                any_room_open = any(
+                    not is_parsed_slot_blocked(parsed_unavail_room.get(rm.room_id), win[0], win[2], win[3], win[4])
+                    for win in staff_open
+                    for rm in compat_rooms
+                )
+                if not any_room_open:
+                    msg = f"All compatible rooms for {sess.course_code} ({sess.batch_code}) are blocked by cross-scope or room unavailability."
+                    errors.append(msg)
+                    blockers.append({"sessionId": sess.session_id, "reasonCode": "all_slots_blocked_by_room_unavailability", "message": msg})
+
         # Track staff and batch load
         for staff_id in sess.staff_ids:
             inst_hours[staff_id] = inst_hours.get(staff_id, 0.0) + (sess.duration_minutes / 60.0)
         for gk in sess.student_group_keys:
             group_minutes[gk] = group_minutes.get(gk, 0) + sess.duration_minutes
 
-        # Check Friday pinned slot conflicts
+        # Check locked pinned_slot validity, room compatibility, and mutual collisions
         if sess.is_locked and sess.pinned_slot:
-            p_day, _, _ = sess.pinned_slot
+            p_day, p_slot_idx, p_room_id = sess.pinned_slot
             if p_day == "Fri" and not sess.friday_eligible:
-                errors.append(
-                    f"{sess.course_code} ({sess.batch_code}) is locked on Friday, but Friday scheduling is disabled/restricted for this batch."
-                )
+                msg = f"{sess.course_code} ({sess.batch_code}) is locked on Friday, but Friday scheduling is disabled/restricted for this batch."
+                errors.append(msg)
+                blockers.append({"sessionId": sess.session_id, "reasonCode": "locked_friday_blocked", "message": msg})
+            elif p_day not in cfg.working_days:
+                msg = f"{sess.course_code} ({sess.batch_code}) is locked on non-working day {p_day}."
+                errors.append(msg)
+                blockers.append({"sessionId": sess.session_id, "reasonCode": "locked_invalid_day", "message": msg})
+            else:
+                p_win = cfg.compute_session_window(p_day, p_slot_idx, sess.duration_minutes, sess.is_lab)
+                if p_win is None:
+                    msg = f"Locked session {sess.course_code} ({p_day} slot {p_slot_idx}) crosses an official break or closing time."
+                    errors.append(msg)
+                    blockers.append({"sessionId": sess.session_id, "reasonCode": "locked_break_collision", "message": msg})
+                else:
+                    p_room = room_by_id.get(p_room_id)
+                    if not p_room or not p_room.get("is_available", True):
+                        msg = f"Locked session {sess.course_code} references unavailable or missing room {p_room_id}."
+                        errors.append(msg)
+                        blockers.append({"sessionId": sess.session_id, "reasonCode": "locked_room_invalid", "message": msg})
+                    else:
+                        locked_windows.append((sess, p_day, p_win[0], p_win[1], p_room_id))
 
+    # Check mutual collisions among locked sessions
+    for i in range(len(locked_windows)):
+        s1, d1, st1, en1, r1 = locked_windows[i]
+        for j in range(i + 1, len(locked_windows)):
+            s2, d2, st2, en2, r2 = locked_windows[j]
+            if d1 != d2 or not (st1 < en2 and st2 < en1):
+                continue
+            if r1 == r2:
+                msg = f"Locked sessions {s1.course_code} and {s2.course_code} collide in room {r1} on {d1}."
+                errors.append(msg)
+                blockers.append({"sessionIds": [s1.session_id, s2.session_id], "reasonCode": "locked_room_conflict", "message": msg})
+            if set(s1.staff_ids) & set(s2.staff_ids):
+                msg = f"Locked sessions {s1.course_code} and {s2.course_code} double-book staff on {d1}."
+                errors.append(msg)
+                blockers.append({"sessionIds": [s1.session_id, s2.session_id], "reasonCode": "locked_staff_conflict", "message": msg})
+            if set(s1.student_group_keys) & set(s2.student_group_keys):
+                msg = f"Locked sessions {s1.course_code} and {s2.course_code} overlap student cohort on {d1}."
+                errors.append(msg)
+                blockers.append({"sessionIds": [s1.session_id, s2.session_id], "reasonCode": "locked_cohort_conflict", "message": msg})
+
+    enforce_weekly_hard = bool((constraints_config or {}).get("enforce_instructor_max_weekly_hours", False))
     for staff_id, req_hrs in inst_hours.items():
         inst = inst_by_id.get(staff_id)
         if inst:
             max_cap = float(inst.get("max_weekly_hours") or inst.get("maxWeeklyHours") or 40)
             if req_hrs > max_cap:
-                warnings.append(
-                    f"Staff member {inst.get('name', staff_id)} is assigned {req_hrs:.1f}h/week (cap: {max_cap:.0f}h/week)."
-                )
+                msg = f"Staff member {inst.get('name', staff_id)} is assigned {req_hrs:.1f}h/week (cap: {max_cap:.0f}h/week)."
+                if enforce_weekly_hard:
+                    errors.append(msg)
+                    blockers.append({"staffId": staff_id, "reasonCode": "instructor_weekly_hours_exceeded", "message": msg})
+                else:
+                    warnings.append(msg)
 
     weekly_teaching_minutes = sum(
         (s.end_min - s.start_min)
@@ -1286,4 +1606,5 @@ def validate_pre_generation_inputs(
         "valid": len(errors) == 0,
         "errors": errors,
         "warnings": warnings,
+        "blockers": blockers,
     }

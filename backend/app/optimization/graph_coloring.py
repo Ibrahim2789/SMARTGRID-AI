@@ -9,8 +9,20 @@ from collections import defaultdict
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .chromosome import SessionGene, TimetableChromosome
-from .constraints import ScheduleSession, TimeSlotConfig, format_minutes_24h, normalize_rooms_input
-from .fitness import is_parsed_slot_blocked, is_slot_blocked, normalize_unavailable_slots_map, preparse_unavailable_map
+from .constraints import (
+    ScheduleSession,
+    TimeSlotConfig,
+    diagnose_unplaceable_session,
+    format_minutes_24h,
+    normalize_rooms_input,
+)
+from .fitness import (
+    _subtract_intervals,
+    is_parsed_slot_blocked,
+    is_slot_blocked,
+    normalize_unavailable_slots_map,
+    preparse_unavailable_map,
+)
 
 
 def _is_room_compatible(session: ScheduleSession, room: Dict[str, Any]) -> bool:
@@ -227,20 +239,36 @@ def dsatur_construct_schedule(
     parsed_unavail_inst: Optional[Dict[str, Any]] = None,
     parsed_unavail_room: Optional[Dict[str, Any]] = None,
     deadline: Optional[float] = None,
+    constraints_config: Optional[Dict[str, Any]] = None,
 ) -> TimetableChromosome:
     """Construct an initial conflict-free, student-compact timetable using DSatur ordering."""
     rng = random.Random(seed)
     chromo = TimetableChromosome()
     time_config = time_config or TimeSlotConfig()
     rooms = normalize_rooms_input(rooms)
+    c_cfg = constraints_config or {}
+    enforce_unavail = bool(c_cfg.get("respect_instructor_unavailability", True))
+    enforce_same_day_dup = bool(c_cfg.get("prevent_same_day_duplicate_course", True))
+    enforce_friday_policy = bool(c_cfg.get("enforce_friday_policy", True))
+    enforce_weekly_hrs = bool(c_cfg.get("enforce_instructor_max_weekly_hours", False))
+    enforce_daily_cls = bool(c_cfg.get("enforce_instructor_max_daily_classes", False))
+    enforce_consec_hrs = bool(c_cfg.get("enforce_instructor_max_consecutive_hours", False))
+    enforce_stu_daily = bool(c_cfg.get("enforce_student_max_daily_lectures", False))
+    default_max_stu_daily = int(c_cfg.get("max_daily_lectures") or 5)
+    inst_by_id = {str(i["id"]): i for i in (instructors or []) if i.get("id")}
 
-    if parsed_unavail_inst is not None:
+    if not enforce_unavail:
+        unavail_inst = {}
+        p_unavail_inst = {}
+    elif parsed_unavail_inst is not None:
+        unavail_inst = {}
         p_unavail_inst = parsed_unavail_inst
     else:
         unavail_inst = normalize_unavailable_slots_map(unavailable_instructor_slots, instructors)
         p_unavail_inst = preparse_unavailable_map(unavail_inst)
 
     if parsed_unavail_room is not None:
+        unavail_room = {}
         p_unavail_room = parsed_unavail_room
     else:
         unavail_room = normalize_unavailable_slots_map(unavailable_room_slots, None)
@@ -324,8 +352,10 @@ def dsatur_construct_schedule(
 
     # Dynamic occupancy tables
     staff_busy: Dict[Tuple[str, str], List[Tuple[int, int]]] = defaultdict(list)
+    staff_weekly_mins: Dict[str, int] = defaultdict(int)
     room_busy: Dict[Tuple[str, str], List[Tuple[int, int]]] = defaultdict(list)
     group_busy: Dict[Tuple[str, str], List[Tuple[int, int]]] = defaultdict(list)
+    group_day_lecture_counts: Dict[Tuple[str, str], int] = defaultdict(int)
     course_day_used: Dict[Tuple[str, str], int] = defaultdict(int)
     group_days_active: Dict[str, Set[str]] = defaultdict(set)
 
@@ -334,7 +364,7 @@ def dsatur_construct_schedule(
     for sess in sessions:
         if sess.is_locked and sess.pinned_slot:
             p_day, p_slot_idx, p_room_id = sess.pinned_slot
-            if p_day in time_config.working_days and not (p_day == "Fri" and not sess.friday_eligible):
+            if p_day in time_config.working_days and not (enforce_friday_policy and p_day == "Fri" and not sess.friday_eligible):
                 win = time_config.compute_session_window(p_day, p_slot_idx, sess.duration_minutes, sess.is_lab)
                 if win is not None:
                     st_m, en_m, cov = win
@@ -353,10 +383,13 @@ def dsatur_construct_schedule(
                     chromo.genes[sess.session_id] = gene
                     for staff_id in sess.staff_ids:
                         staff_busy[(staff_id, p_day)].append((st_m, en_m))
+                        staff_weekly_mins[staff_id] += max(0, en_m - st_m)
                     room_busy[(p_room_id, p_day)].append((st_m, en_m))
                     for gk in sess.student_group_keys:
                         group_busy[(gk, p_day)].append((st_m, en_m))
                         group_days_active[gk].add(p_day)
+                        if not sess.is_lab:
+                            group_day_lecture_counts[(gk, p_day)] += 1
                     sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
                     course_day_used[(sec_key, p_day)] += 1
                     continue
@@ -467,12 +500,56 @@ def dsatur_construct_schedule(
         if randomize_ties:
             rng.shuffle(candidate_rooms)
 
-        eligible_days_list = eligible_days_true if sess.friday_eligible else eligible_days_false
+        eligible_days_list = eligible_days_true if (sess.friday_eligible or not enforce_friday_policy) else eligible_days_false
         eligible_days_count = len(eligible_days_list)
+        sec_key_cur = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
+        enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, eligible_days_count)
         best_choice: Optional[Tuple[float, str, int, str, int, int, List[int]]] = None
         fast_mode = deadline is not None and time.perf_counter() >= deadline
 
+        def _violates_staff_workload(day: str, st_m: int, en_m: int) -> bool:
+            for st_id in sess.staff_ids:
+                inst_obj = inst_by_id.get(st_id) or {}
+                if enforce_weekly_hrs:
+                    cap_h = float(inst_obj.get("max_weekly_hours") or inst_obj.get("maxWeeklyHours") or 18)
+                    if (staff_weekly_mins[st_id] + (en_m - st_m)) / 60.0 > cap_h + 1e-6:
+                        return True
+                if enforce_daily_cls:
+                    max_d = int(inst_obj.get("max_daily_classes") or inst_obj.get("maxLecturesPerDay") or 4)
+                    if len(staff_busy[(st_id, day)]) >= max_d:
+                        return True
+                if enforce_consec_hrs and staff_busy[(st_id, day)]:
+                    max_ch = inst_obj.get("max_consecutive_hours") or (float(c_cfg.get("max_continuous_minutes") or 240) / 60.0)
+                    max_cm = max(30, int(float(max_ch) * 60))
+                    cand_iv = sorted(list(staff_busy[(st_id, day)]) + [(st_m, en_m)])
+                    day_breaks = list(time_config.get_day_breaks(day))
+                    trans_b = time_config.friday_short_break if day == "Fri" else time_config.short_break_minutes
+                    run_m = cand_iv[0][1] - cand_iv[0][0]
+                    prev_e = cand_iv[0][1]
+                    for cs, ce in cand_iv[1:]:
+                        gap_nb = _subtract_intervals(prev_e, cs, day_breaks)
+                        had_brk = (cs - prev_e) > (gap_nb + 10)
+                        if cs <= prev_e:
+                            run_m += max(0, ce - prev_e)
+                            prev_e = max(prev_e, ce)
+                        elif gap_nb <= trans_b + 5 and not had_brk:
+                            run_m += (ce - cs)
+                            prev_e = ce
+                        else:
+                            if run_m > max_cm:
+                                return True
+                            run_m = ce - cs
+                            prev_e = ce
+                    if run_m > max_cm:
+                        return True
+            return False
+
         for day in eligible_days_list:
+            if enforces_unique_day and course_day_used.get((sec_key_cur, day), 0) > 0:
+                continue
+            if enforce_stu_daily and not sess.is_lab:
+                if any(group_day_lecture_counts[(gk, day)] >= default_max_stu_daily for gk in sess.student_group_keys):
+                    continue
             valid_slots = time_config.get_valid_start_slots_for_session(sess, day)
             if not valid_slots:
                 continue
@@ -487,6 +564,8 @@ def dsatur_construct_schedule(
                 if any(_interval_overlaps_any(st_m, en_m, staff_busy[(st_id, day)]) for st_id in sess.staff_ids):
                     continue
                 if any(is_parsed_slot_blocked(p_unavail_inst.get(st_id), day, st_m, en_m, cov) for st_id in sess.staff_ids):
+                    continue
+                if _violates_staff_workload(day, st_m, en_m):
                     continue
 
                 # Check student cohort clashes
@@ -563,10 +642,13 @@ def dsatur_construct_schedule(
             chromo.genes[next_sid] = gene
             for staff_id in sess.staff_ids:
                 staff_busy[(staff_id, b_day)].append((st_m, en_m))
+                staff_weekly_mins[staff_id] += max(0, en_m - st_m)
             room_busy[(b_room, b_day)].append((st_m, en_m))
             for gk in sess.student_group_keys:
                 group_busy[(gk, b_day)].append((st_m, en_m))
                 group_days_active[gk].add(b_day)
+                if not sess.is_lab:
+                    group_day_lecture_counts[(gk, b_day)] += 1
             sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
             course_day_used[(sec_key, b_day)] += 1
 
@@ -587,6 +669,24 @@ def dsatur_construct_schedule(
                     ),
                 )
 
+    unplaced_sessions = [s for s in sessions if s.session_id not in chromo.genes]
+    if unplaced_sessions:
+        unplaced_diags = [
+            diagnose_unplaceable_session(
+                s,
+                rooms,
+                time_config,
+                unavailable_instructor_slots=unavail_inst if unavail_inst else unavailable_instructor_slots,
+                unavailable_room_slots=unavail_room if unavail_room else unavailable_room_slots,
+            )
+            for s in unplaced_sessions
+        ]
+        chromo.metrics["unplacedSessions"] = [s.session_id for s in unplaced_sessions]
+        chromo.metrics["unplacedDiagnostics"] = unplaced_diags
+    else:
+        chromo.metrics["unplacedSessions"] = []
+        chromo.metrics["unplacedDiagnostics"] = []
+
     return chromo
 
 
@@ -600,6 +700,7 @@ def run_dsatur_initial_schedule(
     student_preferences: Optional[List[Dict[str, Any]]] = None,
     weights: Optional[Dict[str, float]] = None,
     seed: Optional[int] = 42,
+    constraints_config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Tuple[str, str, str]]:
     """Compatibility wrapper returning session_id -> (day, HH:MM start_time, room_id)."""
     cfg = time_config or TimeSlotConfig()
@@ -614,6 +715,7 @@ def run_dsatur_initial_schedule(
         weights=weights,
         seed=seed,
         randomize_ties=False,
+        constraints_config=constraints_config,
     )
     out: Dict[str, Tuple[str, str, str]] = {}
     for sid, gene in chromo.genes.items():

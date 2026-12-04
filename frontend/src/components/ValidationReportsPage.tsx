@@ -583,6 +583,32 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({ cu
                 )}
               </div>
 
+              {selectedReport.report_data?.unplacedDiagnostics &&
+                selectedReport.report_data.unplacedDiagnostics.length > 0 && (
+                  <div className="space-y-3">
+                    <h3 className="text-sm font-bold text-[#171717]">
+                      Unplaced Session Diagnostics ({selectedReport.report_data.unplacedDiagnostics.length})
+                    </h3>
+                    <div className="space-y-2 max-h-48 overflow-y-auto pr-2">
+                      {selectedReport.report_data.unplacedDiagnostics.map((d, idx) => (
+                        <div key={idx} className="p-3 bg-[#FEF3C7]/45 border border-[#FDE68A] rounded-xl text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-[#171717]">
+                              {d.courseCode || 'Course'} ({d.batchCode || d.sectionCode || 'Batch'})
+                            </span>
+                            {d.reasonCode && (
+                              <span className="px-2 py-0.5 rounded bg-[#92400E] text-white text-[10px] font-mono-tabular uppercase">
+                                {d.reasonCode}
+                              </span>
+                            )}
+                          </div>
+                          {d.message && <div className="text-[#525252] mt-1">{d.message}</div>}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
               {/* Modal Footer Actions */}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-[#E4E2DA]">
                 <div className="flex flex-wrap items-center gap-2">

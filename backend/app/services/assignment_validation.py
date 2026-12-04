@@ -1248,6 +1248,9 @@ def validate_sections_for_optimization(
     course_by_id = {c["id"]: c for c in courses if c.get("id")}
     inst_by_id = {i["id"]: i for i in instructors if i.get("id")}
     room_by_id = {r["id"]: r for r in rooms_raw if r.get("id")}
+    avail_rooms = [r for r in rooms_raw if bool(r.get("is_available", r.get("isAvailable", True)))]
+    avail_lab_rooms = [r for r in avail_rooms if "lab" in str(r.get("type") or r.get("room_type") or "").lower()]
+    avail_lec_rooms = [r for r in avail_rooms if "lab" not in str(r.get("type") or r.get("room_type") or "").lower()]
     blockers: List[Dict[str, Any]] = []
 
     for sec in sections:
@@ -1258,11 +1261,19 @@ def validate_sections_for_optimization(
         batch_id = str(sec.get("studentGroupId") or sec.get("batchId") or "")
         s_type = str(sec.get("sessionType") or sec.get("componentType") or "Theory").lower()
         is_lab = "lab" in s_type
+        ctype = str(crs.get("courseType") or crs.get("course_type") or "").lower()
 
         inst_id = str(sec.get("instructorId") or sec.get("instructor_id") or "").strip()
         eng_id = str(sec.get("labEngineerId") or sec.get("lab_engineer_id") or "").strip()
         assigned_lab_id = str(sec.get("assignedLabId") or sec.get("assigned_lab_id") or "").strip()
         exp_students = max(1, int(sec.get("enrollment") or sec.get("expectedEnrollment") or sec.get("expected_students") or 45))
+        raw_eq = (
+            sec.get("requiredEquipment")
+            or sec.get("required_equipment")
+            or ((crs.get("requiredEquipment") or crs.get("required_equipment")) if (is_lab or ctype == "lab") else [])
+            or []
+        )
+        req_eq = {str(e).strip().lower() for e in raw_eq if str(e).strip()}
 
         if is_lab:
             staff_id = eng_id or inst_id
@@ -1349,6 +1360,19 @@ def validate_sections_for_optimization(
                             "code": "insufficient_lab_capacity",
                         }
                     )
+                elif req_eq and not req_eq.issubset({str(eq).strip().lower() for eq in (lab_r.get("equipment") or []) if str(eq).strip()}):
+                    blockers.append(
+                        {
+                            "sectionId": sec.get("id"),
+                            "courseId": c_id,
+                            "courseCode": c_code,
+                            "batchId": batch_id,
+                            "sectionCode": sec_code,
+                            "componentType": "lab",
+                            "reason": f"Assigned laboratory {lab_r.get('code', assigned_lab_id)} is missing required equipment ({', '.join(sorted(req_eq))}).",
+                            "code": "incompatible_lab_equipment",
+                        }
+                    )
         else:
             if not inst_id:
                 blockers.append(
@@ -1391,6 +1415,58 @@ def validate_sections_for_optimization(
                             "code": "inactive_staff",
                         }
                     )
+
+        # Room capacity & equipment pool feasibility check (when not already checked via pinned assigned_lab_id)
+        if not (is_lab and assigned_lab_id):
+            pool = avail_lab_rooms if is_lab else avail_lec_rooms
+            comp_label = "lab" if is_lab else "lecture"
+            if not pool:
+                blockers.append(
+                    {
+                        "sectionId": sec.get("id"),
+                        "courseId": c_id,
+                        "courseCode": c_code,
+                        "batchId": batch_id,
+                        "sectionCode": sec_code,
+                        "componentType": comp_label,
+                        "reason": f"No available {'laboratories' if is_lab else 'lecture classrooms'} exist for {c_code}.",
+                        "code": "no_matching_room",
+                    }
+                )
+            else:
+                cap_ok = [r for r in pool if int(r.get("capacity") or 50) >= exp_students]
+                if not cap_ok:
+                    max_cap = max(int(r.get("capacity") or 0) for r in pool)
+                    blockers.append(
+                        {
+                            "sectionId": sec.get("id"),
+                            "courseId": c_id,
+                            "courseCode": c_code,
+                            "batchId": batch_id,
+                            "sectionCode": sec_code,
+                            "componentType": comp_label,
+                            "reason": f"Section {c_code} ({sec_code}) requires capacity {exp_students}, exceeding max available room capacity ({max_cap}).",
+                            "code": "insufficient_room_capacity",
+                        }
+                    )
+                elif req_eq:
+                    eq_ok = [
+                        r for r in cap_ok
+                        if req_eq.issubset({str(eq).strip().lower() for eq in (r.get("equipment") or []) if str(eq).strip()})
+                    ]
+                    if not eq_ok:
+                        blockers.append(
+                            {
+                                "sectionId": sec.get("id"),
+                                "courseId": c_id,
+                                "courseCode": c_code,
+                                "batchId": batch_id,
+                                "sectionCode": sec_code,
+                                "componentType": comp_label,
+                                "reason": f"No capacity-compatible room satisfies required equipment [{', '.join(sorted(req_eq))}] for {c_code}.",
+                                "code": "missing_required_equipment",
+                            }
+                        )
 
     return {
         "ready": len(blockers) == 0,

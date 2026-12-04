@@ -341,8 +341,13 @@ export interface Instructor extends BaseEntity {
   email: string;
   title: string;
   maxWeeklyHours: number;
+  maxDailyClasses?: number;
   maxConsecutiveHours: number;
   preferredDays: DayOfWeek[];
+  preferredStartTime?: string;
+  preferredEndTime?: string;
+  preferCompactSchedule?: boolean;
+  notes?: string;
   unavailableSlots: InstructorUnavailableSlot[];
 }
 

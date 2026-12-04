@@ -415,7 +415,7 @@ def build_enriched_polls_for_user(auth_user: Dict[str, Any]) -> List[Dict[str, A
             filters={"institution_id": f"eq.{user_inst_id}"},
             order="created_at.desc",
         )
-        if all_inst_polls and any("optimizer_approval_status" not in p for p in all_inst_polls):
+        if all_inst_polls:
             meta_rows = client.select(
                 "feedback",
                 filters={"institution_id": f"eq.{user_inst_id}", "category": "like.poll_meta:%"},
@@ -431,7 +431,15 @@ def build_enriched_polls_for_user(auth_user: Dict[str, Any]) -> List[Dict[str, A
             for p in all_inst_polls:
                 m = meta_by_poll.get(p["id"])
                 if m:
-                    for k in ("poll_category", "target_batch_ids", "optimizer_approval_status", "optimizer_rejection_reason"):
+                    for k in (
+                        "poll_category",
+                        "target_batch_ids",
+                        "optimizer_approval_status",
+                        "optimizer_rejection_reason",
+                        "term_id",
+                        "section_code",
+                        "expires_at",
+                    ):
                         if p.get(k) is None and m.get(k) is not None:
                             p[k] = m[k]
 
@@ -440,10 +448,18 @@ def build_enriched_polls_for_user(auth_user: Dict[str, Any]) -> List[Dict[str, A
         elif role == "br":
             my_batch_id = auth_user.get("batchId") or ""
             my_user_id = auth_user.get("userId")
+            br_assign_rows = client.select(
+                "br_assignments",
+                filters={"user_id": f"eq.{my_user_id}", "is_active": "eq.true"},
+                select="batch_id",
+            )
+            my_br_batches = {str(r["batch_id"]) for r in br_assign_rows if r.get("batch_id")}
+            if my_batch_id:
+                my_br_batches.add(str(my_batch_id))
             raw_polls = [
                 p
                 for p in all_inst_polls
-                if p.get("batch_id") == my_batch_id
+                if str(p.get("batch_id") or "") in my_br_batches
                 or p.get("submitted_by_user_id") == my_user_id
                 or p.get("status") in ("Published", "Closed")
             ]
@@ -582,6 +598,9 @@ def build_enriched_polls_for_user(auth_user: Dict[str, Any]) -> List[Dict[str, A
                 "endAt": end_at,
                 "publishedAt": poll.get("published_at"),
                 "closedAt": poll.get("closed_at"),
+                "expiresAt": poll.get("expires_at"),
+                "termId": poll.get("term_id"),
+                "sectionCode": poll.get("section_code"),
                 "createdAt": poll["created_at"],
                 "updatedAt": poll["updated_at"],
                 "isUpcoming": is_upcoming,
@@ -1263,12 +1282,129 @@ def load_university_optimization_inputs(
             continue
         enrolled_batches_by_course[cid].add(bid)
 
-    db_student_prefs = _select_for_uni("student_preferences", {"institution_id": f"eq.{university_id}"})
-    if scoped_batch_ids:
-        db_student_prefs = [
-            p for p in db_student_prefs
-            if str(p.get("batch_id") or p.get("batchId") or "") in scoped_batch_ids
-        ]
+    raw_student_prefs = _select_for_uni("student_preferences", {"institution_id": f"eq.{university_id}"})
+    manual_by_batch: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for sp in raw_student_prefs:
+        b_id = str(sp.get("batch_id") or sp.get("batchId") or "").strip()
+        if not b_id:
+            continue
+        if scoped_batch_ids and b_id not in scoped_batch_ids:
+            continue
+        ui = safe_json_loads(sp.get("ui_preferences"), {})
+        if not isinstance(ui, dict):
+            ui = {}
+        by_term = ui.get("byTerm") if isinstance(ui.get("byTerm"), dict) else {}
+
+        slices: List[Dict[str, Any]] = []
+        if by_term:
+            if scoped_term_set:
+                for t_id in scoped_term_set:
+                    s_obj = by_term.get(t_id)
+                    if isinstance(s_obj, dict) and s_obj.get("hasPreferences"):
+                        slices.append(s_obj)
+            elif ui.get("activeTermId") and isinstance(by_term.get(ui["activeTermId"]), dict):
+                s_obj = by_term[ui["activeTermId"]]
+                if s_obj.get("hasPreferences"):
+                    slices.append(s_obj)
+            elif isinstance(by_term.get("default"), dict) and by_term["default"].get("hasPreferences"):
+                slices.append(by_term["default"])
+        elif "hasPreferences" in ui:
+            if ui.get("hasPreferences"):
+                slices.append(ui)
+        else:
+            # Legacy row written directly without ui_preferences metadata
+            slices.append(
+                {
+                    "preferredTimeWindow": sp.get("preferred_time_window"),
+                    "avoidEarly8am": sp.get("avoid_early_8am"),
+                    "avoidLateAfter4pm": sp.get("avoid_late_after_4pm"),
+                    "maxAcceptableGapMinutes": sp.get("max_acceptable_gap_minutes"),
+                    "maxDailyLectures": sp.get("max_daily_lectures"),
+                    "preferredFreeDay": sp.get("preferred_free_day"),
+                    "preferredLabWindow": sp.get("preferred_lab_window"),
+                    "breakSchedulePreference": sp.get("break_schedule_preference"),
+                    "preferCompactSchedule": sp.get("prefer_compact_schedule"),
+                    "preferredDays": sp.get("preferred_days"),
+                }
+            )
+
+        for sl in slices:
+            manual_by_batch[b_id].append(sl)
+
+    def _mode_or_none(vals: List[Any]) -> Any:
+        filtered = [v for v in vals if v is not None and v != ""]
+        if not filtered:
+            return None
+        counts: Dict[Any, int] = defaultdict(int)
+        for v in filtered:
+            counts[v] += 1
+        return max(counts.keys(), key=lambda k: (counts[k], str(k)))
+
+    def _bool_majority_or_none(vals: List[Any]) -> Optional[bool]:
+        filtered = [bool(v) for v in vals if v is not None]
+        if not filtered:
+            return None
+        true_c = sum(1 for v in filtered if v)
+        false_c = len(filtered) - true_c
+        if true_c == false_c:
+            return None
+        return true_c > false_c
+
+    def _avg_int_or_none(vals: List[Any]) -> Optional[int]:
+        filtered = [int(v) for v in vals if v is not None]
+        if not filtered:
+            return None
+        return round(sum(filtered) / len(filtered))
+
+    def _days_majority_or_none(vals: List[Any]) -> Optional[List[str]]:
+        lists = [v for v in vals if isinstance(v, list) and len(v) > 0]
+        if not lists:
+            return None
+        counts: Dict[str, int] = defaultdict(int)
+        for lst in lists:
+            for d in {str(x).strip()[:3].capitalize() for x in lst if str(x).strip()}:
+                counts[d] += 1
+        threshold = max(1, (len(lists) + 1) // 2)
+        order = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+        picked = [d for d in order if counts.get(d, 0) >= threshold]
+        return picked or None
+
+    consolidated_by_batch: Dict[str, Dict[str, Any]] = {}
+    for b_id, sl_list in manual_by_batch.items():
+        agg_manual = {
+            "batch_id": b_id,
+            "institution_id": university_id,
+            "preferred_time_window": _mode_or_none([s.get("preferredTimeWindow") for s in sl_list]),
+            "avoid_early_8am": _bool_majority_or_none([s.get("avoidEarly8am") for s in sl_list]),
+            "avoid_late_after_4pm": _bool_majority_or_none([s.get("avoidLateAfter4pm") for s in sl_list]),
+            "prefer_compact_schedule": _bool_majority_or_none([s.get("preferCompactSchedule") for s in sl_list]),
+            "max_acceptable_gap_minutes": _avg_int_or_none([s.get("maxAcceptableGapMinutes") for s in sl_list]),
+            "max_daily_lectures": _avg_int_or_none([s.get("maxDailyLectures") for s in sl_list]),
+            "preferred_lab_window": _mode_or_none([s.get("preferredLabWindow") for s in sl_list]),
+            "preferred_days": _days_majority_or_none([s.get("preferredDays") for s in sl_list]),
+            "preferred_free_day": _mode_or_none([s.get("preferredFreeDay") for s in sl_list]),
+            "break_schedule_preference": _mode_or_none([s.get("breakSchedulePreference") for s in sl_list]),
+            "preferenceStrength": 0.65,
+            "categoryStrengths": {},
+            "source": "student_preferences",
+        }
+        has_any = any(
+            agg_manual.get(k) is not None
+            for k in (
+                "preferred_time_window",
+                "avoid_early_8am",
+                "avoid_late_after_4pm",
+                "prefer_compact_schedule",
+                "max_acceptable_gap_minutes",
+                "max_daily_lectures",
+                "preferred_lab_window",
+                "preferred_days",
+                "preferred_free_day",
+                "break_schedule_preference",
+            )
+        )
+        if has_any:
+            consolidated_by_batch[b_id] = agg_manual
 
     # Integrate approved BR voting preferences if enabled in institution settings or body override
     use_voting = bool(
@@ -1303,6 +1439,7 @@ def load_university_optimization_inputs(
                 low_thresh,
                 client=client,
                 scoped_batch_ids=scoped_batch_ids if db_batches else None,
+                scoped_term_ids=scoped_term_set if scoped_term_set else None,
                 raise_on_error=True,
             )
         except SupabaseQueryError as err:
@@ -1310,39 +1447,105 @@ def load_university_optimization_inputs(
         batch_prefs_map = agg_res.get("batchPreferences", {})
         voting_traceability = list(agg_res.get("traceability") or [])
         voting_excluded = list(agg_res.get("excluded") or [])
+        voting_config["conflicts"] = list(agg_res.get("conflicts") or [])
+        voting_config["lowParticipationAlerts"] = list(agg_res.get("lowParticipationAlerts") or [])
         if batch_prefs_map:
-            pref_by_batch: Dict[str, Dict[str, Any]] = {
-                str(p.get("batch_id") or p.get("batchId")): p
-                for p in db_student_prefs
-                if p.get("batch_id") or p.get("batchId")
-            }
             for b_id, prefs in batch_prefs_map.items():
-                if b_id in pref_by_batch:
-                    existing = pref_by_batch[b_id]
+                if b_id in consolidated_by_batch:
+                    existing = consolidated_by_batch[b_id]
                     cats = prefs.get("categoryStrengths") or {}
-                    if "preferred_lecture_timing" in cats:
-                        existing["preferred_time_window"] = prefs.get("preferred_time_window", existing.get("preferred_time_window"))
-                        existing["avoid_early_8am"] = prefs.get("avoid_early_8am", existing.get("avoid_early_8am"))
-                        existing["avoid_late_after_4pm"] = prefs.get("avoid_late_after_4pm", existing.get("avoid_late_after_4pm"))
-                    if "preferred_free_day" in cats and prefs.get("preferred_free_day"):
+                    # Authoritative poll precedence per covered dimension (zero double counting)
+                    if "preferred_lecture_timing" in cats or "alternative_scheduling" in cats:
+                        for k in ("preferred_time_window", "avoid_early_8am", "avoid_late_after_4pm", "preferred_days"):
+                            if prefs.get(k) is not None:
+                                existing[k] = prefs[k]
+                    if "preferred_free_day" in cats and prefs.get("preferred_free_day") is not None:
                         existing["preferred_free_day"] = prefs["preferred_free_day"]
-                    if "lab_timing_preferences" in cats:
-                        existing["preferred_lab_window"] = prefs.get("preferred_lab_window")
+                    if "lab_timing_preferences" in cats and prefs.get("preferred_lab_window") is not None:
+                        existing["preferred_lab_window"] = prefs["preferred_lab_window"]
                     if "break_schedule_preference" in cats:
-                        existing["break_schedule_preference"] = prefs.get("break_schedule_preference")
-                        existing["max_acceptable_gap_minutes"] = prefs.get("max_acceptable_gap_minutes", existing.get("max_acceptable_gap_minutes"))
-                    existing["preferenceStrength"] = prefs.get("preferenceStrength", 0.0)
+                        for k in ("break_schedule_preference", "prefer_compact_schedule", "max_acceptable_gap_minutes"):
+                            if prefs.get(k) is not None:
+                                existing[k] = prefs[k]
+                    existing["preferenceStrength"] = prefs.get("preferenceStrength", existing.get("preferenceStrength", 0.65))
                     existing["categoryStrengths"] = cats
                     existing["source"] = "manual+voting_poll"
                 else:
-                    db_student_prefs.append({
+                    consolidated_by_batch[b_id] = {
                         "batch_id": b_id,
                         "institution_id": university_id,
                         **prefs,
-                    })
+                    }
+
+    db_student_prefs = list(consolidated_by_batch.values())
 
     db_inst_prefs = _select_for_uni("instructor_preferences", {"institution_id": f"eq.{university_id}"})
     db_inst_avails = _select_for_uni("instructor_availability", {"institution_id": f"eq.{university_id}"})
+    db_constraints = _select_for_uni("scheduling_constraints", {"institution_id": f"eq.{university_id}"})
+
+    def _norm_rule_key(row: Dict[str, Any]) -> str:
+        raw = str(row.get("rule_code") or row.get("code") or row.get("rule_name") or row.get("name") or "").strip().lower()
+        return raw.replace("-", "_").replace(" ", "_")
+
+    constraints_config: Dict[str, Any] = {
+        "respect_instructor_unavailability": True,
+        "enforce_instructor_max_weekly_hours": False,
+        "enforce_instructor_max_daily_classes": False,
+        "enforce_instructor_max_consecutive_hours": False,
+        "enforce_student_max_daily_lectures": False,
+        "prevent_same_day_duplicate_course": True,
+        "enforce_continuous_labs": True,
+        "enforce_midday_break": True,
+        "enforce_friday_policy": True,
+        "max_continuous_minutes": 240,
+        "max_daily_lectures": 5,
+        "softRules": {},
+    }
+    for row in db_constraints:
+        r_key = _norm_rule_key(row)
+        if not r_key:
+            continue
+        is_enabled = bool(row.get("is_enabled", row.get("enabled", True)))
+        r_kind = str(row.get("constraint_type") or row.get("type") or row.get("category") or "soft").strip().lower()
+        r_weight = float(row.get("weight") if row.get("weight") is not None else 50.0)
+        constraints_config["softRules"][r_key] = {
+            "enabled": is_enabled,
+            "weight": r_weight,
+            "kind": r_kind,
+        }
+        val_raw = row.get("threshold") or row.get("value") or row.get("max_value")
+        if "max_weekly_hours" in r_key or ("instructor" in r_key and "weekly" in r_key):
+            constraints_config["enforce_instructor_max_weekly_hours"] = is_enabled and r_kind == "hard"
+        elif "max_daily_classes" in r_key or ("instructor" in r_key and "daily" in r_key):
+            constraints_config["enforce_instructor_max_daily_classes"] = is_enabled and r_kind == "hard"
+        elif "max_consecutive" in r_key or "consecutive_teaching" in r_key or "back_to_back" in r_key:
+            constraints_config["enforce_instructor_max_consecutive_hours"] = is_enabled and r_kind == "hard"
+            if val_raw is not None:
+                try:
+                    constraints_config["max_continuous_minutes"] = max(60, int(float(val_raw) * 60)) if float(val_raw) <= 12 else int(float(val_raw))
+                except Exception:
+                    pass
+        elif "student" in r_key and "daily" in r_key:
+            constraints_config["enforce_student_max_daily_lectures"] = is_enabled and r_kind == "hard"
+            if val_raw is not None:
+                try:
+                    constraints_config["max_daily_lectures"] = max(1, int(val_raw))
+                except Exception:
+                    pass
+        elif "unavailability" in r_key:
+            constraints_config["respect_instructor_unavailability"] = is_enabled
+        elif "same_day" in r_key or "duplicate_course" in r_key:
+            constraints_config["prevent_same_day_duplicate_course"] = is_enabled
+        elif "continuous_lab" in r_key:
+            constraints_config["enforce_continuous_labs"] = is_enabled
+        elif "midday" in r_key or "lunch_break" in r_key:
+            constraints_config["enforce_midday_break"] = is_enabled
+        elif "friday" in r_key or "jummah" in r_key:
+            constraints_config["enforce_friday_policy"] = is_enabled
+
+    if isinstance(body.get("constraintsConfig"), dict):
+        for ck, cv in body["constraintsConfig"].items():
+            constraints_config[ck] = cv
 
     equip_by_room: Dict[str, List[str]] = defaultdict(list)
     for eq in db_equip:
@@ -1362,6 +1565,14 @@ def load_university_optimization_inputs(
         working_days = [str(d).strip() for d in working_days_raw if str(d).strip()]
     else:
         working_days = [d.strip() for d in str(working_days_raw).split(",") if d.strip()]
+
+    custom_breaks_raw = inst_row.get("custom_breaks")
+    if isinstance(custom_breaks_raw, str):
+        custom_breaks_list = safe_json_loads(custom_breaks_raw, [])
+    elif isinstance(custom_breaks_raw, list):
+        custom_breaks_list = custom_breaks_raw
+    else:
+        custom_breaks_list = []
 
     merged_ts: Dict[str, Any] = {
         "workingDays": working_days or ["Mon", "Tue", "Wed", "Thu", "Fri"],
@@ -1424,6 +1635,9 @@ def load_university_optimization_inputs(
         "fridayAllowedDepartments": ts_override.get("fridayAllowedDepartments")
         if ts_override.get("fridayAllowedDepartments") is not None
         else (inst_row.get("friday_allowed_departments") or []),
+        "breaks": ts_override.get("breaks")
+        if ts_override.get("breaks") is not None
+        else (custom_breaks_list if isinstance(custom_breaks_list, list) else []),
     }
     time_config = TimeSlotConfig.from_dict(merged_ts)
 
@@ -1722,6 +1936,11 @@ def load_university_optimization_inputs(
                             }
                         )
 
+    inst_prefs_by_iid = {
+        str(p.get("instructor_id") or p.get("instructorId")): p
+        for p in db_inst_prefs
+        if p.get("instructor_id") or p.get("instructorId")
+    }
     normalized_instructors: List[Dict[str, Any]] = []
     for inst in db_instructors:
         iid = str(inst.get("id") or "")
@@ -1741,6 +1960,8 @@ def load_university_optimization_inputs(
             0.0,
             float(inst.get("max_weekly_hours") or 18) - float(prior_hours),
         )
+        ipref = inst_prefs_by_iid.get(iid) or {}
+        max_consec = ipref.get("max_consecutive_hours") or ipref.get("avoid_back_to_back_more_than") or inst.get("max_consecutive_hours")
         normalized_instructors.append(
             {
                 **inst,
@@ -1750,6 +1971,11 @@ def load_university_optimization_inputs(
                 "maxWeeklyHours": eff_max_weekly,
                 "priorPublishedHours": prior_hours,
                 "unavailable_slots": unavail_inst.get(iid, []),
+                "max_consecutive_hours": max_consec,
+                "preferred_days": ipref.get("preferred_days") or inst.get("preferred_days"),
+                "preferred_start_time": ipref.get("preferred_start_time") or inst.get("preferred_start_time"),
+                "preferred_end_time": ipref.get("preferred_end_time") or inst.get("preferred_end_time"),
+                "prefer_compact_schedule": ipref.get("prefer_compact_schedule") if "prefer_compact_schedule" in ipref else inst.get("prefer_compact_schedule", False),
             }
         )
 
@@ -1799,7 +2025,24 @@ def load_university_optimization_inputs(
             }
         )
 
-    w_raw = body.get("weights") or {}
+    w_raw = dict(body.get("weights") or {})
+    if not w_raw and constraints_config.get("softRules"):
+        soft_rules = constraints_config["softRules"]
+        for rk, rmeta in soft_rules.items():
+            if not isinstance(rmeta, dict):
+                continue
+            scale = (max(0.0, float(rmeta.get("weight", 50.0))) / 100.0) if rmeta.get("enabled", True) else 0.0
+            if "gap" in rk or "compact" in rk:
+                w_raw.setdefault("student_gap_minimization", round(max(0.0, min(1.0, 0.20 + scale * 0.30)), 4) if rmeta.get("enabled", True) else 0.0)
+            elif "fair" in rk or "equity" in rk:
+                w_raw.setdefault("student_fairness", round(max(0.0, min(1.0, 0.10 + scale * 0.30)), 4) if rmeta.get("enabled", True) else 0.0)
+            elif "instructor" in rk or "workload" in rk or "balance" in rk:
+                w_raw.setdefault("instructor_balance", round(max(0.0, min(1.0, 0.10 + scale * 0.20)), 4) if rmeta.get("enabled", True) else 0.0)
+            elif "room" in rk or "util" in rk:
+                w_raw.setdefault("room_utilization", round(max(0.0, min(1.0, 0.05 + scale * 0.20)), 4) if rmeta.get("enabled", True) else 0.0)
+            elif "pref" in rk:
+                w_raw.setdefault("preferences", round(max(0.0, min(1.0, 0.05 + scale * 0.20)), 4) if rmeta.get("enabled", True) else 0.0)
+
     weights = OptimizationWeights(
         student_gap_minimization=float(w_raw.get("student_gap_minimization", 0.35)),
         student_fairness=float(w_raw.get("student_fairness", 0.25)),
@@ -1846,4 +2089,6 @@ def load_university_optimization_inputs(
         "voting_config": voting_config,
         "scope": scope,
         "cross_scope_locks": cross_locks,
+        "scheduling_constraints": db_constraints,
+        "constraints_config": constraints_config,
     }
