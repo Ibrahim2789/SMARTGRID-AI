@@ -86,10 +86,15 @@ def run_tabu_search_reschedule(
     max_iterations: int = 25,
     tabu_tenure: int = 7,
     constraints_config: Optional[Dict[str, Any]] = None,
+    student_preferences: Optional[List[Dict[str, Any]]] = None,
+    instructor_preferences: Optional[List[Dict[str, Any]]] = None,
+    preserve_rooms: bool = False,
+    locked_session_ids: Optional[Set[str]] = None,
 ) -> TimetableChromosome:
     """Uses Tabu Search to repair `affected_session_ids` with minimal changes to `original_genes`."""
     norm_rooms = normalize_rooms_input(rooms)
     inst_list = instructors or []
+    locked_ids = set(locked_session_ids or set())
     c_cfg = constraints_config or {}
     enforce_unavail = bool(c_cfg.get("respect_instructor_unavailability", True))
     enforce_same_day_dup = bool(c_cfg.get("prevent_same_day_duplicate_course", True))
@@ -106,6 +111,15 @@ def run_tabu_search_reschedule(
         tup = _normalize_gene_tuple(val, time_config)
         if tup is not None:
             normalized_orig[sid] = tup
+
+    # Baseline instructor daily teaching minutes for workload-delta minimization
+    orig_inst_daily_mins: Dict[Tuple[str, str], int] = defaultdict(int)
+    for sid, (o_day, _o_st, _o_rm) in normalized_orig.items():
+        s_obj = session_map.get(sid)
+        if not s_obj:
+            continue
+        for st_id in s_obj.staff_ids:
+            orig_inst_daily_mins[(st_id, o_day)] += int(s_obj.duration_minutes or 50)
 
     # Pre-resolve slot index map and compatible rooms per session
     compat_rooms_map = {s.session_id: get_compatible_rooms(s, norm_rooms) for s in sessions}
@@ -129,9 +143,48 @@ def run_tabu_search_reschedule(
             unavailable_instructor_slots=unavail_inst,
             unavailable_room_slots=unavail_room,
             constraints_config=constraints_config,
+            student_preferences=student_preferences,
+            instructor_preferences=instructor_preferences,
         )
-        _changed, _unchanged, stability_pct = compute_stability_metrics(normalized_orig, chrom.genes)
-        return fb.total_score + 0.5 * stability_pct - (fb.hard_violation_count * 40.0)
+        changed_cnt, _unchanged_cnt, stability_pct = compute_stability_metrics(normalized_orig, chrom.genes)
+        affected_batches: Set[str] = set()
+        affected_students = 0
+        room_changes = 0
+        day_moves = 0
+        cand_inst_daily_mins: Dict[Tuple[str, str], int] = defaultdict(int)
+
+        for sid, orig_tup in normalized_orig.items():
+            cand_tup = _normalize_gene_tuple(chrom.genes.get(sid), time_config)
+            s_obj = session_map.get(sid)
+            if cand_tup is not None and s_obj:
+                for st_id in s_obj.staff_ids:
+                    cand_inst_daily_mins[(st_id, cand_tup[0])] += int(s_obj.duration_minutes or 50)
+            if cand_tup != orig_tup and s_obj:
+                affected_batches.add(str(s_obj.batch_id or ""))
+                affected_students += int(s_obj.expected_students or 0)
+                if cand_tup is None or cand_tup[2] != orig_tup[2]:
+                    room_changes += 1
+                if cand_tup is None or cand_tup[0] != orig_tup[0]:
+                    day_moves += 1
+
+        all_inst_day_keys = set(orig_inst_daily_mins.keys()) | set(cand_inst_daily_mins.keys())
+        inst_delta_hours = sum(
+            abs(cand_inst_daily_mins.get(k, 0) - orig_inst_daily_mins.get(k, 0))
+            for k in all_inst_day_keys
+        ) / 60.0
+
+        room_weight = 1.6 if preserve_rooms else 0.9
+        return (
+            fb.total_score
+            + 0.55 * stability_pct
+            - (changed_cnt * 1.4)
+            - (len(affected_batches) * 1.2)
+            - (affected_students * 0.015)
+            - (room_changes * room_weight)
+            - (day_moves * 1.1)
+            - (inst_delta_hours * 0.6)
+            - (fb.hard_violation_count * 45.0)
+        )
 
     current_obj = score_candidate(current)
     best = current.clone()
@@ -151,7 +204,12 @@ def run_tabu_search_reschedule(
             constraints_config=constraints_config,
         )
         if val_report.is_valid:
-            best = current.clone()
+            if (
+                best.hard_violations > 0
+                or current_obj >= best_obj
+            ):
+                best = current.clone()
+                best_obj = current_obj
             break
 
         violating_sids: Set[str] = set()
@@ -198,13 +256,18 @@ def run_tabu_search_reschedule(
         ordered_violating = sorted(violating_sids, key=lambda x: (0 if x in affected_session_ids else 1, x))
         for sid in ordered_violating:
             sess = session_map.get(sid)
-            if not sess or sess.is_locked:
+            if not sess or sess.is_locked or sid in locked_ids:
                 continue
             fallback_gene = (days[0], default_slots[0] if default_slots else "09:00", norm_rooms[0]["id"] if norm_rooms else "")
             orig_gene = normalized_orig.get(sid, fallback_gene)
-            orig_day, orig_slot, _orig_room = orig_gene
+            orig_day, orig_slot, orig_room = orig_gene
             orig_slot_norm = format_minutes_24h(parse_time_to_minutes(orig_slot)) if orig_slot else ""
-            compat_rooms = compat_rooms_map.get(sid) or []
+            raw_compat_rooms = compat_rooms_map.get(sid) or []
+            # Keep original room first when compatible (minimizes unnecessary room swaps)
+            compat_rooms = sorted(
+                raw_compat_rooms,
+                key=lambda r: (0 if r.room_id == orig_room else 1, r.capacity),
+            )
 
             eligible_days = [d for d in days if not (enforce_friday_policy and d == "Fri" and not sess.friday_eligible)]
             sec_key = f"{sess.batch_id}::{sess.course_id}::{normalize_base_section_code(sess.section_code)}"
@@ -218,9 +281,9 @@ def run_tabu_search_reschedule(
                 if orig_slot_norm in orig_slot_times:
                     for r in compat_rooms:
                         candidate_assignments.append((orig_day, orig_slot_norm, r.room_id))
-                # 2) Same day, alternate valid time
+                # 2) Same day, alternate valid time (prioritize original room, then compatible rooms)
                 for st in orig_slot_times:
-                    for r in compat_rooms[:6]:
+                    for r in compat_rooms[:8]:
                         candidate_assignments.append((orig_day, st, r.room_id))
 
             # 3) Other working days (prefer days without duplicate same-course lecture)
@@ -232,7 +295,7 @@ def run_tabu_search_reschedule(
                 d_valid_slots = time_config.get_valid_start_slots_for_session(sess, d)
                 d_slot_times = [time_config.get_day_slots(d)[i].start_time for i in d_valid_slots]
                 for st in d_slot_times:
-                    for r in compat_rooms[:6]:
+                    for r in compat_rooms[:8]:
                         candidate_assignments.append((d, st, r.room_id))
 
             for cand_day, cand_slot, cand_room in candidate_assignments:
@@ -273,11 +336,14 @@ def run_tabu_search_reschedule(
 
         # 2-session swap fallback when no single-session move resolves tight bottlenecks
         if best_neighbor is None:
-            unlocked_others = [s for s in sessions if not s.is_locked and s.session_id in current.genes]
+            unlocked_others = [
+                s for s in sessions
+                if not s.is_locked and s.session_id not in locked_ids and s.session_id in current.genes
+            ]
             for sid in ordered_violating:
                 sess = session_map.get(sid)
                 g1 = current.genes.get(sid)
-                if not sess or sess.is_locked or not isinstance(g1, tuple):
+                if not sess or sess.is_locked or sid in locked_ids or not isinstance(g1, tuple):
                     continue
                 d1, st1, rm1 = g1
                 for other in unlocked_others:
@@ -357,5 +423,7 @@ def run_tabu_search_reschedule(
         unavailable_instructor_slots=unavail_inst,
         unavailable_room_slots=unavail_room,
         constraints_config=constraints_config,
+        student_preferences=student_preferences,
+        instructor_preferences=instructor_preferences,
     )
     return best

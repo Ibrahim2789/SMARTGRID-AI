@@ -116,7 +116,16 @@ def _format_entry_time_slot(start_hhmm: str, end_hhmm: str) -> str:
         return f"{start_hhmm} – {end_hhmm}"
 
 
-def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
+def _sanitize_audit_text(val: Optional[str]) -> Optional[str]:
+    if val is None:
+        return None
+    text = str(val)
+    # Strip any credential/password patterns defensively
+    text = re.sub(r"(?i)(password|credential_hint|secret|token)\s*[:=]\s*\S+", r"\1=[REDACTED]", text)
+    return text
+
+
+def _build_workspace_payload(client: Any, inst_id: str, include_audit_logs: bool = False) -> Dict[str, Any]:
     inst = client.select_one("institutions", filters={"id": f"eq.{inst_id}"})
     if not inst:
         raise HTTPException(status_code=404, detail={"error": "Institution not found."})
@@ -166,8 +175,12 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
                         "voters": parsed.get("voters") or {},
                     }
                 )
-    audit_logs = safe_select_optional(client, "audit_logs", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=100)
-    import_history = safe_select_optional(client, "import_history", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=30)
+    audit_logs = (
+        safe_select_optional(client, "audit_logs", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=100)
+        if include_audit_logs
+        else []
+    )
+    import_history = safe_select_optional(client, "import_history", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=30) if include_audit_logs else []
 
     entries_by_ver: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     if versions:
@@ -556,9 +569,9 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
             "action": a["action"],
             "entityType": a["entity_type"],
             "entityId": a["entity_id"],
-            "summary": a["summary"],
-            "previousValue": a.get("previous_value"),
-            "newValue": a.get("new_value"),
+            "summary": _sanitize_audit_text(a["summary"]) or "",
+            "previousValue": _sanitize_audit_text(a.get("previous_value")),
+            "newValue": _sanitize_audit_text(a.get("new_value")),
         }
         for a in audit_logs
     ]
@@ -817,14 +830,17 @@ async def register_institution(request: Request) -> Dict[str, Any]:
 def get_institution_workspace(id: str, request: Request) -> Dict[str, Any]:
     auth_hdr = get_header(request, "Authorization").strip()
     client = require_supabase_client()
+    include_audits = False
     if auth_hdr:
         auth_user = require_auth_user(request)
         user_inst_id = str(auth_user.get("institutionId") or "").strip()
-        if str(auth_user.get("role") or "").lower() != "super_admin" and user_inst_id and id != user_inst_id:
+        role_low = str(auth_user.get("role") or "").lower()
+        if role_low != "super_admin" and user_inst_id and id != user_inst_id:
             raise HTTPException(
                 status_code=403,
                 detail={"error": "Access denied: Cross-institution workspace access is prohibited."},
             )
+        include_audits = role_low in {r.lower() for r in CATALOG_MANAGER_ROLES}
     else:
         try:
             inst = client.select_one("institutions", filters={"id": f"eq.{id}"}, select="id,is_sample")
@@ -837,7 +853,7 @@ def get_institution_workspace(id: str, request: Request) -> Dict[str, Any]:
             )
 
     try:
-        workspace = _build_workspace_payload(client, id)
+        workspace = _build_workspace_payload(client, id, include_audit_logs=include_audits)
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -848,14 +864,17 @@ def get_institution_workspace(id: str, request: Request) -> Dict[str, Any]:
 def get_institution_data(id: str, request: Request) -> Dict[str, Any]:
     auth_hdr = get_header(request, "Authorization").strip()
     client = require_supabase_client()
+    include_audits = False
     if auth_hdr:
         auth_user = require_auth_user(request)
         user_inst_id = str(auth_user.get("institutionId") or "").strip()
-        if str(auth_user.get("role") or "").lower() != "super_admin" and user_inst_id and id != user_inst_id:
+        role_low = str(auth_user.get("role") or "").lower()
+        if role_low != "super_admin" and user_inst_id and id != user_inst_id:
             raise HTTPException(
                 status_code=403,
                 detail={"error": "Access denied: Cross-institution data access is prohibited."},
             )
+        include_audits = role_low in {r.lower() for r in CATALOG_MANAGER_ROLES}
     else:
         try:
             inst = client.select_one("institutions", filters={"id": f"eq.{id}"}, select="id,is_sample")
@@ -868,10 +887,65 @@ def get_institution_data(id: str, request: Request) -> Dict[str, Any]:
             )
 
     try:
-        workspace = _build_workspace_payload(client, id)
+        workspace = _build_workspace_payload(client, id, include_audit_logs=include_audits)
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
     return {"data": workspace}
+
+
+@router.get("/api/audit-logs")
+def list_institution_audit_logs(request: Request) -> Dict[str, Any]:
+    from app.deps import get_query_param
+
+    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    uni_id = scoped_uni_id(auth_user, get_query_param(request, "universityId", ""))
+    action_filter = get_query_param(request, "action", "").strip().lower()
+    entity_filter = get_query_param(request, "entityType", "").strip().lower()
+    search = get_query_param(request, "search", "").strip().lower()
+    try:
+        limit = max(1, min(250, int(get_query_param(request, "limit", "100") or 100)))
+    except ValueError:
+        limit = 100
+
+    client = require_supabase_client()
+    try:
+        rows = safe_select_optional(
+            client,
+            "audit_logs",
+            filters={"institution_id": f"eq.{uni_id}"},
+            order="created_at.desc",
+            limit=limit,
+        )
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    logs = []
+    for a in rows:
+        act = str(a.get("action") or "").lower()
+        ent = str(a.get("entity_type") or "").lower()
+        if action_filter and action_filter != "all" and act != action_filter:
+            continue
+        if entity_filter and entity_filter != "all" and ent != entity_filter:
+            continue
+        summary = _sanitize_audit_text(a.get("summary")) or ""
+        user_name = str(a.get("user_name") or "Administrator")
+        if search and search not in summary.lower() and search not in user_name.lower() and search not in str(a.get("entity_id") or "").lower():
+            continue
+        logs.append(
+            {
+                "id": a["id"],
+                "timestamp": a["created_at"],
+                "userId": a.get("user_id") or "system",
+                "userName": user_name,
+                "action": a["action"],
+                "entityType": a["entity_type"],
+                "entityId": a["entity_id"],
+                "summary": summary,
+                "previousValue": _sanitize_audit_text(a.get("previous_value")),
+                "newValue": _sanitize_audit_text(a.get("new_value")),
+            }
+        )
+    return {"auditLogs": logs}
 
 
 _BLOCKED_CATALOG_SNAPSHOT_KEYS = {

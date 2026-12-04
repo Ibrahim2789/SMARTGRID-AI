@@ -23,8 +23,10 @@ import {
   BarChart3,
   Activity,
   History,
-  UserCheck
+  UserCheck,
+  AlertTriangle
 } from 'lucide-react';
+import { DisruptionReschedulingPanel } from './DisruptionReschedulingPanel';
 import { showAppPopup } from './ToastPopupHost';
 import { DashboardSkeleton, TableSkeleton, InlineButtonLoader } from './loading';
 import {
@@ -44,7 +46,7 @@ interface FeedbackScreenProps {
   currentUser?: any;
 }
 
-type InsightTab = 'analytics' | 'optimization' | 'history';
+type InsightTab = 'analytics' | 'optimization' | 'disruptions' | 'history';
 
 export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, currentUser }) => {
   const store = useInstitutionalData();
@@ -56,7 +58,12 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
   const [activeTab, setActiveTab] = useState<InsightTab>(() => {
     try {
       const saved = sessionStorage.getItem('smartgrid_insight_tab');
-      if (saved === 'analytics' || saved === 'optimization' || saved === 'history') {
+      if (
+        saved === 'analytics' ||
+        saved === 'optimization' ||
+        saved === 'disruptions' ||
+        saved === 'history'
+      ) {
         return saved;
       }
     } catch {}
@@ -98,8 +105,10 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
   const [restoringScenarioId, setRestoringScenarioId] = useState<string | null>(null);
   const [togglingRuleId, setTogglingRuleId] = useState<string | null>(null);
 
+  const [analyticsRefreshKey, setAnalyticsRefreshKey] = useState(0);
+
   useEffect(() => {
-    if (activeTab !== 'analytics') return;
+    if (activeTab !== 'analytics' && activeTab !== 'optimization') return;
     const authUser = currentUser?.token ? (currentUser as AuthenticatedVotingUser) : getStoredUser();
     if (!authUser?.token) return;
     const instId =
@@ -108,7 +117,11 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
       institutionalStore.getCurrentInstitutionId();
     let cancelled = false;
     setLoadingAnalytics(true);
-    fetchAnalyticsOverviewBackend(authUser, instId)
+    fetchAnalyticsOverviewBackend(authUser, {
+      universityId: instId,
+      termId: selectedTermId,
+      departmentId: selectedDeptId
+    })
       .then(data => {
         if (!cancelled) setBackendAnalytics(data);
       })
@@ -119,7 +132,14 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
     return () => {
       cancelled = true;
     };
-  }, [activeTab, currentUser?.token, store.institutionProfile?.id]);
+  }, [
+    activeTab,
+    currentUser?.token,
+    store.institutionProfile?.id,
+    selectedTermId,
+    selectedDeptId,
+    analyticsRefreshKey
+  ]);
 
   // =========================================================================
   // SCREEN 2 STATE: OPTIMIZATION RESULTS EXPANDABLE SECTIONS
@@ -301,10 +321,15 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
     [scopedScheduled]
   );
 
-  const coveragePct =
+  const backendCoverage = backendAnalytics?.sessionCoverage;
+  const localCoveragePct =
     scopedSections.length > 0
       ? Math.round((scopedScheduled.length / scopedSections.length) * 100)
-      : 100;
+      : 0;
+  const coveragePct =
+    backendCoverage && backendCoverage.requiredSessions > 0
+      ? Math.round(backendCoverage.completionPct)
+      : localCoveragePct;
 
   // Daily workload rows (computed from scopedScheduled)
   const dailyRows = useMemo(() => {
@@ -336,10 +361,10 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
 
       const openStudyWindows = Math.max(0, periods.length - occupiedPeriods.size);
       const targetDailyCapacity = Math.max(1, Math.ceil(scopedScheduled.length / days.length) * 1.25);
-      const loadPct = Math.min(
-        100,
-        Math.max(12, Math.round((daySections.length / targetDailyCapacity) * 100))
-      );
+      const loadPct =
+        daySections.length > 0
+          ? Math.min(100, Math.round((daySections.length / targetDailyCapacity) * 100))
+          : 0;
 
       return {
         day,
@@ -355,19 +380,31 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
 
   // All rooms utilization (not limited to 6)
   const totalWeeklySlotsPerRoom = Math.max(1, days.length * periods.length);
+  const backendRoomsMap = useMemo(() => {
+    const map = new Map<string, { utilizationPct: number; scheduledSessions: number; scheduledHours: number }>();
+    for (const r of backendAnalytics?.facilityUtilization?.rooms || []) {
+      map.set(r.id, r);
+    }
+    return map;
+  }, [backendAnalytics?.facilityUtilization?.rooms]);
+
   const allRoomStats = useMemo(() => {
     return store.rooms.map(room => {
       const assignedSections = scopedScheduled.filter(
         s => s.assignedSlot?.roomId === room.id
       );
-      // Calculate total period slots occupied (3 for continuous lab, 1 for lecture)
       const occupiedSlotHours = assignedSections.reduce((sum, sec) => {
         const isLab = sec.sessionType === 'Lab' || (sec.spanSlots && sec.spanSlots > 1);
         return sum + (isLab ? computedTiming.labSpanSlots || 3 : 1);
       }, 0);
 
+      const backendRm = backendRoomsMap.get(room.id);
       const rawPct = Math.round((occupiedSlotHours / totalWeeklySlotsPerRoom) * 100);
-      const utilPct = assignedSections.length > 0 ? Math.min(100, Math.max(15, rawPct)) : 0;
+      const utilPct = backendRm
+        ? Math.round(backendRm.utilizationPct)
+        : assignedSections.length > 0
+        ? Math.min(100, rawPct)
+        : 0;
 
       return {
         ...room,
@@ -376,7 +413,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
         utilPct
       };
     });
-  }, [store.rooms, scopedScheduled, totalWeeklySlotsPerRoom, computedTiming.labSpanSlots]);
+  }, [store.rooms, scopedScheduled, totalWeeklySlotsPerRoom, computedTiming.labSpanSlots, backendRoomsMap]);
 
   const filteredRoomStats = useMemo(() => {
     const q = roomSearch.trim().toLowerCase();
@@ -399,9 +436,11 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
       });
   }, [allRoomStats, roomSearch, roomTypeFilter, roomSortBy]);
 
-  const activeRoomsCount = allRoomStats.filter(r => r.assignedSections.length > 0).length;
+  const activeRoomsCount = allRoomStats.filter(r => r.assignedSections.length > 0 || r.utilPct > 0).length;
   const avgRoomUtilPct =
-    allRoomStats.length > 0
+    backendAnalytics?.facilityUtilization
+      ? Math.round(backendAnalytics.facilityUtilization.overallUtilizationPct)
+      : allRoomStats.length > 0
       ? Math.round(
           allRoomStats.reduce((acc, r) => acc + r.utilPct, 0) / allRoomStats.length
         )
@@ -500,6 +539,9 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
     [store.constraints]
   );
 
+  const publishedScenario =
+    store.scenarios.find(sc => sc.status === 'published') || store.scenarios[0];
+
   const avgSoftSatisfaction = useMemo(() => {
     if (publishedScenario?.metrics?.satisfactionScore !== undefined) {
       return Math.round(publishedScenario.metrics.satisfactionScore);
@@ -520,8 +562,6 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
   // =========================================================================
   // COMPUTED DATA FOR SCREEN 3: SCHEDULE HISTORY & PROPOSALS
   // =========================================================================
-  const publishedScenario =
-    store.scenarios.find(sc => sc.status === 'published') || store.scenarios[0];
 
   const filteredScenarios = useMemo(() => {
     const q = historySearch.trim().toLowerCase();
@@ -565,6 +605,8 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
               ? 'Schedule Analytics'
               : activeTab === 'optimization'
               ? 'Optimization Results'
+              : activeTab === 'disruptions'
+              ? 'Disruptions & Tabu Repair'
               : 'Schedule History'}
           </h1>
         </div>
@@ -603,6 +645,20 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
             >
               <Activity className="w-3.5 h-3.5" />
               <span>Optimization</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'disruptions'}
+              onClick={() => handleSwitchScreen('disruptions')}
+              className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                activeTab === 'disruptions'
+                  ? 'bg-[#171717] text-white'
+                  : 'text-[#57564F] hover:text-[#171717]'
+              }`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>Disruptions</span>
             </button>
             <button
               type="button"
@@ -726,7 +782,9 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                     {coveragePct}%
                   </span>
                   <span className="text-xs font-mono-tabular text-[#57564F]">
-                    ({scopedScheduled.length} / {scopedSections.length} sections)
+                    {backendCoverage && backendCoverage.requiredSessions > 0
+                      ? `(${backendCoverage.scheduledSessions} / ${backendCoverage.requiredSessions} · ${backendCoverage.unscheduledSessions} unsched)`
+                      : `(${scopedScheduled.length} / ${scopedSections.length} sections)`}
                   </span>
                 </div>
               </div>
@@ -754,28 +812,46 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                     {avgRoomUtilPct}%
                   </span>
                   <span className="text-xs font-mono-tabular text-[#57564F]">
-                    ({activeRoomsCount} / {store.rooms.length} active rooms)
+                    {backendAnalytics?.facilityUtilization
+                      ? `(${backendAnalytics.facilityUtilization.classroomUtilizationPct}% rm · ${backendAnalytics.facilityUtilization.labUtilizationPct}% lab)`
+                      : `(${activeRoomsCount} / ${store.rooms.length} active rooms)`}
                   </span>
                 </div>
               </div>
 
               <div className="p-4 sm:px-5 space-y-1">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                  Midday Break Window
+                  Disruptions &amp; Versions
                 </div>
                 <div className="flex items-baseline gap-2">
-                  <span className="font-serif-editorial text-2xl font-bold text-[#171717]">
-                    100%
+                  <span className="font-serif-editorial text-2xl font-bold text-[#171717] font-mono-tabular">
+                    {backendAnalytics?.versionCounts?.published ?? store.scenarios.filter(s => s.status === 'published').length} Pub
                   </span>
                   <span className="text-xs font-mono-tabular text-[#57564F]">
-                    {computedTiming.middayBreak.enabled
-                      ? computedTiming.middayBreak.timeRangeLabel
-                      : 'Continuous Slots'}
+                    {backendAnalytics?.disruptionStats
+                      ? `· ${backendAnalytics.disruptionStats.openCount + backendAnalytics.disruptionStats.proposalGeneratedCount} active disr`
+                      : `· ${store.scenarios.filter(s => s.status !== 'published').length} archived/draft`}
                   </span>
                 </div>
               </div>
             </div>
           </section>
+
+          {backendAnalytics?.departmentBreakdown && backendAnalytics.departmentBreakdown.length > 0 && (
+            <section className="sf-card-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <span className="font-semibold text-[#171717]">Department Coverage:</span>
+              <div className="flex flex-wrap items-center gap-2">
+                {backendAnalytics.departmentBreakdown.map(db => (
+                  <span
+                    key={db.departmentId}
+                    className="px-2.5 py-1 rounded-lg bg-[#F7F6EF] border border-[#E4E2DA] font-mono-tabular text-[#171717]"
+                  >
+                    <strong>{db.departmentCode}</strong>: {db.publishedSessionsCount} sessions ({db.batchesCount} batches)
+                  </span>
+                ))}
+              </div>
+            </section>
+          )}
 
           {/* 2. Daily Workload & Study Window Distribution (Compact Horizontal Table) */}
           <section className="sf-card-white overflow-hidden">
@@ -1064,7 +1140,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
               const readinessPct =
                 totalOff > 0
                   ? Math.round(((readiness?.generationReadyCount ?? assignedOff) / totalOff) * 100)
-                  : 100;
+                  : 0;
 
               return (
                 <div className="divide-y divide-[#E4E2DA]">
@@ -1681,6 +1757,15 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
             )}
           </section>
         </div>
+      )}
+
+      {activeTab === 'disruptions' && (
+        <DisruptionReschedulingPanel
+          currentUser={resolveAuthUser()}
+          selectedTermId={selectedTermId}
+          selectedDeptId={selectedDeptId}
+          onApprovedRefresh={() => setAnalyticsRefreshKey(k => k + 1)}
+        />
       )}
 
       {/* =====================================================================

@@ -9,7 +9,9 @@ import {
   ArrowRight,
   Download,
   RotateCcw,
-  History
+  History,
+  AlertTriangle,
+  X
 } from 'lucide-react';
 import { RouteType } from './SmartGridNav';
 import { useInstitutionalData, useWorkspaceLoadState } from '../data/store';
@@ -21,9 +23,12 @@ import {
   PollDTO,
   BatchDTO,
   StudentPreferenceHistoryItemDTO,
+  BackendAnalyticsOverviewDTO,
   fetchVotingOverview,
   fetchStudentPreferencesBackend,
-  saveStudentPreferenceBackend
+  saveStudentPreferenceBackend,
+  fetchAnalyticsOverviewBackend,
+  reportDisruptionAndRescheduleBackend
 } from '../services/votingApi';
 import { resolveUserCohort } from '../utils/userTimetableScope';
 import { showAppPopup } from './ToastPopupHost';
@@ -108,6 +113,12 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
   const [isSavingPrefs, setIsSavingPrefs] = useState(false);
   const [hasSavedTermPrefs, setHasSavedTermPrefs] = useState(false);
   const [prefHistory, setPrefHistory] = useState<StudentPreferenceHistoryItemDTO[]>([]);
+  const [studentMetrics, setStudentMetrics] = useState<BackendAnalyticsOverviewDTO['studentMetrics'] | null>(null);
+  const [showBrDisruptionModal, setShowBrDisruptionModal] = useState(false);
+  const [brDisrCourseId, setBrDisrCourseId] = useState('');
+  const [brDisrDay, setBrDisrDay] = useState<DayOfWeek>('Mon');
+  const [brDisrReason, setBrDisrReason] = useState('');
+  const [submittingBrDisr, setSubmittingBrDisr] = useState(false);
 
   const [prefs, setPrefs] = useState<StudentPersonalPreferences>(DEFAULT_STUDENT_PREFS);
 
@@ -178,13 +189,20 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
       setLoadingPolls(true);
     }
     try {
-      const [data, prefRows] = await Promise.all([
+      const [data, prefRows, analyticsRes] = await Promise.all([
         fetchVotingOverview(currentUserRef.current),
-        fetchStudentPreferencesBackend(currentUserRef.current, selectedTermId || undefined).catch(() => [])
+        fetchStudentPreferencesBackend(currentUserRef.current, selectedTermId || undefined).catch(() => []),
+        fetchAnalyticsOverviewBackend(currentUserRef.current, {
+          universityId: currentUserRef.current.institutionId,
+          termId: selectedTermId || undefined
+        }).catch(() => null)
       ]);
       hasLoadedOnceRef.current = true;
       setPolls(data.polls);
       setBatches(data.batches);
+      if (analyticsRes?.studentMetrics) {
+        setStudentMetrics(analyticsRes.studentMetrics);
+      }
       if (data.user) {
         setSyncedUser(data.user);
         onUserSyncedRef.current?.(data.user);
@@ -846,6 +864,17 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
                   <span>Export (.xlsx)</span>
                 </InlineButtonLoader>
               </button>
+
+              {(syncedUser.systemRole === 'br' || syncedUser.role?.toLowerCase() === 'br') && (
+                <button
+                  type="button"
+                  onClick={() => setShowBrDisruptionModal(true)}
+                  className="btn-secondary h-9 px-3.5 text-xs"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <span>Report Disruption</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -862,16 +891,28 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
               <div className="px-4 py-3">
                 <div className="text-[11px] text-[#77766F]">Weekly Sessions</div>
                 <div className="font-mono-tabular text-lg font-bold text-[#171717] mt-0.5">
-                  {cohortLecturesCount}L · {cohortLabsCount}Lab
+                  {studentMetrics
+                    ? `${studentMetrics.lectureCount}L · ${studentMetrics.labCount}Lab`
+                    : `${cohortLecturesCount}L · ${cohortLabsCount}Lab`}
                 </div>
               </div>
               <div className="px-4 py-3">
-                <div className="text-[11px] text-[#77766F]">Batch Polls Voted</div>
+                <div className="text-[11px] text-[#77766F]">Idle Gaps (Excl. Breaks)</div>
                 <div className="font-mono-tabular text-lg font-bold text-[#171717] mt-0.5">
-                  {participatedPolls.length} / {polls.length}
+                  {studentMetrics ? `${studentMetrics.totalIdleGapMinutes}m` : `${participatedPolls.length} / ${polls.length} polls`}
                 </div>
               </div>
             </div>
+
+            {studentMetrics && (
+              <div className="px-4 py-2.5 grid grid-cols-3 gap-2 text-[11px] font-mono-tabular text-[#57564F] bg-[#F7F6EF]/40">
+                <span>{studentMetrics.weeklyScheduledHours}h / wk</span>
+                <span>{studentMetrics.earlyClassesCount} early · {studentMetrics.lateClassesCount} late</span>
+                <span className="text-right font-semibold text-[#171717]">
+                  {studentMetrics.activeDisruptionsCount} active disr
+                </span>
+              </div>
+            )}
 
             {studentBatch && (
               <div className="px-4 py-3 space-y-1 text-xs">
@@ -892,6 +933,25 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
           </div>
         </div>
       </section>
+
+      {studentMetrics && studentMetrics.recentApprovedChanges.length > 0 && (
+        <section className="bg-white border border-[#E4E2DA] rounded-2xl p-4 sm:px-6 space-y-2 text-xs">
+          <div className="font-semibold text-[#171717]">
+            Recent Approved Timetable Adjustments for {syncedUser.batchCode}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {studentMetrics.recentApprovedChanges.slice(0, 6).map((ch, i) => (
+              <span
+                key={`${ch.proposalId}-${i}`}
+                className="px-2.5 py-1 rounded-lg bg-[#E6F4FA] border border-[#B4DEEE] text-[#115E78] font-mono-tabular"
+              >
+                {ch.courseCode}: {ch.before?.day} {ch.before?.startTime} → {ch.after?.day}{' '}
+                {ch.after?.startTime} ({ch.after?.roomCode || ch.after?.roomId})
+              </span>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* 2. Active Batch Polls + Schedule Timings */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -1039,6 +1099,133 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
           </button>
         </div>
       </section>
+
+      {showBrDisruptionModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+          onClick={() => setShowBrDisruptionModal(false)}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="bg-white border border-[#E4E2DA] rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-[#E4E2DA] pb-3">
+              <h3 className="font-serif-editorial text-xl text-[#171717]">
+                Report Batch Schedule Disruption
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowBrDisruptionModal(false)}
+                className="text-[#77766F] hover:text-[#171717] p-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                  Affected Class Session
+                </label>
+                <select
+                  value={brDisrCourseId}
+                  onChange={e => setBrDisrCourseId(e.target.value)}
+                  className="input-field h-9 text-xs"
+                >
+                  <option value="">Select scheduled session...</option>
+                  {cohortSections.map(sec => {
+                    const c = store.courses.find(cr => cr.id === sec.courseId);
+                    return (
+                      <option key={sec.id} value={sec.id}>
+                        {c?.code || sec.courseId} · {sec.assignedSlot?.day} {sec.assignedSlot?.timeSlot}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                  Affected Day
+                </label>
+                <select
+                  value={brDisrDay}
+                  onChange={e => setBrDisrDay(e.target.value as DayOfWeek)}
+                  className="input-field h-9 text-xs"
+                >
+                  {(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'] as DayOfWeek[]).map(d => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                  Reason
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. Exam clash or departmental seminar conflict"
+                  value={brDisrReason}
+                  onChange={e => setBrDisrReason(e.target.value)}
+                  className="input-field h-9 text-xs"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E4E2DA]">
+              <button
+                type="button"
+                onClick={() => setShowBrDisruptionModal(false)}
+                className="btn-secondary h-9 px-3.5 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={submittingBrDisr || !brDisrCourseId}
+                onClick={async () => {
+                  if (!syncedUser?.token || !brDisrCourseId || submittingBrDisr) return;
+                  setSubmittingBrDisr(true);
+                  try {
+                    await reportDisruptionAndRescheduleBackend(syncedUser, {
+                      universityId: syncedUser.institutionId,
+                      disruptionType: 'forced_course_move',
+                      affectedResourceId: brDisrCourseId,
+                      affectedSessionId: brDisrCourseId,
+                      batchId: syncedUser.batchId || undefined,
+                      sectionCode: syncedUser.section || undefined,
+                      affectedDays: [brDisrDay],
+                      reportOnly: true,
+                      description:
+                        brDisrReason.trim() || 'Batch representative reported class schedule disruption.'
+                    });
+                    setShowBrDisruptionModal(false);
+                    setBrDisrReason('');
+                    await loadStudentOverview(false);
+                    showAppPopup({
+                      title: 'Disruption Logged',
+                      message: 'Your disruption report has been sent to the timetable administrators.',
+                      variant: 'success'
+                    });
+                  } catch (err: any) {
+                    showAppPopup({
+                      title: 'Report Failed',
+                      message: err?.message || 'Unable to log batch disruption.',
+                      variant: 'error'
+                    });
+                  } finally {
+                    setSubmittingBrDisr(false);
+                  }
+                }}
+                className="btn-primary h-9 px-4 text-xs disabled:opacity-50"
+              >
+                <InlineButtonLoader loading={submittingBrDisr} loadingText="Sending...">
+                  <span>Submit Report</span>
+                </InlineButtonLoader>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

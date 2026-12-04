@@ -35,6 +35,12 @@ from app.optimization.constraints import (
 )
 from app.optimization.fitness import _coerce_slot_dict
 from app.optimization.validator import validate_timetable_assignments
+from app.services.notifications import (
+    create_targeted_notifications,
+    resolve_admin_user_ids,
+    resolve_instructor_user_ids,
+    resolve_student_user_ids_for_batches,
+)
 from database import now_iso
 from fastapi_compat import APIRouter, HTTPException, Request
 
@@ -526,21 +532,27 @@ def publish_timetable_version(versionId: str, request: Request) -> Dict[str, Any
         )
         _sync_sections_from_version_entries(client, target_uni_id, entries)
 
-        client.insert(
-            "notifications",
-            {
-                "institution_id": target_uni_id,
-                "recipient_user_id": None,
-                "recipient_role": None,
-                "title": f"Published Timetable: {existing['name']}",
-                "message": (
-                    f"The official conflict-free timetable ({existing['name']}) has been published "
-                    f"with fitness score {existing.get('overall_fitness_score', 0)}."
-                ),
-                "notification_type": "timetable_published",
-                "is_read": False,
-                "created_at": current_iso,
-            },
+        staff_ids = {str(x) for e in entries for x in (e.get("instructor_id"), e.get("lab_engineer_id")) if x}
+        batch_ids = {str(e.get("batch_id")) for e in entries if e.get("batch_id")}
+        staff_uids = resolve_instructor_user_ids(client, target_uni_id, staff_ids)
+        student_uids = resolve_student_user_ids_for_batches(client, target_uni_id, batch_ids)
+        admin_uids = resolve_admin_user_ids(client, target_uni_id)
+        targets = [
+            *((uid, None) for uid in staff_uids),
+            *((uid, None) for uid in student_uids),
+            *((uid, None) for uid in admin_uids),
+        ] or [(None, None)]
+        create_targeted_notifications(
+            client,
+            target_uni_id,
+            targets,
+            title=f"Published Timetable: {existing['name']}",
+            message=(
+                f"The official conflict-free timetable ({existing['name']}) has been published "
+                f"with fitness score {existing.get('overall_fitness_score', 0)}."
+            ),
+            notification_type="timetable_published",
+            created_at=current_iso,
         )
         write_audit_log(
             client,
@@ -631,6 +643,26 @@ def restore_timetable_version(versionId: str, request: Request) -> Dict[str, Any
             },
         )
         _sync_sections_from_version_entries(client, target_uni_id, entries)
+
+        staff_ids = {str(x) for e in entries for x in (e.get("instructor_id"), e.get("lab_engineer_id")) if x}
+        batch_ids = {str(e.get("batch_id")) for e in entries if e.get("batch_id")}
+        staff_uids = resolve_instructor_user_ids(client, target_uni_id, staff_ids)
+        student_uids = resolve_student_user_ids_for_batches(client, target_uni_id, batch_ids)
+        admin_uids = resolve_admin_user_ids(client, target_uni_id)
+        targets = [
+            *((uid, None) for uid in staff_uids),
+            *((uid, None) for uid in student_uids),
+            *((uid, None) for uid in admin_uids),
+        ] or [(None, None)]
+        create_targeted_notifications(
+            client,
+            target_uni_id,
+            targets,
+            title=f"Timetable Restored: {existing['name']}",
+            message=f"Timetable version '{existing['name']}' was restored as the active published schedule.",
+            notification_type="timetable_published",
+            created_at=current_iso,
+        )
         write_audit_log(
             client,
             target_uni_id,
@@ -1010,6 +1042,29 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
                 versionId,
                 f"Updated {len(updates_list)} schedule entry slot(s) in version '{existing['name']}'",
             )
+            if is_published_ver and moved_sim_indices:
+                moved_rows = [simulated_entries[idx] for idx in moved_sim_indices if 0 <= idx < len(simulated_entries)]
+                m_staff_ids = {str(x) for e in moved_rows for x in (e.get("instructor_id"), e.get("lab_engineer_id")) if x}
+                m_batch_ids = {str(e.get("batch_id")) for e in moved_rows if e.get("batch_id")}
+                m_courses = sorted({str(e.get("course_code") or "") for e in moved_rows if e.get("course_code")})
+                c_summary = ", ".join(m_courses[:4]) + ("..." if len(m_courses) > 4 else "")
+                staff_uids = resolve_instructor_user_ids(client, target_uni_id, m_staff_ids)
+                student_uids = resolve_student_user_ids_for_batches(client, target_uni_id, m_batch_ids)
+                targets = [*((uid, None) for uid in staff_uids), *((uid, None) for uid in student_uids)]
+                if targets:
+                    create_targeted_notifications(
+                        client,
+                        target_uni_id,
+                        targets,
+                        title="Published Schedule Slot Updated",
+                        message=(
+                            f"Administrator adjusted {len(moved_rows)} published session(s)"
+                            f"{f' ({c_summary})' if c_summary else ''} in '{existing['name']}'."
+                        ),
+                        notification_type="timetable_update",
+                        created_at=current_iso,
+                        exclude_user_id=auth_user.get("userId"),
+                    )
         except SupabaseQueryError as inner_err:
             _rollback_patch_mutations()
             raise_supabase_http_error(inner_err)

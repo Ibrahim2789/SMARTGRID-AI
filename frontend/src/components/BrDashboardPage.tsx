@@ -10,9 +10,13 @@ import {
   FileText,
   Calendar,
   BarChart3,
-  Lock
+  Lock,
+  AlertTriangle,
+  X
 } from 'lucide-react';
 import { useInstitutionalData } from '../data/store';
+import { DayOfWeek } from '../types/institutional';
+import { resolveUserCohort } from '../utils/userTimetableScope';
 import {
   AuthenticatedVotingUser,
   PollDTO,
@@ -20,7 +24,8 @@ import {
   BatchDTO,
   fetchVotingOverview,
   submitBrQuestion,
-  closeBrPoll
+  closeBrPoll,
+  reportDisruptionAndRescheduleBackend
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
 import { DashboardSkeleton, TableSkeleton, SkeletonBlock, InlineButtonLoader } from './loading';
@@ -70,6 +75,11 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
   } | null>(null);
 
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [showBrDisruptionModal, setShowBrDisruptionModal] = useState(false);
+  const [brDisrCourseId, setBrDisrCourseId] = useState('');
+  const [brDisrDay, setBrDisrDay] = useState<DayOfWeek>('Mon');
+  const [brDisrReason, setBrDisrReason] = useState('');
+  const [submittingBrDisr, setSubmittingBrDisr] = useState(false);
 
   useEffect(() => {
     if (!selectedTermId && activeTerm?.id) {
@@ -113,6 +123,14 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
   }, [loadBrData]);
 
   const assignedBatch = batches.find(b => b.id === syncedUser.batchId) || null;
+  const matchedCohort = resolveUserCohort(syncedUser, store.studentGroups);
+  const cohortSections = matchedCohort
+    ? store.sections.filter(
+        s =>
+          (s.studentGroupId === matchedCohort.id || Boolean(s.sharedGroupIds?.includes(matchedCohort.id))) &&
+          s.assignedSlot
+      )
+    : [];
 
   const handleAddOption = () => {
     if (options.length >= 6) return;
@@ -252,33 +270,43 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
           </div>
 
           {/* Sub-Navigation Switcher */}
-          <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white/10 border border-white/15 self-start lg:self-center shrink-0">
-            {(
-              [
-                { id: 'dashboard', label: 'Overview & Submit' },
-                { id: 'submissions', label: `Submissions (${myBatchSubmissions.length})` },
-                { id: 'results', label: `Results (${permittedResultsPolls.length})` }
-              ] as const
-            ).map(tab => {
-              const isSelected =
-                tab.id === 'dashboard'
-                  ? subView === 'dashboard' || subView === 'submit'
-                  : subView === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setSubView(tab.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                    isSelected
-                      ? 'bg-[#B8EEEE] text-[#171717]'
-                      : 'text-white/80 hover:text-white'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center gap-2 self-start lg:self-center shrink-0">
+            <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white/10 border border-white/15">
+              {(
+                [
+                  { id: 'dashboard', label: 'Overview & Submit' },
+                  { id: 'submissions', label: `Submissions (${myBatchSubmissions.length})` },
+                  { id: 'results', label: `Results (${permittedResultsPolls.length})` }
+                ] as const
+              ).map(tab => {
+                const isSelected =
+                  tab.id === 'dashboard'
+                    ? subView === 'dashboard' || subView === 'submit'
+                    : subView === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSubView(tab.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                      isSelected
+                        ? 'bg-[#B8EEEE] text-[#171717]'
+                        : 'text-white/80 hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowBrDisruptionModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-[#FDE68A]" />
+              <span>Report Disruption</span>
+            </button>
           </div>
         </div>
 
@@ -823,6 +851,132 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
             </div>
             );
           })}
+        </div>
+      )}
+
+      {showBrDisruptionModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+          onClick={() => setShowBrDisruptionModal(false)}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="bg-white border border-[#E4E2DA] rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-[#E4E2DA] pb-3">
+              <h3 className="font-serif-editorial text-xl text-[#171717]">
+                Report Batch Schedule Disruption
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowBrDisruptionModal(false)}
+                className="text-[#77766F] hover:text-[#171717] p-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                  Affected Class Session
+                </label>
+                <select
+                  value={brDisrCourseId}
+                  onChange={e => setBrDisrCourseId(e.target.value)}
+                  className="input-field h-9 text-xs"
+                >
+                  <option value="">Select scheduled session...</option>
+                  {cohortSections.map(sec => {
+                    const c = store.courses.find(cr => cr.id === sec.courseId);
+                    return (
+                      <option key={sec.id} value={sec.id}>
+                        {c?.code || sec.courseId} · {sec.assignedSlot?.day} {sec.assignedSlot?.timeSlot}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                  Affected Day
+                </label>
+                <select
+                  value={brDisrDay}
+                  onChange={e => setBrDisrDay(e.target.value as DayOfWeek)}
+                  className="input-field h-9 text-xs"
+                >
+                  {(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'] as DayOfWeek[]).map(d => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                  Reason
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. Exam clash or departmental seminar conflict"
+                  value={brDisrReason}
+                  onChange={e => setBrDisrReason(e.target.value)}
+                  className="input-field h-9 text-xs"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E4E2DA]">
+              <button
+                type="button"
+                onClick={() => setShowBrDisruptionModal(false)}
+                className="btn-secondary h-9 px-3.5 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={submittingBrDisr || !brDisrCourseId}
+                onClick={async () => {
+                  if (!syncedUser?.token || !brDisrCourseId || submittingBrDisr) return;
+                  setSubmittingBrDisr(true);
+                  try {
+                    await reportDisruptionAndRescheduleBackend(syncedUser, {
+                      universityId: syncedUser.institutionId,
+                      disruptionType: 'forced_course_move',
+                      affectedResourceId: brDisrCourseId,
+                      affectedSessionId: brDisrCourseId,
+                      batchId: syncedUser.batchId || undefined,
+                      sectionCode: syncedUser.section || undefined,
+                      affectedDays: [brDisrDay],
+                      reportOnly: true,
+                      description:
+                        brDisrReason.trim() || 'Batch representative reported class schedule disruption.'
+                    });
+                    setShowBrDisruptionModal(false);
+                    setBrDisrReason('');
+                    showAppPopup({
+                      title: 'Disruption Logged',
+                      message: 'Your disruption report has been sent to the timetable administrators.',
+                      variant: 'success'
+                    });
+                  } catch (err: any) {
+                    showAppPopup({
+                      title: 'Report Failed',
+                      message: err?.message || 'Unable to log batch disruption.',
+                      variant: 'error'
+                    });
+                  } finally {
+                    setSubmittingBrDisr(false);
+                  }
+                }}
+                className="btn-primary h-9 px-4 text-xs disabled:opacity-50"
+              >
+                <InlineButtonLoader loading={submittingBrDisr} loadingText="Sending...">
+                  <span>Submit Report</span>
+                </InlineButtonLoader>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
