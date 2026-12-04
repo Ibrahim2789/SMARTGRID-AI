@@ -86,21 +86,44 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
     const q = query.trim().toLowerCase();
     const items: SearchResultItem[] = [];
 
-    // 0. Quick Workspace Destinations (Validation Reports, Generate, Timetable)
-    const quickDestinations = [
+    // 0. Quick Workspace Destinations (Analytics, Validation & Reports, History, Generate)
+    const quickDestinations: Array<{
+      id: string;
+      title: string;
+      subtitle: string;
+      keywords: string;
+      route: RouteType;
+      insightTab?: 'analytics' | 'history';
+    }> = [
+      {
+        id: 'page-schedule-analytics',
+        title: 'Schedule Analytics',
+        subtitle: 'Quality metrics, room & lab utilization, fairness',
+        keywords: 'analytics quality fairness satisfaction utilization gaps density workload',
+        route: 'feedback',
+        insightTab: 'analytics'
+      },
       {
         id: 'page-validation-reports',
-        title: 'Timetable Validation & Quality Reports',
-        subtitle: 'Audit history & exports',
-        keywords: 'validation quality report audit clash conflict compliance pdf csv',
-        route: 'validation-reports' as RouteType
+        title: 'Validation & Reports',
+        subtitle: 'Hard constraints, conflicts, credit fulfillment & exports',
+        keywords: 'validation quality report audit clash conflict compliance pdf csv publish readiness',
+        route: 'validation-reports'
+      },
+      {
+        id: 'page-schedule-history',
+        title: 'Schedule History',
+        subtitle: 'Past generation runs, drafts, versions & rescheduling',
+        keywords: 'history runs versions optimization archive rescheduling diff baseline',
+        route: 'feedback',
+        insightTab: 'history'
       },
       {
         id: 'page-generate',
         title: 'Generate Schedule',
         subtitle: 'Automatic scheduling',
         keywords: 'generate optimize solver schedule automatic',
-        route: 'generate' as RouteType
+        route: 'generate'
       }
     ];
     quickDestinations.forEach(dest => {
@@ -110,7 +133,7 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
         dest.subtitle.toLowerCase().includes(q) ||
         dest.keywords.includes(q)
       ) {
-        if (q || dest.id === 'page-validation-reports') {
+        if (q || dest.id === 'page-validation-reports' || dest.id === 'page-schedule-analytics') {
           items.push({
             id: dest.id,
             category: 'pages',
@@ -118,6 +141,12 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
             title: dest.title,
             subtitle: dest.subtitle,
             onSelect: () => {
+              if (dest.insightTab) {
+                try {
+                  sessionStorage.setItem('smartgrid_insight_tab', dest.insightTab);
+                  window.dispatchEvent(new CustomEvent('smartgrid:insight-tab', { detail: dest.insightTab }));
+                } catch {}
+              }
               onNavigate(dest.route);
               setIsOpen(false);
               inputRef.current?.blur();

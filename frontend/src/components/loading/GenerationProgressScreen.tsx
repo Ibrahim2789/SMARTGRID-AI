@@ -9,7 +9,8 @@ import {
   ShieldCheck,
   RotateCcw,
   Calendar,
-  Clock
+  Clock,
+  History
 } from 'lucide-react';
 
 export type GenerationStageStatus =
@@ -34,10 +35,18 @@ export interface GenerationStageItem {
 export interface GenerationResultSummary {
   version: string;
   scenarioName: string;
+  runId?: string;
+  timetableVersionId?: string;
   clashCount: number;
   unplacedCount: number;
   placedCount: number;
   validationStatus: string;
+  fitnessScore?: number;
+  studentSatisfaction?: number;
+  fairnessScore?: number;
+  worstBatchSatisfaction?: number;
+  roomUtilization?: number;
+  executionTimeMs?: number;
   reportId?: string;
   statusNote?: string;
   algorithmSummary?: string;
@@ -60,6 +69,7 @@ interface GenerationProgressScreenProps {
   resultSummary: GenerationResultSummary | null;
   onViewTimetable: () => void;
   onViewReport: () => void;
+  onViewHistory?: () => void;
   onRetry: () => void;
   onBackToScope: () => void;
 }
@@ -92,6 +102,7 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
   resultSummary,
   onViewTimetable,
   onViewReport,
+  onViewHistory,
   onRetry,
   onBackToScope
 }) => {
@@ -258,20 +269,35 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
             <span className="font-semibold text-[#171717]">
               {resultSummary.version} · {resultSummary.scenarioName}
             </span>
-            <span className="font-mono-tabular text-[#57564F]">
-              Saved as Draft
-            </span>
+            <div className="flex items-center gap-2 font-mono-tabular text-[#57564F]">
+              {resultSummary.timetableVersionId && (
+                <span className="text-[11px] text-[#77766F]">
+                  {resultSummary.timetableVersionId}
+                </span>
+              )}
+              <span>Saved as Draft</span>
+            </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3 text-xs pt-1">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs pt-1">
             <div className="bg-white border border-[#E4E2DA] rounded-lg px-3 py-2">
-              <div className="text-[10.5px] uppercase text-[#77766F]">Placed</div>
+              <div className="text-[10.5px] uppercase text-[#77766F]">Scheduled</div>
               <div className="font-mono-tabular font-bold text-sm text-[#171717]">
                 {resultSummary.placedCount}
               </div>
             </div>
             <div className="bg-white border border-[#E4E2DA] rounded-lg px-3 py-2">
-              <div className="text-[10.5px] uppercase text-[#77766F]">Clashes</div>
+              <div className="text-[10.5px] uppercase text-[#77766F]">Unplaced</div>
+              <div
+                className={`font-mono-tabular font-bold text-sm ${
+                  resultSummary.unplacedCount === 0 ? 'text-[#1B5E20]' : 'text-[#8B5E00]'
+                }`}
+              >
+                {resultSummary.unplacedCount}
+              </div>
+            </div>
+            <div className="bg-white border border-[#E4E2DA] rounded-lg px-3 py-2">
+              <div className="text-[10.5px] uppercase text-[#77766F]">Hard Violations</div>
               <div
                 className={`font-mono-tabular font-bold text-sm ${
                   resultSummary.clashCount === 0 ? 'text-[#1B5E20]' : 'text-[#8B1E1E]'
@@ -281,13 +307,46 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
               </div>
             </div>
             <div className="bg-white border border-[#E4E2DA] rounded-lg px-3 py-2">
-              <div className="text-[10.5px] uppercase text-[#77766F]">Unassigned</div>
-              <div
-                className={`font-mono-tabular font-bold text-sm ${
-                  resultSummary.unplacedCount === 0 ? 'text-[#1B5E20]' : 'text-[#8B5E00]'
-                }`}
-              >
-                {resultSummary.unplacedCount}
+              <div className="text-[10.5px] uppercase text-[#77766F]">Execution Time</div>
+              <div className="font-mono-tabular font-bold text-sm text-[#171717]">
+                {resultSummary.executionTimeMs !== undefined
+                  ? resultSummary.executionTimeMs >= 1000
+                    ? `${(resultSummary.executionTimeMs / 1000).toFixed(2)}s`
+                    : `${Math.round(resultSummary.executionTimeMs)}ms`
+                  : formatElapsed(elapsedSeconds)}
+              </div>
+            </div>
+
+            <div className="bg-white border border-[#E4E2DA] rounded-lg px-3 py-2">
+              <div className="text-[10.5px] uppercase text-[#77766F]">Fitness Score</div>
+              <div className="font-mono-tabular font-bold text-sm text-[#171717]">
+                {resultSummary.fitnessScore !== undefined
+                  ? `${Number(resultSummary.fitnessScore).toFixed(1)}%`
+                  : '—'}
+              </div>
+            </div>
+            <div className="bg-white border border-[#E4E2DA] rounded-lg px-3 py-2">
+              <div className="text-[10.5px] uppercase text-[#77766F]">Satisfaction</div>
+              <div className="font-mono-tabular font-bold text-sm text-[#171717]">
+                {resultSummary.studentSatisfaction !== undefined
+                  ? `${Number(resultSummary.studentSatisfaction).toFixed(1)}%`
+                  : '—'}
+              </div>
+            </div>
+            <div className="bg-white border border-[#E4E2DA] rounded-lg px-3 py-2">
+              <div className="text-[10.5px] uppercase text-[#77766F]">Fairness</div>
+              <div className="font-mono-tabular font-bold text-sm text-[#171717]">
+                {resultSummary.fairnessScore !== undefined
+                  ? `${Number(resultSummary.fairnessScore).toFixed(1)}%`
+                  : '—'}
+              </div>
+            </div>
+            <div className="bg-white border border-[#E4E2DA] rounded-lg px-3 py-2">
+              <div className="text-[10.5px] uppercase text-[#77766F]">Room Utilization</div>
+              <div className="font-mono-tabular font-bold text-sm text-[#171717]">
+                {resultSummary.roomUtilization !== undefined
+                  ? `${Number(resultSummary.roomUtilization).toFixed(1)}%`
+                  : '—'}
               </div>
             </div>
           </div>
@@ -347,6 +406,16 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
 
           {isSuccess && (
             <>
+              {onViewHistory && (
+                <button
+                  type="button"
+                  onClick={onViewHistory}
+                  className="btn-secondary h-9 px-4 text-xs"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>Inspect in History</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onViewReport}
@@ -361,7 +430,7 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
                 className="btn-primary h-9 px-4 text-xs"
               >
                 <Calendar className="w-3.5 h-3.5" />
-                <span>View Timetable</span>
+                <span>View Draft Timetable</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </>

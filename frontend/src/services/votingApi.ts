@@ -1344,6 +1344,7 @@ export interface BackendOptimizationRunHistoryDTO {
   dsatur_initial_fitness?: number;
   ga_best_fitness?: number;
   sa_final_fitness?: number;
+  parameters?: Record<string, unknown>;
   assignments_snapshot?: Record<string, BackendOptimizationAssignment>;
   created_at: string;
 }

@@ -22,7 +22,6 @@ import {
   Bell,
   HelpCircle,
   Info,
-  Activity,
   History,
   RotateCcw,
   Vote,
@@ -75,7 +74,7 @@ interface AuthenticatedLayoutProps {
 }
 
 type UtilityPanelType = 'notifications' | 'help' | 'info' | 'profile' | null;
-type InsightSubView = 'analytics' | 'optimization' | 'history';
+type InsightSubView = 'analytics' | 'history';
 
 export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
   activeRoute,
@@ -148,8 +147,11 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
   const [activeInsightSubView, setActiveInsightSubView] = useState<InsightSubView>(() => {
     try {
       const saved = sessionStorage.getItem('smartgrid_insight_tab');
-      if (saved === 'analytics' || saved === 'optimization' || saved === 'history') {
+      if (saved === 'analytics' || saved === 'history') {
         return saved;
+      }
+      if (saved === 'optimization') {
+        return 'history';
       }
     } catch {}
     return 'analytics';
@@ -157,9 +159,14 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
 
   useEffect(() => {
     const handleInsightEvent = (e: Event) => {
-      const custom = e as CustomEvent<InsightSubView>;
-      if (custom.detail) {
+      const custom = e as CustomEvent<string>;
+      if (custom.detail === 'analytics' || custom.detail === 'history') {
         setActiveInsightSubView(custom.detail);
+        if (mainScrollRef.current) {
+          mainScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+      } else if (custom.detail === 'optimization') {
+        setActiveInsightSubView('history');
         if (mainScrollRef.current) {
           mainScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
         }
@@ -532,19 +539,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
             onNavigate('timetables');
             setMobileDrawerOpen(false);
           }
-        },
-        {
-          id: 'nav-validation-reports',
-          label: 'Validation & Reports',
-          icon: FileCheck2,
-          meta: 'Audit',
-          metaAccent: true,
-          isActive: activeRoute === 'validation-reports',
-          onClick: () => {
-            setActiveUtilityPanel(null);
-            onNavigate('validation-reports');
-            setMobileDrawerOpen(false);
-          }
         }
       ]
     },
@@ -620,11 +614,17 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           onClick: () => openInsightSection('analytics', 'insights-analytics')
         },
         {
-          id: 'nav-optimization',
-          label: 'Optimization Results',
-          icon: Activity,
-          isActive: activeRoute === 'feedback' && activeInsightSubView === 'optimization',
-          onClick: () => openInsightSection('optimization', 'insights-optimization')
+          id: 'nav-validation-reports',
+          label: 'Validation & Reports',
+          icon: FileCheck2,
+          meta: 'Audit',
+          metaAccent: true,
+          isActive: activeRoute === 'validation-reports',
+          onClick: () => {
+            setActiveUtilityPanel(null);
+            onNavigate('validation-reports');
+            setMobileDrawerOpen(false);
+          }
         },
         {
           id: 'nav-history',
@@ -790,6 +790,8 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
   // When opening the web app, the right sidebar options are collapsed except the first one (01. Workspace)
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => ({
     'group-academic': true,
+    'group-analytics': true,
+    'group-administration': true,
     'group-insights': true,
     'group-community': true,
     'group-system': true,
@@ -799,6 +801,12 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
     'group-faculty-workload': true,
     'group-faculty-account': true
   }));
+
+  useEffect(() => {
+    if (activeRoute === 'validation-reports' || activeRoute === 'feedback') {
+      setCollapsedGroups(prev => (prev['group-analytics'] === false ? prev : { ...prev, 'group-analytics': false }));
+    }
+  }, [activeRoute]);
 
   const handleSidebarMouseEnter = () => {
     if (hoverTimeoutRef.current !== null) {

@@ -608,7 +608,7 @@ export default function App() {
       )}
 
       {isAdmin && effectiveRoute === 'validation-reports' && (
-        <ValidationReportsPage currentUser={currentUser} />
+        <ValidationReportsPage currentUser={currentUser} onNavigate={handleNavigate} />
       )}
 
       {isAdmin && effectiveRoute === 'feedback' && (

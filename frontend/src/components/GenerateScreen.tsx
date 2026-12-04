@@ -48,7 +48,8 @@ import {
   Calendar,
   CheckCircle2,
   AlertTriangle,
-  UserCheck
+  UserCheck,
+  History
 } from 'lucide-react';
 import {
   DashboardSkeleton,
@@ -209,10 +210,16 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     invalidCount: number;
   } | null>(null);
   const [lastSolverStats, setLastSolverStats] = useState<{
+    runId?: string;
+    timetableVersionId?: string;
     placedCount: number;
     unplacedCount: number;
     conflictCount: number;
     roomUtilization: number;
+    fitnessScore?: number;
+    studentSatisfaction?: number;
+    fairnessScore?: number;
+    executionTimeMs?: number;
     scenarioName: string;
     engineLabel?: string;
     scheduledSemestersLabel?: string;
@@ -785,10 +792,16 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
 
       setSolverCompleted(true);
       setLastSolverStats({
+        runId: apiRes.runId,
+        timetableVersionId: apiRes.timetableVersionId || res.scenario.id,
         placedCount: res.placedCount,
         unplacedCount: res.unplacedCount,
         conflictCount: res.conflictCount,
         roomUtilization: res.roomUtilization,
+        fitnessScore: apiRes.metrics.totalScore ?? res.scenario.metrics.satisfactionScore,
+        studentSatisfaction: apiRes.metrics.studentSatisfaction ?? res.scenario.metrics.satisfactionScore,
+        fairnessScore: apiRes.metrics.fairnessScore,
+        executionTimeMs: apiRes.metrics.executionTimeMs,
         scenarioName: res.scenario.name,
         engineLabel: apiRes.metrics.solverEngine,
         scheduledSemestersLabel: selectedSemestersLabel,
@@ -813,9 +826,17 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
       setGenerationResult({
         version: 'Draft',
         scenarioName: res.scenario.name,
+        runId: apiRes.runId,
+        timetableVersionId: apiRes.timetableVersionId || res.scenario.id,
         clashCount: res.conflictCount,
         unplacedCount: res.unplacedCount,
         placedCount: res.placedCount,
+        fitnessScore: apiRes.metrics.totalScore ?? res.scenario.metrics.satisfactionScore,
+        studentSatisfaction: apiRes.metrics.studentSatisfaction ?? res.scenario.metrics.satisfactionScore,
+        fairnessScore: apiRes.metrics.fairnessScore,
+        worstBatchSatisfaction: apiRes.metrics.worstBatchSatisfaction,
+        roomUtilization: res.roomUtilization,
+        executionTimeMs: apiRes.metrics.executionTimeMs,
         validationStatus: isFullyValid ? 'passed' : 'issues',
         algorithmSummary: stageSummary,
         unplacedDiagnostics: unplacedDiags,
@@ -911,6 +932,20 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     }
   };
 
+  const handleOpenScheduleHistory = (versionId?: string) => {
+    try {
+      sessionStorage.setItem('smartgrid_insight_tab', 'history');
+      if (versionId) {
+        sessionStorage.setItem('smartgrid_history_selected_version', versionId);
+      }
+      window.dispatchEvent(new CustomEvent('smartgrid:insight-tab', { detail: 'history' }));
+      if (versionId) {
+        window.dispatchEvent(new CustomEvent('smartgrid:history-open-version', { detail: versionId }));
+      }
+    } catch {}
+    onNavigate('feedback');
+  };
+
   const totalScheduled = store.sections.filter(s => s.assignedSlot).length;
   const softConstraints = store.constraints.filter(c => c.kind === 'soft');
 
@@ -930,6 +965,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
         resultSummary={generationResult}
         onViewTimetable={() => onNavigate('timetables')}
         onViewReport={() => onNavigate('validation-reports')}
+        onViewHistory={() => handleOpenScheduleHistory(generationResult?.timetableVersionId)}
         onRetry={() => void handleStartGeneration()}
         onBackToScope={() => {
           if (!isGenerating) setGenerationViewActive(false);
@@ -1809,6 +1845,42 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                 </div>
               </div>
 
+              {(lastSolverStats.fitnessScore !== undefined ||
+                lastSolverStats.studentSatisfaction !== undefined ||
+                lastSolverStats.fairnessScore !== undefined ||
+                lastSolverStats.executionTimeMs !== undefined) && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-black/10 border border-black/10 rounded-lg bg-white/55 text-center text-[11px] font-mono-tabular">
+                  <div className="py-1.5 px-1">
+                    <span className="text-[#57564F] block text-[9.5px] uppercase font-sans font-semibold">Fitness</span>
+                    <strong className="text-[#171717]">
+                      {lastSolverStats.fitnessScore !== undefined ? `${Number(lastSolverStats.fitnessScore).toFixed(1)}%` : '—'}
+                    </strong>
+                  </div>
+                  <div className="py-1.5 px-1">
+                    <span className="text-[#57564F] block text-[9.5px] uppercase font-sans font-semibold">Satisfaction</span>
+                    <strong className="text-[#171717]">
+                      {lastSolverStats.studentSatisfaction !== undefined ? `${Number(lastSolverStats.studentSatisfaction).toFixed(1)}%` : '—'}
+                    </strong>
+                  </div>
+                  <div className="py-1.5 px-1">
+                    <span className="text-[#57564F] block text-[9.5px] uppercase font-sans font-semibold">Fairness</span>
+                    <strong className="text-[#171717]">
+                      {lastSolverStats.fairnessScore !== undefined ? `${Number(lastSolverStats.fairnessScore).toFixed(1)}%` : '—'}
+                    </strong>
+                  </div>
+                  <div className="py-1.5 px-1">
+                    <span className="text-[#57564F] block text-[9.5px] uppercase font-sans font-semibold">Runtime</span>
+                    <strong className="text-[#171717]">
+                      {lastSolverStats.executionTimeMs !== undefined
+                        ? lastSolverStats.executionTimeMs >= 1000
+                          ? `${(lastSolverStats.executionTimeMs / 1000).toFixed(2)}s`
+                          : `${Math.round(lastSolverStats.executionTimeMs)}ms`
+                        : '—'}
+                    </strong>
+                  </div>
+                </div>
+              )}
+
               {(lastSolverStats.compactnessScore !== undefined ||
                 lastSolverStats.studentGapMinutesAvg !== undefined ||
                 lastSolverStats.worstBatchSatisfaction !== undefined) && (
@@ -1869,14 +1941,24 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => onNavigate('validation-reports')}
-                  className="w-full h-9 rounded-xl bg-white hover:bg-[#F7F6EF] text-[#171717] border border-[#171717]/25 text-xs font-semibold flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
-                >
-                  <FileCheck2 className="w-4 h-4 text-[#171717]" />
-                  <span>View Report</span>
-                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('validation-reports')}
+                    className="h-9 rounded-xl bg-white hover:bg-[#F7F6EF] text-[#171717] border border-[#171717]/25 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] cursor-pointer"
+                  >
+                    <FileCheck2 className="w-3.5 h-3.5 text-[#171717]" />
+                    <span>View Report</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenScheduleHistory(lastSolverStats.timetableVersionId)}
+                    className="h-9 rounded-xl bg-white hover:bg-[#F7F6EF] text-[#171717] border border-[#171717]/25 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] cursor-pointer"
+                  >
+                    <History className="w-3.5 h-3.5 text-[#171717]" />
+                    <span>History</span>
+                  </button>
+                </div>
 
                 <button
                   type="button"
