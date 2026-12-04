@@ -240,11 +240,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
     setPublishStartAt(poll.startAt ? poll.startAt.split('T')[0] : todayStr);
     setPublishEndAt(defaultEndStr);
     setPublishVisibility(poll.resultVisibility || 'after_vote');
-    setPublishScope(
-      poll.targetScope === 'submitting_batch' || poll.targetScope === 'selected_batches'
-        ? 'submitting_batch'
-        : 'all_batches'
-    );
+    setPublishScope(poll.targetScope === 'submitting_batch' ? 'submitting_batch' : 'all_batches');
   };
 
   const handleQuickStatusChange = async (

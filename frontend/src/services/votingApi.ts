@@ -1034,47 +1034,15 @@ export async function reportDisruptionAndRescheduleBackend(
   );
 }
 
-export async function rescheduleDisruptionBackend(
-  currentUser: AuthenticatedVotingUser,
-  disruptionId: string,
-  payload?: Record<string, unknown>
-): Promise<Record<string, unknown>> {
-  return authorizedFetch<Record<string, unknown>>(
-    `/api/rescheduling/disruptions/${encodeURIComponent(disruptionId)}/reschedule`,
-    currentUser,
-    {
-      method: 'POST',
-      body: JSON.stringify(payload || {})
-    }
-  );
-}
-
-export async function dismissDisruptionBackend(
-  currentUser: AuthenticatedVotingUser,
-  disruptionId: string,
-  reason?: string
-): Promise<{ message: string; disruptionId: string; status: string }> {
-  return authorizedFetch<{ message: string; disruptionId: string; status: string }>(
-    `/api/rescheduling/disruptions/${encodeURIComponent(disruptionId)}/dismiss`,
-    currentUser,
-    {
-      method: 'PATCH',
-      body: JSON.stringify(reason ? { reason } : {})
-    }
-  );
-}
-
 export async function approveReschedulingProposalBackend(
   currentUser: AuthenticatedVotingUser,
-  proposalId: string,
-  reviewNotes?: string
+  proposalId: string
 ): Promise<Record<string, unknown>> {
   return authorizedFetch<Record<string, unknown>>(
     `/api/rescheduling/proposals/${encodeURIComponent(proposalId)}/approve`,
     currentUser,
     {
-      method: 'POST',
-      body: JSON.stringify(reviewNotes ? { reviewNotes } : {})
+      method: 'POST'
     }
   );
 }
@@ -1382,84 +1350,16 @@ export interface BackendTimetableVersionDTO {
   };
 }
 
-export interface ReschedulingSlotRefDTO {
-  day: string;
-  startTime: string;
-  endTime?: string;
-  roomId: string;
-  roomCode?: string;
-  roomName?: string;
-}
-
-export interface ReschedulingComparisonRowDTO {
-  sessionId: string;
-  sectionId?: string;
-  meetingIndex?: number;
-  courseCode?: string;
-  courseTitle?: string;
-  batchId?: string;
-  batchCode?: string;
-  sectionCode?: string;
-  sessionType?: string;
-  instructorId?: string;
-  instructorName?: string;
-  labEngineerId?: string;
-  labEngineerName?: string;
-  changeType: 'unchanged' | 'moved' | 'room_changed' | 'moved_and_room_changed' | 'unplaced' | 'invalid';
-  isAffected?: boolean;
-  isLocked?: boolean;
-  reason?: string;
-  before?: ReschedulingSlotRefDTO | null;
-  after?: ReschedulingSlotRefDTO | null;
-  affectedStudentsCount?: number;
-  affectedInstructorId?: string;
-  oldDay?: string;
-  oldStartTime?: string;
-  oldRoomId?: string;
-  newDay?: string;
-  newStartTime?: string;
-  newRoomId?: string;
-}
-
-export interface DisruptionRecordDTO {
-  id: string;
-  institution_id: string;
-  disruption_type: string;
-  affected_resource_id: string;
-  affected_days: string[];
-  affected_start_times: string[];
-  description: string;
-  status: 'open' | 'proposal_generated' | 'resolved' | 'dismissed' | string;
-  reported_by?: string | null;
-  created_at: string;
-  updated_at?: string | null;
-  title?: string;
-  termId?: string | null;
-  departmentId?: string | null;
-  batchId?: string | null;
-  sectionCode?: string | null;
-  affectedSessionId?: string | null;
-  affectedDate?: string | null;
-  resourceLabel?: string | null;
-  timetableVersionId?: string | null;
-  dismissedReason?: string | null;
-  reviewedBy?: string | null;
-  reviewedAt?: string | null;
-  affectedPublishedSessionsCount?: number | null;
-}
-
 export interface BackendReschedulingProposalDTO {
   id: string;
   institution_id: string;
   disruption_id: string;
   base_timetable_version_id: string | null;
-  base_version_name?: string | null;
-  status: 'pending_approval' | 'approved' | 'rejected' | 'published' | string;
+  status: 'pending_approval' | 'approved' | 'rejected' | string;
   algorithm_used: string;
   disruption_type?: string;
   disruption_title?: string;
   disruption_description?: string;
-  resource_label?: string | null;
   affected_sessions_count: number;
   changed_sessions_count: number;
   unchanged_sessions_count: number;
@@ -1470,60 +1370,22 @@ export interface BackendReschedulingProposalDTO {
   proposed_quality_score: number;
   new_fitness_score: number;
   repair_execution_time_ms: number;
-  feasible?: boolean;
-  blockingConstraints?: string[];
-  infeasibleReason?: string | null;
-  isStale?: boolean;
-  staleReason?: string | null;
-  review_notes?: string | null;
-  reviewed_by?: string | null;
-  changes: ReschedulingComparisonRowDTO[];
-  comparisonRows?: ReschedulingComparisonRowDTO[];
+  changes: Array<{
+    sectionId: string;
+    courseCode?: string;
+    courseTitle?: string;
+    oldDay?: string;
+    oldStartTime?: string;
+    oldRoomId?: string;
+    newDay?: string;
+    newStartTime?: string;
+    newRoomId?: string;
+    reason?: string;
+  }>;
   proposed_assignments?: Record<string, BackendOptimizationAssignment>;
   updatedEntries?: Record<string, BackendOptimizationAssignment>;
   created_at: string;
   updated_at: string;
-}
-
-export interface ReschedulingProposalDetailDTO extends BackendReschedulingProposalDTO {
-  disruption?: DisruptionRecordDTO;
-  baseVersionName?: string | null;
-  baseVersionStatus?: string | null;
-  comparisonRows: ReschedulingComparisonRowDTO[];
-  summary: {
-    affectedSessions: number;
-    changedSessions: number;
-    unchangedSessions: number;
-    movedSlots: number;
-    roomChanges: number;
-    unplacedSessions: number;
-    invalidSessions: number;
-    stabilityPercentage: number;
-    originalQualityScore: number;
-    proposedQualityScore: number;
-  };
-  history: Array<{
-    id?: string;
-    proposal_id: string;
-    action: string;
-    actor_user_id?: string | null;
-    actor_name?: string | null;
-    notes?: string | null;
-    created_at: string;
-  }>;
-}
-
-export interface AuditLogDTO {
-  id: string;
-  timestamp: string;
-  userId: string;
-  userName: string;
-  action: string;
-  entityType: string;
-  entityId: string;
-  summary: string;
-  previousValue?: string | null;
-  newValue?: string | null;
 }
 
 export interface BackendNotificationDTO {
@@ -1540,139 +1402,10 @@ export interface BackendNotificationDTO {
 
 export interface BackendAnalyticsOverviewDTO {
   universityId: string;
-  roleScope?: 'admin' | 'department_admin' | 'faculty' | 'student' | 'br' | string;
-  filtersApplied?: {
-    termId?: string | null;
-    departmentId?: string | null;
-    timetableVersionId?: string | null;
-  };
-  versionCounts?: {
-    published: number;
-    draft: number;
-    archived: number;
-    total: number;
-  };
-  activePublishedVersions?: Array<{
-    id: string;
-    name?: string | null;
-    semesterId?: string | null;
-    publishedAt?: string | null;
-    overallFitnessScore?: number;
-    hardViolationsCount?: number;
-  }>;
-  sessionCoverage?: {
-    requiredSessions: number;
-    scheduledSessions: number;
-    unscheduledSessions: number;
-    completionPct: number;
-  };
-  facilityUtilization?: {
-    classroomUtilizationPct: number;
-    labUtilizationPct: number;
-    overallUtilizationPct: number;
-    unusedRoomsCount: number;
-    weeklyAvailableMinutes: number;
-    rooms: Array<{
-      id: string;
-      code: string;
-      name: string;
-      type: 'classroom' | 'laboratory';
-      departmentId?: string | null;
-      scheduledSessions: number;
-      scheduledHours: number;
-      utilizationPct: number;
-    }>;
-  };
-  instructorWorkload?: {
-    avgWeeklyHours: number;
-    overloadedCount: number;
-    idleCount: number;
-    totalStaff: number;
-  };
-  batchQuality?: {
-    satisfactionPct: number;
-    fairnessScore: number;
-    worstBatchScore: number;
-    hardViolations: number;
-    softPenalties?: Record<string, number>;
-    batchSatisfactionBreakdown?: Record<string, number>;
-  };
-  disruptionStats?: {
-    openCount: number;
-    proposalGeneratedCount: number;
-    resolvedCount: number;
-    dismissedCount: number;
-    pendingProposalsCount: number;
-    approvedProposalsCount: number;
-    rejectedProposalsCount: number;
-    totalRescheduledSessions: number;
-  };
-  departmentBreakdown?: Array<{
-    departmentId: string;
-    departmentCode: string;
-    departmentName: string;
-    batchesCount: number;
-    publishedSessionsCount: number;
-  }>;
-  facultyMetrics?: {
-    instructorId?: string | null;
-    instructorName?: string | null;
-    weeklyHours: number;
-    maxWeeklyHours: number;
-    utilizationPct: number;
-    assignedCoursesCount: number;
-    scheduledSessionsCount: number;
-    maxDailyHours: number;
-    maxConsecutiveHours: number;
-    dailyHoursDistribution: Array<{ day: string; hours: number; sessionsCount: number }>;
-    assignedRooms: Array<{ roomId: string; roomCode: string; roomName: string; sessionsCount: number }>;
-    affectingDisruptions: Array<{
-      id: string;
-      type?: string;
-      status?: string;
-      days?: string[];
-      description?: string;
-      createdAt?: string;
-    }>;
-    recentScheduleChanges: Array<{
-      proposalId: string;
-      courseCode?: string;
-      sectionCode?: string;
-      changeType?: string;
-      before?: ReschedulingSlotRefDTO | null;
-      after?: ReschedulingSlotRefDTO | null;
-      updatedAt?: string;
-    }>;
-  };
-  studentMetrics?: {
-    batchId?: string | null;
-    batchCode?: string | null;
-    sectionCode?: string | null;
-    weeklyScheduledHours: number;
-    scheduledSessionsCount: number;
-    lectureCount: number;
-    labCount: number;
-    totalIdleGapMinutes: number;
-    earlyClassesCount: number;
-    lateClassesCount: number;
-    dailyDensity: Array<{ day: string; classesCount: number; hours: number }>;
-    recentApprovedChanges: Array<{
-      proposalId: string;
-      courseCode?: string;
-      sectionCode?: string;
-      changeType?: string;
-      before?: ReschedulingSlotRefDTO | null;
-      after?: ReschedulingSlotRefDTO | null;
-      updatedAt?: string;
-    }>;
-    activeDisruptionsCount: number;
-  };
-  catalogSummary?: {
+  catalogSummary: {
     batches: number;
     courses: number;
     classrooms: number;
-    laboratories?: number;
-    roomsTotal?: number;
     instructors: number;
     studentVotesCast: number;
   };
@@ -1694,16 +1427,13 @@ export interface BackendAnalyticsOverviewDTO {
     staffRole: 'faculty' | 'lab_engineer';
     departmentCode: string;
     currentWeeklyHours: number;
-    assignedWeeklyHours?: number;
     maxWeeklyHours: number;
     utilizationPct: number;
     assignedCoursesCount: number;
-    scheduledSessionsCount?: number;
   }>;
-  latestOptimizationRun?: {
+  latestOptimizationRun: {
     id: string | null;
-    timetableVersionId?: string | null;
-    algorithmPipeline: string | null;
+    algorithmPipeline: string;
     dsaturInitialFitness: number | null;
     gaBestFitness: number | null;
     saFinalFitness: number | null;
@@ -1785,6 +1515,7 @@ export interface BackendStudentDirectoryDTO {
 export async function fetchDatabaseStatusApi(): Promise<{
   status: string;
   provider?: string;
+  activePersistenceEngine?: string;
   serviceRoleConnected?: boolean;
   supabaseConfigured?: boolean;
   supabaseServiceRoleKeyValid?: boolean;
@@ -1795,6 +1526,7 @@ export async function fetchDatabaseStatusApi(): Promise<{
     return (await res.json().catch(() => ({ status: 'unavailable' }))) as {
       status: string;
       provider?: string;
+      activePersistenceEngine?: string;
       serviceRoleConnected?: boolean;
       supabaseConfigured?: boolean;
       supabaseServiceRoleKeyValid?: boolean;
@@ -2526,32 +2258,12 @@ export async function fetchReschedulingProposalsBackend(
   return res.proposals || [];
 }
 
-export async function fetchReschedulingProposalDetailBackend(
-  currentUser: AuthenticatedVotingUser,
-  proposalId: string
-): Promise<ReschedulingProposalDetailDTO> {
-  const res = await authorizedFetch<{ proposal: ReschedulingProposalDetailDTO }>(
-    `/api/rescheduling/proposals/${encodeURIComponent(proposalId)}`,
-    currentUser
-  );
-  return res.proposal;
-}
-
 export async function fetchReschedulingDisruptionsBackend(
   currentUser: AuthenticatedVotingUser,
-  filters?: string | { universityId?: string; termId?: string; departmentId?: string; status?: string }
-): Promise<DisruptionRecordDTO[]> {
-  const params = new URLSearchParams();
-  if (typeof filters === 'string') {
-    if (filters) params.set('universityId', filters);
-  } else if (filters) {
-    if (filters.universityId) params.set('universityId', filters.universityId);
-    if (filters.termId && filters.termId !== 'ALL') params.set('termId', filters.termId);
-    if (filters.departmentId && filters.departmentId !== 'ALL') params.set('departmentId', filters.departmentId);
-    if (filters.status && filters.status !== 'ALL') params.set('status', filters.status);
-  }
-  const q = params.toString() ? `?${params.toString()}` : '';
-  const res = await authorizedFetch<{ disruptions: DisruptionRecordDTO[] }>(
+  universityId?: string
+): Promise<Array<Record<string, unknown>>> {
+  const q = universityId ? `?universityId=${encodeURIComponent(universityId)}` : '';
+  const res = await authorizedFetch<{ disruptions: Array<Record<string, unknown>> }>(
     `/api/rescheduling/disruptions${q}`,
     currentUser
   );
@@ -2572,16 +2284,12 @@ export async function fetchReschedulingHistoryBackend(
 
 export async function rejectReschedulingProposalBackend(
   currentUser: AuthenticatedVotingUser,
-  proposalId: string,
-  reviewNotes?: string
+  proposalId: string
 ): Promise<{ message: string; proposalId: string }> {
   return authorizedFetch<{ message: string; proposalId: string }>(
     `/api/rescheduling/proposals/${encodeURIComponent(proposalId)}/reject`,
     currentUser,
-    {
-      method: 'POST',
-      body: JSON.stringify(reviewNotes ? { reviewNotes } : {})
-    }
+    { method: 'POST' }
   );
 }
 
@@ -2630,60 +2338,13 @@ export async function voteFeedbackProposalBackend(
 
 export async function fetchAnalyticsOverviewBackend(
   currentUser: AuthenticatedVotingUser,
-  universityIdOrFilters?:
-    | string
-    | {
-        universityId?: string;
-        termId?: string;
-        departmentId?: string;
-        timetableVersionId?: string;
-      }
+  universityId?: string
 ): Promise<BackendAnalyticsOverviewDTO> {
-  const params = new URLSearchParams();
-  if (typeof universityIdOrFilters === 'string') {
-    if (universityIdOrFilters) params.set('universityId', universityIdOrFilters);
-  } else if (universityIdOrFilters) {
-    if (universityIdOrFilters.universityId) params.set('universityId', universityIdOrFilters.universityId);
-    if (universityIdOrFilters.termId && universityIdOrFilters.termId !== 'ALL') {
-      params.set('termId', universityIdOrFilters.termId);
-    }
-    if (universityIdOrFilters.departmentId && universityIdOrFilters.departmentId !== 'ALL') {
-      params.set('departmentId', universityIdOrFilters.departmentId);
-    }
-    if (universityIdOrFilters.timetableVersionId) {
-      params.set('timetableVersionId', universityIdOrFilters.timetableVersionId);
-    }
-  }
-  const q = params.toString() ? `?${params.toString()}` : '';
+  const q = universityId ? `?universityId=${encodeURIComponent(universityId)}` : '';
   return authorizedFetch<BackendAnalyticsOverviewDTO>(
     `/api/analytics/overview${q}`,
     currentUser
   );
-}
-
-export async function fetchAuditLogsApi(
-  currentUser: AuthenticatedVotingUser,
-  filters?: {
-    universityId?: string;
-    action?: string;
-    entityType?: string;
-    search?: string;
-    limit?: number;
-  }
-): Promise<AuditLogDTO[]> {
-  const params = new URLSearchParams();
-  if (filters?.universityId || currentUser.institutionId) {
-    params.set('universityId', String(filters?.universityId || currentUser.institutionId));
-  }
-  if (filters?.action && filters.action !== 'all') params.set('action', filters.action);
-  if (filters?.entityType && filters.entityType !== 'all') params.set('entityType', filters.entityType);
-  if (filters?.search) params.set('search', filters.search);
-  if (filters?.limit) params.set('limit', String(filters.limit));
-  const res = await authorizedFetch<{ auditLogs: AuditLogDTO[] }>(
-    `/api/audit-logs?${params.toString()}`,
-    currentUser
-  );
-  return res.auditLogs || [];
 }
 
 export async function fetchNotificationsBackend(
@@ -2702,16 +2363,6 @@ export async function markNotificationReadBackend(
 ): Promise<{ message: string }> {
   return authorizedFetch<{ message: string }>(
     `/api/notifications/${encodeURIComponent(notificationId)}/read`,
-    currentUser,
-    { method: 'PATCH' }
-  );
-}
-
-export async function markAllNotificationsReadBackend(
-  currentUser: AuthenticatedVotingUser
-): Promise<{ message: string; updatedCount: number }> {
-  return authorizedFetch<{ message: string; updatedCount: number }>(
-    '/api/notifications/read-all',
     currentUser,
     { method: 'PATCH' }
   );

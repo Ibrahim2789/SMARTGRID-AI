@@ -33,10 +33,6 @@ from app.services.assignment_validation import (
     materialize_missing_offerings,
     validate_offering_assignment,
 )
-from app.services.notifications import (
-    create_targeted_notifications,
-    resolve_instructor_user_ids,
-)
 from database import now_iso
 from fastapi_compat import APIRouter, HTTPException, Request
 
@@ -376,19 +372,6 @@ async def update_single_offering_assignment(offeringId: str, request: Request) -
             previous_value=f"inst={prev_inst or 'none'},eng={prev_eng or 'none'},lab={prev_lab or 'none'}",
             new_value=f"inst={next_inst or 'none'},eng={next_eng or 'none'},lab={next_lab or 'none'}",
         )
-        if staff_or_lab_changed and (impact.get("hasPublishedImpact") or impact.get("hasLockedSlot")):
-            affected_staff = [x for x in (prev_inst, next_inst, prev_eng, next_eng) if x]
-            staff_uids = resolve_instructor_user_ids(client, uni_id, affected_staff)
-            if staff_uids:
-                create_targeted_notifications(
-                    client,
-                    uni_id,
-                    [(uid, None) for uid in staff_uids],
-                    title=f"Teaching Assignment Updated: {crs.get('code')}",
-                    message=f"Staff/lab assignment changed for {crs.get('code')} ({hier['sectionLabel']}).",
-                    notification_type="timetable_update",
-                    exclude_user_id=auth_user.get("userId"),
-                )
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -712,32 +695,6 @@ async def apply_bulk_assignment(request: Request) -> Dict[str, Any]:
             "bulk",
             f"Bulk updated {applied_count} course offering assignment(s)",
         )
-        if applied_count > 0 and plan["publishedImpactCount"] > 0:
-            impacted_staff = {
-                x
-                for r in plan["_internal_rows"]
-                for x in (
-                    r["_internal"].get("curInst"),
-                    r["_internal"].get("effInst"),
-                    r["_internal"].get("curEng"),
-                    r["_internal"].get("effEng"),
-                )
-                if x and r["_internal"].get("willChangeFields") and (
-                    r["_internal"]["validation"]["timetableImpact"]["hasPublishedImpact"]
-                    or r["_internal"]["validation"]["timetableImpact"]["hasLockedSlot"]
-                )
-            }
-            staff_uids = resolve_instructor_user_ids(client, uni_id, impacted_staff)
-            if staff_uids:
-                create_targeted_notifications(
-                    client,
-                    uni_id,
-                    [(uid, None) for uid in staff_uids],
-                    title="Teaching Assignments Updated",
-                    message=f"Bulk assignment update affected {plan['publishedImpactCount']} published course offering(s).",
-                    notification_type="timetable_update",
-                    exclude_user_id=auth_user.get("userId"),
-                )
     except HTTPException:
         if rollback_log:
             _rollback_offering_changes(client, rollback_log)
@@ -963,27 +920,6 @@ async def copy_section_assignments(request: Request) -> Dict[str, Any]:
                 source_batch_id,
                 f"Copied course assignments from section {source_batch_id} to {len(target_batch_ids)} section(s) ({copied_count} updated)",
             )
-            if impact_count > 0:
-                impacted_staff = {
-                    x
-                    for item in planned
-                    for x in (item.get("effInst"), item.get("effEng"))
-                    if x and item.get("changes") and (
-                        item["validation"]["timetableImpact"]["hasPublishedImpact"]
-                        or item["validation"]["timetableImpact"]["hasLockedSlot"]
-                    )
-                }
-                staff_uids = resolve_instructor_user_ids(client, uni_id, impacted_staff)
-                if staff_uids:
-                    create_targeted_notifications(
-                        client,
-                        uni_id,
-                        [(uid, None) for uid in staff_uids],
-                        title="Teaching Assignments Copied",
-                        message=f"Course assignments were copied onto {copied_count} offering(s) affecting {impact_count} published slot(s).",
-                        notification_type="timetable_update",
-                        exclude_user_id=auth_user.get("userId"),
-                    )
     except HTTPException:
         if rollback_log:
             _rollback_offering_changes(client, rollback_log)
@@ -1092,23 +1028,6 @@ async def clear_offering_assignments(request: Request) -> Dict[str, Any]:
             ",".join(offering_ids[:3]),
             f"Cleared [{', '.join(fields)}] across {cleared_count} course offering(s)",
         )
-        if cleared_count > 0 and impact_count > 0:
-            admin_uids = []
-            try:
-                from app.services.notifications import resolve_admin_user_ids
-                admin_uids = resolve_admin_user_ids(client, uni_id)
-            except Exception:
-                admin_uids = []
-            if admin_uids:
-                create_targeted_notifications(
-                    client,
-                    uni_id,
-                    [(uid, None) for uid in admin_uids],
-                    title="Published Course Assignments Cleared",
-                    message=f"Cleared [{', '.join(fields)}] on {cleared_count} offering(s) ({impact_count} with published schedule impact).",
-                    notification_type="timetable_update",
-                    exclude_user_id=auth_user.get("userId"),
-                )
     except HTTPException:
         if rollback_log:
             _rollback_offering_changes(client, rollback_log)

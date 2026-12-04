@@ -6,20 +6,15 @@ import {
   Plus,
   Trash2,
   Sliders,
-  Send,
-  AlertTriangle,
-  X
+  Send
 } from 'lucide-react';
 import { useInstitutionalData, institutionalStore, useWorkspaceLoadState } from '../data/store';
 import {
   AuthenticatedVotingUser,
-  BackendAnalyticsOverviewDTO,
   saveInstructorPreferenceBackend,
   updateInstructorAvailabilityBackend,
   fetchInstructorPreferencesBackend,
-  fetchMyStaffAssignmentsApi,
-  fetchAnalyticsOverviewBackend,
-  reportDisruptionAndRescheduleBackend
+  fetchMyStaffAssignmentsApi
 } from '../services/votingApi';
 import { RouteType } from './SmartGridNav';
 import {
@@ -71,12 +66,6 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
   } | null>(null);
   const [loadingLoadData, setLoadingLoadData] = useState(false);
   const [isSavingPrefs, setIsSavingPrefs] = useState(false);
-  const [facultyAnalytics, setFacultyAnalytics] = useState<BackendAnalyticsOverviewDTO['facultyMetrics'] | null>(null);
-  const [showUnavailModal, setShowUnavailModal] = useState(false);
-  const [disrDays, setDisrDays] = useState<DayOfWeek[]>(['Mon']);
-  const [disrSlots, setDisrSlots] = useState<string[]>([]);
-  const [disrReason, setDisrReason] = useState('');
-  const [submittingDisr, setSubmittingDisr] = useState(false);
 
   // Teaching Preferences State
   const [preferredDays, setPreferredDays] = useState<DayOfWeek[]>(
@@ -114,19 +103,13 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
     if (!currentUser?.token) return;
     let cancelled = false;
     setLoadingLoadData(true);
-    Promise.all([
-      fetchMyStaffAssignmentsApi(currentUser, currentUser.institutionId),
-      fetchAnalyticsOverviewBackend(currentUser, currentUser.institutionId).catch(() => null)
-    ])
-      .then(([res, analyticsRes]) => {
+    fetchMyStaffAssignmentsApi(currentUser, currentUser.institutionId)
+      .then(res => {
         if (cancelled) return;
         setMyLoadData({
           instructor: res.instructor,
           offerings: res.offerings || []
         });
-        if (analyticsRes?.facultyMetrics) {
-          setFacultyAnalytics(analyticsRes.facultyMetrics);
-        }
       })
       .catch(() => {})
       .finally(() => {
@@ -368,26 +351,14 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {matchedInstructor && (
-            <button
-              type="button"
-              onClick={() => setShowUnavailModal(true)}
-              className="btn-secondary h-9 text-xs"
-            >
-              <AlertTriangle className="w-3.5 h-3.5" />
-              <span>Report Unavailability</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => onNavigate('timetables')}
-            className="btn-secondary h-9 text-xs"
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            <span>My Weekly Timetable</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => onNavigate('timetables')}
+          className="btn-secondary h-9 text-xs shrink-0"
+        >
+          <BookOpen className="w-3.5 h-3.5" />
+          <span>My Weekly Timetable</span>
+        </button>
       </header>
 
       {(workspaceLoad.isLoading || (loadingLoadData && !myLoadData)) &&
@@ -430,50 +401,14 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
 
         <div className="px-4 py-3.5 space-y-0.5">
           <div className="text-[11px] font-medium text-[#77766F] flex items-center justify-between">
-            <span>Max Consecutive Streak</span>
+            <span>Conflicts</span>
             <CheckCircle2 className="w-3.5 h-3.5 text-[#1B5E20]" />
           </div>
-          <div className="font-serif-editorial text-2xl text-[#171717] font-mono-tabular">
-            {facultyAnalytics ? `${facultyAnalytics.maxConsecutiveHours}h` : '0h'}
-            <span className="text-xs font-sans text-[#77766F] font-normal ml-1.5">
-              ({facultyAnalytics ? `${facultyAnalytics.maxDailyHours}h peak/day` : '0 conflicts'})
-            </span>
+          <div className="font-serif-editorial text-2xl text-[#171717]">
+            0
           </div>
         </div>
       </div>
-
-      {facultyAnalytics &&
-        (facultyAnalytics.affectingDisruptions.length > 0 ||
-          facultyAnalytics.recentScheduleChanges.length > 0) && (
-          <div className="sf-card-white p-4 sm:px-5 space-y-2.5 text-xs">
-            <div className="font-semibold text-[#171717] flex items-center justify-between">
-              <span>Operational Alerts &amp; Approved Schedule Adjustments</span>
-              <span className="font-mono-tabular text-[11px] text-[#77766F]">
-                {facultyAnalytics.affectingDisruptions.length} disruption(s) ·{' '}
-                {facultyAnalytics.recentScheduleChanges.length} change(s)
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {facultyAnalytics.affectingDisruptions.slice(0, 4).map(d => (
-                <span
-                  key={d.id}
-                  className="px-2.5 py-1 rounded-lg bg-[#FFF5D6] border border-[#F0D58C] text-[#8B5E00]"
-                >
-                  {d.days?.join(', ') || 'Schedule'} · {d.status?.replace('_', ' ')} — {d.description}
-                </span>
-              ))}
-              {facultyAnalytics.recentScheduleChanges.slice(0, 4).map((ch, idx) => (
-                <span
-                  key={`${ch.proposalId}-${idx}`}
-                  className="px-2.5 py-1 rounded-lg bg-[#E6F4FA] border border-[#B4DEEE] text-[#115E78]"
-                >
-                  {ch.courseCode} ({ch.sectionCode}): {ch.before?.day} {ch.before?.startTime} →{' '}
-                  {ch.after?.day} {ch.after?.startTime}
-                </span>
-              ))}
-            </div>
-          </div>
-        )}
 
       {/* 3. Navigation Tabs */}
       <div className="flex items-center gap-1 p-1 bg-[#EDEAE0] rounded-xl border border-[#E4E2DA] max-w-sm">
@@ -944,164 +879,6 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
         </div>
       )}
         </>
-      )}
-
-      {showUnavailModal && matchedInstructor && (
-        <div
-          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
-          onClick={() => setShowUnavailModal(false)}
-        >
-          <div
-            onClick={e => e.stopPropagation()}
-            className="bg-white border border-[#E4E2DA] rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4"
-          >
-            <div className="flex items-center justify-between border-b border-[#E4E2DA] pb-3">
-              <h3 className="font-serif-editorial text-xl text-[#171717]">
-                Report Personal Unavailability
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowUnavailModal(false)}
-                className="text-[#77766F] hover:text-[#171717] p-1 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                  Affected Days
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'] as DayOfWeek[]).map(day => {
-                    const active = disrDays.includes(day);
-                    return (
-                      <button
-                        key={day}
-                        type="button"
-                        onClick={() =>
-                          setDisrDays(prev =>
-                            prev.includes(day)
-                              ? prev.length > 1
-                                ? prev.filter(x => x !== day)
-                                : prev
-                              : [...prev, day]
-                          )
-                        }
-                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer ${
-                          active
-                            ? 'bg-[#171717] text-white border-[#171717]'
-                            : 'bg-[#F7F6EF] text-[#57564F] border-[#E4E2DA]'
-                        }`}
-                      >
-                        {day}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                  Affected Start Times (Optional — blank means whole day)
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {computedTiming.periods.map(p => {
-                    const st = p.split(/[–-]/)[0]?.trim() || p;
-                    const active = disrSlots.includes(st);
-                    return (
-                      <button
-                        key={st}
-                        type="button"
-                        onClick={() =>
-                          setDisrSlots(prev =>
-                            prev.includes(st) ? prev.filter(x => x !== st) : [...prev, st]
-                          )
-                        }
-                        className={`px-2 py-1 rounded-md text-[11px] font-mono-tabular border cursor-pointer ${
-                          active
-                            ? 'bg-[#171717] text-white border-[#171717]'
-                            : 'bg-[#F7F6EF] text-[#57564F] border-[#E4E2DA]'
-                        }`}
-                      >
-                        {st}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                  Reason
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Academic conference / medical leave"
-                  value={disrReason}
-                  onChange={e => setDisrReason(e.target.value)}
-                  className="input-field h-9 text-xs"
-                />
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-[#E4E2DA]">
-              <button
-                type="button"
-                onClick={() => setShowUnavailModal(false)}
-                className="btn-secondary h-9 px-3.5 text-xs"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={submittingDisr}
-                onClick={async () => {
-                  if (!currentUser?.token || submittingDisr) return;
-                  setSubmittingDisr(true);
-                  try {
-                    await reportDisruptionAndRescheduleBackend(currentUser, {
-                      universityId: currentUser.institutionId,
-                      disruptionType:
-                        matchedInstructor.staffRole === 'lab_engineer'
-                          ? 'lab_engineer_unavailable'
-                          : 'instructor_unavailable',
-                      affectedResourceId: matchedInstructor.id,
-                      affectedDays: disrDays,
-                      affectedStartTimes: disrSlots.length > 0 ? disrSlots : undefined,
-                      reportOnly: true,
-                      description:
-                        disrReason.trim() || 'Faculty member reported temporary unavailability.'
-                    });
-                    setShowUnavailModal(false);
-                    setDisrReason('');
-                    const refreshed = await fetchAnalyticsOverviewBackend(
-                      currentUser,
-                      currentUser.institutionId
-                    ).catch(() => null);
-                    if (refreshed?.facultyMetrics) setFacultyAnalytics(refreshed.facultyMetrics);
-                    showAppPopup({
-                      title: 'Unavailability Submitted',
-                      message:
-                        'Administrators have been notified to evaluate Tabu Search rescheduling.',
-                      variant: 'success'
-                    });
-                  } catch (err: any) {
-                    showAppPopup({
-                      title: 'Submission Failed',
-                      message: err?.message || 'Unable to log unavailability.',
-                      variant: 'error'
-                    });
-                  } finally {
-                    setSubmittingDisr(false);
-                  }
-                }}
-                className="btn-primary h-9 px-4 text-xs"
-              >
-                <InlineButtonLoader loading={submittingDisr} loadingText="Submitting...">
-                  <span>Submit to Admin</span>
-                </InlineButtonLoader>
-              </button>
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );

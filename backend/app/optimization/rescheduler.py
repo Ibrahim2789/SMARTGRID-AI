@@ -63,11 +63,6 @@ def generate_rescheduling_proposal(
     max_iterations: int = 25,
     tabu_tenure: int = 7,
     constraints_config: Optional[Dict[str, Any]] = None,
-    student_preferences: Optional[List[Dict[str, Any]]] = None,
-    instructor_preferences: Optional[List[Dict[str, Any]]] = None,
-    affected_session_id: Optional[str] = None,
-    preserve_rooms: bool = False,
-    locked_session_ids: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     t0 = time.perf_counter()
 
@@ -96,11 +91,6 @@ def generate_rescheduling_proposal(
         enriched_sections.append(s_copy)
 
     inst_list = instructors or []
-    inst_name_by_id: Dict[str, str] = {
-        str(i.get("id")): str(i.get("name") or i.get("id"))
-        for i in inst_list
-        if i.get("id")
-    }
     norm_rooms = normalize_rooms_input(rooms_raw)
     sessions = expand_sections_to_sessions(
         courses=courses,
@@ -121,72 +111,31 @@ def generate_rescheduling_proposal(
         )
         for r in norm_rooms
     ]
-    room_by_id: Dict[str, RoomResource] = {r.room_id: r for r in rooms}
 
-    # Build lookup supporting canonical list entries, DB timetable_entries, and section map dicts
+    # Build lookup if canonical entries list was supplied
     entry_by_session_id: Dict[str, Dict[str, Any]] = {}
-    entry_by_section_meeting: Dict[Tuple[str, int], Dict[str, Any]] = {}
     section_map: Dict[str, Dict[str, Any]] = {}
-    effective_locked_ids: Set[str] = set(locked_session_ids or set())
-
     if isinstance(current_section_assignments, list):
         for ent in current_section_assignments:
-            if not isinstance(ent, dict):
-                continue
-            sid_key = str(ent.get("sessionId") or ent.get("meetingCode") or "").strip()
-            if sid_key:
-                entry_by_session_id[sid_key] = ent
-            sec_ref = str(ent.get("sectionId") or ent.get("course_session_id") or "").strip()
-            m_idx = ent.get("meetingIndex") if ent.get("meetingIndex") is not None else ent.get("meeting_index")
-            if sec_ref:
-                idx_int = int(m_idx) if m_idx is not None else 0
-                if (sec_ref, idx_int) not in entry_by_section_meeting:
-                    entry_by_section_meeting[(sec_ref, idx_int)] = ent
-                else:
-                    # Handle duplicate missing meeting index by advancing safely
-                    probe = idx_int + 1
-                    while (sec_ref, probe) in entry_by_section_meeting:
-                        probe += 1
-                    entry_by_section_meeting[(sec_ref, probe)] = ent
+            if isinstance(ent, dict) and ent.get("sessionId"):
+                entry_by_session_id[str(ent["sessionId"])] = ent
     elif isinstance(current_section_assignments, dict):
         section_map = current_section_assignments
 
     # Convert current assignments -> exact per-meeting session genes preserving per-meeting roomIds
     original_genes: Dict[str, Tuple[str, str, str]] = {}
     for sess in sessions:
-        if sess.is_locked:
-            effective_locked_ids.add(sess.session_id)
-
-        matched_ent = (
-            entry_by_session_id.get(sess.session_id)
-            or entry_by_section_meeting.get((sess.section_id, sess.meeting_index))
-        )
-        if matched_ent is not None:
-            rm_val = str(
-                matched_ent.get("roomId")
-                or matched_ent.get("classroom_id")
-                or matched_ent.get("laboratory_id")
-                or matched_ent.get("room_id")
-                or (rooms[0].room_id if rooms else "")
-            )
-            day_val = str(matched_ent.get("day") or matched_ent.get("day_of_week") or time_config.working_days[0])
-            st_val = str(matched_ent.get("startTime") or matched_ent.get("start_time") or "09:00")
-            if bool(matched_ent.get("isLocked") or matched_ent.get("is_locked")):
-                effective_locked_ids.add(sess.session_id)
+        if sess.session_id in entry_by_session_id:
+            ent = entry_by_session_id[sess.session_id]
             original_genes[sess.session_id] = (
-                _normalize_disruption_day(day_val),
-                _normalize_disruption_time(st_val),
-                rm_val,
+                _normalize_disruption_day(str(ent.get("day") or time_config.working_days[0])),
+                _normalize_disruption_time(str(ent.get("startTime") or "09:00")),
+                str(ent.get("roomId") or (rooms[0].room_id if rooms else "room-1")),
             )
             continue
 
-        sec_assign = section_map.get(sess.section_id)
-        if not isinstance(sec_assign, dict) or not sec_assign:
-            continue
-        if bool(sec_assign.get("isLocked") or sec_assign.get("is_locked")):
-            effective_locked_ids.add(sess.session_id)
-
-        meetings = sec_assign.get("meetings")
+        sec_assign = section_map.get(sess.section_id, {})
+        meetings = sec_assign.get("meetings") if isinstance(sec_assign, dict) else None
         matched_meeting = None
         if isinstance(meetings, list):
             for m in meetings:
@@ -197,22 +146,20 @@ def generate_rescheduling_proposal(
                     break
 
         if matched_meeting is not None:
-            day = str(matched_meeting.get("day") or sec_assign.get("day") or "")
-            st = str(matched_meeting.get("startTime") or sec_assign.get("startTime") or "")
-            room_id = str(matched_meeting.get("roomId") or sec_assign.get("roomId") or (rooms[0].room_id if rooms else ""))
+            day = str(matched_meeting.get("day") or sec_assign.get("day") or time_config.working_days[0])
+            st = str(matched_meeting.get("startTime") or sec_assign.get("startTime") or "09:00")
+            room_id = str(matched_meeting.get("roomId") or sec_assign.get("roomId") or (rooms[0].room_id if rooms else "room-1"))
         else:
-            room_id = str(sec_assign.get("roomId") or (rooms[0].room_id if rooms else ""))
+            room_id = str(sec_assign.get("roomId") or (rooms[0].room_id if rooms else "room-1"))
             if sess.meeting_index == 0:
-                day = str(sec_assign.get("day") or "")
-                st = str(sec_assign.get("startTime") or "")
+                day = str(sec_assign.get("day") or time_config.working_days[0])
+                st = str(sec_assign.get("startTime") or "09:00")
             elif sess.meeting_index == 1:
-                day = str(sec_assign.get("secondDay") or "")
-                st = str(sec_assign.get("secondStartTime") or sec_assign.get("startTime") or "")
+                day = str(sec_assign.get("secondDay") or sec_assign.get("day") or time_config.working_days[min(2, len(time_config.working_days) - 1)])
+                st = str(sec_assign.get("secondStartTime") or sec_assign.get("startTime") or "09:00")
             else:
-                day = str(sec_assign.get("thirdDay") or "")
-                st = str(sec_assign.get("thirdStartTime") or sec_assign.get("startTime") or "")
-        if not day or not st:
-            continue
+                day = str(sec_assign.get("thirdDay") or sec_assign.get("day") or time_config.working_days[-1])
+                st = str(sec_assign.get("thirdStartTime") or sec_assign.get("startTime") or "09:00")
         original_genes[sess.session_id] = (
             _normalize_disruption_day(day),
             _normalize_disruption_time(st),
@@ -236,8 +183,6 @@ def generate_rescheduling_proposal(
         unavailable_instructor_slots=base_unavail_inst,
         unavailable_room_slots=base_unavail_room,
         constraints_config=constraints_config,
-        student_preferences=student_preferences,
-        instructor_preferences=instructor_preferences,
     )
 
     # Build unavailability constraints from the reported disruption (merged with existing unavailability)
@@ -275,14 +220,9 @@ def generate_rescheduling_proposal(
 
     # Identify directly affected sessions (instructor, lab engineer, room, operating hours, capacity/equipment, or forced move)
     affected_session_ids: Set[str] = set()
-    req_target_sid = str(affected_session_id or "").strip()
     for sess in sessions:
-        if sess.session_id not in original_genes:
-            continue
         day, st, rm_id = original_genes[sess.session_id]
         covered = time_config.covered_lecture_slots(st, sess.is_lab, day=day)
-        if req_target_sid and req_target_sid in (sess.session_id, sess.section_id):
-            affected_session_ids.add(sess.session_id)
         if disruption_type in ("instructor_unavailable", "lab_engineer_unavailable") and affected_resource_id in sess.staff_ids:
             if any((affected_resource_id, day, c_st) in disr_inst_tuples for c_st in covered):
                 affected_session_ids.add(sess.session_id)
@@ -342,10 +282,6 @@ def generate_rescheduling_proposal(
         max_iterations=max_iterations,
         tabu_tenure=tabu_tenure,
         constraints_config=constraints_config,
-        student_preferences=student_preferences,
-        instructor_preferences=instructor_preferences,
-        preserve_rooms=preserve_rooms,
-        locked_session_ids=effective_locked_ids,
     )
 
     proposed_fitness = evaluate_chromosome_fitness(
@@ -358,8 +294,6 @@ def generate_rescheduling_proposal(
         unavailable_instructor_slots=disr_unavail_inst,
         unavailable_room_slots=disr_unavail_room,
         constraints_config=constraints_config,
-        student_preferences=student_preferences,
-        instructor_preferences=instructor_preferences,
     )
     validation = validate_timetable_assignments(
         repaired_chrom.genes,
@@ -388,7 +322,7 @@ def generate_rescheduling_proposal(
         original_genes, repaired_chrom.genes
     )
 
-    # Convert repaired session genes back to canonical section assignments + build detailed side-by-side comparison
+    # Convert repaired session genes back to frontend section assignments + build detailed change list
     proposed_section_assignments: Dict[str, Dict[str, Any]] = {}
     for sec_id, orig_assign in section_map.items():
         orig_copy = dict(orig_assign)
@@ -396,173 +330,75 @@ def generate_rescheduling_proposal(
             orig_copy["meetings"] = [dict(m) for m in orig_assign["meetings"]]
         proposed_section_assignments[sec_id] = orig_copy
 
-    # If baseline was canonical entries list without section_map, populate proposed_section_assignments cleanly from sessions
     changes_list: List[Dict[str, Any]] = []
-    comparison_rows: List[Dict[str, Any]] = []
     affected_students_total = 0
     affected_instructors_set: Set[str] = set()
-    affected_batches_set: Set[str] = set()
-    room_changes_count = 0
-
-    violation_sids: Set[str] = set()
-    violation_msgs_by_sid: Dict[str, List[str]] = {}
-    for v in validation.violations:
-        for vsid in v.session_ids:
-            violation_sids.add(vsid)
-            violation_msgs_by_sid.setdefault(vsid, []).append(v.message)
-
-    unplaced_diag_by_sid: Dict[str, Dict[str, Any]] = {
-        str(d.get("sessionId") or ""): d for d in unplaced_diagnostics if d.get("sessionId")
-    }
-
-    def _end_time_str(start_hhmm: str, dur_mins: int) -> str:
-        try:
-            return format_minutes_24h(parse_time_to_minutes(start_hhmm) + int(dur_mins))
-        except Exception:
-            return start_hhmm
 
     for sess in sessions:
         before_val = original_genes.get(sess.session_id)
         after_val = repaired_chrom.genes.get(sess.session_id)
+        if not before_val or not after_val:
+            continue
 
-        if after_val:
-            sec_entry = proposed_section_assignments.setdefault(sess.section_id, {"meetings": []})
-            if sess.meeting_index == 0:
-                sec_entry["roomId"] = after_val[2]
-                sec_entry["day"] = after_val[0]
-                sec_entry["startTime"] = after_val[1]
-            elif sess.meeting_index == 1:
-                sec_entry["secondDay"] = after_val[0]
-                sec_entry["secondStartTime"] = after_val[1]
-            elif sess.meeting_index == 2:
-                sec_entry["thirdDay"] = after_val[0]
-                sec_entry["thirdStartTime"] = after_val[1]
+        sec_entry = proposed_section_assignments.setdefault(sess.section_id, {"meetings": []})
+        if sess.meeting_index == 0:
+            sec_entry["roomId"] = after_val[2]
+            sec_entry["day"] = after_val[0]
+            sec_entry["startTime"] = after_val[1]
+        elif sess.meeting_index == 1:
+            sec_entry["secondDay"] = after_val[0]
+            sec_entry["secondStartTime"] = after_val[1]
+        elif sess.meeting_index == 2:
+            sec_entry["thirdDay"] = after_val[0]
+            sec_entry["thirdStartTime"] = after_val[1]
 
-            if not isinstance(sec_entry.get("meetings"), list):
-                sec_entry["meetings"] = []
-            updated_m = False
-            for m in sec_entry["meetings"]:
-                if isinstance(m, dict) and (m.get("sessionId") == sess.session_id or m.get("meetingIndex") == sess.meeting_index):
-                    m["day"] = after_val[0]
-                    m["startTime"] = after_val[1]
-                    m["roomId"] = after_val[2]
-                    updated_m = True
-                    break
-            if not updated_m:
-                sec_entry["meetings"].append(
-                    {
-                        "sessionId": sess.session_id,
-                        "meetingIndex": sess.meeting_index,
+        if not isinstance(sec_entry.get("meetings"), list):
+            sec_entry["meetings"] = []
+        updated_m = False
+        for m in sec_entry["meetings"]:
+            if isinstance(m, dict) and (m.get("sessionId") == sess.session_id or m.get("meetingIndex") == sess.meeting_index):
+                m["day"] = after_val[0]
+                m["startTime"] = after_val[1]
+                m["roomId"] = after_val[2]
+                updated_m = True
+                break
+        if not updated_m:
+            sec_entry["meetings"].append(
+                {
+                    "sessionId": sess.session_id,
+                    "meetingIndex": sess.meeting_index,
+                    "day": after_val[0],
+                    "startTime": after_val[1],
+                    "roomId": after_val[2],
+                }
+            )
+
+        if before_val != after_val:
+            affected_students_total += sess.expected_students
+            if sess.instructor_id:
+                affected_instructors_set.add(sess.instructor_id)
+            changes_list.append(
+                {
+                    "sessionId": sess.session_id,
+                    "sectionId": sess.section_id,
+                    "courseCode": sess.course_code,
+                    "courseTitle": sess.course_title,
+                    "sectionCode": sess.section_code,
+                    "reason": reason or f"Resolved {disruption_type} on {affected_resource_id}",
+                    "before": {
+                        "day": before_val[0],
+                        "startTime": before_val[1],
+                        "roomId": before_val[2],
+                    },
+                    "after": {
                         "day": after_val[0],
                         "startTime": after_val[1],
                         "roomId": after_val[2],
-                    }
-                )
-
-        if before_val is None and after_val is None:
-            continue
-
-        b_rm = room_by_id.get(before_val[2]) if before_val else None
-        a_rm = room_by_id.get(after_val[2]) if after_val else None
-
-        before_obj = (
-            {
-                "day": before_val[0],
-                "startTime": before_val[1],
-                "endTime": _end_time_str(before_val[1], sess.duration_minutes),
-                "roomId": before_val[2],
-                "roomCode": b_rm.code if b_rm else before_val[2],
-                "roomName": b_rm.name if b_rm else before_val[2],
-            }
-            if before_val
-            else None
-        )
-        after_obj = (
-            {
-                "day": after_val[0],
-                "startTime": after_val[1],
-                "endTime": _end_time_str(after_val[1], sess.duration_minutes),
-                "roomId": after_val[2],
-                "roomCode": a_rm.code if a_rm else after_val[2],
-                "roomName": a_rm.name if a_rm else after_val[2],
-            }
-            if after_val
-            else None
-        )
-
-        if after_val is None:
-            change_type = "unplaced"
-        elif sess.session_id in violation_sids:
-            change_type = "invalid"
-        elif before_val and after_val != before_val:
-            slot_moved = (after_val[0] != before_val[0]) or (after_val[1] != before_val[1])
-            room_swapped = after_val[2] != before_val[2]
-            if slot_moved and room_swapped:
-                change_type = "moved_and_room_changed"
-                room_changes_count += 1
-            elif room_swapped:
-                change_type = "room_changed"
-                room_changes_count += 1
-            else:
-                change_type = "moved"
-        else:
-            change_type = "unchanged"
-
-        row_payload = {
-            "sessionId": sess.session_id,
-            "sectionId": sess.section_id,
-            "meetingIndex": sess.meeting_index,
-            "courseCode": sess.course_code,
-            "courseTitle": sess.course_title,
-            "batchId": sess.batch_id,
-            "batchCode": sess.batch_code,
-            "sectionCode": sess.section_code,
-            "sessionType": "Lab" if sess.is_lab else "Theory",
-            "instructorId": sess.instructor_id,
-            "instructorName": inst_name_by_id.get(str(sess.instructor_id or ""), ""),
-            "labEngineerId": sess.lab_engineer_id,
-            "labEngineerName": inst_name_by_id.get(str(sess.lab_engineer_id or ""), ""),
-            "changeType": change_type,
-            "isAffected": sess.session_id in affected_session_ids,
-            "isLocked": sess.session_id in effective_locked_ids,
-            "reason": (
-                "; ".join(violation_msgs_by_sid.get(sess.session_id, []))
-                or (unplaced_diag_by_sid.get(sess.session_id, {}).get("message") if change_type == "unplaced" else "")
-                or reason
-                or f"Resolved {disruption_type} on {affected_resource_id}"
-            ),
-            "before": before_obj,
-            "after": after_obj,
-            "affectedStudentsCount": sess.expected_students,
-            "affectedInstructorId": sess.instructor_id,
-        }
-
-        if change_type != "unchanged" or sess.session_id in affected_session_ids:
-            comparison_rows.append(row_payload)
-        if change_type != "unchanged":
-            changes_list.append(row_payload)
-            affected_students_total += sess.expected_students
-            if sess.batch_id:
-                affected_batches_set.add(str(sess.batch_id))
-            if sess.instructor_id:
-                affected_instructors_set.add(sess.instructor_id)
-            if sess.lab_engineer_id:
-                affected_instructors_set.add(sess.lab_engineer_id)
-
-    blocking_constraints: List[str] = [v.message for v in validation.violations]
-    for diag in unplaced_diagnostics:
-        msg = str(diag.get("message") or "").strip()
-        if msg:
-            blocking_constraints.append(msg)
-
-    is_feasible = bool(validation.is_valid) and len(unplaced_diagnostics) == 0
-    infeasible_reason = None
-    if not is_feasible:
-        infeasible_reason = (
-            blocking_constraints[0]
-            if blocking_constraints
-            else f"No conflict-free repair found ({validation.hard_violation_count} violation(s), {len(unplaced_diagnostics)} unplaced)."
-        )
+                    },
+                    "affectedStudentsCount": sess.expected_students,
+                    "affectedInstructorId": sess.instructor_id,
+                }
+            )
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
@@ -574,13 +410,9 @@ def generate_rescheduling_proposal(
         "affectedSessionsCount": len(affected_session_ids),
         "changedSessionsCount": changed_count,
         "unchangedSessionsCount": unchanged_count,
-        "affectedBatchesCount": len(affected_batches_set),
-        "roomChangesCount": room_changes_count,
         "stabilityPercentage": stability_pct,
         "remainingHardViolations": validation.hard_violation_count,
-        "feasible": is_feasible,
-        "infeasibleReason": infeasible_reason,
-        "blockingConstraints": blocking_constraints,
+        "feasible": validation.is_valid,
         "originalQualityScore": round(orig_fitness.total_score, 2),
         "proposedQualityScore": round(proposed_fitness.total_score, 2),
         "affectedStudentsTotal": affected_students_total,
@@ -589,7 +421,6 @@ def generate_rescheduling_proposal(
         "validationReport": validation.to_dict(),
         "unplacedDiagnostics": unplaced_diagnostics,
         "changes": changes_list,
-        "comparisonRows": comparison_rows,
         "originalAssignments": current_section_assignments,
         "proposedAssignments": proposed_section_assignments,
     }

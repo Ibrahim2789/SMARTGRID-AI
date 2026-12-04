@@ -193,7 +193,7 @@ def _build_timetable_entries(
                     "component_type": "lab" if is_lab else "lecture",
                     "department_id": dept_id,
                     "slot_source": "regular",
-                    "is_locked": bool(mt.get("isLocked") or assign.get("isLocked") or False),
+                    "is_locked": False,
                 }
             )
     return rows

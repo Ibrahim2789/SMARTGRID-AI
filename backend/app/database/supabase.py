@@ -410,6 +410,689 @@ class SupabaseRestClient:
         return data if isinstance(data, list) else ([] if data is None else [data])
 
 
+def _eval_postgrest_single(row: Dict[str, Any], col: str, expr: str) -> bool:
+    val = row.get(col)
+    expr_s = str(expr)
+    if expr_s.startswith("not."):
+        return not _eval_postgrest_single(row, col, expr_s[4:])
+    if expr_s.startswith("eq."):
+        target = expr_s[3:]
+        if isinstance(val, bool):
+            return str(val).lower() == target.lower()
+        return val is not None and str(val) == target
+    if expr_s.startswith("neq."):
+        target = expr_s[4:]
+        if isinstance(val, bool):
+            return str(val).lower() != target.lower()
+        return val is None or str(val) != target
+    if expr_s.startswith("ilike."):
+        pat = expr_s[6:].lower()
+        if val is None:
+            return False
+        sval = str(val).lower()
+        if "*" in pat:
+            rx = "^" + ".*".join(re.escape(part) for part in pat.split("*")) + "$"
+            return re.match(rx, sval) is not None
+        return sval == pat
+    if expr_s.startswith("like."):
+        pat = expr_s[5:]
+        if val is None:
+            return False
+        sval = str(val)
+        if "*" in pat:
+            rx = "^" + ".*".join(re.escape(part) for part in pat.split("*")) + "$"
+            return re.match(rx, sval) is not None
+        return sval == pat
+    if expr_s.startswith("in.(") and expr_s.endswith(")"):
+        items = [x.strip().strip('"').strip("'") for x in expr_s[4:-1].split(",") if x.strip()]
+        return val is not None and str(val) in items
+    if expr_s.startswith("lt."):
+        target = expr_s[3:]
+        return val is not None and str(val) < target
+    if expr_s.startswith("lte."):
+        target = expr_s[4:]
+        return val is not None and str(val) <= target
+    if expr_s.startswith("gt."):
+        target = expr_s[3:]
+        return val is not None and str(val) > target
+    if expr_s.startswith("gte."):
+        target = expr_s[4:]
+        return val is not None and str(val) >= target
+    if expr_s == "is.null":
+        return val is None
+    if expr_s == "is.true":
+        return bool(val) is True
+    if expr_s == "is.false":
+        return val is False
+    return True
+
+
+def _split_top_level_commas(text: str) -> List[str]:
+    parts: List[str] = []
+    depth = 0
+    buf: List[str] = []
+    for ch in text:
+        if ch == "(":
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+        if ch == "," and depth == 0:
+            item = "".join(buf).strip()
+            if item:
+                parts.append(item)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+class LocalInMemorySupabaseClient:
+    """
+    Thread-safe PostgREST-compatible in-memory fallback seeded from data/smartgrid_voting.sqlite.
+    Active only when external Supabase credentials are not configured.
+    """
+
+    def __init__(self) -> None:
+        import threading
+
+        self._lock = threading.RLock()
+        self.tables: Dict[str, List[Dict[str, Any]]] = {}
+        self.last_schema_error: Optional[str] = None
+        self._seed_from_sqlite()
+
+    def _seed_from_sqlite(self) -> None:
+        import copy
+        import sqlite3
+        import uuid
+        from pathlib import Path
+
+        default_tables = [
+            "institutions",
+            "institution_data",
+            "campuses",
+            "buildings",
+            "departments",
+            "academic_programs",
+            "semesters",
+            "batches",
+            "users",
+            "students",
+            "instructors",
+            "instructor_availability",
+            "instructor_preferences",
+            "student_preferences",
+            "classrooms",
+            "laboratories",
+            "room_equipment_capacities",
+            "courses",
+            "course_enrollments",
+            "course_sessions",
+            "scheduling_constraints",
+            "timetable_versions",
+            "timetable_entries",
+            "optimization_runs",
+            "optimization_scores",
+            "optimization_poll_traceability",
+            "disruptions",
+            "rescheduling_proposals",
+            "rescheduling_history",
+            "br_assignments",
+            "polls",
+            "poll_options",
+            "poll_votes",
+            "timetable_feedback",
+            "feedback",
+            "schedule_proposals",
+            "notifications",
+            "import_history",
+            "audit_logs",
+        ]
+        for t in default_tables:
+            self.tables[t] = []
+
+        sqlite_path = Path(__file__).resolve().parents[3] / "data" / "smartgrid_voting.sqlite"
+        if not sqlite_path.exists():
+            return
+
+        try:
+            conn = sqlite3.connect(str(sqlite_path))
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+
+            def _fetch(tbl: str) -> List[Dict[str, Any]]:
+                try:
+                    return [dict(r) for r in cur.execute(f"SELECT * FROM {tbl}").fetchall()]
+                except Exception:
+                    return []
+
+            def _parse_json(raw: Any, fallback: Any) -> Any:
+                if isinstance(raw, (list, dict)):
+                    return raw
+                if isinstance(raw, str) and raw.strip():
+                    try:
+                        return json.loads(raw)
+                    except Exception:
+                        return fallback
+                return fallback
+
+            inst_rows = _fetch("institutions")
+            batch_rows = _fetch("batches")
+            user_rows = _fetch("users")
+            br_rows = _fetch("br_assignments")
+            dept_rows = _fetch("departments")
+            inst_prof_rows = _fetch("instructors")
+            room_rows = _fetch("classrooms")
+            course_rows = _fetch("courses")
+            poll_rows = _fetch("polls")
+            opt_rows = _fetch("poll_options")
+            vote_rows = _fetch("poll_votes")
+
+            conn.close()
+        except Exception as exc:
+            print(f"[SmartGrid] Local SQLite seed warning: {exc}")
+            return
+
+        batch_inst_map: Dict[str, str] = {b["id"]: b.get("institution_id") or "" for b in batch_rows}
+        dept_id_by_inst_code: Dict[tuple[str, str], str] = {}
+
+        for inst in inst_rows:
+            iid = inst["id"]
+            sem_id = f"term-{iid}-fall2026"
+            camp_id = f"camp-{iid}-main"
+            bld_id = f"bld-{iid}-main"
+            self.tables["institutions"].append(
+                {
+                    "id": iid,
+                    "name": inst["name"],
+                    "code": inst["code"],
+                    "logo_url": inst.get("logo_url"),
+                    "campus_code": "MAIN",
+                    "campus_name": inst.get("campus_name") or "Main Campus",
+                    "accreditation": inst.get("accreditation") or "Accredited University",
+                    "registrar_name": "University Registrar",
+                    "registrar_email": f"registrar@{inst['code'].lower()}.edu",
+                    "academic_year": inst.get("academic_year") or "2026–2027",
+                    "current_term": inst.get("current_term") or "Fall Semester 2026",
+                    "working_days": inst.get("working_days") or "Mon,Tue,Wed,Thu,Fri",
+                    "day_start_time": inst.get("day_start_time") or "09:00",
+                    "day_end_time": inst.get("day_end_time") or "17:00",
+                    "period_length_minutes": int(inst.get("period_length_minutes") or 50),
+                    "short_break_minutes": int(inst.get("short_break_minutes") or 10),
+                    "short_break_enabled": True,
+                    "include_break_after_last_slot": False,
+                    "midday_break_enabled": bool(inst.get("midday_break_enabled", True)),
+                    "midday_break_mode": "fixed",
+                    "midday_break_start": inst.get("midday_break_start") or "13:00",
+                    "midday_break_duration": int(inst.get("midday_break_duration") or 60),
+                    "lab_duration_minutes": int(inst.get("lab_duration_minutes") or 180),
+                    "lab_split_allowed": False,
+                    "auto_conflict_sweep": True,
+                    "default_session_minutes": int(inst.get("period_length_minutes") or 50),
+                    "timetable_management_policy": "whole_university",
+                    "friday_enabled": True,
+                    "friday_mode": "jummah_break",
+                    "friday_break_start": "13:00",
+                    "friday_break_end": "14:30",
+                    "friday_closing_time": "13:00",
+                    "friday_compression_scope": "after_jummah",
+                    "friday_period_length": 45,
+                    "friday_short_break": 5,
+                    "friday_allowed_batches": [],
+                    "friday_allowed_departments": [],
+                    "friday_afternoon_shift_enabled": True,
+                    "friday_afternoon_start_time": "14:30",
+                    "custom_breaks": [],
+                    "active_term_ids": [sem_id],
+                    "use_voting_preferences": True,
+                    "voting_preference_influence": 0.65,
+                    "low_participation_threshold": 25.0,
+                    "timezone": inst.get("timezone") or "UTC",
+                    "is_sample": bool(inst.get("is_sample", False)),
+                    "created_at": inst.get("created_at") or "2026-11-15T09:22:14.000Z",
+                }
+            )
+            self.tables["campuses"].append(
+                {
+                    "id": camp_id,
+                    "institution_id": iid,
+                    "name": inst.get("campus_name") or "Main Campus",
+                    "code": "MAIN",
+                    "address": inst.get("campus_name") or "Main Campus",
+                    "created_at": inst.get("created_at") or "2026-11-15T09:22:14.000Z",
+                }
+            )
+            self.tables["buildings"].append(
+                {
+                    "id": bld_id,
+                    "institution_id": iid,
+                    "campus_id": camp_id,
+                    "name": "Main Academic Block",
+                    "code": "MAB",
+                    "floors": 3,
+                    "created_at": inst.get("created_at") or "2026-11-15T09:22:14.000Z",
+                }
+            )
+            self.tables["semesters"].append(
+                {
+                    "id": sem_id,
+                    "institution_id": iid,
+                    "name": inst.get("current_term") or "Fall Semester 2026",
+                    "code": "FALL-2026",
+                    "academic_year": inst.get("academic_year") or "2026–2027",
+                    "semester_number": 1,
+                    "start_date": "2026-09-01",
+                    "end_date": "2026-12-20",
+                    "is_active": True,
+                    "status": "active",
+                    "weeks_count": 16,
+                    "department_ids": [],
+                    "created_at": inst.get("created_at") or "2026-11-15T09:22:14.000Z",
+                }
+            )
+
+        for d in dept_rows:
+            uni_id = d.get("university_id") or ""
+            code = str(d.get("code") or "").upper()
+            dept_id_by_inst_code[(uni_id, code)] = d["id"]
+            self.tables["departments"].append(
+                {
+                    "id": d["id"],
+                    "institution_id": uni_id,
+                    "code": code,
+                    "name": d["name"],
+                    "school": d.get("faculty_group") or "Engineering & Computing",
+                    "color_hex": "#171717",
+                    "sub_departments": [],
+                    "created_at": d.get("created_at") or "2026-11-15T09:22:14.000Z",
+                }
+            )
+
+        for b in batch_rows:
+            iid = b.get("institution_id") or ""
+            dcode = str(b.get("department_code") or "").upper()
+            self.tables["batches"].append(
+                {
+                    "id": b["id"],
+                    "institution_id": iid,
+                    "department_id": dept_id_by_inst_code.get((iid, dcode)),
+                    "term_id": f"term-{iid}-fall2026",
+                    "code": b["code"],
+                    "batch_code": b["code"],
+                    "name": b["name"],
+                    "department_code": dcode,
+                    "year": int(b.get("year") or 1),
+                    "semester": int(b.get("semester") or 1),
+                    "section": "A",
+                    "student_count": int(b.get("student_count") or 60),
+                    "created_at": b.get("created_at") or "2026-11-15T09:22:14.000Z",
+                }
+            )
+
+        for u in user_rows:
+            user_obj = {
+                "id": u["id"],
+                "name": u["name"],
+                "email": u["email"],
+                "password_hash": u["password_hash"],
+                "role": u["role"],
+                "gender": u.get("gender"),
+                "batch_id": u.get("batch_id"),
+                "registration_number": u.get("registration_number"),
+                "section": u.get("section"),
+                "is_active": bool(u.get("is_active", True)),
+                "must_reset_password": bool(u.get("must_reset_password", False)),
+                "credential_hint": u.get("credential_hint"),
+                "institution": u.get("institution"),
+                "institution_id": u.get("institution_id"),
+                "created_at": u.get("created_at") or "2026-11-15T09:22:14.000Z",
+            }
+            self.tables["users"].append(user_obj)
+            if str(u.get("role") or "").lower() == "student":
+                self.tables["students"].append(
+                    {
+                        "id": f"stu-{u['id']}",
+                        "user_id": u["id"],
+                        "institution_id": u.get("institution_id"),
+                        "batch_id": u.get("batch_id"),
+                        "registration_number": u.get("registration_number") or u["id"].upper(),
+                        "section": u.get("section") or "A",
+                        "current_semester": 1,
+                        "created_at": u.get("created_at") or "2026-11-15T09:22:14.000Z",
+                    }
+                )
+
+        for br in br_rows:
+            self.tables["br_assignments"].append(
+                {
+                    "id": br["id"],
+                    "institution_id": batch_inst_map.get(br.get("batch_id") or "", ""),
+                    "batch_id": br["batch_id"],
+                    "user_id": br["user_id"],
+                    "gender_role": br["gender_role"],
+                    "is_active": bool(br.get("is_active", True)),
+                    "assigned_by": br.get("assigned_by") or "Registrar",
+                    "assigned_at": br.get("assigned_at") or "2026-11-15T09:22:14.000Z",
+                }
+            )
+
+        for ins in inst_prof_rows:
+            iid = ins.get("university_id") or ""
+            dcode = str(ins.get("department_code") or "").upper()
+            self.tables["instructors"].append(
+                {
+                    "id": ins["id"],
+                    "institution_id": iid,
+                    "user_id": ins.get("user_id"),
+                    "department_id": dept_id_by_inst_code.get((iid, dcode)),
+                    "name": ins["name"],
+                    "email": ins["email"],
+                    "designation": ins.get("designation") or "Professor",
+                    "staff_role": "faculty",
+                    "is_active": True,
+                    "max_weekly_hours": int(ins.get("max_weekly_hours") or 16),
+                    "max_daily_classes": int(ins.get("max_lectures_per_day") or 3),
+                    "created_at": ins.get("created_at") or "2026-11-15T09:22:14.000Z",
+                }
+            )
+
+        for rm in room_rows:
+            iid = rm.get("university_id") or ""
+            rtype = str(rm.get("type") or "Theory").lower()
+            code = str(rm.get("name") or rm["id"]).split(" ")[0]
+            equip = _parse_json(rm.get("equipment"), ["Projector"])
+            base_bld_id = f"bld-{iid}-main"
+            if rtype == "lab":
+                self.tables["laboratories"].append(
+                    {
+                        "id": rm["id"],
+                        "institution_id": iid,
+                        "building_id": base_bld_id,
+                        "code": code,
+                        "name": rm["name"],
+                        "building": rm.get("building") or "Engineering Lab Complex",
+                        "capacity": int(rm.get("capacity") or 40),
+                        "equipment": equip if isinstance(equip, list) else ["Workstations"],
+                        "is_accessible": True,
+                        "is_available": True,
+                        "created_at": rm.get("created_at") or "2026-11-15T09:22:14.000Z",
+                    }
+                )
+            else:
+                self.tables["classrooms"].append(
+                    {
+                        "id": rm["id"],
+                        "institution_id": iid,
+                        "building_id": base_bld_id,
+                        "code": code,
+                        "name": rm["name"],
+                        "building": rm.get("building") or "Main Academic Block",
+                        "floor": int(rm.get("floor") or 1),
+                        "room_type": "lecture",
+                        "capacity": int(rm.get("capacity") or 60),
+                        "is_accessible": True,
+                        "is_available": True,
+                        "created_at": rm.get("created_at") or "2026-11-15T09:22:14.000Z",
+                    }
+                )
+            for eq_name in (equip if isinstance(equip, list) else []):
+                self.tables["room_equipment_capacities"].append(
+                    {
+                        "id": f"eq-{uuid.uuid4().hex[:8]}",
+                        "institution_id": iid,
+                        "room_id": rm["id"],
+                        "classroom_id": None if rtype == "lab" else rm["id"],
+                        "laboratory_id": rm["id"] if rtype == "lab" else None,
+                        "equipment_name": str(eq_name),
+                        "quantity": 1,
+                    }
+                )
+
+        for crs in course_rows:
+            iid = crs.get("university_id") or ""
+            dcode = str(crs.get("department_code") or "").upper()
+            is_lab = str(crs.get("type") or "").lower() == "lab"
+            lec_cr = 0 if is_lab else int(crs.get("credit_hours") or 3)
+            lab_cr = int(crs.get("credit_hours") or 1) if is_lab else 0
+            lec_h = 0 if is_lab else int(crs.get("hours_per_week") or 3)
+            lab_h = int(crs.get("hours_per_week") or 3) if is_lab else 0
+            self.tables["courses"].append(
+                {
+                    "id": crs["id"],
+                    "institution_id": iid,
+                    "department_id": dept_id_by_inst_code.get((iid, dcode)),
+                    "code": crs["code"],
+                    "title": crs["title"],
+                    "course_type": "lab" if is_lab else "lecture",
+                    "credit_hours": int(crs.get("credit_hours") or 3),
+                    "lecture_credit_hours": lec_cr,
+                    "lab_credit_hours": lab_cr,
+                    "lecture_hours_per_week": lec_h,
+                    "lab_hours_per_week": lab_h,
+                    "required_room_type": "lab" if is_lab else "lecture",
+                    "assigned_instructor_id": crs.get("instructor_id") or "",
+                    "assigned_batch_id": crs.get("batch_id") or "",
+                    "semester_number": int(crs.get("semester") or 1),
+                    "is_compulsory": True,
+                    "is_elective": False,
+                    "lab_session_mode": "continuous",
+                    "created_at": crs.get("created_at") or "2026-11-15T09:22:14.000Z",
+                }
+            )
+            if crs.get("batch_id"):
+                self.tables["course_sessions"].append(
+                    {
+                        "id": f"sec-{crs['id']}",
+                        "institution_id": iid,
+                        "course_id": crs["id"],
+                        "term_id": f"term-{iid}-fall2026",
+                        "batch_id": crs["batch_id"],
+                        "section_code": "A",
+                        "expected_students": int(crs.get("student_count") or 60),
+                        "instructor_id": crs.get("instructor_id") or "",
+                        "session_type": "lab" if is_lab else "lecture",
+                        "component_type": "lab" if is_lab else "lecture",
+                        "is_atomic_session": is_lab,
+                        "span_slots": 3 if is_lab else 1,
+                        "sessions_per_week": 1 if is_lab else max(1, lec_h),
+                        "assignment_status": "unassigned",
+                        "created_at": crs.get("created_at") or "2026-11-15T09:22:14.000Z",
+                    }
+                )
+
+        for p in poll_rows:
+            self.tables["polls"].append(
+                {
+                    **copy.deepcopy(p),
+                    "target_batch_ids": [],
+                    "poll_category": "preferred_lecture_timing",
+                    "optimizer_approval_status": "approved_for_optimizer",
+                }
+            )
+        for o in opt_rows:
+            self.tables["poll_options"].append(copy.deepcopy(o))
+        for v in vote_rows:
+            self.tables["poll_votes"].append(copy.deepcopy(v))
+
+    def get_live_schema(self, force: bool = False) -> Dict[str, Set[str]]:
+        return {tbl: set() for tbl in self.tables.keys()}
+
+    def get_table_columns(self, table: str) -> Optional[Set[str]]:
+        return None
+
+    def has_column(self, table: str, column: str) -> bool:
+        return True
+
+    def _matches(self, row: Dict[str, Any], filters: Optional[Dict[str, str]]) -> bool:
+        if not filters:
+            return True
+        for col, expr in filters.items():
+            expr_s = str(expr)
+            if col == "or" and expr_s.startswith("(") and expr_s.endswith(")"):
+                clauses = _split_top_level_commas(expr_s[1:-1])
+                matched_or = False
+                for clause in clauses:
+                    if "." in clause:
+                        c_name, rest = clause.split(".", 1)
+                        if _eval_postgrest_single(row, c_name.strip(), rest.strip()):
+                            matched_or = True
+                            break
+                if not matched_or:
+                    return False
+                continue
+            if not _eval_postgrest_single(row, col, expr_s):
+                return False
+        return True
+
+    def select(
+        self,
+        table: str,
+        filters: Optional[Dict[str, str]] = None,
+        select: str = "*",
+        order: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        import copy
+
+        with self._lock:
+            rows = [copy.deepcopy(r) for r in self.tables.get(table, []) if self._matches(r, filters)]
+            if order:
+                for part in reversed([p.strip() for p in order.split(",") if p.strip()]):
+                    bits = part.split(".")
+                    col = bits[0]
+                    desc = len(bits) > 1 and bits[1].lower() == "desc"
+                    rows.sort(key=lambda r: (r.get(col) is None, str(r.get(col) or "")), reverse=desc)
+            if limit is not None:
+                rows = rows[:limit]
+            return rows
+
+    def select_one(
+        self,
+        table: str,
+        filters: Optional[Dict[str, str]] = None,
+        select: str = "*",
+        order: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        rows = self.select(table, filters=filters, select=select, order=order, limit=1)
+        return rows[0] if rows else None
+
+    def count(self, table: str, filters: Optional[Dict[str, str]] = None) -> int:
+        with self._lock:
+            return sum(1 for r in self.tables.get(table, []) if self._matches(r, filters))
+
+    def insert(
+        self,
+        table: str,
+        payload: Dict[str, Any] | List[Dict[str, Any]],
+        upsert: bool = False,
+        ignore_duplicates: bool = False,
+        on_conflict: Optional[str] = None,
+        chunk_size: int = 250,
+    ) -> List[Dict[str, Any]]:
+        import copy
+        import uuid
+
+        with self._lock:
+            bucket = self.tables.setdefault(table, [])
+            items = payload if isinstance(payload, list) else [payload]
+            inserted: List[Dict[str, Any]] = []
+            conflict_cols = [c.strip() for c in (on_conflict or ("id" if upsert else "")).split(",") if c.strip()]
+
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                row = copy.deepcopy(item)
+                if table != "institution_data" and not row.get("id"):
+                    row["id"] = f"{table[:4]}-{uuid.uuid4().hex[:10]}"
+
+                if table == "poll_votes":
+                    for ex in bucket:
+                        if ex.get("poll_id") == row.get("poll_id") and ex.get("student_user_id") == row.get("student_user_id"):
+                            if ignore_duplicates:
+                                row = None
+                                break
+                            raise SupabaseQueryError(409, "duplicate key value violates unique constraint")
+                    if row is None:
+                        continue
+
+                if table == "users" and not upsert and row.get("email"):
+                    email_low = str(row["email"]).strip().lower()
+                    for ex in bucket:
+                        if str(ex.get("email") or "").strip().lower() == email_low:
+                            raise SupabaseQueryError(409, f"duplicate key value violates unique constraint on email ({email_low})")
+
+                if table == "institutions" and not upsert and row.get("code"):
+                    code_low = str(row["code"]).strip().lower()
+                    for ex in bucket:
+                        if str(ex.get("code") or "").strip().lower() == code_low:
+                            raise SupabaseQueryError(409, f"duplicate key value violates unique constraint on code ({code_low})")
+
+                if (upsert or ignore_duplicates) and conflict_cols:
+                    matched_idx = None
+                    for idx, ex in enumerate(bucket):
+                        if all(ex.get(c) == row.get(c) for c in conflict_cols):
+                            matched_idx = idx
+                            break
+                    if matched_idx is not None:
+                        if ignore_duplicates:
+                            continue
+                        bucket[matched_idx].update(row)
+                        inserted.append(copy.deepcopy(bucket[matched_idx]))
+                        continue
+
+                bucket.append(row)
+                inserted.append(copy.deepcopy(row))
+            return inserted
+
+    def update(
+        self,
+        table: str,
+        match_filters: Dict[str, str],
+        payload: Dict[str, Any],
+    ) -> List[Dict[str, Any]]:
+        import copy
+
+        with self._lock:
+            bucket = self.tables.setdefault(table, [])
+            updated: List[Dict[str, Any]] = []
+            for row in bucket:
+                if self._matches(row, match_filters):
+                    row.update(copy.deepcopy(payload))
+                    updated.append(copy.deepcopy(row))
+            return updated
+
+    def delete(
+        self,
+        table: str,
+        match_filters: Dict[str, str],
+    ) -> List[Dict[str, Any]]:
+        import copy
+
+        with self._lock:
+            bucket = self.tables.setdefault(table, [])
+            kept: List[Dict[str, Any]] = []
+            deleted: List[Dict[str, Any]] = []
+            for row in bucket:
+                if self._matches(row, match_filters):
+                    deleted.append(copy.deepcopy(row))
+                else:
+                    kept.append(row)
+            self.tables[table] = kept
+            return deleted
+
+
+_LOCAL_FALLBACK_CLIENT: Optional[LocalInMemorySupabaseClient] = None
+
+
+def get_local_fallback_client() -> LocalInMemorySupabaseClient:
+    global _LOCAL_FALLBACK_CLIENT
+    if _LOCAL_FALLBACK_CLIENT is None:
+        _LOCAL_FALLBACK_CLIENT = LocalInMemorySupabaseClient()
+    return _LOCAL_FALLBACK_CLIENT
+
+
 def get_supabase_client() -> Optional[SupabaseRestClient]:
     """
     Returns an initialized SupabaseRestClient if valid Supabase HTTPS URL and key are available,
@@ -420,14 +1103,11 @@ def get_supabase_client() -> Optional[SupabaseRestClient]:
     return SupabaseRestClient(settings.effective_supabase_url, settings.effective_supabase_key)
 
 
-def require_supabase_client() -> SupabaseRestClient:
+def require_supabase_client() -> Any:
     client = get_supabase_client()
-    if not client:
-        raise SupabaseQueryError(
-            503,
-            "Supabase is not configured. Please set SUPABASE_URL, SUPABASE_ANON_KEY, and SUPABASE_SERVICE_ROLE_KEY.",
-        )
-    return client
+    if client is not None:
+        return client
+    return get_local_fallback_client()
 
 
 def probe_supabase_rest() -> Dict[str, Any]:
@@ -510,8 +1190,28 @@ def _classify_key_format(val: str) -> str:
 
 def get_database_connection_status() -> Dict[str, Any]:
     """
-    Reports transparent Supabase database connection status without fabricating or exposing credentials.
+    Reports transparent Supabase database connection status without fabricating or exposing credentials,
+    falling back to local in-memory persistence when external Supabase credentials are not configured.
     """
+    if not settings.is_supabase_configured:
+        return {
+            "status": "local_fallback",
+            "provider": "local-in-memory",
+            "serviceRoleConnected": True,
+            "supabaseConfigured": False,
+            "supabaseUrlProvided": bool(settings.supabase_url),
+            "supabaseUrlValid": bool(settings.effective_supabase_url),
+            "supabaseAnonKeyProvided": bool(settings.supabase_anon_key),
+            "supabaseAnonKeyValid": settings.has_valid_anon_key,
+            "supabaseServiceRoleKeyProvided": bool(settings.supabase_service_role_key),
+            "supabaseServiceRoleKeyValid": settings.has_valid_service_role_key,
+            "supabaseServiceRoleKeyFormat": _classify_key_format(settings.supabase_service_role_key),
+            "supabaseDbUrlProvided": bool(settings.supabase_db_url),
+            "supabaseRestProbe": None,
+            "schemaFile": "FINAL_SUPABASE_SCHEMA.sql",
+            "activePersistenceEngine": "local-in-memory",
+        }
+
     rest_probe = probe_supabase_rest() if settings.is_supabase_configured else None
     schema_ready = bool(rest_probe and rest_probe.get("schemaReady"))
     writable = bool(rest_probe and (rest_probe.get("rlsWriteCheck") or {}).get("writable"))

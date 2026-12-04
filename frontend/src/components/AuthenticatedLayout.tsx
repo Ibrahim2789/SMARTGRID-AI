@@ -32,8 +32,7 @@ import {
   Upload,
   Check,
   AlertCircle,
-  Loader2,
-  AlertTriangle
+  Loader2
 } from 'lucide-react';
 import { useInstitutionalData, institutionalStore, useWorkspaceLoadState } from '../data/store';
 import { computeAcademicScheduleConfig } from '../types/institutional';
@@ -41,7 +40,6 @@ import {
   AuthenticatedVotingUser,
   fetchNotificationsBackend,
   markNotificationReadBackend,
-  markAllNotificationsReadBackend,
   fetchInstitutionsApi,
   updateSemesterBackend,
   resetInstitutionWorkspaceBackend
@@ -66,7 +64,7 @@ interface AuthenticatedLayoutProps {
 }
 
 type UtilityPanelType = 'notifications' | 'help' | 'info' | 'profile' | null;
-type InsightSubView = 'analytics' | 'optimization' | 'disruptions' | 'history';
+type InsightSubView = 'analytics' | 'optimization' | 'history';
 
 export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
   activeRoute,
@@ -130,12 +128,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
   const [activeInsightSubView, setActiveInsightSubView] = useState<InsightSubView>(() => {
     try {
       const saved = sessionStorage.getItem('smartgrid_insight_tab');
-      if (
-        saved === 'analytics' ||
-        saved === 'optimization' ||
-        saved === 'disruptions' ||
-        saved === 'history'
-      ) {
+      if (saved === 'analytics' || saved === 'optimization' || saved === 'history') {
         return saved;
       }
     } catch {}
@@ -177,7 +170,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
     if (!currentUser?.token) return;
     try {
       const rows = await fetchNotificationsBackend(currentUser);
-      if (Array.isArray(rows)) {
+      if (Array.isArray(rows) && rows.length > 0) {
         setNotifications(
           rows.map(r => ({
             id: r.id,
@@ -221,10 +214,12 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
   };
 
   const handleMarkAllNotificationsRead = () => {
-    const hasBackendUnread = notifications.some(n => n.unread && n.fromBackend);
+    const backendUnread = notifications.filter(n => n.unread && n.fromBackend);
     setNotifications(prev => prev.map(n => ({ ...n, unread: false })));
-    if (hasBackendUnread && currentUser?.token) {
-      void markAllNotificationsReadBackend(currentUser).catch(() => {});
+    if (currentUser?.token) {
+      backendUnread.forEach(n => {
+        void markNotificationReadBackend(currentUser, n.id).catch(() => {});
+      });
     }
   };
 
@@ -589,15 +584,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           icon: Activity,
           isActive: activeRoute === 'feedback' && activeInsightSubView === 'optimization',
           onClick: () => openInsightSection('optimization', 'insights-optimization')
-        },
-        {
-          id: 'nav-disruptions',
-          label: 'Disruptions & Repair',
-          icon: AlertTriangle,
-          meta: 'Tabu',
-          metaAccent: true,
-          isActive: activeRoute === 'feedback' && activeInsightSubView === 'disruptions',
-          onClick: () => openInsightSection('disruptions', 'insights-disruptions')
         },
         {
           id: 'nav-history',

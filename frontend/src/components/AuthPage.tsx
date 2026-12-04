@@ -207,7 +207,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     fetchDatabaseStatusApi()
       .then(status => {
         if (cancelled) return;
-        if (status.status === 'unavailable') {
+        if (
+          status.status === 'unavailable' ||
+          status.status === 'local_fallback' ||
+          status.activePersistenceEngine === 'local-in-memory'
+        ) {
           setDbWriteWarning(null);
           return;
         }

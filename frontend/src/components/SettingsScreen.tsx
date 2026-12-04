@@ -11,18 +11,15 @@ import {
   X,
   Clock,
   Calendar,
-  Lock,
-  RefreshCw
+  Lock
 } from 'lucide-react';
 import { showAppPopup } from './ToastPopupHost';
 import { PageSkeleton, InlineButtonLoader } from './loading';
 import {
   AuthenticatedVotingUser,
-  AuditLogDTO,
   getStoredUser,
   updateUniversitySettingsBackend,
-  resetInstitutionWorkspaceBackend,
-  fetchAuditLogsApi
+  resetInstitutionWorkspaceBackend
 } from '../services/votingApi';
 
 interface SettingsScreenProps {
@@ -73,35 +70,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [isExporting, setIsExporting] = useState(false);
   const [isResettingWorkspace, setIsResettingWorkspace] = useState(false);
 
-  // Audit Log filter & backend state
+  // Audit Log filter
   const [logSearch, setLogSearch] = useState('');
   const [logActionFilter, setLogActionFilter] = useState<string>('all');
-  const [remoteAuditLogs, setRemoteAuditLogs] = useState<AuditLogDTO[] | null>(null);
-  const [loadingLogs, setLoadingLogs] = useState(false);
-
-  const loadAuditLogs = React.useCallback(async () => {
-    const authUser = currentUser?.token ? (currentUser as AuthenticatedVotingUser) : getStoredUser();
-    if (!isAdmin || !authUser?.token) return;
-    const instId = profile?.id || authUser.institutionId || institutionalStore.getCurrentInstitutionId();
-    setLoadingLogs(true);
-    try {
-      const logs = await fetchAuditLogsApi(authUser, {
-        universityId: instId,
-        action: logActionFilter,
-        search: logSearch.trim() || undefined,
-        limit: 100
-      });
-      setRemoteAuditLogs(logs);
-    } catch {
-      // Keep store auditLogs fallback cleanly
-    } finally {
-      setLoadingLogs(false);
-    }
-  }, [isAdmin, currentUser, profile?.id, logActionFilter, logSearch]);
-
-  React.useEffect(() => {
-    void loadAuditLogs();
-  }, [loadAuditLogs]);
 
   const showToast = (msg: string) => {
     showAppPopup({
@@ -216,8 +187,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     }
   };
 
-  const effectiveLogs = remoteAuditLogs ?? store.auditLogs;
-  const filteredLogs = effectiveLogs.filter(log => {
+  const filteredLogs = store.auditLogs.filter(log => {
     if (logActionFilter !== 'all' && log.action !== logActionFilter) return false;
     if (logSearch.trim()) {
       const q = logSearch.toLowerCase();
@@ -491,22 +461,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 <h2 className="font-serif-editorial text-xl text-[#171717]">
                   Audit Log
                 </h2>
-                <div className="flex items-center gap-2.5">
-                  <span className="text-xs font-mono-tabular text-[#77766F]">
-                    {filteredLogs.length} events
-                  </span>
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => void loadAuditLogs()}
-                      disabled={loadingLogs}
-                      className="text-xs font-semibold text-[#171717] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                    >
-                      <RefreshCw className={`w-3 h-3 ${loadingLogs ? 'animate-spin' : ''}`} />
-                      <span>Refresh</span>
-                    </button>
-                  )}
-                </div>
+                <span className="text-xs font-mono-tabular text-[#77766F]">
+                  {filteredLogs.length} events
+                </span>
               </div>
 
               <div className="flex flex-col sm:flex-row gap-2.5">
@@ -527,10 +484,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 >
                   <option value="all">All Actions</option>
                   <option value="generate">Solver Runs</option>
-                  <option value="publish">Published</option>
-                  <option value="approve">Approved</option>
-                  <option value="reject">Rejected</option>
-                  <option value="dismiss">Dismissed</option>
                   <option value="create">Created</option>
                   <option value="update">Updated</option>
                   <option value="delete">Deleted</option>
