@@ -16,7 +16,9 @@ from app.routers import (
     optimization,
     preferences,
     rescheduling,
+    super_admin,
     timetables,
+    users,
     voting,
 )
 from fastapi_compat import APIRouter
@@ -25,6 +27,8 @@ api_router = APIRouter()
 
 api_router.include_router(health.router)
 api_router.include_router(institutions.router)
+api_router.include_router(super_admin.router)
+api_router.include_router(users.router)
 api_router.include_router(auth.router)
 api_router.include_router(voting.router)
 api_router.include_router(catalog.router)

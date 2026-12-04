@@ -16,7 +16,6 @@ import {
   Copy,
   Check,
   RefreshCw,
-  LogIn,
   TrendingUp,
   PieChart as PieChartIcon,
   AlertTriangle
@@ -45,6 +44,7 @@ import {
   ResultVisibility,
   OptimizerApprovalStatus,
   OptimizerVotingConfigDTO,
+  PasswordTokenSetupDTO,
   fetchVotingOverview,
   createBatchAdmin,
   createBrAccountAdmin,
@@ -54,8 +54,7 @@ import {
   fetchOptimizerVotingConfigAdmin,
   updateOptimizerVotingConfigAdmin,
   fetchActiveVotingPreferencesAdmin,
-  deletePollAdmin,
-  loginWithBackend
+  deletePollAdmin
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
 import { DashboardSkeleton, TableSkeleton, InlineButtonLoader } from './loading';
@@ -69,7 +68,7 @@ interface AdminVotingManagementPageProps {
 export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps> = ({
   currentUser,
   initialSubView = 'voting',
-  onSwitchUser
+  onSwitchUser: _onSwitchUser
 }) => {
   const store = useInstitutionalData();
   const [subView, setSubView] = useState<'voting' | 'analytics' | 'br-management'>(initialSubView);
@@ -82,7 +81,6 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
   const [isCreatingBatch, setIsCreatingBatch] = useState(false);
   const [isCreatingBr, setIsCreatingBr] = useState(false);
   const [busyBrActionId, setBusyBrActionId] = useState<string | null>(null);
-  const [switchingBrEmail, setSwitchingBrEmail] = useState<string | null>(null);
   const showAdminPopup = (type: 'success' | 'error', text: string, title?: string) => {
     showAppPopup({
       title: title || (type === 'error' ? 'Voting Action Failed' : 'Voting Updated'),
@@ -124,20 +122,20 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
   const [brFormGender, setBrFormGender] = useState<BrGenderRole>('male');
   const [brFormName, setBrFormName] = useState<string>('');
   const [brFormEmail, setBrFormEmail] = useState<string>('');
-  const [brFormPassword, setBrFormPassword] = useState<string>('BR-Access@2026');
+  const [brFormPassword, setBrFormPassword] = useState<string>('');
   const [brFormReplaceExisting, setBrFormReplaceExisting] = useState<boolean>(true);
   const [issuedCredsCard, setIssuedCredsCard] = useState<{
     name: string;
     email: string;
-    password: string;
     batchCode?: string;
     genderRole?: string;
+    resetSetup?: PasswordTokenSetupDTO | null;
   } | null>(null);
   const [copiedCreds, setCopiedCreds] = useState(false);
 
   // Password Reset Modal State
   const [resettingBr, setResettingBr] = useState<BrAccountDTO | null>(null);
-  const [resetPasswordInput, setResetPasswordInput] = useState('BR-Reset@2026');
+  const [resetPasswordInput, setResetPasswordInput] = useState('');
 
   // Optimizer Voting Integration Config & Active Aggregated Signals
   const [optConfig, setOptConfig] = useState<OptimizerVotingConfigDTO>({
@@ -389,7 +387,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
       const res = await createBrAccountAdmin(currentUser, {
         name: brFormName,
         email: brFormEmail,
-        password: brFormPassword,
+        password: brFormPassword.trim(),
         batchId: brFormBatchId,
         genderRole: brFormGender,
         replaceExisting: brFormReplaceExisting
@@ -397,13 +395,14 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
       setIssuedCredsCard({
         name: res.issuedCredentials.name,
         email: res.issuedCredentials.email,
-        password: res.issuedCredentials.password,
         batchCode: res.issuedCredentials.batchCode,
-        genderRole: res.issuedCredentials.genderRole
+        genderRole: res.issuedCredentials.genderRole,
+        resetSetup: res.resetSetup || null
       });
       showAdminPopup('success', res.message, 'BR Account Issued');
       setBrFormName('');
       setBrFormEmail('');
+      setBrFormPassword('');
       await loadAdminOverview();
     } catch (err) {
       showAdminPopup(
@@ -423,43 +422,28 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
     if (busyBrActionId) return;
     setBusyBrActionId(userId);
     try {
+      const cleanNewPw = newPassword?.trim();
       const res = await updateBrAccountAdmin(currentUser, userId, {
         action,
-        newPassword
+        newPassword: cleanNewPw || undefined
       });
-      if (res.issuedCredentials) {
-        setIssuedCredsCard(res.issuedCredentials);
+      if (res.issuedCredentials || res.resetSetup) {
+        setIssuedCredsCard({
+          name: res.issuedCredentials?.name || resettingBr?.name || 'Batch Representative',
+          email: res.issuedCredentials?.email || resettingBr?.email || '',
+          batchCode: resettingBr?.batchCode || undefined,
+          genderRole: resettingBr?.gender || undefined,
+          resetSetup: res.resetSetup || null
+        });
       }
       setResettingBr(null);
+      setResetPasswordInput('');
       showAdminPopup('success', res.message, 'BR Account Updated');
       await loadAdminOverview();
     } catch (err) {
       showAdminPopup('error', err instanceof Error ? err.message : 'Action failed.');
     } finally {
       setBusyBrActionId(null);
-    }
-  };
-
-  const handleTestLoginAsBr = async (email: string, password?: string | null) => {
-    if (switchingBrEmail) return;
-    if (!password) {
-      showAdminPopup(
-        'error',
-        'No temporary password hint is stored for this BR account. Use Reset Password to issue a new credential before testing login.'
-      );
-      return;
-    }
-    setSwitchingBrEmail(email);
-    try {
-      const loggedInBr = await loginWithBackend(email, password, 'br');
-      onSwitchUser?.(loggedInBr);
-    } catch (err) {
-      showAdminPopup(
-        'error',
-        err instanceof Error ? err.message : 'Could not switch to BR account.'
-      );
-    } finally {
-      setSwitchingBrEmail(null);
     }
   };
 
@@ -1354,7 +1338,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                   </div>
                   <div>
                     <div className="text-xs font-bold text-[#B7F77C]">
-                      Batch Representative Credentials Ready
+                      Batch Representative Invite &amp; Setup Link Ready
                     </div>
                     <div className="text-sm font-semibold text-white">
                       {issuedCredsCard.name}
@@ -1363,60 +1347,53 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(
-                        `Email: ${issuedCredsCard.email}\nPassword: ${issuedCredsCard.password}`
-                      );
-                      setCopiedCreds(true);
-                      setTimeout(() => setCopiedCreds(false), 2000);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white cursor-pointer"
-                  >
-                    {copiedCreds ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-[#B7F77C]" />
-                        <span>Copied Credentials</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Copy Login Details</span>
-                      </>
-                    )}
-                  </button>
-
-                  {onSwitchUser && (
+                  {issuedCredsCard.resetSetup?.token && (
                     <button
                       type="button"
-                      disabled={switchingBrEmail === issuedCredsCard.email}
-                      onClick={() =>
-                        handleTestLoginAsBr(issuedCredsCard.email, issuedCredsCard.password)
-                      }
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#B8EEEE] text-[#171717] text-xs font-bold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                      onClick={() => {
+                        const setupLink = `${window.location.origin}/#reset-token=${encodeURIComponent(
+                          issuedCredsCard.resetSetup!.token
+                        )}`;
+                        navigator.clipboard?.writeText(setupLink);
+                        setCopiedCreds(true);
+                        setTimeout(() => setCopiedCreds(false), 2000);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white cursor-pointer"
                     >
-                      <InlineButtonLoader
-                        loading={switchingBrEmail === issuedCredsCard.email}
-                        loadingText="Switching..."
-                      >
-                        <LogIn className="w-3.5 h-3.5" />
-                        <span>Sign In as This BR Now</span>
-                      </InlineButtonLoader>
+                      {copiedCreds ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-[#B7F77C]" />
+                          <span>Copied Setup Link</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copy One-Time Setup Link</span>
+                        </>
+                      )}
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setIssuedCredsCard(null)}
+                    className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/15 text-xs text-white/80 cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
                 </div>
               </div>
 
               <div className="border border-white/10 rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-white/10 text-xs font-mono-tabular">
                 <div className="p-3">
                   <div className="text-[10px] text-white/60">Login Email</div>
-                  <div className="text-white font-semibold mt-0.5">{issuedCredsCard.email}</div>
+                  <div className="text-white font-semibold mt-0.5 break-all">{issuedCredsCard.email}</div>
                 </div>
                 <div className="p-3">
-                  <div className="text-[10px] text-white/60">Issued Password</div>
-                  <div className="text-[#B7F77C] font-semibold mt-0.5">
-                    {issuedCredsCard.password}
+                  <div className="text-[10px] text-white/60">Single-Use Password Setup Link</div>
+                  <div className="text-[#B7F77C] font-semibold mt-0.5 break-all">
+                    {issuedCredsCard.resetSetup?.token
+                      ? `#reset-token=${issuedCredsCard.resetSetup.token}`
+                      : 'Password configured'}
                   </div>
                 </div>
                 <div className="p-3">
@@ -1483,21 +1460,6 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                                     {batch.maleRepresentative.email}
                                   </div>
                                 )}
-                                {onSwitchUser && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleTestLoginAsBr(
-                                        batch.maleRepresentative!.email,
-                                        null
-                                      )
-                                    }
-                                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#171717] underline cursor-pointer pt-0.5"
-                                  >
-                                    <LogIn className="w-3 h-3" />
-                                    <span>Test Login</span>
-                                  </button>
-                                )}
                               </div>
                             ) : (
                               <div className="space-y-1">
@@ -1527,21 +1489,6 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                                 <div className="text-[11px] text-[#57564F] font-mono-tabular truncate max-w-[180px]">
                                   {batch.femaleRepresentative.email}
                                 </div>
-                                {onSwitchUser && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleTestLoginAsBr(
-                                        batch.femaleRepresentative!.email,
-                                        null
-                                      )
-                                    }
-                                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#171717] underline cursor-pointer pt-0.5"
-                                  >
-                                    <LogIn className="w-3 h-3" />
-                                    <span>Test Login</span>
-                                  </button>
-                                )}
                               </div>
                             ) : (
                               <div className="space-y-1">
@@ -1656,12 +1603,12 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
 
                   <div>
                     <label className="block text-xs font-semibold text-[#171717] mb-1">
-                      Initial Password *
+                      Initial Password (Optional)
                     </label>
                     <input
-                      type="text"
-                      required
+                      type="password"
                       value={brFormPassword}
+                      placeholder="Leave blank to issue a one-time setup link"
                       onChange={e => setBrFormPassword(e.target.value)}
                       className="input-field h-10 text-xs font-mono-tabular"
                     />
@@ -1741,7 +1688,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                                 type="button"
                                 onClick={() => {
                                   setResettingBr(acc);
-                                  setResetPasswordInput('BR-NewPass@2026');
+                                  setResetPasswordInput('');
                                 }}
                                 className="px-2 py-1 rounded bg-[#F7F6EF] border border-[#E4E2DA] text-[10px] font-semibold text-[#171717] hover:bg-[#EDEAE0] cursor-pointer"
                               >
@@ -2092,11 +2039,12 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
             </h3>
             <div>
               <label className="block text-xs font-semibold text-[#171717] mb-1">
-                New Password
+                New Password (Optional)
               </label>
               <input
-                type="text"
+                type="password"
                 value={resetPasswordInput}
+                placeholder="Leave blank to issue a one-time reset link"
                 onChange={e => setResetPasswordInput(e.target.value)}
                 className="input-field h-10 text-xs font-mono-tabular"
               />
@@ -2118,8 +2066,8 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                 }
                 className="btn-primary py-2 px-4 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <InlineButtonLoader loading={busyBrActionId === resettingBr.id} loadingText="Saving...">
-                  <span>Save New Password</span>
+                <InlineButtonLoader loading={busyBrActionId === resettingBr.id} loadingText="Issuing...">
+                  <span>{resetPasswordInput.trim() ? 'Save Password & Issue Link' : 'Issue Reset Link'}</span>
                 </InlineButtonLoader>
               </button>
             </div>

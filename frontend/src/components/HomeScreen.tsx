@@ -4,9 +4,18 @@ import { RouteType } from './SmartGridNav';
 import {
   useInstitutionalData,
   institutionalStore,
-  useWorkspaceLoadState
+  useWorkspaceLoadState,
+  doesCourseMatchDepartment,
+  doesGroupMatchDepartment
 } from '../data/store';
-import { computeAcademicScheduleConfig, isUserAdminRole } from '../types/institutional';
+import { computeAcademicScheduleConfig } from '../types/institutional';
+import {
+  getAuthorizedDepartmentId,
+  isCatalogManagerRole,
+  isDepartmentAdminRole,
+  isSuperAdminRole,
+  isUniversityAdminRole
+} from '../utils/userTimetableScope';
 import {
   Sparkles,
   Calendar,
@@ -22,13 +31,18 @@ import {
   GraduationCap,
   FlaskConical,
   UserCheck,
-  FileCheck2
+  FileCheck2,
+  Building2,
+  Sliders
 } from 'lucide-react';
 import {
   AuthenticatedVotingUser,
+  InstitutionOnboardingStatusDTO,
+  fetchInstitutionOnboardingApi,
   solveOptimizationApi,
   fetchInstitutionWorkspace
 } from '../services/votingApi';
+import { UniversityOnboardingModal } from './UniversityOnboardingModal';
 import { showAppPopup } from './ToastPopupHost';
 import { DashboardSkeleton, InlineButtonLoader } from './loading';
 
@@ -48,20 +62,75 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const store = useInstitutionalData();
   const workspaceLoad = useWorkspaceLoadState();
   const activeTiming = computeAcademicScheduleConfig(store.timeStructure);
-  const isAdmin = isUserAdminRole(currentUser.role);
+  const isSuperAdmin = isSuperAdminRole(currentUser);
+  const isAdmin = isUniversityAdminRole(currentUser);
+  const isCatalogManager = isCatalogManagerRole(currentUser);
+  const isDeptAdmin = isDepartmentAdminRole(currentUser);
+  const authorizedDeptId = getAuthorizedDepartmentId(currentUser);
+  const authorizedDept = store.departments.find(d => d.id === authorizedDeptId);
+
   const [isQuickSolving, setIsQuickSolving] = useState(false);
   const isQuickSolvingRef = useRef(false);
+  const [onboardingStatus, setOnboardingStatus] = useState<InstitutionOnboardingStatusDTO | null>(null);
+  const [showOnboardingModal, setShowOnboardingModal] = useState(false);
+
+  const activeInstId = store.institutionProfile?.id || currentUser.institutionId || institutionalStore.getCurrentInstitutionId();
+
+  React.useEffect(() => {
+    if (!currentUser?.token || !isCatalogManager || !activeInstId) return;
+    if (store.institutionProfile?.onboardingCompleted !== false) {
+      setOnboardingStatus(null);
+      return;
+    }
+    let cancelled = false;
+    fetchInstitutionOnboardingApi(currentUser, activeInstId)
+      .then(res => {
+        if (!cancelled) setOnboardingStatus(res.onboarding);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser, isCatalogManager, activeInstId, store.institutionProfile?.onboardingCompleted]);
+
+  const scopedDepartments =
+    isDeptAdmin && authorizedDeptId
+      ? store.departments.filter(d => d.id === authorizedDeptId)
+      : store.departments;
+  const scopedGroups =
+    isDeptAdmin && authorizedDeptId
+      ? store.studentGroups.filter(g =>
+          doesGroupMatchDepartment(g, authorizedDeptId, store.programs, store.departments)
+        )
+      : store.studentGroups;
+  const scopedCourses =
+    isDeptAdmin && authorizedDeptId
+      ? store.courses.filter(c => doesCourseMatchDepartment(c, authorizedDeptId, store.departments))
+      : store.courses;
+  const scopedInstructors =
+    isDeptAdmin && authorizedDeptId
+      ? store.instructors.filter(i => i.departmentId === authorizedDeptId)
+      : store.instructors;
+  const scopedGroupIds = new Set(scopedGroups.map(g => g.id));
+  const scopedSections =
+    isDeptAdmin && authorizedDeptId
+      ? store.sections.filter(
+          s =>
+            scopedGroupIds.has(s.studentGroupId) ||
+            (s.sharedGroupIds || []).some(gid => scopedGroupIds.has(gid))
+        )
+      : store.sections;
 
   const activeTerm = store.terms.find(t => t.status === 'active') || store.terms[0];
-  const scheduledSections = store.sections.filter(s => s.assignedSlot);
-  const unscheduledSections = store.sections.filter(s => !s.assignedSlot);
+  const scheduledSections = scopedSections.filter(s => s.assignedSlot);
+  const unscheduledSections = scopedSections.filter(s => !s.assignedSlot);
   const hasGeneratedTimetable = store.scenarios.length > 0 || scheduledSections.length > 0;
-  const labSectionsCount = store.sections.filter(s => s.sessionType === 'Lab').length;
-  const lectureSectionsCount = store.sections.filter(s => s.sessionType !== 'Lab').length;
+  const labSectionsCount = scopedSections.filter(s => s.sessionType === 'Lab').length;
+  const lectureSectionsCount = scopedSections.filter(s => s.sessionType !== 'Lab').length;
 
   const completionPct =
-    hasGeneratedTimetable && store.sections.length > 0
-      ? Math.round((scheduledSections.length / store.sections.length) * 100)
+    hasGeneratedTimetable && scopedSections.length > 0
+      ? Math.round((scheduledSections.length / scopedSections.length) * 100)
       : 0;
 
   const labHoursLabel = (activeTiming.labDurationMinutes / 60).toFixed(
@@ -88,7 +157,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     isQuickSolvingRef.current = true;
     setIsQuickSolving(true);
     const instId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
-    const runTitle = `${activeTerm?.name || 'Active Term'} — Full University Schedule`;
+    const runTitle = isDeptAdmin && authorizedDeptId
+      ? `${activeTerm?.name || 'Active Term'} — ${authorizedDept?.code || 'Department'} Schedule`
+      : `${activeTerm?.name || 'Active Term'} — Full University Schedule`;
     try {
       const apiRes = await solveOptimizationApi(
         {
@@ -97,7 +168,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           algorithm: 'hybrid_dsatur_ga_sa',
           forceRescheduleAll: true,
           scope: {
-            mode: 'whole_university',
+            mode: isDeptAdmin && authorizedDeptId ? 'department_wise' : 'whole_university',
+            ...(isDeptAdmin && authorizedDeptId ? { departmentId: authorizedDeptId } : {}),
             termIds: activeTerm?.id ? [activeTerm.id] : [],
             primaryTermId: activeTerm?.id || undefined
           },
@@ -151,6 +223,33 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   return (
     <div className="space-y-8">
+      {isCatalogManager && store.institutionProfile?.onboardingCompleted === false && (
+        <section className="p-4 sm:p-5 rounded-2xl bg-[#FFF8E6] border border-[#E8D36B] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#171717]">
+              <Sliders className="w-4 h-4 text-[#856404]" />
+              <span>
+                University Onboarding Incomplete
+                {onboardingStatus
+                  ? ` · ${Math.round((onboardingStatus.completedStepsCount / Math.max(1, onboardingStatus.totalSteps)) * 100)}% Complete`
+                  : ''}
+              </span>
+            </div>
+            <p className="text-xs text-[#57564F]">
+              Complete the 10-stage university onboarding checklist to unlock timetable optimization and publishing.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowOnboardingModal(true)}
+            className="btn-primary h-9 px-4 text-xs shrink-0"
+          >
+            <span>Resume Onboarding Setup</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </section>
+      )}
+
       {/* 1. HERO WORKSPACE PANEL */}
       <motion.section
         initial={{ opacity: 0, y: 10 }}
@@ -160,15 +259,33 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       >
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
           <div className="lg:col-span-7 space-y-4">
+            {isDeptAdmin && authorizedDept && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#F7F6EF] border border-[#E4E2DA] text-[11px] font-semibold text-[#171717]">
+                <Layers className="w-3.5 h-3.5" />
+                <span>Department Scope: {authorizedDept.code} — {authorizedDept.name}</span>
+              </div>
+            )}
+
             <h1 className="font-serif-editorial text-3xl sm:text-4xl leading-[1.12] text-[#171717] tracking-tight">
               Welcome back, {displayGreetingName}.
             </h1>
 
             <p className="text-[#57564F] text-sm max-w-xl leading-relaxed">
-              {store.departments.length} departments · {store.studentGroups.length} sections · {activeTiming.operatingHoursLabel}
+              {scopedDepartments.length} {scopedDepartments.length === 1 ? 'department' : 'departments'} · {scopedGroups.length} sections · {activeTiming.operatingHoursLabel}
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
+              {isSuperAdmin && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('super-admin')}
+                  className="btn-secondary h-10 px-4 text-xs sm:text-sm"
+                >
+                  <Building2 className="w-4 h-4" />
+                  <span>Super Admin Console</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={handleQuickGenerate}
@@ -177,7 +294,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               >
                 <InlineButtonLoader loading={isQuickSolving} loadingText="Generating Timetable...">
                   <Sparkles className="w-4 h-4" />
-                  <span>Generate Timetable</span>
+                  <span>{isDeptAdmin ? 'Generate Department Schedule' : 'Generate Timetable'}</span>
                 </InlineButtonLoader>
               </button>
 
@@ -238,7 +355,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <div className="text-[11px] font-medium text-[#77766F]">Sections Placed</div>
                 <div className="font-serif-editorial text-2xl text-[#171717] mt-0.5 font-mono-tabular">
                   {scheduledSections.length}{' '}
-                  <span className="text-xs font-sans text-[#77766F]">/ {store.sections.length}</span>
+                  <span className="text-xs font-sans text-[#77766F]">/ {scopedSections.length}</span>
                 </div>
               </div>
               <div className="p-3.5">
@@ -327,7 +444,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   Academic Data
                 </h3>
                 <p className="text-xs text-[#171717]/75 mt-1 font-mono-tabular">
-                  {store.departments.length} depts · {store.rooms.length} rooms · {store.courses.length} courses
+                  {scopedDepartments.length} depts · {store.rooms.length} rooms · {scopedCourses.length} courses
                 </p>
               </div>
             </div>
@@ -341,24 +458,26 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             whileHover={{ y: -3 }}
             whileTap={{ scale: 0.985 }}
             transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-            onClick={() => onNavigate('academic-config')}
+            onClick={() => onNavigate(isAdmin ? 'academic-config' : 'assignments')}
             className="sf-pastel-lavender rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-shadow group"
           >
             <div className="space-y-3">
               <div className="w-9 h-9 rounded-xl bg-[#171717] text-white flex items-center justify-center">
-                <Clock className="w-4 h-4" />
+                {isAdmin ? <Clock className="w-4 h-4" /> : <UserCheck className="w-4 h-4" />}
               </div>
               <div>
                 <h3 className="font-serif-editorial text-xl text-[#171717]">
-                  Academic Config
+                  {isAdmin ? 'Academic Config' : 'Course Assignments'}
                 </h3>
                 <p className="text-xs text-[#171717]/75 mt-1 font-mono-tabular">
-                  {activeTiming.operatingHoursLabel} · {activeTiming.periodLengthMinutes}m slots
+                  {isAdmin
+                    ? `${activeTiming.operatingHoursLabel} · ${activeTiming.periodLengthMinutes}m slots`
+                    : `${scopedSections.length} department offerings`}
                 </p>
               </div>
             </div>
             <div className="pt-3 mt-3 flex items-center justify-between text-xs font-semibold text-[#171717]">
-              <span>Configure</span>
+              <span>{isAdmin ? 'Configure' : 'Assign Staff'}</span>
               <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
             </div>
           </motion.div>
@@ -439,11 +558,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               {[
                 {
                   label: 'Departments & Semesters',
-                  count: store.departments.length,
+                  count: scopedDepartments.length,
                   unit: 'Departments',
                   sub: `${store.terms.filter(t => t.status === 'active').length} Active (${activeTerm?.name || 'Fall 2026'})`,
                   icon: Layers,
-                  step: 0
+                  step: isDeptAdmin ? 2 : 0
                 },
                 {
                   label: 'Classrooms & Laboratories',
@@ -455,31 +574,31 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 },
                 {
                   label: 'Academic Courses',
-                  count: store.courses.length,
+                  count: scopedCourses.length,
                   unit: 'Courses',
-                  sub: `${store.courses.filter(c => c.requiredRoomType === 'lab').length} Lab-Integrated · ${store.courses.filter(c => c.requiredRoomType !== 'lab').length} Theory`,
+                  sub: `${scopedCourses.filter(c => c.requiredRoomType === 'lab').length} Lab-Integrated · ${scopedCourses.filter(c => c.requiredRoomType !== 'lab').length} Theory`,
                   icon: BookOpen,
                   step: 2
                 },
                 {
                   label: 'Faculty & Instructors',
-                  count: store.instructors.length,
+                  count: scopedInstructors.length,
                   unit: 'Instructors',
-                  sub: `${store.departments.length} departments`,
+                  sub: `${scopedDepartments.length} departments`,
                   icon: Users,
                   step: 3
                 },
                 {
                   label: 'Batches & Student Sections',
-                  count: store.studentGroups.length,
+                  count: scopedGroups.length,
                   unit: 'Sections',
-                  sub: `${Array.from(new Set(store.studentGroups.map(g => g.batchCode || g.code.split('-')[0]))).length} Active Cohorts`,
+                  sub: `${Array.from(new Set(scopedGroups.map(g => g.batchCode || g.code.split('-')[0]))).length} Active Cohorts`,
                   icon: GraduationCap,
                   step: 4
                 },
                 {
                   label: 'Course Section Mappings',
-                  count: store.sections.length,
+                  count: scopedSections.length,
                   unit: 'Sessions',
                   sub: `${lectureSectionsCount} Lectures (${activeTiming.periodLengthMinutes}m) · ${labSectionsCount} Labs (${labHoursLabel}h)`,
                   icon: FlaskConical,
@@ -487,13 +606,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 },
                 {
                   label: 'Course Staff & Lab Allocations',
-                  count: store.sections.filter(s =>
+                  count: scopedSections.filter(s =>
                     s.sessionType === 'Lab'
                       ? Boolean(s.labEngineerId || s.instructorId)
                       : Boolean(s.instructorId)
                   ).length,
-                  unit: `of ${store.sections.length} Ready`,
-                  sub: `${store.sections.filter(s =>
+                  unit: `of ${scopedSections.length} Ready`,
+                  sub: `${scopedSections.filter(s =>
                     s.sessionType === 'Lab' ? !(s.labEngineerId || s.instructorId) : !s.instructorId
                   ).length} Unassigned Offerings`,
                   icon: UserCheck,
@@ -540,6 +659,24 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </table>
         </div>
       </section>
+
+      {showOnboardingModal && (
+        <UniversityOnboardingModal
+          existingInstitutionId={activeInstId}
+          initialName={store.institutionProfile?.name || currentUser.institution || ''}
+          initialCode={store.institutionProfile?.campusCode || ''}
+          initialRegistrarName={currentUser.name}
+          initialRegistrarEmail={currentUser.email}
+          onClose={() => setShowOnboardingModal(false)}
+          onCompleted={newInstId => {
+            setShowOnboardingModal(false);
+            institutionalStore.switchInstitution(newInstId);
+            void fetchInstitutionWorkspace(currentUser, newInstId).then(ws => {
+              institutionalStore.hydrateFromWorkspacePayload(newInstId, ws, currentUser.id);
+            });
+          }}
+        />
+      )}
     </div>
   );
 };

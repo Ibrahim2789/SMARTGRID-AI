@@ -13,6 +13,7 @@ import {
   registerUniversityAccount,
   detectUniversityByEmailApi,
   requestPasswordRecoveryApi,
+  resetPasswordWithTokenApi,
   fetchDatabaseStatusApi
 } from '../services/votingApi';
 import { institutionalStore, useInstitutionalData, InstitutionSummary } from '../data/store';
@@ -75,8 +76,19 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [facultySubMode, setFacultySubMode] = useState<'signin' | 'activate'>('signin');
   const [adminSubMode, setAdminSubMode] = useState<'signin' | 'register-university'>('signin');
 
-  // Forgot Password view state
+  // Forgot Password & Single-Use Token Reset view state
   const [isForgotPasswordOpen, setIsForgotPasswordOpen] = useState(false);
+  const [resetTokenMode, setResetTokenMode] = useState<boolean>(() => {
+    const hash = window.location.hash || '';
+    return hash.includes('reset-token=');
+  });
+  const [resetTokenInput, setResetTokenInput] = useState<string>(() => {
+    const hash = window.location.hash || '';
+    const m = hash.match(/reset-token=([^&]+)/);
+    return m ? decodeURIComponent(m[1]) : '';
+  });
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
   const [recoveryEmail, setRecoveryEmail] = useState('');
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [recoverySuccessMessage, setRecoverySuccessMessage] = useState<string | null>(null);
@@ -313,6 +325,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const handleSelectPortal = (portal: AuthPortalType) => {
     setActivePortal(portal);
     setIsForgotPasswordOpen(false);
+    setResetTokenMode(false);
     clearErrors();
     if (portal === 'student') {
       setStudentSubMode('signin');
@@ -637,15 +650,61 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     }
   };
 
+  const handleTokenPasswordResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isRecoverySubmitting) return;
+    setRecoveryError(null);
+    setRecoverySuccessMessage(null);
+
+    if (!resetTokenInput.trim()) {
+      setRecoveryError('Please enter your single-use password setup or reset token.');
+      return;
+    }
+    if (resetNewPassword.length < 6) {
+      setRecoveryError('New password must be at least 6 characters long.');
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setRecoveryError('Confirmation password does not match.');
+      return;
+    }
+
+    setIsRecoverySubmitting(true);
+    try {
+      const res = await resetPasswordWithTokenApi({
+        token: resetTokenInput.trim(),
+        newPassword: resetNewPassword,
+        confirmPassword: resetConfirmPassword
+      });
+      if (res.user.institutionId) {
+        institutionalStore.switchInstitution(res.user.institutionId);
+      }
+      if (window.location.hash.includes('reset-token=')) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+      setRecoverySuccessMessage(res.message);
+      onLogin(res.user);
+    } catch (err) {
+      setRecoveryError(
+        err instanceof Error ? err.message : 'Unable to verify token or update password.'
+      );
+    } finally {
+      setIsRecoverySubmitting(false);
+    }
+  };
+
   const isMultiColumnForm =
     !isForgotPasswordOpen &&
+    !resetTokenMode &&
     ((activePortal === 'student' && studentSubMode === 'signup') ||
       (activePortal === 'faculty' && facultySubMode === 'activate') ||
       (activePortal === 'admin' && adminSubMode === 'register-university'));
 
   const cardWidthClass = isMultiColumnForm ? 'max-w-[560px]' : 'max-w-[460px]';
 
-  const activeHeading = isForgotPasswordOpen
+  const activeHeading = resetTokenMode
+    ? 'Set institutional password'
+    : isForgotPasswordOpen
     ? 'Reset your password'
     : activePortal === 'student' && studentSubMode === 'signup'
     ? 'Create student account'
@@ -725,7 +784,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           </div>
 
           {/* Clean Hairline Underline Mode Switcher (No Double-Stacked Gray Boxes) */}
-          {!isForgotPasswordOpen && activePortal === 'student' && (
+          {!isForgotPasswordOpen && !resetTokenMode && activePortal === 'student' && (
             <div
               role="group"
               aria-label="Student authentication mode"
@@ -762,7 +821,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             </div>
           )}
 
-          {!isForgotPasswordOpen && activePortal === 'br' && (
+          {!isForgotPasswordOpen && !resetTokenMode && activePortal === 'br' && (
             <div
               role="group"
               aria-label="Batch Representative authentication mode"
@@ -778,7 +837,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             </div>
           )}
 
-          {!isForgotPasswordOpen && activePortal === 'faculty' && (
+          {!isForgotPasswordOpen && !resetTokenMode && activePortal === 'faculty' && (
             <div
               role="group"
               aria-label="Faculty authentication mode"
@@ -815,7 +874,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             </div>
           )}
 
-          {!isForgotPasswordOpen && activePortal === 'admin' && (
+          {!isForgotPasswordOpen && !resetTokenMode && activePortal === 'admin' && (
             <div
               role="group"
               aria-label="Admin authentication mode"
@@ -884,9 +943,131 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           )}
 
           {/* =========================================================
+              VIEW 0A: SINGLE-USE TOKEN PASSWORD SETUP / RESET
+             ========================================================= */}
+          {resetTokenMode && (
+            <form onSubmit={handleTokenPasswordResetSubmit} className="space-y-4" noValidate>
+              {recoveryError && (
+                <div
+                  role="alert"
+                  className="p-3.5 rounded-xl bg-[#FDE8E8] border border-[#F5B5B5] text-[#8B1E1E] text-xs"
+                >
+                  {recoveryError}
+                </div>
+              )}
+
+              {recoverySuccessMessage && (
+                <div
+                  role="status"
+                  className="p-3.5 rounded-xl bg-[#DCFCE7] border border-[#86EFAC] text-[#14532D] text-xs leading-relaxed"
+                >
+                  {recoverySuccessMessage}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="reset-token-input"
+                  className="block text-xs font-semibold text-[#171717]"
+                >
+                  One-Time Setup / Reset Token
+                </label>
+                <div className="input-group-field h-11 px-3.5">
+                  <input
+                    id="reset-token-input"
+                    type="text"
+                    required
+                    placeholder="Paste your single-use setup token"
+                    value={resetTokenInput}
+                    onChange={e => {
+                      setResetTokenInput(e.target.value);
+                      setRecoveryError(null);
+                    }}
+                    className="text-xs font-mono-tabular w-full"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="reset-new-password"
+                  className="block text-xs font-semibold text-[#171717]"
+                >
+                  New Password
+                </label>
+                <div className="input-group-field h-11 px-3.5">
+                  <input
+                    id="reset-new-password"
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    placeholder="Min. 6 characters"
+                    value={resetNewPassword}
+                    onChange={e => {
+                      setResetNewPassword(e.target.value);
+                      setRecoveryError(null);
+                    }}
+                    className="text-sm font-mono-tabular w-full"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="reset-confirm-password"
+                  className="block text-xs font-semibold text-[#171717]"
+                >
+                  Confirm New Password
+                </label>
+                <div className="input-group-field h-11 px-3.5">
+                  <input
+                    id="reset-confirm-password"
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    placeholder="Re-enter password"
+                    value={resetConfirmPassword}
+                    onChange={e => {
+                      setResetConfirmPassword(e.target.value);
+                      setRecoveryError(null);
+                    }}
+                    className="text-sm font-mono-tabular w-full"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-center gap-2.5 pt-1">
+                <button
+                  type="submit"
+                  disabled={isRecoverySubmitting}
+                  className="w-full sm:flex-1 btn-primary h-11 text-xs sm:text-sm font-semibold justify-center"
+                >
+                  {isRecoverySubmitting ? 'Updating Password...' : 'Set Password & Sign In'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetTokenMode(false);
+                    setIsForgotPasswordOpen(false);
+                    setRecoveryError(null);
+                    if (window.location.hash.includes('reset-token=')) {
+                      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+                    }
+                  }}
+                  className="w-full sm:w-auto btn-secondary h-11 px-4 text-xs sm:text-sm font-semibold justify-center"
+                >
+                  Return to Sign In
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* =========================================================
               VIEW 0: FORGOT PASSWORD RECOVERY VIEW
              ========================================================= */}
-          {isForgotPasswordOpen && (
+          {!resetTokenMode && isForgotPasswordOpen && (
             <form onSubmit={handleForgotPasswordSubmit} className="space-y-4" noValidate>
               {recoveryError && (
                 <div
@@ -952,13 +1133,27 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   Return to Sign In
                 </button>
               </div>
+              <div className="pt-1 text-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsForgotPasswordOpen(false);
+                    setResetTokenMode(true);
+                    setRecoveryError(null);
+                  }}
+                  className="text-xs font-medium text-[#57564F] hover:text-[#171717] underline cursor-pointer"
+                >
+                  Already have a setup or reset token? Enter token
+                </button>
+              </div>
             </form>
           )}
 
           {/* =========================================================
               FORM A: STUDENT SIGN UP (University-Scoped)
              ========================================================= */}
-          {!isForgotPasswordOpen &&
+          {!resetTokenMode &&
+            !isForgotPasswordOpen &&
             activePortal === 'student' &&
             studentSubMode === 'signup' && (
               <form
@@ -1312,7 +1507,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           {/* =========================================================
               FORM B: FACULTY PROFILE ACTIVATION
              ========================================================= */}
-          {!isForgotPasswordOpen &&
+          {!resetTokenMode &&
+            !isForgotPasswordOpen &&
             activePortal === 'faculty' &&
             facultySubMode === 'activate' && (
               <form
@@ -1573,7 +1769,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           {/* =========================================================
               FORM C: ADMIN — ONBOARD NEW UNIVERSITY TENANT
              ========================================================= */}
-          {!isForgotPasswordOpen &&
+          {!resetTokenMode &&
+            !isForgotPasswordOpen &&
             activePortal === 'admin' &&
             adminSubMode === 'register-university' && (
               <form
@@ -1861,7 +2058,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           {/* =========================================================
               FORM D: SIGN-IN FORM (With Real-Time University Detection)
              ========================================================= */}
-          {!isForgotPasswordOpen && !isMultiColumnForm && (
+          {!resetTokenMode && !isForgotPasswordOpen && !isMultiColumnForm && (
             <form
               id={`role-panel-${activePortal}`}
               onSubmit={handleLoginSubmit}

@@ -13,13 +13,18 @@ from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     ADMIN_ROLES,
     CATALOG_MANAGER_ROLES,
+    DEPARTMENT_SCOPED_MANAGER_ROLES,
+    assert_department_access,
     assert_institution_access,
+    get_authorized_department_ids,
     get_query_param,
+    is_department_admin,
     load_university_optimization_inputs,
     normalize_generation_scope,
     parse_json_body,
     raise_supabase_http_error,
     require_auth_user,
+    require_scheduling_ready_institution,
     resolve_batch_department_id,
     safe_select_optional,
     scoped_uni_id,
@@ -212,6 +217,26 @@ def load_version_generation_scope(
         allow_empty_batches=True,
     )
     return normalized, scope_source
+
+
+def _assert_department_version_access(
+    client: Any,
+    uni_id: str,
+    auth_user: Dict[str, Any],
+    existing_version: Dict[str, Any],
+    action_label: str = "timetable versions",
+) -> Dict[str, Any]:
+    target_scope, _ = load_version_generation_scope(client, uni_id, existing_version)
+    if is_department_admin(auth_user):
+        if str(target_scope.get("mode") or "whole_university") != "department_wise":
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": f"Access denied: Department Administrators can only manage department-scoped {action_label}."
+                },
+            )
+        assert_department_access(auth_user, target_scope.get("departmentId"), action_label)
+    return target_scope
 
 
 def scopes_overlap(scope_a: Dict[str, Any], scope_b: Dict[str, Any]) -> bool:
@@ -412,13 +437,30 @@ def list_timetable_versions(request: Request) -> Dict[str, Any]:
         entries_by_ver[e["timetable_version_id"]].append(e)
 
     snapshot_by_ver: Dict[str, Any] = {}
+    scope_by_ver: Dict[str, Dict[str, Any]] = {}
     for run in opt_runs:
-        if run.get("timetable_version_id") and run.get("assignments_snapshot"):
-            snapshot_by_ver[run["timetable_version_id"]] = run["assignments_snapshot"]
+        vid = run.get("timetable_version_id")
+        if vid and run.get("assignments_snapshot"):
+            snapshot_by_ver[vid] = run["assignments_snapshot"]
+        if vid and isinstance(run.get("parameters"), dict) and isinstance(run["parameters"].get("scope"), dict):
+            scope_by_ver[vid] = run["parameters"]["scope"]
+
+    role = str(auth_user.get("role") or "").lower()
+    auth_depts = set(get_authorized_department_ids(auth_user)) if is_department_admin(auth_user) else set()
 
     enriched = []
     for v in versions:
         v_id = v["id"]
+        v_status = str(v.get("status") or "").lower()
+        if role in ("student", "br", "faculty") and v_status != "published":
+            continue
+        if role == "department_admin" and v_status != "published":
+            v_scope = scope_by_ver.get(v_id)
+            if v_scope is None:
+                v_scope, _ = load_version_generation_scope(client, uni_id, v)
+            if str(v_scope.get("mode") or "") != "department_wise" or str(v_scope.get("departmentId") or "") not in auth_depts:
+                continue
+
         entries_payload = snapshot_by_ver.get(v_id) or entries_by_ver.get(v_id, [])
         enriched.append(
             {
@@ -443,7 +485,7 @@ def list_timetable_versions(request: Request) -> Dict[str, Any]:
 
 @router.post("/api/timetables/{versionId}/publish")
 def publish_timetable_version(versionId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=ADMIN_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=[*ADMIN_ROLES, "department_admin"])
     current_iso = now_iso()
     client = require_supabase_client()
 
@@ -453,6 +495,8 @@ def publish_timetable_version(versionId: str, request: Request) -> Dict[str, Any
             raise HTTPException(status_code=404, detail={"error": "Timetable version not found."})
         assert_institution_access(auth_user, existing.get("institution_id"))
         target_uni_id = str(existing.get("institution_id") or auth_user.get("institutionId") or "")
+        require_scheduling_ready_institution(client, target_uni_id)
+        target_scope = _assert_department_version_access(client, target_uni_id, auth_user, existing, "timetable publishing")
 
         hard_count = int(existing.get("hard_violations_count") or 0)
         if hard_count > 0:
@@ -474,7 +518,6 @@ def publish_timetable_version(versionId: str, request: Request) -> Dict[str, Any
                 detail={"error": f"Cannot publish timetable '{existing['name']}' because it has no scheduled entries."},
             )
 
-        target_scope, _ = load_version_generation_scope(client, target_uni_id, existing)
         cross_conflicts = find_cross_scope_published_conflicts(
             client,
             target_uni_id,
@@ -562,7 +605,7 @@ def publish_timetable_version(versionId: str, request: Request) -> Dict[str, Any
 
 @router.post("/api/timetables/{versionId}/restore")
 def restore_timetable_version(versionId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=ADMIN_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=[*ADMIN_ROLES, "department_admin"])
     current_iso = now_iso()
     client = require_supabase_client()
 
@@ -572,6 +615,8 @@ def restore_timetable_version(versionId: str, request: Request) -> Dict[str, Any
             raise HTTPException(status_code=404, detail={"error": "Timetable version not found."})
         assert_institution_access(auth_user, existing.get("institution_id"))
         target_uni_id = existing["institution_id"]
+        require_scheduling_ready_institution(client, target_uni_id)
+        target_scope = _assert_department_version_access(client, target_uni_id, auth_user, existing, "timetable restoration")
 
         entries = client.select("timetable_entries", filters={"timetable_version_id": f"eq.{versionId}"})
         if not entries:
@@ -580,7 +625,6 @@ def restore_timetable_version(versionId: str, request: Request) -> Dict[str, Any
                 detail={"error": f"Cannot restore empty timetable version '{existing['name']}'."},
             )
 
-        target_scope, _ = load_version_generation_scope(client, target_uni_id, existing)
         cross_conflicts = find_cross_scope_published_conflicts(
             client,
             target_uni_id,
@@ -651,7 +695,7 @@ def restore_timetable_version(versionId: str, request: Request) -> Dict[str, Any
 
 @router.patch("/api/timetables/{versionId}/entries")
 async def update_timetable_version_entries(versionId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     current_iso = now_iso()
     client = require_supabase_client()
@@ -662,6 +706,7 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
             raise HTTPException(status_code=404, detail={"error": "Timetable version not found."})
         assert_institution_access(auth_user, existing.get("institution_id"))
         target_uni_id = existing["institution_id"]
+        _assert_department_version_access(client, target_uni_id, auth_user, existing, "timetable entry edits")
 
         updates_list: List[Dict[str, Any]] = []
         if isinstance(body.get("updates"), list):
@@ -1025,7 +1070,7 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
 
 @router.delete("/api/timetables/{versionId}")
 def delete_timetable_version(versionId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=ADMIN_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     client = require_supabase_client()
     try:
         existing = client.select_one("timetable_versions", filters={"id": f"eq.{versionId}"})
@@ -1033,6 +1078,7 @@ def delete_timetable_version(versionId: str, request: Request) -> Dict[str, Any]
             raise HTTPException(status_code=404, detail={"error": "Timetable version not found."})
         assert_institution_access(auth_user, existing.get("institution_id"))
         target_uni_id = existing["institution_id"]
+        _assert_department_version_access(client, target_uni_id, auth_user, existing, "timetable versions")
 
         if str(existing.get("status") or "").lower() == "published":
             raise HTTPException(
@@ -1360,13 +1406,14 @@ def get_timetable_validation_report(versionId: str, request: Request) -> Dict[st
 
 @router.post("/api/timetables/{versionId}/validate")
 def run_timetable_validation(versionId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     client = require_supabase_client()
     try:
         version_row = client.select_one("timetable_versions", filters={"id": f"eq.{versionId}"})
         if not version_row:
             raise HTTPException(status_code=404, detail={"error": "Timetable version not found."})
         assert_institution_access(auth_user, version_row.get("institution_id"))
+        _assert_department_version_access(client, version_row["institution_id"], auth_user, version_row, "timetable validation")
 
         rep = _generate_and_store_validation_report(client, version_row["institution_id"], versionId)
         write_audit_log(

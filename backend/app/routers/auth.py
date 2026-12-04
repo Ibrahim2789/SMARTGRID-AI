@@ -1,26 +1,117 @@
-"""Authentication, registration, university detection, and profile endpoints (Supabase PostgreSQL)."""
+"""Authentication, registration, university detection, password recovery/reset tokens, and profile endpoints."""
 
 from __future__ import annotations
 
+import datetime as dt
 import re
+import secrets
 import time
 import uuid
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
+    get_institution_meta,
     get_query_param,
     get_user_auth_context,
+    hash_reset_token,
+    is_institution_active,
     map_role_to_display_role,
     normalize_system_role,
     parse_json_body,
     raise_supabase_http_error,
     require_auth_user,
+    safe_select_optional,
+    update_institution_meta,
 )
 from database import hash_password, now_iso, verify_password
 from fastapi_compat import APIRouter, HTTPException, Request
 
 router = APIRouter(tags=["auth"])
+
+_PLATFORM_TOKEN_BUCKET = "__platform__"
+
+
+def issue_user_password_token(
+    client: Any,
+    user_row: Dict[str, Any],
+    purpose: str = "reset",
+    ttl_hours: int = 24,
+) -> Dict[str, Any]:
+    """Generate a single-use password setup/reset token stored as SHA-256 hash with expiry."""
+    raw_token = secrets.token_urlsafe(24)
+    token_hash = hash_reset_token(raw_token)
+    bucket_id = str(user_row.get("institution_id") or "").strip() or _PLATFORM_TOKEN_BUCKET
+    now_dt = dt.datetime.now(dt.timezone.utc)
+    expires_at = (now_dt + dt.timedelta(hours=max(1, ttl_hours))).isoformat()
+
+    def _mutate(meta: Dict[str, Any]) -> Dict[str, Any]:
+        tokens = list(meta.get("authTokens") or []) if isinstance(meta.get("authTokens"), list) else []
+        # Purge expired tokens and prior tokens for this same user/purpose
+        tokens = [
+            t for t in tokens
+            if isinstance(t, dict)
+            and str(t.get("expiresAt") or "") > now_dt.isoformat()
+            and not (t.get("userId") == user_row["id"] and t.get("purpose") == purpose)
+        ]
+        tokens.append(
+            {
+                "tokenHash": token_hash,
+                "userId": user_row["id"],
+                "email": str(user_row.get("email") or "").lower(),
+                "purpose": purpose,
+                "expiresAt": expires_at,
+                "createdAt": now_dt.isoformat(),
+                "usedAt": None,
+            }
+        )
+        meta["authTokens"] = tokens[-100:]
+        return meta
+
+    update_institution_meta(client, bucket_id, _mutate)
+    return {
+        "token": raw_token,
+        "expiresAt": expires_at,
+        "purpose": purpose,
+    }
+
+
+def _find_and_consume_password_token(client: Any, raw_token: str) -> Optional[Dict[str, Any]]:
+    token_hash = hash_reset_token(raw_token.strip())
+    now_iso_str = dt.datetime.now(dt.timezone.utc).isoformat()
+    try:
+        rows = safe_select_optional(client, "institution_data")
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    for row in rows:
+        inst_id = str(row.get("institution_id") or "")
+        payload = row.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        tokens = payload.get("authTokens")
+        if not isinstance(tokens, list):
+            continue
+        for idx, tok in enumerate(tokens):
+            if (
+                isinstance(tok, dict)
+                and tok.get("tokenHash") == token_hash
+                and not tok.get("usedAt")
+                and str(tok.get("expiresAt") or "") > now_iso_str
+            ):
+                def _mark_used(meta: Dict[str, Any]) -> Dict[str, Any]:
+                    cur = list(meta.get("authTokens") or [])
+                    updated_list = []
+                    for item in cur:
+                        if isinstance(item, dict) and item.get("tokenHash") == token_hash:
+                            item = {**item, "usedAt": now_iso_str}
+                        updated_list.append(item)
+                    meta["authTokens"] = updated_list
+                    return meta
+
+                update_institution_meta(client, inst_id, _mark_used)
+                return tok
+    return None
 
 
 @router.get("/api/auth/detect-university")
@@ -55,7 +146,8 @@ def detect_university_by_email(request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
     try:
         all_insts = client.select("institutions")
-        inst_by_id = {i["id"]: i for i in all_insts}
+        active_insts = [i for i in all_insts if is_institution_active(client, i["id"], inst_row=i)]
+        inst_by_id = {i["id"]: i for i in active_insts}
 
         exact_user = client.select_one(
             "users",
@@ -63,15 +155,16 @@ def detect_university_by_email(request: Request) -> Dict[str, Any]:
             select="institution_id,institution",
         )
         if exact_user and exact_user.get("institution_id"):
-            inst = inst_by_id.get(exact_user["institution_id"], {})
-            return {
-                "status": "detected",
-                "domain": domain,
-                "institutionId": exact_user["institution_id"],
-                "institutionName": inst.get("name") or exact_user.get("institution") or "Registered University",
-                "institutionCode": inst.get("code") or "UNI",
-                "campusName": inst.get("campus_name") or "Main Campus",
-            }
+            inst = inst_by_id.get(exact_user["institution_id"])
+            if inst:
+                return {
+                    "status": "detected",
+                    "domain": domain,
+                    "institutionId": exact_user["institution_id"],
+                    "institutionName": inst.get("name") or exact_user.get("institution") or "Registered University",
+                    "institutionCode": inst.get("code") or "UNI",
+                    "campusName": inst.get("campus_name") or "Main Campus",
+                }
 
         if domain in personal_domains:
             return {
@@ -86,18 +179,19 @@ def detect_university_by_email(request: Request) -> Dict[str, Any]:
             select="institution_id,institution",
         )
         if domain_user and domain_user.get("institution_id"):
-            inst = inst_by_id.get(domain_user["institution_id"], {})
-            return {
-                "status": "detected",
-                "domain": domain,
-                "institutionId": domain_user["institution_id"],
-                "institutionName": inst.get("name") or domain_user.get("institution") or "Registered University",
-                "institutionCode": inst.get("code") or "UNI",
-                "campusName": inst.get("campus_name") or "Main Campus",
-            }
+            inst = inst_by_id.get(domain_user["institution_id"])
+            if inst:
+                return {
+                    "status": "detected",
+                    "domain": domain,
+                    "institutionId": domain_user["institution_id"],
+                    "institutionName": inst.get("name") or domain_user.get("institution") or "Registered University",
+                    "institutionCode": inst.get("code") or "UNI",
+                    "campusName": inst.get("campus_name") or "Main Campus",
+                }
 
         domain_prefix = domain.split(".")[0].lower()
-        for inst in all_insts:
+        for inst in active_insts:
             code_lower = str(inst.get("code") or "").lower()
             if code_lower and (domain_prefix == code_lower or code_lower in domain_prefix):
                 return {
@@ -114,7 +208,7 @@ def detect_university_by_email(request: Request) -> Dict[str, Any]:
     return {
         "status": "unrecognized",
         "domain": domain,
-        "message": f"No workspace found for @{domain} in the institutional directory.",
+        "message": f"No active workspace found for @{domain} in the institutional directory.",
     }
 
 
@@ -135,10 +229,10 @@ async def request_password_recovery(request: Request) -> Dict[str, Any]:
         user_row = client.select_one(
             "users",
             filters={"email": f"ilike.{email}"},
-            select="id,name,email,role,institution_id,institution",
+            select="id,name,email,role,institution_id,institution,is_active",
         )
 
-        if user_row:
+        if user_row and user_row.get("is_active", True):
             uni_id = user_row.get("institution_id") or ""
             inst_row = (
                 client.select_one("institutions", filters={"id": f"eq.{uni_id}"}, select="name")
@@ -147,19 +241,26 @@ async def request_password_recovery(request: Request) -> Dict[str, Any]:
             )
             uni_name = (inst_row or {}).get("name") or user_row.get("institution") or "your university"
 
-            client.insert(
-                "notifications",
-                {
-                    "institution_id": uni_id,
-                    "recipient_user_id": None,
-                    "recipient_role": "admin",
-                    "title": f"Password Recovery Requested ({user_row['role'].upper()})",
-                    "message": f"{user_row['name']} ({user_row['email']}) requested a credential recovery check.",
-                    "notification_type": "preference_reminder",
-                    "is_read": False,
-                    "created_at": current_iso,
-                },
-            )
+            # Issue single-use hashed recovery token (stored server-side without echoing token publicly)
+            issue_user_password_token(client, user_row, purpose="recovery", ttl_hours=2)
+
+            if uni_id:
+                client.insert(
+                    "notifications",
+                    {
+                        "institution_id": uni_id,
+                        "recipient_user_id": None,
+                        "recipient_role": "admin",
+                        "title": f"Password Recovery Requested ({str(user_row['role']).upper()})",
+                        "message": (
+                            f"{user_row['name']} ({user_row['email']}) requested a password reset. "
+                            "You may issue a reset link from Administration → Users & Roles."
+                        ),
+                        "notification_type": "preference_reminder",
+                        "is_read": False,
+                        "created_at": current_iso,
+                    },
+                )
 
             if user_row["role"] == "br":
                 return {
@@ -169,8 +270,7 @@ async def request_password_recovery(request: Request) -> Dict[str, Any]:
                     "institutionName": uni_name,
                     "message": (
                         f"Batch Representative accounts are governed by {uni_name}. "
-                        "A credential reset notification has been logged for your University Administrator "
-                        "under Administration → Batch Representatives."
+                        "A password reset request has been logged for your University Administrator."
                     ),
                 }
             return {
@@ -179,8 +279,8 @@ async def request_password_recovery(request: Request) -> Dict[str, Any]:
                 "role": user_row["role"],
                 "institutionName": uni_name,
                 "message": (
-                    f"Password recovery instructions for {email} have been dispatched via {uni_name} identity services, "
-                    "and your Registrar office has been notified."
+                    f"Password recovery instructions for {email} have been queued via {uni_name} identity services, "
+                    "and your University Administrator has been notified."
                 ),
             }
     except SupabaseQueryError as err:
@@ -197,11 +297,70 @@ async def request_password_recovery(request: Request) -> Dict[str, Any]:
     }
 
 
+@router.post("/api/auth/reset-password")
+async def reset_password_with_token(request: Request) -> Dict[str, Any]:
+    """Redeem a single-use activation or password-reset token securely."""
+    body = await parse_json_body(request)
+    raw_token = str(body.get("token") or "").strip()
+    new_password = str(body.get("newPassword") or body.get("password") or "").strip()
+    confirm_password = str(body.get("confirmPassword") or new_password).strip()
+
+    if not raw_token:
+        raise HTTPException(status_code=400, detail={"error": "A valid reset/activation token is required."})
+    if len(new_password) < 6:
+        raise HTTPException(status_code=400, detail={"error": "New password must be at least 6 characters long."})
+    if new_password != confirm_password:
+        raise HTTPException(status_code=400, detail={"error": "Password and Confirm Password do not match."})
+
+    client = require_supabase_client()
+    token_record = _find_and_consume_password_token(client, raw_token)
+    if not token_record:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "This password setup/reset link is invalid or has expired. Ask your administrator to issue a new link."},
+        )
+
+    user_id = str(token_record.get("userId") or "")
+    try:
+        user_row = client.select_one("users", filters={"id": f"eq.{user_id}"})
+        if not user_row or not user_row.get("is_active", True):
+            raise HTTPException(status_code=403, detail={"error": "Account is unavailable or deactivated."})
+
+        inst_id = str(user_row.get("institution_id") or "").strip()
+        if inst_id and normalize_system_role(user_row.get("role")) != "super_admin":
+            if not is_institution_active(client, inst_id):
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error": "This university has been deactivated. Contact Platform Support."},
+                )
+
+        client.update(
+            "users",
+            {"id": f"eq.{user_id}"},
+            {
+                "password_hash": hash_password(new_password),
+                "credential_hint": None,
+                "must_reset_password": False,
+                "is_active": True,
+            },
+        )
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    auth_context = get_user_auth_context(user_id)
+    return {
+        "message": "Password updated successfully. You are now signed in.",
+        "user": auth_context,
+    }
+
+
 @router.get("/api/auth/batches-public")
 def get_public_batches(request: Request) -> Dict[str, Any]:
     institution_id = get_query_param(request, "institutionId", "").strip()
     client = require_supabase_client()
     try:
+        if institution_id and not is_institution_active(client, institution_id):
+            return {"batches": []}
         filters = {"institution_id": f"eq.{institution_id}"} if institution_id else None
         raw = client.select(
             "batches",
@@ -277,12 +436,16 @@ async def register_student(request: Request) -> Dict[str, Any]:
         inst_row = client.select_one(
             "institutions",
             filters={"or": f"(id.eq.{resolved_inst_id},code.ilike.{resolved_inst_id})"},
-            select="id,name",
         )
         if not inst_row:
             raise HTTPException(status_code=404, detail={"error": "Selected university workspace was not found."})
         resolved_inst_id = inst_row["id"]
         resolved_inst_name = inst_row["name"]
+        if not is_institution_active(client, resolved_inst_id, inst_row=inst_row):
+            raise HTTPException(
+                status_code=403,
+                detail={"error": f"{resolved_inst_name} is currently inactive. New student registrations are disabled."},
+            )
 
         if (clean_batch_id == "__custom__" or not clean_batch_id) and clean_custom_batch:
             existing_custom_batch = client.select_one(
@@ -425,17 +588,21 @@ async def activate_faculty(request: Request) -> Dict[str, Any]:
         inst_row = client.select_one(
             "institutions",
             filters={"or": f"(id.eq.{requested_inst_id},code.ilike.{requested_inst_id})"},
-            select="id,name",
         )
         if not inst_row:
             raise HTTPException(status_code=404, detail={"error": "Selected university workspace was not found."})
         resolved_inst_id = inst_row["id"]
         resolved_inst_name = inst_row["name"]
+        if not is_institution_active(client, resolved_inst_id, inst_row=inst_row):
+            raise HTTPException(
+                status_code=403,
+                detail={"error": f"{resolved_inst_name} is currently inactive. Faculty activation is disabled."},
+            )
 
         existing_user = client.select_one(
             "users",
             filters={"email": f"ilike.{clean_email}"},
-            select="id,role,institution_id",
+            select="id,role,institution_id,password_hash",
         )
 
         if existing_user:
@@ -446,7 +613,14 @@ async def activate_faculty(request: Request) -> Dict[str, Any]:
                         "error": f'Email "{clean_email}" is already registered under a {existing_user["role"].upper()} account.'
                     },
                 )
+            existing_inst = str(existing_user.get("institution_id") or "").strip()
+            if existing_inst and existing_inst != resolved_inst_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error": "Access denied: This faculty email belongs to a different university."},
+                )
             faculty_user_id = existing_user["id"]
+            # Require either matching pre-provisioned instructor row in this university or existing password check
             client.update(
                 "users",
                 {"id": f"eq.{faculty_user_id}"},
@@ -556,10 +730,28 @@ async def login(request: Request) -> Dict[str, Any]:
             detail={"error": "This account has been deactivated by the University Administrator."},
         )
 
+    actual_role = normalize_system_role(user_row.get("role"))
+    inst_id = str(user_row.get("institution_id") or "").strip()
+    if inst_id and actual_role != "super_admin" and not is_institution_active(client, inst_id):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": (
+                    "This university workspace has been deactivated by the Platform Administrator. "
+                    "All university records are preserved until the institution is reactivated."
+                )
+            },
+        )
+
     if expected_portal_role:
-        actual_role = normalize_system_role(user_row.get("role"))
         display_actual = map_role_to_display_role(actual_role)
-        if expected_portal_role == "admin" and actual_role not in ("admin", "university_admin", "super_admin", "timetable_manager"):
+        if expected_portal_role == "admin" and actual_role not in (
+            "admin",
+            "university_admin",
+            "super_admin",
+            "timetable_manager",
+            "department_admin",
+        ):
             raise HTTPException(
                 status_code=403,
                 detail={

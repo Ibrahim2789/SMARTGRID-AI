@@ -12,14 +12,18 @@ from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     ADMIN_ROLES,
     CATALOG_MANAGER_ROLES,
+    assert_department_access,
     assert_institution_access,
     build_enriched_polls_for_user,
+    get_authorized_department_ids,
     get_query_param,
     get_user_auth_context,
+    is_department_admin,
     is_missing_table_error,
     parse_json_body,
     raise_supabase_http_error,
     require_auth_user,
+    resolve_batch_department_id,
     safe_json_loads,
     scoped_uni_id,
     write_audit_log,
@@ -45,6 +49,14 @@ def get_voting_overview(request: Request) -> Dict[str, Any]:
             filters={"institution_id": f"eq.{user_inst_id}"},
             order="year.desc,code.asc",
         )
+        if is_department_admin(auth_user):
+            auth_dept_ids = set(get_authorized_department_ids(auth_user))
+            depts = client.select("departments", filters={"institution_id": f"eq.{user_inst_id}"})
+            progs = client.select("academic_programs", filters={"institution_id": f"eq.{user_inst_id}"})
+            batches = [
+                b for b in batches
+                if resolve_batch_department_id(b, depts, progs) in auth_dept_ids
+            ]
         batch_ids = [b["id"] for b in batches]
         batch_id_set = set(batch_ids)
 
@@ -656,12 +668,12 @@ async def create_br_account(request: Request) -> Dict[str, Any]:
     gender_role = str(body.get("genderRole") or "").strip()
     replace_existing = bool(body.get("replaceExisting"))
 
-    if not clean_name or not clean_email or not clean_password or not batch_id or not gender_role:
+    if not clean_name or not clean_email or not batch_id or not gender_role:
         raise HTTPException(
             status_code=400,
             detail={
                 "error": (
-                    "Full name, institutional email, password, target batch, and representative "
+                    "Full name, institutional email, target batch, and representative "
                     "gender role (male/female) are required."
                 )
             },
@@ -673,7 +685,7 @@ async def create_br_account(request: Request) -> Dict[str, Any]:
             detail={"error": 'Representative role must be either "male" or "female".'},
         )
 
-    if len(clean_password) < 6:
+    if clean_password and len(clean_password) < 6:
         raise HTTPException(
             status_code=400,
             detail={"error": "BR password must be at least 6 characters long."},
@@ -723,24 +735,23 @@ async def create_br_account(request: Request) -> Dict[str, Any]:
         admin_inst_row = client.select_one("institutions", filters={"id": f"eq.{admin_inst_id}"}, select="name")
         admin_inst_name = admin_inst_row["name"] if admin_inst_row else ""
 
-        client.insert(
-            "users",
-            {
-                "id": new_user_id,
-                "name": display_label,
-                "email": clean_email,
-                "password_hash": hash_password(clean_password),
-                "role": "br",
-                "gender": gender_role,
-                "batch_id": batch_id,
-                "is_active": True,
-                "must_reset_password": True,
-                "credential_hint": None,
-                "institution": admin_inst_name,
-                "institution_id": admin_inst_id,
-                "created_at": current_iso,
-            },
-        )
+        internal_secret = clean_password or uuid.uuid4().hex + uuid.uuid4().hex
+        new_user_row = {
+            "id": new_user_id,
+            "name": display_label,
+            "email": clean_email,
+            "password_hash": hash_password(internal_secret),
+            "role": "br",
+            "gender": gender_role,
+            "batch_id": batch_id,
+            "is_active": True,
+            "must_reset_password": True,
+            "credential_hint": None,
+            "institution": admin_inst_name,
+            "institution_id": admin_inst_id,
+            "created_at": current_iso,
+        }
+        client.insert("users", new_user_row)
         client.insert(
             "br_assignments",
             {
@@ -753,6 +764,13 @@ async def create_br_account(request: Request) -> Dict[str, Any]:
                 "assigned_at": current_iso,
             },
         )
+        from app.routers.auth import issue_user_password_token
+        reset_setup = issue_user_password_token(
+            client,
+            new_user_row,
+            purpose="br_invite",
+            ttl_hours=72,
+        )
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -762,11 +780,12 @@ async def create_br_account(request: Request) -> Dict[str, Any]:
             "userId": new_user_id,
             "name": display_label,
             "email": clean_email,
-            "password": clean_password,
             "batchCode": batch_row["code"],
             "batchName": batch_row["name"],
             "genderRole": gender_role,
+            "mustResetPassword": True,
         },
+        "resetSetup": reset_setup,
     }
 
 
@@ -816,23 +835,39 @@ async def update_br_account(userId: str, request: Request) -> Dict[str, Any]:
             return {"message": f'Activated BR account "{br_user["name"]}".'}
 
         if action == "reset_password":
-            if len(new_password) < 6:
+            if new_password and len(new_password) < 6:
                 raise HTTPException(
                     status_code=400,
                     detail={"error": "New password must be at least 6 characters long."},
                 )
-            client.update(
-                "users",
-                {"id": f"eq.{userId}"},
-                {"password_hash": hash_password(new_password), "credential_hint": None, "must_reset_password": True, "is_active": True},
+            if new_password:
+                client.update(
+                    "users",
+                    {"id": f"eq.{userId}"},
+                    {"password_hash": hash_password(new_password), "credential_hint": None, "must_reset_password": True, "is_active": True},
+                )
+            else:
+                client.update(
+                    "users",
+                    {"id": f"eq.{userId}"},
+                    {"credential_hint": None, "must_reset_password": True, "is_active": True},
+                )
+            from app.routers.auth import issue_user_password_token
+            reset_setup = issue_user_password_token(
+                client,
+                br_user,
+                purpose="br_password_reset",
+                ttl_hours=48,
             )
             return {
-                "message": f'Password reset for "{br_user["name"]}".',
+                "message": f'Password reset initiated for "{br_user["name"]}".',
                 "issuedCredentials": {
+                    "userId": userId,
                     "name": br_user["name"],
                     "email": br_user["email"],
-                    "password": new_password,
+                    "mustResetPassword": True,
                 },
+                "resetSetup": reset_setup,
             }
 
         if action == "assign_slot":

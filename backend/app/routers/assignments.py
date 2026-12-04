@@ -14,12 +14,17 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     CATALOG_MANAGER_ROLES,
+    DEPARTMENT_SCOPED_MANAGER_ROLES,
     FACULTY_ROLES,
+    assert_department_access,
     assert_institution_access,
+    get_authorized_department_ids,
     get_query_param,
+    is_department_admin,
     parse_json_body,
     raise_supabase_http_error,
     require_auth_user,
+    resolve_batch_department_id,
     safe_json_loads,
     sanitize_term_id,
     scoped_uni_id,
@@ -38,7 +43,23 @@ from fastapi_compat import APIRouter, HTTPException, Request
 
 router = APIRouter(tags=["assignments"])
 
-STAFF_VIEW_ROLES = [*CATALOG_MANAGER_ROLES, *FACULTY_ROLES]
+STAFF_VIEW_ROLES = [*DEPARTMENT_SCOPED_MANAGER_ROLES, *FACULTY_ROLES]
+
+
+def _resolve_authorized_department_filter(auth_user: Dict[str, Any], requested_dept_id: str) -> str:
+    req = str(requested_dept_id or "").strip()
+    if not is_department_admin(auth_user):
+        return req
+    auth_depts = get_authorized_department_ids(auth_user)
+    if not auth_depts:
+        raise HTTPException(
+            status_code=403,
+            detail={"error": "Your Department Administrator account has no assigned department."},
+        )
+    if req and req != "all":
+        assert_department_access(auth_user, req, "department assignments")
+        return req
+    return auth_depts[0]
 
 
 def _resolve_offering_or_404(
@@ -161,10 +182,10 @@ def _rollback_offering_changes(client: Any, rollback_records: List[Tuple[str, st
 
 @router.get("/api/assignments/workspace")
 def get_assignment_workspace(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     uni_id = scoped_uni_id(auth_user, get_query_param(request, "universityId", ""))
     term_id = get_query_param(request, "termId", "")
-    department_id = get_query_param(request, "departmentId", "")
+    department_id = _resolve_authorized_department_filter(auth_user, get_query_param(request, "departmentId", ""))
     cohort_code = get_query_param(request, "cohortCode", "")
     program_id = get_query_param(request, "programId", "")
     section_id = get_query_param(request, "sectionId", "") or get_query_param(request, "batchId", "")
@@ -193,15 +214,20 @@ def get_assignment_workspace(request: Request) -> Dict[str, Any]:
 
 @router.post("/api/assignments/sync-offerings")
 async def sync_course_offerings(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
     term_id = sanitize_term_id(body.get("termId"))
-    dept_id = str(body.get("departmentId") or "").strip() or None
+    dept_id = _resolve_authorized_department_filter(auth_user, str(body.get("departmentId") or "")) or None
     course_ids = body.get("courseIds") if isinstance(body.get("courseIds"), list) else None
 
     client = require_supabase_client()
     try:
+        if is_department_admin(auth_user) and course_ids:
+            db_courses = client.select("courses", filters={"institution_id": f"eq.{uni_id}"}, select="id,department_id")
+            c_dept_map = {str(c.get("id")): c.get("department_id") for c in db_courses if c.get("id")}
+            for cid in course_ids:
+                assert_department_access(auth_user, c_dept_map.get(str(cid)), "course offerings")
         res = materialize_missing_offerings(
             client,
             uni_id,
@@ -230,7 +256,7 @@ async def sync_course_offerings(request: Request) -> Dict[str, Any]:
 
 @router.post("/api/assignments/validate")
 async def validate_offering_dry_run(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
     offering_id = str(body.get("offeringId") or "").strip()
@@ -241,6 +267,7 @@ async def validate_offering_dry_run(request: Request) -> Dict[str, Any]:
     try:
         ctx = load_institution_assignment_context(client, uni_id)
         offering = _resolve_offering_or_404(ctx, offering_id)
+        assert_department_access(auth_user, offering["hierarchy"].get("departmentId"), "course assignments")
 
         lec_rows = offering["lectureRows"]
         lab_rows = offering["labRows"]
@@ -281,7 +308,7 @@ async def validate_offering_dry_run(request: Request) -> Dict[str, Any]:
 
 @router.put("/api/assignments/offerings/{offeringId}")
 async def update_single_offering_assignment(offeringId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
     confirm_impact = bool(body.get("confirmTimetableImpact", False))
@@ -291,6 +318,7 @@ async def update_single_offering_assignment(offeringId: str, request: Request) -
     try:
         ctx = load_institution_assignment_context(client, uni_id)
         offering = _resolve_offering_or_404(ctx, offeringId)
+        assert_department_access(auth_user, offering["hierarchy"].get("departmentId"), "course assignments")
         lec_rows = offering["lectureRows"]
         lab_rows = offering["labRows"]
 
@@ -567,7 +595,7 @@ def _evaluate_bulk_plan(
 
 @router.post("/api/assignments/bulk/preview")
 async def preview_bulk_assignment(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
     offering_ids = body.get("offeringIds") if isinstance(body.get("offeringIds"), list) else []
@@ -583,6 +611,12 @@ async def preview_bulk_assignment(request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
     try:
         ctx = load_institution_assignment_context(client, uni_id)
+        if is_department_admin(auth_user):
+            _, lookup = _build_offering_groups(ctx)
+            for oid in offering_ids:
+                grp = lookup.get(str(oid))
+                if grp:
+                    assert_department_access(auth_user, grp["hierarchy"].get("departmentId"), "course assignments")
         plan = _evaluate_bulk_plan(
             ctx,
             offering_ids=[str(x) for x in offering_ids],
@@ -604,7 +638,7 @@ async def preview_bulk_assignment(request: Request) -> Dict[str, Any]:
 
 @router.post("/api/assignments/bulk/apply")
 async def apply_bulk_assignment(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
     offering_ids = body.get("offeringIds") if isinstance(body.get("offeringIds"), list) else []
@@ -627,6 +661,12 @@ async def apply_bulk_assignment(request: Request) -> Dict[str, Any]:
 
     try:
         ctx = load_institution_assignment_context(client, uni_id)
+        if is_department_admin(auth_user):
+            _, lookup = _build_offering_groups(ctx)
+            for oid in offering_ids:
+                grp = lookup.get(str(oid))
+                if grp:
+                    assert_department_access(auth_user, grp["hierarchy"].get("departmentId"), "course assignments")
         plan = _evaluate_bulk_plan(
             ctx,
             offering_ids=[str(x) for x in offering_ids],
@@ -717,7 +757,7 @@ async def apply_bulk_assignment(request: Request) -> Dict[str, Any]:
 
 @router.post("/api/assignments/copy-section")
 async def copy_section_assignments(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
     source_batch_id = str(body.get("sourceSectionId") or body.get("sourceBatchId") or "").strip()
@@ -746,6 +786,11 @@ async def copy_section_assignments(request: Request) -> Dict[str, Any]:
         batch_ids_in_uni = {b["id"] for b in ctx["batches"]}
         if source_batch_id not in batch_ids_in_uni or any(tb not in batch_ids_in_uni for tb in target_batch_ids):
             raise HTTPException(status_code=403, detail={"error": "All source and target sections must belong to this university."})
+        if is_department_admin(auth_user):
+            b_map = {str(b["id"]): b for b in ctx["batches"] if b.get("id")}
+            for bid in [source_batch_id, *target_batch_ids]:
+                b_dept = resolve_batch_department_id(b_map[bid], ctx["departments"], ctx["programs"])
+                assert_department_access(auth_user, b_dept, "section copy assignments")
 
         offerings_raw, _ = _build_offering_groups(ctx)
         source_by_course: Dict[str, Dict[str, Any]] = {}
@@ -941,7 +986,7 @@ async def copy_section_assignments(request: Request) -> Dict[str, Any]:
 
 @router.post("/api/assignments/clear")
 async def clear_offering_assignments(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
     offering_ids = [str(x).strip() for x in (body.get("offeringIds") or ([body.get("offeringId")] if body.get("offeringId") else [])) if x]
@@ -963,6 +1008,7 @@ async def clear_offering_assignments(request: Request) -> Dict[str, Any]:
         for oid in offering_ids:
             grp = lookup.get(oid)
             if grp and grp["offeringKey"] not in seen:
+                assert_department_access(auth_user, grp["hierarchy"].get("departmentId"), "course assignments")
                 seen.add(grp["offeringKey"])
                 targets.append(grp)
         if not targets:
@@ -1042,9 +1088,9 @@ async def clear_offering_assignments(request: Request) -> Dict[str, Any]:
 
 @router.get("/api/assignments/workload")
 def get_staff_workload_overview(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     uni_id = scoped_uni_id(auth_user, get_query_param(request, "universityId", ""))
-    department_id = get_query_param(request, "departmentId", "")
+    department_id = _resolve_authorized_department_filter(auth_user, get_query_param(request, "departmentId", ""))
     staff_role = get_query_param(request, "staffRole", "")
     search = get_query_param(request, "search", "").strip().lower()
 
@@ -1081,7 +1127,7 @@ def get_staff_workload_overview(request: Request) -> Dict[str, Any]:
 
 @router.get("/api/assignments/history")
 def get_assignment_history(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     uni_id = scoped_uni_id(auth_user, get_query_param(request, "universityId", ""))
     client = require_supabase_client()
     try:

@@ -22,6 +22,7 @@ import {
 import { RouteType } from './SmartGridNav';
 import { showAppPopup } from './ToastPopupHost';
 import { institutionalStore } from '../data/store';
+import { getAuthorizedDepartmentId, isDepartmentAdminRole } from '../utils/userTimetableScope';
 import { TableSkeleton, InlineButtonLoader } from './loading';
 import {
   applyBulkAssignmentApi,
@@ -100,6 +101,8 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
 }) => {
   const institutionId =
     currentUser.institutionId || institutionalStore.getCurrentInstitutionId();
+  const isDeptAdmin = isDepartmentAdminRole(currentUser);
+  const authorizedDeptId = getAuthorizedDepartmentId(currentUser);
 
   // Workspace API data & loading states
   const [workspace, setWorkspace] = useState<AssignmentWorkspaceResponseDTO | null>(null);
@@ -112,7 +115,9 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
 
   // Cascading hierarchy & table filters
   const [termFilter, setTermFilter] = useState('all');
-  const [deptFilter, setDeptFilter] = useState('all');
+  const [deptFilter, setDeptFilter] = useState(() =>
+    isDeptAdmin && authorizedDeptId ? authorizedDeptId : 'all'
+  );
   const [cohortFilter, setCohortFilter] = useState('all');
   const [programFilter, setProgramFilter] = useState('all');
   const [sectionFilter, setSectionFilter] = useState('all');
@@ -171,7 +176,9 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
   const [impactConfirm, setImpactConfirm] = useState<PendingImpactConfirm | null>(null);
 
   // Staff Workload Overview tab filters & detail
-  const [workloadDeptFilter, setWorkloadDeptFilter] = useState('all');
+  const [workloadDeptFilter, setWorkloadDeptFilter] = useState(() =>
+    isDeptAdmin && authorizedDeptId ? authorizedDeptId : 'all'
+  );
   const [workloadRoleFilter, setWorkloadRoleFilter] = useState('all');
   const [workloadSearch, setWorkloadSearch] = useState('');
   const [selectedStaffForDetail, setSelectedStaffForDetail] = useState<StaffWorkloadDTO | null>(null);
@@ -242,6 +249,13 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
   );
 
   useEffect(() => {
+    if (isDeptAdmin && authorizedDeptId) {
+      if (deptFilter !== authorizedDeptId) setDeptFilter(authorizedDeptId);
+      if (workloadDeptFilter !== authorizedDeptId) setWorkloadDeptFilter(authorizedDeptId);
+    }
+  }, [isDeptAdmin, authorizedDeptId, deptFilter, workloadDeptFilter]);
+
+  useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
 
@@ -296,6 +310,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
 
   // Reset downstream filters smoothly when upstream changes
   const handleDepartmentChange = (val: string) => {
+    if (isDeptAdmin && authorizedDeptId) return;
     setDeptFilter(val);
     setCohortFilter('all');
     setProgramFilter('all');
@@ -1052,15 +1067,18 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                   </label>
                   <select
                     value={deptFilter}
+                    disabled={isDeptAdmin && Boolean(authorizedDeptId)}
                     onChange={e => handleDepartmentChange(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded focus:outline-none focus:border-[#171717]"
+                    className="w-full px-2.5 py-1.5 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded focus:outline-none focus:border-[#171717] disabled:opacity-75"
                   >
-                    <option value="all">All Departments</option>
-                    {(hierarchy?.departments || []).map(d => (
-                      <option key={d.id} value={d.id}>
-                        {d.code} — {d.name}
-                      </option>
-                    ))}
+                    {!(isDeptAdmin && authorizedDeptId) && <option value="all">All Departments</option>}
+                    {(hierarchy?.departments || [])
+                      .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                      .map(d => (
+                        <option key={d.id} value={d.id}>
+                          {d.code} — {d.name}
+                        </option>
+                      ))}
                   </select>
                 </div>
 
@@ -1454,15 +1472,20 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                   </label>
                   <select
                     value={workloadDeptFilter}
-                    onChange={e => setWorkloadDeptFilter(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded"
+                    disabled={isDeptAdmin && Boolean(authorizedDeptId)}
+                    onChange={e => {
+                      if (!(isDeptAdmin && authorizedDeptId)) setWorkloadDeptFilter(e.target.value);
+                    }}
+                    className="w-full px-2.5 py-1.5 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded disabled:opacity-75"
                   >
-                    <option value="all">All Departments</option>
-                    {(hierarchy?.departments || []).map(d => (
-                      <option key={d.id} value={d.id}>
-                        {d.code} — {d.name}
-                      </option>
-                    ))}
+                    {!(isDeptAdmin && authorizedDeptId) && <option value="all">All Departments</option>}
+                    {(hierarchy?.departments || [])
+                      .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                      .map(d => (
+                        <option key={d.id} value={d.id}>
+                          {d.code} — {d.name}
+                        </option>
+                      ))}
                   </select>
                 </div>
                 <div>

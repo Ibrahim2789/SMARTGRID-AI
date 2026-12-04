@@ -32,9 +32,23 @@ export interface AuthenticatedVotingUser {
   name: string;
   email: string;
   role: string;
-  systemRole?: 'admin' | 'university_admin' | 'super_admin' | 'timetable_manager' | 'br' | 'student' | 'faculty';
+  systemRole?:
+    | 'admin'
+    | 'university_admin'
+    | 'super_admin'
+    | 'timetable_manager'
+    | 'department_admin'
+    | 'br'
+    | 'student'
+    | 'faculty';
   institution?: string;
   institutionId?: string;
+  departmentId?: string | null;
+  departmentIds?: string[];
+  departmentName?: string | null;
+  institutionActive?: boolean;
+  onboardingCompleted?: boolean;
+  mustResetPassword?: boolean;
   batchId?: string | null;
   batchCode?: string | null;
   batchName?: string | null;
@@ -43,6 +57,12 @@ export interface AuthenticatedVotingUser {
   section?: string | null;
   isActive?: boolean;
   token?: string;
+}
+
+export interface PasswordTokenSetupDTO {
+  token: string;
+  expiresAt: string;
+  purpose: string;
 }
 
 export interface PublicBatchOption {
@@ -853,11 +873,12 @@ export async function createBrAccountAdmin(
     userId: string;
     name: string;
     email: string;
-    password: string;
     batchCode: string;
     batchName: string;
     genderRole: BrGenderRole;
+    mustResetPassword?: boolean;
   };
+  resetSetup?: PasswordTokenSetupDTO | null;
 }> {
   return authorizedFetch('/api/voting/admin/br-accounts', currentUser, {
     method: 'POST',
@@ -876,7 +897,13 @@ export async function updateBrAccountAdmin(
   }
 ): Promise<{
   message: string;
-  issuedCredentials?: { name: string; email: string; password: string };
+  issuedCredentials?: {
+    userId?: string;
+    name: string;
+    email: string;
+    mustResetPassword?: boolean;
+  };
+  resetSetup?: PasswordTokenSetupDTO | null;
 }> {
   return authorizedFetch(
     `/api/voting/admin/br-accounts/${encodeURIComponent(userId)}`,
@@ -1402,6 +1429,7 @@ export interface BackendNotificationDTO {
 
 export interface BackendAnalyticsOverviewDTO {
   universityId: string;
+  departmentId?: string | null;
   catalogSummary: {
     batches: number;
     courses: number;
@@ -2338,9 +2366,13 @@ export async function voteFeedbackProposalBackend(
 
 export async function fetchAnalyticsOverviewBackend(
   currentUser: AuthenticatedVotingUser,
-  universityId?: string
+  universityId?: string,
+  departmentId?: string
 ): Promise<BackendAnalyticsOverviewDTO> {
-  const q = universityId ? `?universityId=${encodeURIComponent(universityId)}` : '';
+  const params = new URLSearchParams();
+  if (universityId) params.set('universityId', universityId);
+  if (departmentId) params.set('departmentId', departmentId);
+  const q = params.toString() ? `?${params.toString()}` : '';
   return authorizedFetch<BackendAnalyticsOverviewDTO>(
     `/api/analytics/overview${q}`,
     currentUser
@@ -2867,7 +2899,412 @@ export async function runTimetableValidationApi(
   });
 }
 
+// =========================================================================
+// Phase 5: Super Admin, 10-Stage Onboarding, User Roles & Password Tokens
+// =========================================================================
 
+export interface SuperAdminPlatformStatsDTO {
+  totalUniversities: number;
+  activeUniversities: number;
+  inactiveUniversities: number;
+  onboardedUniversities: number;
+  pendingOnboardingUniversities: number;
+  totalUsers: number;
+  totalDepartments: number;
+  totalCourses: number;
+  totalPublishedTimetables: number;
+}
 
+export interface SuperAdminUniversitySummaryDTO {
+  id: string;
+  name: string;
+  code: string;
+  campusCode: string;
+  campusName: string;
+  accreditation: string;
+  academicYear: string;
+  currentTerm: string;
+  registrarName: string;
+  registrarEmail: string;
+  isActive: boolean;
+  isSample: boolean;
+  createdAt?: string | null;
+  onboardingCompleted: boolean;
+  onboardingProgress: {
+    completed: boolean;
+    readyToComplete: boolean;
+    currentStep: number;
+    completedStepsCount: number;
+    totalSteps: number;
+    missingRequirements: string[];
+  };
+  counts: {
+    admins: number;
+    departments: number;
+    programs: number;
+    batches: number;
+    rooms: number;
+    labs: number;
+    terms: number;
+    instructors: number;
+    courses: number;
+    totalUsers: number;
+    activeUsers: number;
+    students: number;
+    brs: number;
+    departmentAdmins: number;
+    timetableVersions: number;
+    publishedTimetables: number;
+  };
+  administrators: Array<{
+    id: string;
+    name: string;
+    email: string;
+    systemRole: string;
+    isActive: boolean;
+    mustResetPassword?: boolean;
+    createdAt?: string | null;
+  }>;
+}
 
+export interface OnboardingStageStepDTO {
+  index: number;
+  key: string;
+  label: string;
+  complete: boolean;
+  missing: string[];
+}
 
+export interface InstitutionOnboardingStatusDTO {
+  institutionId: string;
+  completed: boolean;
+  readyToComplete: boolean;
+  currentStep: number;
+  completedStepsCount: number;
+  totalSteps: number;
+  steps: OnboardingStageStepDTO[];
+  missingRequirements: string[];
+  counts: {
+    admins: number;
+    departments: number;
+    programs: number;
+    batches: number;
+    rooms: number;
+    labs: number;
+    terms: number;
+    instructors: number;
+    courses: number;
+  };
+  updatedAt?: string | null;
+  completedAt?: string | null;
+}
+
+export interface InstitutionOnboardingPayloadDTO {
+  onboarding: InstitutionOnboardingStatusDTO;
+  institution: {
+    id: string;
+    name: string;
+    code: string;
+    campusName: string;
+    accreditation: string;
+    academicYear: string;
+    registrarName: string;
+    registrarEmail: string;
+    timetableManagementPolicy: 'whole_university' | 'department_wise';
+  };
+  timeStructure: Record<string, unknown>;
+  administrators: Array<{
+    id: string;
+    name: string;
+    email: string;
+    systemRole: string;
+    isActive: boolean;
+  }>;
+}
+
+export interface ManagedUserDTO {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  systemRole:
+    | 'super_admin'
+    | 'university_admin'
+    | 'department_admin'
+    | 'timetable_manager'
+    | 'admin'
+    | 'faculty'
+    | 'br'
+    | 'student';
+  institutionId: string;
+  institution: string;
+  departmentId?: string | null;
+  departmentIds?: string[];
+  departmentName?: string | null;
+  batchId?: string | null;
+  batchCode?: string | null;
+  batchName?: string | null;
+  section?: string | null;
+  registrationNumber?: string | null;
+  gender?: string | null;
+  isActive: boolean;
+  mustResetPassword?: boolean;
+  createdAt?: string | null;
+}
+
+export async function fetchSuperAdminOverviewApi(
+  currentUser: AuthenticatedVotingUser
+): Promise<{
+  stats: SuperAdminPlatformStatsDTO;
+  universities: SuperAdminUniversitySummaryDTO[];
+}> {
+  return authorizedFetch('/api/super-admin/overview', currentUser);
+}
+
+export async function createUniversitySuperAdminApi(
+  currentUser: AuthenticatedVotingUser,
+  payload: {
+    name: string;
+    code: string;
+    campusName?: string;
+    accreditation?: string;
+    academicYear?: string;
+    registrarName?: string;
+    registrarEmail?: string;
+    adminPassword?: string;
+  }
+): Promise<{
+  message: string;
+  university: SuperAdminUniversitySummaryDTO;
+  assignedAdmin?: Record<string, unknown> | null;
+  inviteSetup?: PasswordTokenSetupDTO | null;
+}> {
+  return authorizedFetch('/api/super-admin/universities', currentUser, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateUniversitySuperAdminApi(
+  currentUser: AuthenticatedVotingUser,
+  institutionId: string,
+  payload: {
+    name?: string;
+    code?: string;
+    campusName?: string;
+    campusCode?: string;
+    accreditation?: string;
+    academicYear?: string;
+    registrarName?: string;
+    registrarEmail?: string;
+  }
+): Promise<{ message: string; university: SuperAdminUniversitySummaryDTO }> {
+  return authorizedFetch(
+    `/api/super-admin/universities/${encodeURIComponent(institutionId)}`,
+    currentUser,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
+export async function toggleUniversityStatusSuperAdminApi(
+  currentUser: AuthenticatedVotingUser,
+  institutionId: string,
+  isActive: boolean,
+  reason?: string
+): Promise<{ message: string; university: SuperAdminUniversitySummaryDTO }> {
+  return authorizedFetch(
+    `/api/super-admin/universities/${encodeURIComponent(institutionId)}/status`,
+    currentUser,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ isActive, reason })
+    }
+  );
+}
+
+export async function fetchUniversityAdminsSuperAdminApi(
+  currentUser: AuthenticatedVotingUser,
+  institutionId: string
+): Promise<{
+  institutionId: string;
+  administrators: Array<{
+    id: string;
+    name: string;
+    email: string;
+    systemRole: string;
+    isActive: boolean;
+    mustResetPassword?: boolean;
+    createdAt?: string | null;
+  }>;
+}> {
+  return authorizedFetch(
+    `/api/super-admin/universities/${encodeURIComponent(institutionId)}/admins`,
+    currentUser
+  );
+}
+
+export async function assignUniversityAdminSuperAdminApi(
+  currentUser: AuthenticatedVotingUser,
+  institutionId: string,
+  payload: {
+    name: string;
+    email: string;
+    role?: 'university_admin' | 'admin' | 'timetable_manager';
+    password?: string;
+  }
+): Promise<{
+  message: string;
+  administrator: Record<string, unknown>;
+  inviteSetup?: PasswordTokenSetupDTO | null;
+}> {
+  return authorizedFetch(
+    `/api/super-admin/universities/${encodeURIComponent(institutionId)}/admins`,
+    currentUser,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
+export async function fetchInstitutionOnboardingApi(
+  currentUser: AuthenticatedVotingUser,
+  institutionId: string
+): Promise<InstitutionOnboardingPayloadDTO> {
+  return authorizedFetch(
+    `/api/institutions/${encodeURIComponent(institutionId)}/onboarding`,
+    currentUser
+  );
+}
+
+export async function saveOnboardingStepApi(
+  currentUser: AuthenticatedVotingUser,
+  institutionId: string,
+  payload: {
+    stepKey: string;
+    stepIndex?: number;
+    nextStep?: number;
+    data: Record<string, unknown>;
+  }
+): Promise<{ message: string; onboarding: InstitutionOnboardingStatusDTO }> {
+  return authorizedFetch(
+    `/api/institutions/${encodeURIComponent(institutionId)}/onboarding/step`,
+    currentUser,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
+export async function completeInstitutionOnboardingApi(
+  currentUser: AuthenticatedVotingUser,
+  institutionId: string
+): Promise<{
+  message: string;
+  onboarding: InstitutionOnboardingStatusDTO;
+  user?: AuthenticatedVotingUser | null;
+}> {
+  return authorizedFetch(
+    `/api/institutions/${encodeURIComponent(institutionId)}/onboarding/complete`,
+    currentUser,
+    {
+      method: 'POST'
+    }
+  );
+}
+
+export async function fetchInstitutionUsersApi(
+  currentUser: AuthenticatedVotingUser,
+  filters?: {
+    institutionId?: string;
+    role?: string;
+    departmentId?: string;
+    search?: string;
+  }
+): Promise<{ institutionId: string; users: ManagedUserDTO[] }> {
+  const params = new URLSearchParams();
+  if (filters?.institutionId) params.set('institutionId', filters.institutionId);
+  if (filters?.role && filters.role !== 'all') params.set('role', filters.role);
+  if (filters?.departmentId && filters.departmentId !== 'all') {
+    params.set('departmentId', filters.departmentId);
+  }
+  if (filters?.search) params.set('search', filters.search);
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  return authorizedFetch(`/api/users${qs}`, currentUser);
+}
+
+export async function createInstitutionUserApi(
+  currentUser: AuthenticatedVotingUser,
+  payload: {
+    institutionId?: string;
+    name: string;
+    email: string;
+    systemRole: string;
+    password?: string;
+    departmentId?: string;
+    departmentIds?: string[];
+    batchId?: string;
+    section?: string;
+    registrationNumber?: string;
+    gender?: 'male' | 'female';
+  }
+): Promise<{
+  message: string;
+  user: ManagedUserDTO;
+  inviteSetup?: PasswordTokenSetupDTO | null;
+}> {
+  return authorizedFetch('/api/users', currentUser, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateInstitutionUserApi(
+  currentUser: AuthenticatedVotingUser,
+  userId: string,
+  payload: {
+    name?: string;
+    systemRole?: string;
+    isActive?: boolean;
+    departmentId?: string | null;
+    departmentIds?: string[];
+    batchId?: string | null;
+    section?: string | null;
+    issueResetToken?: boolean;
+    newPassword?: string;
+  }
+): Promise<{
+  message: string;
+  user: ManagedUserDTO;
+  resetSetup?: PasswordTokenSetupDTO | null;
+}> {
+  return authorizedFetch(`/api/users/${encodeURIComponent(userId)}`, currentUser, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function resetPasswordWithTokenApi(payload: {
+  token: string;
+  newPassword: string;
+  confirmPassword: string;
+}): Promise<{ message: string; user: AuthenticatedVotingUser }> {
+  const res = await resilientApiFetch('/api/auth/reset-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const data = await parseAuthJsonResponse(res, 'Failed to update password.');
+  if (!data.user || typeof data.user !== 'object') {
+    throw new Error('Password reset response did not return an authenticated session.');
+  }
+  markSessionActive(data.user as AuthenticatedVotingUser);
+  return {
+    message: String(data.message || 'Password updated successfully.'),
+    user: data.user as AuthenticatedVotingUser
+  };
+}

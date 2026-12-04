@@ -1,0 +1,433 @@
+"""University-scoped User, Role & Department Scope Management endpoints (no plaintext credentials)."""
+
+from __future__ import annotations
+
+import re
+import uuid
+from typing import Any, Dict, List, Optional
+
+from app.database.supabase import SupabaseQueryError, require_supabase_client
+from app.deps import (
+    ADMIN_ROLES,
+    assert_institution_access,
+    get_institution_meta,
+    get_query_param,
+    get_user_department_scope,
+    map_role_to_display_role,
+    normalize_system_role,
+    parse_json_body,
+    raise_supabase_http_error,
+    require_auth_user,
+    safe_select_optional,
+    scoped_uni_id,
+    update_institution_meta,
+    write_audit_log,
+)
+from app.routers.auth import issue_user_password_token
+from database import hash_password, now_iso
+from fastapi_compat import APIRouter, HTTPException, Request
+
+router = APIRouter(tags=["users"])
+
+_MANAGEABLE_ROLES = {
+    "university_admin",
+    "admin",
+    "timetable_manager",
+    "department_admin",
+    "faculty",
+    "br",
+    "student",
+}
+
+
+def _validate_target_role(actor_role: str, target_role: str) -> str:
+    norm = normalize_system_role(target_role)
+    if norm == "super_admin":
+        raise HTTPException(
+            status_code=403,
+            detail={"error": "Super Admin privileges cannot be granted or modified from university user management."},
+        )
+    if norm not in _MANAGEABLE_ROLES:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": (
+                    f"Unsupported role '{target_role}'. Allowed roles: university_admin, timetable_manager, "
+                    "department_admin, faculty, br, student."
+                )
+            },
+        )
+    if actor_role not in ("super_admin", "university_admin", "admin"):
+        raise HTTPException(
+            status_code=403,
+            detail={"error": "Only University Administrators or Super Admins can assign institutional roles."},
+        )
+    return norm
+
+
+def _validate_department_ids(
+    client: Any,
+    uni_id: str,
+    department_id: Optional[str],
+    department_ids: Optional[List[str]],
+) -> List[str]:
+    valid_depts = {
+        str(d["id"]): d
+        for d in safe_select_optional(client, "departments", filters={"institution_id": f"eq.{uni_id}"}, select="id,name,code")
+        if d.get("id")
+    }
+    collected: List[str] = []
+    if department_id and str(department_id).strip():
+        collected.append(str(department_id).strip())
+    for d in department_ids or []:
+        s = str(d or "").strip()
+        if s and s not in collected:
+            collected.append(s)
+    for did in collected:
+        if did not in valid_depts:
+            raise HTTPException(
+                status_code=400,
+                detail={"error": f"Selected department '{did}' does not belong to this university."},
+            )
+    return collected
+
+
+def _serialize_user_safe(
+    client: Any,
+    u: Dict[str, Any],
+    meta: Dict[str, Any],
+    batch_by_id: Dict[str, Dict[str, Any]],
+) -> Dict[str, Any]:
+    norm_role = normalize_system_role(u.get("role"))
+    primary_dept, dept_ids, dept_name = get_user_department_scope(client, u, meta=meta)
+    batch = batch_by_id.get(str(u.get("batch_id") or "")) or {}
+    return {
+        "id": u["id"],
+        "name": u.get("name") or "",
+        "email": u.get("email") or "",
+        "role": map_role_to_display_role(norm_role),
+        "systemRole": norm_role,
+        "institutionId": u.get("institution_id") or "",
+        "institution": u.get("institution") or "",
+        "departmentId": primary_dept,
+        "departmentIds": dept_ids,
+        "departmentName": dept_name,
+        "batchId": u.get("batch_id"),
+        "batchCode": batch.get("code"),
+        "batchName": batch.get("name"),
+        "section": u.get("section"),
+        "registrationNumber": u.get("registration_number"),
+        "gender": u.get("gender"),
+        "isActive": bool(u.get("is_active", True)),
+        "mustResetPassword": bool(u.get("must_reset_password")),
+        "createdAt": u.get("created_at"),
+    }
+
+
+@router.get("/api/users")
+def list_institution_users(request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request, allowed_roles=ADMIN_ROLES)
+    uni_id = scoped_uni_id(auth_user, get_query_param(request, "institutionId", get_query_param(request, "universityId", "")))
+    role_filter = get_query_param(request, "role", "").strip().lower()
+    dept_filter = get_query_param(request, "departmentId", "").strip()
+    search = get_query_param(request, "search", "").strip().lower()
+
+    client = require_supabase_client()
+    try:
+        raw_users = client.select("users", filters={"institution_id": f"eq.{uni_id}"}, order="created_at.desc")
+        meta = get_institution_meta(client, uni_id)
+        batches = safe_select_optional(client, "batches", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name")
+        batch_by_id = {b["id"]: b for b in batches if b.get("id")}
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    users_out: List[Dict[str, Any]] = []
+    for u in raw_users:
+        dto = _serialize_user_safe(client, u, meta, batch_by_id)
+        if role_filter and role_filter != "all" and dto["systemRole"] != normalize_system_role(role_filter):
+            continue
+        if dept_filter and dept_filter != "all":
+            if dept_filter != dto.get("departmentId") and dept_filter not in (dto.get("departmentIds") or []):
+                continue
+        if search:
+            hay = f"{dto['name']} {dto['email']} {dto.get('departmentName') or ''} {dto.get('batchCode') or ''}".lower()
+            if search not in hay:
+                continue
+        users_out.append(dto)
+
+    return {"institutionId": uni_id, "users": users_out}
+
+
+@router.post("/api/users", status_code=201)
+async def create_institution_user(request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request, allowed_roles=ADMIN_ROLES)
+    body = await parse_json_body(request)
+    uni_id = scoped_uni_id(auth_user, str(body.get("institutionId") or body.get("universityId") or ""))
+
+    name = str(body.get("name") or "").strip()
+    email = str(body.get("email") or "").strip().lower()
+    password = str(body.get("password") or "").strip()
+    target_role = _validate_target_role(normalize_system_role(auth_user.get("role")), str(body.get("systemRole") or body.get("role") or "faculty"))
+    batch_id = str(body.get("batchId") or "").strip() or None
+    section = str(body.get("section") or "").strip() or None
+    reg_no = str(body.get("registrationNumber") or "").strip().upper() or None
+    gender = str(body.get("gender") or body.get("genderRole") or "").strip().lower() or None
+
+    if len(name) < 2 or not email or not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", email):
+        raise HTTPException(status_code=400, detail={"error": "Valid full name and institutional email address are required."})
+    if password and len(password) < 6:
+        raise HTTPException(status_code=400, detail={"error": "Password must be at least 6 characters long."})
+
+    client = require_supabase_client()
+    try:
+        inst = client.select_one("institutions", filters={"id": f"eq.{uni_id}"})
+        if not inst:
+            raise HTTPException(status_code=404, detail={"error": "University not found."})
+
+        existing = client.select_one("users", filters={"email": f"ilike.{email}"}, select="id")
+        if existing:
+            raise HTTPException(status_code=409, detail={"error": f"An account with email '{email}' already exists."})
+
+        dept_ids = _validate_department_ids(client, uni_id, body.get("departmentId"), body.get("departmentIds"))
+        if target_role == "department_admin" and not dept_ids:
+            raise HTTPException(
+                status_code=400,
+                detail={"error": "A Department Administrator must be assigned to at least one department."},
+            )
+
+        if batch_id:
+            b_row = client.select_one("batches", filters={"id": f"eq.{batch_id}"}, select="id,institution_id,semester")
+            if not b_row or b_row.get("institution_id") != uni_id:
+                raise HTTPException(status_code=400, detail={"error": "Selected batch does not belong to this university."})
+        elif target_role == "br":
+            raise HTTPException(status_code=400, detail={"error": "A target batch is required for Batch Representative accounts."})
+
+        user_id = f"user-{target_role.replace('_', '-')}-{uuid.uuid4().hex[:8]}"
+        secret_pw = password or re.sub(r"[^A-Za-z0-9]", "", uuid.uuid4().hex + uuid.uuid4().hex)[:24]
+        current_iso = now_iso()
+
+        user_row: Dict[str, Any] = {
+            "id": user_id,
+            "name": name,
+            "email": email,
+            "password_hash": hash_password(secret_pw),
+            "role": target_role,
+            "gender": gender if gender in ("male", "female") else None,
+            "batch_id": batch_id,
+            "registration_number": reg_no,
+            "section": section,
+            "department_id": dept_ids[0] if dept_ids else None,
+            "department_ids": dept_ids,
+            "is_active": True,
+            "must_reset_password": not bool(password),
+            "credential_hint": None,
+            "institution": inst["name"],
+            "institution_id": uni_id,
+            "created_at": current_iso,
+        }
+        client.insert("users", user_row)
+
+        if dept_ids:
+            update_institution_meta(
+                client,
+                uni_id,
+                lambda meta: {
+                    **meta,
+                    "userScopes": {
+                        **(meta.get("userScopes") if isinstance(meta.get("userScopes"), dict) else {}),
+                        user_id: {"departmentId": dept_ids[0], "departmentIds": dept_ids},
+                    },
+                },
+            )
+
+        if target_role == "br" and batch_id:
+            br_gender = gender if gender in ("male", "female") else "male"
+            client.update(
+                "br_assignments",
+                {"batch_id": f"eq.{batch_id}", "gender_role": f"eq.{br_gender}"},
+                {"is_active": False},
+            )
+            client.insert(
+                "br_assignments",
+                {
+                    "id": f"assign-{uuid.uuid4().hex[:8]}",
+                    "batch_id": batch_id,
+                    "user_id": user_id,
+                    "gender_role": br_gender,
+                    "is_active": True,
+                    "assigned_by": auth_user.get("name") or "Administrator",
+                    "assigned_at": current_iso,
+                },
+            )
+        elif target_role == "faculty":
+            existing_prof = client.select_one(
+                "instructors",
+                filters={"institution_id": f"eq.{uni_id}", "email": f"ilike.{email}"},
+                select="id",
+            )
+            if existing_prof:
+                client.update(
+                    "instructors",
+                    {"id": f"eq.{existing_prof['id']}"},
+                    {"user_id": user_id, "name": name, **({"department_id": dept_ids[0]} if dept_ids else {})},
+                )
+            else:
+                client.insert(
+                    "instructors",
+                    {
+                        "id": f"inst-fac-{uuid.uuid4().hex[:8]}",
+                        "user_id": user_id,
+                        "institution_id": uni_id,
+                        "department_id": dept_ids[0] if dept_ids else None,
+                        "name": name,
+                        "email": email,
+                        "designation": "Faculty Member",
+                        "staff_role": "faculty",
+                        "max_weekly_hours": 14,
+                        "max_daily_classes": 3,
+                        "created_at": current_iso,
+                    },
+                )
+
+        invite_info = None if password else issue_user_password_token(client, user_row, purpose="invite", ttl_hours=72)
+        write_audit_log(
+            client,
+            uni_id,
+            auth_user,
+            "create",
+            "user",
+            user_id,
+            f"Provisioned {target_role} account for '{name}' ({email})",
+        )
+
+        meta = get_institution_meta(client, uni_id)
+        batches = safe_select_optional(client, "batches", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name")
+        batch_by_id = {b["id"]: b for b in batches if b.get("id")}
+        created_dto = _serialize_user_safe(client, user_row, meta, batch_by_id)
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    return {
+        "message": f"Account created for '{name}' ({created_dto['role']}).",
+        "user": created_dto,
+        "inviteSetup": invite_info,
+    }
+
+
+@router.patch("/api/users/{userId}")
+async def update_institution_user(userId: str, request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request, allowed_roles=ADMIN_ROLES)
+    body = await parse_json_body(request)
+    actor_role = normalize_system_role(auth_user.get("role"))
+    client = require_supabase_client()
+
+    try:
+        target_user = client.select_one("users", filters={"id": f"eq.{userId}"})
+        if not target_user:
+            raise HTTPException(status_code=404, detail={"error": "User account not found."})
+        assert_institution_access(auth_user, target_user.get("institution_id"))
+
+        target_current_role = normalize_system_role(target_user.get("role"))
+        if target_current_role == "super_admin" and actor_role != "super_admin":
+            raise HTTPException(status_code=403, detail={"error": "Only Super Admin can modify a Super Admin account."})
+
+        uni_id = str(target_user.get("institution_id") or auth_user.get("institutionId") or "")
+        patch: Dict[str, Any] = {}
+
+        if "name" in body and str(body["name"]).strip():
+            patch["name"] = str(body["name"]).strip()
+
+        next_role = target_current_role
+        if "systemRole" in body or "role" in body:
+            req_role_raw = body.get("systemRole") or body.get("role")
+            if userId == auth_user.get("userId") and normalize_system_role(req_role_raw) != target_current_role:
+                raise HTTPException(status_code=400, detail={"error": "You cannot demote or alter your own administrative role."})
+            if target_current_role != "super_admin":
+                next_role = _validate_target_role(actor_role, str(req_role_raw))
+                patch["role"] = next_role
+
+        if "isActive" in body:
+            next_active = bool(body["isActive"])
+            if userId == auth_user.get("userId") and not next_active:
+                raise HTTPException(status_code=400, detail={"error": "You cannot deactivate your own active session account."})
+            patch["is_active"] = next_active
+
+        if "batchId" in body:
+            b_val = str(body.get("batchId") or "").strip() or None
+            if b_val:
+                b_row = client.select_one("batches", filters={"id": f"eq.{b_val}"}, select="id,institution_id")
+                if not b_row or b_row.get("institution_id") != uni_id:
+                    raise HTTPException(status_code=400, detail={"error": "Selected batch does not belong to this university."})
+            patch["batch_id"] = b_val
+
+        if "section" in body:
+            patch["section"] = str(body.get("section") or "").strip() or None
+
+        dept_updated = "departmentId" in body or "departmentIds" in body or next_role == "department_admin"
+        if dept_updated:
+            has_explicit_dept = "departmentId" in body or "departmentIds" in body
+            if has_explicit_dept:
+                dept_ids = _validate_department_ids(client, uni_id, body.get("departmentId"), body.get("departmentIds"))
+            else:
+                _, dept_ids, _ = get_user_department_scope(client, target_user)
+            if next_role == "department_admin" and not dept_ids:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"error": "Department Administrators must be assigned to at least one authorized department."},
+                )
+            patch["department_id"] = dept_ids[0] if dept_ids else None
+            patch["department_ids"] = dept_ids
+            if uni_id:
+                update_institution_meta(
+                    client,
+                    uni_id,
+                    lambda meta: {
+                        **meta,
+                        "userScopes": {
+                            **(meta.get("userScopes") if isinstance(meta.get("userScopes"), dict) else {}),
+                            userId: {"departmentId": dept_ids[0] if dept_ids else None, "departmentIds": dept_ids},
+                        },
+                    },
+                )
+
+        reset_link_info = None
+        if body.get("issueResetToken"):
+            reset_link_info = issue_user_password_token(client, target_user, purpose="reset", ttl_hours=24)
+            patch["must_reset_password"] = True
+            patch["credential_hint"] = None
+        elif body.get("newPassword"):
+            new_pw = str(body["newPassword"]).strip()
+            if len(new_pw) < 6:
+                raise HTTPException(status_code=400, detail={"error": "New password must be at least 6 characters long."})
+            patch["password_hash"] = hash_password(new_pw)
+            patch["must_reset_password"] = True
+            patch["credential_hint"] = None
+
+        if patch:
+            client.update("users", {"id": f"eq.{userId}"}, patch)
+            if patch.get("is_active") is False and target_current_role == "br":
+                client.update("br_assignments", {"user_id": f"eq.{userId}"}, {"is_active": False})
+
+        write_audit_log(
+            client,
+            uni_id,
+            auth_user,
+            "update",
+            "user",
+            userId,
+            f"Updated account settings/role for '{target_user.get('name')}'",
+        )
+
+        refreshed = client.select_one("users", filters={"id": f"eq.{userId}"}) or target_user
+        meta = get_institution_meta(client, uni_id) if uni_id else {}
+        batches = safe_select_optional(client, "batches", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name") if uni_id else []
+        batch_by_id = {b["id"]: b for b in batches if b.get("id")}
+        user_dto = _serialize_user_safe(client, refreshed, meta, batch_by_id)
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    return {
+        "message": f"Updated account for '{user_dto['name']}'.",
+        "user": user_dto,
+        "resetSetup": reset_link_info,
+    }

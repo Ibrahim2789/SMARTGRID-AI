@@ -1,6 +1,17 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { RouteType } from './SmartGridNav';
-import { institutionalStore, useInstitutionalData, useWorkspaceLoadState } from '../data/store';
+import {
+  institutionalStore,
+  useInstitutionalData,
+  useWorkspaceLoadState,
+  doesCourseMatchDepartment,
+  doesGroupMatchDepartment
+} from '../data/store';
+import {
+  getAuthorizedDepartmentId,
+  isDepartmentAdminRole,
+  isUniversityAdminRole
+} from '../utils/userTimetableScope';
 import {
   Room,
   Course,
@@ -83,11 +94,18 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
   const store = useInstitutionalData();
   const workspaceLoad = useWorkspaceLoadState();
   const computedTiming = computeAcademicScheduleConfig(store.timeStructure);
-  const [activeStep, setActiveStep] = useState(initialStep);
+  const isDeptAdmin = isDepartmentAdminRole(currentUser);
+  const isUniAdmin = isUniversityAdminRole(currentUser);
+  const authorizedDeptId = getAuthorizedDepartmentId(currentUser);
+  const authorizedDept = store.departments.find(d => d.id === authorizedDeptId);
+  const authorizedDeptCode = authorizedDept?.code || '';
+  const [activeStep, setActiveStep] = useState(() =>
+    isDeptAdmin && (initialStep === 0 || initialStep === 1) ? 2 : initialStep
+  );
 
   useEffect(() => {
-    setActiveStep(initialStep);
-  }, [initialStep]);
+    setActiveStep(isDeptAdmin && (initialStep === 0 || initialStep === 1) ? 2 : initialStep);
+  }, [initialStep, isDeptAdmin]);
 
   const selectStep = (idx: number) => {
     setActiveStep(idx);
@@ -193,13 +211,17 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
   const [roomSortAsc, setRoomSortAsc] = useState(true);
 
   const [courseSearch, setCourseSearch] = useState('');
-  const [courseDeptFilter, setCourseDeptFilter] = useState<string>('ALL');
+  const [courseDeptFilter, setCourseDeptFilter] = useState<string>(() =>
+    isDeptAdmin && authorizedDeptId ? authorizedDeptId : 'ALL'
+  );
   const [courseTypeFilter, setCourseTypeFilter] = useState<'ALL' | 'lecture' | 'lab' | 'elective'>('ALL');
   const [courseSortKey, setCourseSortKey] = useState<'code' | 'title' | 'type' | 'sections'>('code');
   const [courseSortAsc, setCourseSortAsc] = useState(true);
 
   const [instSearch, setInstSearch] = useState('');
-  const [instDeptFilter, setInstDeptFilter] = useState<string>('ALL');
+  const [instDeptFilter, setInstDeptFilter] = useState<string>(() =>
+    isDeptAdmin && authorizedDeptId ? authorizedDeptId : 'ALL'
+  );
   const [instRoleFilter, setInstRoleFilter] = useState<'ALL' | StaffRole>('ALL');
   const [instStatusFilter, setInstStatusFilter] = useState<'ALL' | 'available' | 'restricted'>('ALL');
   const [instSortKey, setInstSortKey] = useState<'name' | 'dept' | 'load'>('name');
@@ -207,10 +229,21 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
 
   const [groupSearch, setGroupSearch] = useState('');
   const [groupBatchFilter, setGroupBatchFilter] = useState<string>('ALL');
-  const [groupDeptFilter, setGroupDeptFilter] = useState<string>('ALL');
+  const [groupDeptFilter, setGroupDeptFilter] = useState<string>(() =>
+    isDeptAdmin ? (authorizedDeptCode || authorizedDeptId || 'ALL') : 'ALL'
+  );
   const [groupYearFilter, setGroupYearFilter] = useState<string>('ALL');
   const [groupSortKey, setGroupSortKey] = useState<'code' | 'dept' | 'semester' | 'size'>('code');
   const [groupSortAsc, setGroupSortAsc] = useState(true);
+
+  useEffect(() => {
+    if (isDeptAdmin && authorizedDeptId) {
+      if (courseDeptFilter !== authorizedDeptId) setCourseDeptFilter(authorizedDeptId);
+      if (instDeptFilter !== authorizedDeptId) setInstDeptFilter(authorizedDeptId);
+      const targetGroupFilter = authorizedDeptCode || authorizedDeptId;
+      if (groupDeptFilter !== targetGroupFilter) setGroupDeptFilter(targetGroupFilter);
+    }
+  }, [isDeptAdmin, authorizedDeptId, authorizedDeptCode, courseDeptFilter, instDeptFilter, groupDeptFilter]);
 
   const [sectionSearch, setSectionSearch] = useState('');
   const [sectionTypeFilter, setSectionTypeFilter] = useState<'ALL' | 'Lecture' | 'Lab'>('ALL');
@@ -695,7 +728,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       setCourseForm({
         code: '',
         title: '',
-        departmentId: store.departments[0]?.id || 'dept-cs',
+        departmentId: (isDeptAdmin && authorizedDeptId) || store.departments[0]?.id || 'dept-cs',
         courseType: 'lecture',
         lectureCredits: 3,
         labCredits: 0,
@@ -821,7 +854,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         staffRole: 'faculty',
         staffCode: '',
         isActive: true,
-        departmentId: store.departments[0]?.id || 'dept-cs',
+        departmentId: (isDeptAdmin && authorizedDeptId) || store.departments[0]?.id || 'dept-cs',
         subDepartment: '',
         qualifiedCourseIds: [],
         maxWeeklyHours: 12
@@ -922,7 +955,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         name: '',
         code: '',
         batchCode: '2K24',
-        departmentCode: store.departments[0]?.code || 'BSCS',
+        departmentCode: (isDeptAdmin && authorizedDeptCode) || store.departments[0]?.code || 'BSCS',
         section: 'A',
         sectionsInput: 'A, B, C',
         semester: 1,
@@ -1291,6 +1324,15 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
   const filteredSections = useMemo(() => {
     const q = sectionSearch.trim().toLowerCase();
     return store.sections.filter(sec => {
+      if (isDeptAdmin && authorizedDeptId) {
+        const crs = store.courses.find(c => c.id === sec.courseId);
+        const grp = store.studentGroups.find(g => g.id === sec.studentGroupId);
+        const matchesCourse = crs ? doesCourseMatchDepartment(crs, authorizedDeptId, store.departments) : false;
+        const matchesGroup = grp
+          ? doesGroupMatchDepartment(grp, authorizedDeptId, store.programs, store.departments)
+          : false;
+        if (!matchesCourse && !matchesGroup) return false;
+      }
       const isLab = sec.sessionType === 'Lab' || (sec.spanSlots && sec.spanSlots > 1);
       if (sectionTypeFilter === 'Lab' && !isLab) return false;
       if (sectionTypeFilter === 'Lecture' && isLab) return false;
@@ -1309,7 +1351,18 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         sharedCodes.toLowerCase().includes(q)
       );
     });
-  }, [store.sections, store.courses, store.instructors, store.studentGroups, sectionSearch, sectionTypeFilter]);
+  }, [
+    store.sections,
+    store.courses,
+    store.instructors,
+    store.studentGroups,
+    store.programs,
+    store.departments,
+    sectionSearch,
+    sectionTypeFilter,
+    isDeptAdmin,
+    authorizedDeptId
+  ]);
 
   const isClassesAndSectionsGroup = activeStep === 4 || activeStep === 5 || activeStep === 0;
   const isInstructorsGroup = activeStep === 3 || activeStep === 6;
@@ -1367,15 +1420,19 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
             {
               stepIdx: 5,
               label: 'Course Section Mappings',
-              count: store.sections.length,
+              count: filteredSections.length,
               icon: Calendar
             },
-            {
-              stepIdx: 0,
-              label: 'Departments & Time Slots',
-              count: store.departments.length,
-              icon: Building2
-            }
+            ...(isUniAdmin
+              ? [
+                  {
+                    stepIdx: 0,
+                    label: 'Departments & Time Slots',
+                    count: store.departments.length,
+                    icon: Building2
+                  }
+                ]
+              : [])
           ].map(tab => {
             const Icon = tab.icon;
             const active = activeStep === tab.stepIdx;
@@ -1487,10 +1544,12 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     className="text-xs"
                   />
                 </div>
-                <button onClick={() => handleOpenAddDept()} className="btn-primary text-xs h-9">
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Department</span>
-                </button>
+                {isUniAdmin && (
+                  <button onClick={() => handleOpenAddDept()} className="btn-primary text-xs h-9">
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Department</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1546,41 +1605,45 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                             {groupCount}
                           </td>
                           <td className="py-3 px-4 text-right">
-                            <div className="inline-flex items-center justify-end gap-1">
-                              <button
-                                type="button"
-                                onClick={() => handleOpenAddDept(dept)}
-                                className="px-2 py-1 rounded hover:bg-[#EDEAE0] text-[#57564F] hover:text-[#171717] font-medium cursor-pointer"
-                                title="Edit department"
-                              >
-                                Edit
-                              </button>
-                              <button
-                                type="button"
-                                disabled={deletingEntityId === dept.id}
-                                onClick={async () => {
-                                  if (deletingEntityId) return;
-                                  const authUser = requireAuthUser();
-                                  if (!authUser) return;
-                                  setDeletingEntityId(dept.id);
-                                  try {
-                                    await deleteDepartmentBackend(authUser, dept.id);
-                                    await syncWorkspaceFromSupabase(authUser);
-                                    showToast(`Deleted department ${dept.code} from Supabase.`);
-                                  } catch (err) {
-                                    showError(err instanceof Error ? err.message : 'Unable to delete department.');
-                                  } finally {
-                                    setDeletingEntityId(null);
-                                  }
-                                }}
-                                className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                                title="Delete department"
-                              >
-                                <InlineButtonLoader loading={deletingEntityId === dept.id} loadingText="">
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </InlineButtonLoader>
-                              </button>
-                            </div>
+                            {isUniAdmin ? (
+                              <div className="inline-flex items-center justify-end gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenAddDept(dept)}
+                                  className="px-2 py-1 rounded hover:bg-[#EDEAE0] text-[#57564F] hover:text-[#171717] font-medium cursor-pointer"
+                                  title="Edit department"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingEntityId === dept.id}
+                                  onClick={async () => {
+                                    if (deletingEntityId) return;
+                                    const authUser = requireAuthUser();
+                                    if (!authUser) return;
+                                    setDeletingEntityId(dept.id);
+                                    try {
+                                      await deleteDepartmentBackend(authUser, dept.id);
+                                      await syncWorkspaceFromSupabase(authUser);
+                                      showToast(`Deleted department ${dept.code} from Supabase.`);
+                                    } catch (err) {
+                                      showError(err instanceof Error ? err.message : 'Unable to delete department.');
+                                    } finally {
+                                      setDeletingEntityId(null);
+                                    }
+                                  }}
+                                  className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                  title="Delete department"
+                                >
+                                  <InlineButtonLoader loading={deletingEntityId === dept.id} loadingText="">
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </InlineButtonLoader>
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-[#77766F]">Read-only</span>
+                            )}
                           </td>
                         </tr>
                       );
@@ -1601,14 +1664,16 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     {computedTiming.summaryText} · Working Days: {computedTiming.workingDays.join(', ')}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('academic-config')}
-                  className="btn-secondary h-9 text-xs shrink-0"
-                >
-                  <Clock className="w-3.5 h-3.5" />
-                  <span>Configure Academic Timings &amp; Calendar</span>
-                </button>
+                {isUniAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('academic-config')}
+                    className="btn-secondary h-9 text-xs shrink-0"
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>Configure Academic Timings &amp; Calendar</span>
+                  </button>
+                )}
               </div>
 
               <div className="border border-[#E4E2DA] rounded-xl overflow-hidden bg-white">
@@ -1668,10 +1733,12 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   <Download className="w-3.5 h-3.5" />
                   <span>CSV Template</span>
                 </button>
-                <button onClick={() => handleOpenAddRoom()} className="btn-primary text-xs h-9">
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Classroom / Lab</span>
-                </button>
+                {isUniAdmin && (
+                  <button onClick={() => handleOpenAddRoom()} className="btn-primary text-xs h-9">
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Classroom / Lab</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1865,38 +1932,42 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                   >
                                     {isExpanded ? 'Hide' : 'Details'}
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenAddRoom(room)}
-                                    className="px-2 py-1 rounded hover:bg-[#EDEAE0] text-[#57564F] hover:text-[#171717] font-medium cursor-pointer"
-                                  >
-                                    Edit
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={deletingEntityId === room.id}
-                                    onClick={async () => {
-                                      if (deletingEntityId) return;
-                                      const authUser = requireAuthUser();
-                                      if (!authUser) return;
-                                      setDeletingEntityId(room.id);
-                                      try {
-                                        await deleteClassroomBackend(authUser, room.id);
-                                        await syncWorkspaceFromSupabase(authUser);
-                                        showToast(`Deleted room ${room.code} from Supabase.`);
-                                      } catch (err) {
-                                        showError(err instanceof Error ? err.message : 'Unable to delete room.');
-                                      } finally {
-                                        setDeletingEntityId(null);
-                                      }
-                                    }}
-                                    className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                                    title="Delete room"
-                                  >
-                                    <InlineButtonLoader loading={deletingEntityId === room.id} loadingText="">
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </InlineButtonLoader>
-                                  </button>
+                                  {isUniAdmin && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenAddRoom(room)}
+                                        className="px-2 py-1 rounded hover:bg-[#EDEAE0] text-[#57564F] hover:text-[#171717] font-medium cursor-pointer"
+                                      >
+                                        Edit
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={deletingEntityId === room.id}
+                                        onClick={async () => {
+                                          if (deletingEntityId) return;
+                                          const authUser = requireAuthUser();
+                                          if (!authUser) return;
+                                          setDeletingEntityId(room.id);
+                                          try {
+                                            await deleteClassroomBackend(authUser, room.id);
+                                            await syncWorkspaceFromSupabase(authUser);
+                                            showToast(`Deleted room ${room.code} from Supabase.`);
+                                          } catch (err) {
+                                            showError(err instanceof Error ? err.message : 'Unable to delete room.');
+                                          } finally {
+                                            setDeletingEntityId(null);
+                                          }
+                                        }}
+                                        className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                        title="Delete room"
+                                      >
+                                        <InlineButtonLoader loading={deletingEntityId === room.id} loadingText="">
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </InlineButtonLoader>
+                                      </button>
+                                    </>
+                                  )}
                                 </div>
                               </td>
                             </tr>
@@ -1985,18 +2056,22 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <select
                   value={courseDeptFilter}
+                  disabled={isDeptAdmin && Boolean(authorizedDeptId)}
                   onChange={e => {
+                    if (isDeptAdmin && authorizedDeptId) return;
                     setCourseDeptFilter(e.target.value);
                     setCoursePage(1);
                   }}
-                  className="h-8 px-3 rounded-lg border border-[#E4E2DA] bg-[#F7F6EF] text-xs font-medium text-[#171717]"
+                  className="h-8 px-3 rounded-lg border border-[#E4E2DA] bg-[#F7F6EF] text-xs font-medium text-[#171717] disabled:opacity-75"
                 >
-                  <option value="ALL">All Departments</option>
-                  {store.departments.map(d => (
-                    <option key={d.id} value={d.id}>
-                      {d.code} — {d.name}
-                    </option>
-                  ))}
+                  {!(isDeptAdmin && authorizedDeptId) && <option value="ALL">All Departments</option>}
+                  {store.departments
+                    .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                    .map(d => (
+                      <option key={d.id} value={d.id}>
+                        {d.code} — {d.name}
+                      </option>
+                    ))}
                 </select>
 
                 <div className="inline-flex items-center gap-1">
@@ -2304,18 +2379,22 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <select
                   value={instDeptFilter}
+                  disabled={isDeptAdmin && Boolean(authorizedDeptId)}
                   onChange={e => {
+                    if (isDeptAdmin && authorizedDeptId) return;
                     setInstDeptFilter(e.target.value);
                     setInstructorPage(1);
                   }}
-                  className="h-8 px-3 rounded-lg border border-[#E4E2DA] bg-[#F7F6EF] text-xs font-medium text-[#171717]"
+                  className="h-8 px-3 rounded-lg border border-[#E4E2DA] bg-[#F7F6EF] text-xs font-medium text-[#171717] disabled:opacity-75"
                 >
-                  <option value="ALL">All Departments</option>
-                  {store.departments.map(d => (
-                    <option key={d.id} value={d.id}>
-                      {d.code} — {d.name}
-                    </option>
-                  ))}
+                  {!(isDeptAdmin && authorizedDeptId) && <option value="ALL">All Departments</option>}
+                  {store.departments
+                    .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                    .map(d => (
+                      <option key={d.id} value={d.id}>
+                        {d.code} — {d.name}
+                      </option>
+                    ))}
                 </select>
 
                 <div className="inline-flex items-center gap-1">
@@ -2642,18 +2721,22 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
 
                 <select
                   value={groupDeptFilter}
+                  disabled={isDeptAdmin && Boolean(authorizedDeptId)}
                   onChange={e => {
+                    if (isDeptAdmin && authorizedDeptId) return;
                     setGroupDeptFilter(e.target.value);
                     setGroupPage(1);
                   }}
-                  className="h-8 px-3 rounded-lg border border-[#E4E2DA] bg-[#F7F6EF] text-xs font-medium text-[#171717]"
+                  className="h-8 px-3 rounded-lg border border-[#E4E2DA] bg-[#F7F6EF] text-xs font-medium text-[#171717] disabled:opacity-75"
                 >
-                  <option value="ALL">All Fields / Depts</option>
-                  {store.departments.map(d => (
-                    <option key={d.id} value={d.code}>
-                      {d.code} — {d.name}
-                    </option>
-                  ))}
+                  {!(isDeptAdmin && authorizedDeptId) && <option value="ALL">All Fields / Depts</option>}
+                  {store.departments
+                    .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                    .map(d => (
+                      <option key={d.id} value={d.code}>
+                        {d.code} — {d.name}
+                      </option>
+                    ))}
                 </select>
 
                 <select
@@ -3482,11 +3565,12 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                   type="range"
                                   min="0"
                                   max="100"
+                                  disabled={!isUniAdmin}
                                   value={rule.weight}
                                   onChange={e =>
                                     handleConstraintWeightChange(rule.id, Number(e.target.value))
                                   }
-                                  className="w-28 accent-[#171717]"
+                                  className="w-28 accent-[#171717] disabled:opacity-50"
                                 />
                                 <span className="font-mono-tabular font-semibold text-[#171717]">
                                   {rule.weight}%
@@ -3501,10 +3585,11 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                           <td className="py-3 px-4 text-right">
                             <button
                               type="button"
+                              disabled={!isUniAdmin}
                               onClick={() =>
                                 void handleConstraintToggle(rule.id, !rule.enabled)
                               }
-                              className={`inline-flex w-10 h-6 items-center rounded-full p-1 transition-colors cursor-pointer ${
+                              className={`inline-flex w-10 h-6 items-center rounded-full p-1 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                                 rule.enabled ? 'bg-[#171717]' : 'bg-[#D6D3C9]'
                               }`}
                             >
@@ -3774,16 +3859,19 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       <label className="block text-xs font-semibold text-[#171717] mb-1.5">Department</label>
                       <select
                         value={courseForm.departmentId}
+                        disabled={isDeptAdmin && Boolean(authorizedDeptId)}
                         onChange={e =>
                           setCourseForm({ ...courseForm, departmentId: e.target.value })
                         }
-                        className="input-field"
+                        className="input-field disabled:opacity-75"
                       >
-                        {store.departments.map(d => (
-                          <option key={d.id} value={d.id}>
-                            {d.code} — {d.name}
-                          </option>
-                        ))}
+                        {store.departments
+                          .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                          .map(d => (
+                            <option key={d.id} value={d.id}>
+                              {d.code} — {d.name}
+                            </option>
+                          ))}
                       </select>
                     </div>
                     <div>
@@ -4072,16 +4160,19 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       <label className="block text-xs font-semibold text-[#171717] mb-1.5">Department</label>
                       <select
                         value={instructorForm.departmentId}
+                        disabled={isDeptAdmin && Boolean(authorizedDeptId)}
                         onChange={e =>
                           setInstructorForm({ ...instructorForm, departmentId: e.target.value, subDepartment: '' })
                         }
-                        className="input-field"
+                        className="input-field disabled:opacity-75"
                       >
-                        {store.departments.map(d => (
-                          <option key={d.id} value={d.id}>
-                            {d.code} — {d.name}
-                          </option>
-                        ))}
+                        {store.departments
+                          .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                          .map(d => (
+                            <option key={d.id} value={d.id}>
+                              {d.code} — {d.name}
+                            </option>
+                          ))}
                       </select>
                     </div>
                     <div>
@@ -4237,6 +4328,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       </label>
                       <select
                         value={groupForm.departmentCode}
+                        disabled={isDeptAdmin && Boolean(authorizedDeptCode)}
                         onChange={e => {
                           const nextDept = e.target.value;
                           setGroupForm(prev => ({
@@ -4247,7 +4339,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                               : prev.code
                           }));
                         }}
-                        className="input-field"
+                        className="input-field disabled:opacity-75"
                       >
                         {store.departments.length === 0 && (
                           <option value={groupForm.departmentCode || 'GEN'}>
@@ -4263,11 +4355,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                               {groupForm.departmentCode}
                             </option>
                           )}
-                        {store.departments.map(d => (
-                          <option key={d.id} value={d.code}>
-                            {d.code} — {d.name}
-                          </option>
-                        ))}
+                        {store.departments
+                          .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                          .map(d => (
+                            <option key={d.id} value={d.code}>
+                              {d.code} — {d.name}
+                            </option>
+                          ))}
                       </select>
                     </div>
                   </div>

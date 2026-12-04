@@ -32,10 +32,20 @@ import {
   Upload,
   Check,
   AlertCircle,
-  Loader2
+  Loader2,
+  Building2
 } from 'lucide-react';
 import { useInstitutionalData, institutionalStore, useWorkspaceLoadState } from '../data/store';
 import { computeAcademicScheduleConfig } from '../types/institutional';
+import {
+  getAuthorizedDepartmentId,
+  getNormalizedUserRole,
+  isCatalogManagerRole,
+  isDepartmentAdminRole,
+  isManagerRole,
+  isSuperAdminRole,
+  isUniversityAdminRole
+} from '../utils/userTimetableScope';
 import {
   AuthenticatedVotingUser,
   fetchNotificationsBackend,
@@ -60,6 +70,7 @@ interface AuthenticatedLayoutProps {
   currentUser: AuthenticatedVotingUser;
   onSwitchUser?: (user: AuthenticatedVotingUser) => void;
   onRetryWorkspaceSync?: () => void;
+  onOnboardingCompleted?: (institutionId: string) => void;
   children: React.ReactNode;
 }
 
@@ -74,6 +85,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
   onSignOut,
   currentUser,
   onRetryWorkspaceSync,
+  onOnboardingCompleted,
   children
 }) => {
   const storeSnapshot = useInstitutionalData();
@@ -83,13 +95,21 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
   const activeTiming = computeAcademicScheduleConfig(storeSnapshot.timeStructure);
   const mainScrollRef = useRef<HTMLDivElement>(null);
 
-  const normalizedRole = (currentUser.systemRole || currentUser.role || '').toLowerCase();
-  const isAdminRole = normalizedRole === 'admin' || normalizedRole === 'registrar';
+  const isSuperAdmin = isSuperAdminRole(currentUser);
+  const isUniversityAdmin = isUniversityAdminRole(currentUser);
+  const isCatalogManager = isCatalogManagerRole(currentUser);
+  const isDeptAdmin = isDepartmentAdminRole(currentUser);
+  const isAdminRole = isManagerRole(currentUser);
+  const normalizedRole = getNormalizedUserRole(currentUser);
   const isBrRole = normalizedRole === 'br';
   const isStudentRole = normalizedRole === 'student';
   const isFacultyRole = normalizedRole === 'faculty';
+  const authorizedDeptId = getAuthorizedDepartmentId(currentUser);
+  const authorizedDept = storeSnapshot.departments.find(d => d.id === authorizedDeptId);
 
-  const homeRouteForRole: RouteType = isStudentRole
+  const homeRouteForRole: RouteType = isSuperAdmin
+    ? 'super-admin'
+    : isStudentRole
     ? 'student-dashboard'
     : isBrRole
     ? 'br-dashboard'
@@ -241,7 +261,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
     storeSnapshot.institutionProfile?.name || currentUser.institution || 'University Workspace';
 
   const handleToggleTermActive = async (termId: string) => {
-    if (!isAdminRole || togglingTermId) return;
+    if (!isUniversityAdmin || togglingTermId) return;
     const term = storeSnapshot.terms.find(t => t.id === termId);
     const nextStatus = term?.status === 'active' ? 'draft' : 'active';
     if (!currentUser?.token) {
@@ -461,6 +481,23 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
       code: '01',
       heading: 'WORKSPACE',
       items: [
+        ...(isSuperAdmin
+          ? [
+              {
+                id: 'nav-super-admin',
+                label: 'Super Admin Console',
+                icon: Building2,
+                meta: 'Platform',
+                metaAccent: true,
+                isActive: activeRoute === 'super-admin',
+                onClick: () => {
+                  setActiveUtilityPanel(null);
+                  onNavigate('super-admin');
+                  setMobileDrawerOpen(false);
+                }
+              }
+            ]
+          : []),
         {
           id: 'nav-dashboard',
           label: 'Dashboard',
@@ -516,14 +553,18 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
       code: '02',
       heading: 'ACADEMIC MANAGEMENT',
       items: [
-        {
-          id: 'nav-rooms',
-          label: 'Rooms & Laboratories',
-          icon: DoorOpen,
-          meta: String(storeSnapshot.rooms.length),
-          isActive: activeRoute === 'setup' && setupStep === 1,
-          onClick: () => openSetup(1)
-        },
+        ...(isCatalogManager
+          ? [
+              {
+                id: 'nav-rooms',
+                label: 'Rooms & Laboratories',
+                icon: DoorOpen,
+                meta: String(storeSnapshot.rooms.length),
+                isActive: activeRoute === 'setup' && setupStep === 1,
+                onClick: () => openSetup(1)
+              }
+            ]
+          : []),
         {
           id: 'nav-classes-sections',
           label: 'Classes & Sections',
@@ -627,30 +668,47 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
             setMobileDrawerOpen(false);
           }
         },
-        {
-          id: 'nav-academic-config',
-          label: 'Academic Configuration',
-          icon: Clock,
-          meta: `${activeTiming.periodLengthMinutes}m`,
-          metaAccent: true,
-          isActive: activeRoute === 'academic-config',
-          onClick: () => {
-            setActiveUtilityPanel(null);
-            onNavigate('academic-config');
-            setMobileDrawerOpen(false);
-          }
-        },
-        {
-          id: 'nav-settings',
-          label: 'Workspace Settings',
-          icon: Settings,
-          isActive: activeRoute === 'settings',
-          onClick: () => {
-            setActiveUtilityPanel(null);
-            onNavigate('settings');
-            setMobileDrawerOpen(false);
-          }
-        }
+        ...(isUniversityAdmin
+          ? [
+              {
+                id: 'nav-admin-users',
+                label: 'Users & Roles',
+                icon: Users,
+                meta: 'RBAC',
+                metaAccent: true,
+                isActive: activeRoute === 'admin-users',
+                onClick: () => {
+                  setActiveUtilityPanel(null);
+                  onNavigate('admin-users');
+                  setMobileDrawerOpen(false);
+                }
+              },
+              {
+                id: 'nav-academic-config',
+                label: 'Academic Configuration',
+                icon: Clock,
+                meta: `${activeTiming.periodLengthMinutes}m`,
+                metaAccent: true,
+                isActive: activeRoute === 'academic-config',
+                onClick: () => {
+                  setActiveUtilityPanel(null);
+                  onNavigate('academic-config');
+                  setMobileDrawerOpen(false);
+                }
+              },
+              {
+                id: 'nav-settings',
+                label: 'Workspace Settings',
+                icon: Settings,
+                isActive: activeRoute === 'settings',
+                onClick: () => {
+                  setActiveUtilityPanel(null);
+                  onNavigate('settings');
+                  setMobileDrawerOpen(false);
+                }
+              }
+            ]
+          : [])
       ]
     }
   ];
@@ -863,9 +921,9 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           <button
             onClick={() => {
               setActiveUtilityPanel(null);
-              onNavigate(isAdminRole ? 'academic-config' : 'account-settings');
+              onNavigate(isUniversityAdmin ? 'academic-config' : 'account-settings');
             }}
-            title={isAdminRole ? 'Academic Configuration' : 'Account & Profile Settings'}
+            title={isUniversityAdmin ? 'Academic Configuration' : 'Account & Profile Settings'}
             aria-label="Settings"
             className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
               activeRoute === 'academic-config' || activeRoute === 'account-settings'
@@ -1037,7 +1095,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                     </div>
                   </div>
                 </div>
-                {isAdminRole && (
+                {isUniversityAdmin && (
                   <button
                     type="button"
                     disabled={isResettingWorkspace}
@@ -1170,7 +1228,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
             <div className="px-3 py-3 border-b border-[#363636] relative flex flex-col gap-2 shrink-0">
               <button
                 onClick={() => {
-                  if (isAdminRole) setTermDropdownOpen(prev => !prev);
+                  if (isUniversityAdmin) setTermDropdownOpen(prev => !prev);
                 }}
                 title={`${institutionName} · ${activeTerm}`}
                 className="w-full min-w-0 flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-lg bg-[#323232] hover:bg-[#383838] transition-colors text-left cursor-pointer"
@@ -1184,6 +1242,8 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                         ? `BR · ${currentUser.batchCode || 'COHORT'}`
                         : isFacultyRole
                         ? `FACULTY · TEACHING`
+                        : isDeptAdmin && authorizedDept
+                        ? `${authorizedDept.code} · DEPT ADMIN`
                         : institutionName}
                     </span>
                   </div>
@@ -1191,11 +1251,11 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                     <span className="truncate">{activeTerm}</span>
                   </div>
                 </div>
-                {isAdminRole && <ChevronDown className="w-3.5 h-3.5 text-[#9E9D96] shrink-0" />}
+                {isUniversityAdmin && <ChevronDown className="w-3.5 h-3.5 text-[#9E9D96] shrink-0" />}
               </button>
 
               <AnimatePresence>
-                {isAdminRole && termDropdownOpen && (
+                {isUniversityAdmin && termDropdownOpen && (
                   <motion.div
                     initial={{ opacity: 0, y: -6, scale: 0.97 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -1570,6 +1630,11 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
             {isAdminRole && (
               <div className="flex items-center gap-2 text-xs">
                 <span className="font-semibold text-[#171717]">{institutionName}</span>
+                {isDeptAdmin && authorizedDept && (
+                  <span className="px-2 py-0.5 rounded-md bg-[#EDEAE0] border border-[#E4E2DA] text-[11px] font-mono-tabular font-semibold text-[#171717]">
+                    {authorizedDept.code}
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -1583,20 +1648,52 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
 
           {isAdminRole && (
             <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowImportWizard(true)}
-                className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#F7F6EF] border border-[#E4E2DA] text-xs font-medium text-[#171717] flex items-center gap-1.5 cursor-pointer shadow-2xs"
-                title="Universal CSV & Excel Data Importer"
-              >
-                <Upload className="w-3.5 h-3.5 text-[#171717]" />
-                <span>Import Data</span>
-              </button>
+              {isSuperAdmin && activeRoute !== 'super-admin' && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('super-admin')}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#171717] hover:bg-[#2E2E2E] text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                >
+                  <Building2 className="w-3.5 h-3.5 text-[#B7F77C]" />
+                  <span>Super Admin Console</span>
+                </button>
+              )}
+              {isCatalogManager && !isDeptAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setShowImportWizard(true)}
+                  className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#F7F6EF] border border-[#E4E2DA] text-xs font-medium text-[#171717] flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                  title="Universal CSV & Excel Data Importer"
+                >
+                  <Upload className="w-3.5 h-3.5 text-[#171717]" />
+                  <span>Import Data</span>
+                </button>
+              )}
             </div>
           )}
         </div>
 
         <main className="flex-1 w-full max-w-[1340px] mx-auto px-6 sm:px-10 lg:px-12 py-6 lg:py-8">
+          {isCatalogManager &&
+            storeSnapshot.institutionProfile?.onboardingCompleted === false &&
+            activeRoute !== 'super-admin' &&
+            activeRoute !== 'home' && (
+              <div className="mb-5 p-3.5 rounded-xl bg-[#FFF8E6] border border-[#E8D36B] flex flex-wrap items-center justify-between gap-3 text-xs text-[#171717]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Sliders className="w-4 h-4 text-[#856404] shrink-0" />
+                  <span className="font-medium">
+                    University setup incomplete — finish the 10-stage onboarding workflow to unlock optimization and publishing.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowOnboardingModal(true)}
+                  className="px-3 py-1.5 rounded-lg bg-[#171717] text-white font-semibold hover:bg-[#2E2E2E] cursor-pointer shrink-0"
+                >
+                  Resume Setup
+                </button>
+              </div>
+            )}
           {workspaceLoadState.error && !workspaceLoadState.isLoading && (
             <div className="mb-5 p-3.5 rounded-xl bg-[#FDE8E8] border border-[#F5B5B5] flex flex-wrap items-center justify-between gap-3 text-xs text-[#8B1E1E]">
               <div className="flex items-center gap-2 min-w-0">
@@ -1630,10 +1727,16 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
 
       {showOnboardingModal && (
         <UniversityOnboardingModal
+          existingInstitutionId={currentInstitutionId}
+          initialName={institutionName}
+          initialRegistrarName={currentUser.name}
+          initialRegistrarEmail={currentUser.email}
           onClose={() => setShowOnboardingModal(false)}
           onCompleted={newInstId => {
             setShowOnboardingModal(false);
             institutionalStore.switchInstitution(newInstId);
+            onOnboardingCompleted?.(newInstId);
+            onRetryWorkspaceSync?.();
           }}
         />
       )}

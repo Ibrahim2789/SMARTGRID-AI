@@ -10,9 +10,13 @@ from typing import Any, Dict, List, Optional
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     CATALOG_MANAGER_ROLES,
+    DEPARTMENT_SCOPED_MANAGER_ROLES,
     FACULTY_ROLES,
+    assert_department_access,
     assert_institution_access,
+    get_authorized_department_ids,
     get_query_param,
+    is_department_admin,
     parse_json_body,
     raise_supabase_http_error,
     require_auth_user,
@@ -554,7 +558,7 @@ def list_programs(request: Request) -> Dict[str, Any]:
 
 @router.post("/api/programs", status_code=201)
 async def create_program(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
     code = str(body.get("code") or "").strip().upper()
@@ -568,8 +572,20 @@ async def create_program(request: Request) -> Dict[str, Any]:
     level_map = {"Undergraduate": "BS", "Graduate": "MS", "Postgraduate": "PhD"}
     mapped_level = level_map.get(raw_level, raw_level)
     level = mapped_level if mapped_level in ("BS", "BE", "MS", "PhD", "Diploma", "Associate") else "BS"
+    req_dept_id = str(body.get("departmentId") or "").strip() or None
+    if is_department_admin(auth_user) and not req_dept_id:
+        auth_depts = get_authorized_department_ids(auth_user)
+        if not auth_depts:
+            raise HTTPException(status_code=403, detail={"error": "No authorized department assigned."})
+        req_dept_id = auth_depts[0]
+    assert_department_access(auth_user, req_dept_id, "academic programs")
+
     client = require_supabase_client()
     try:
+        if req_id:
+            existing_prog = client.select_one("academic_programs", filters={"id": f"eq.{req_id}", "institution_id": f"eq.{uni_id}"})
+            if existing_prog:
+                assert_department_access(auth_user, existing_prog.get("department_id"), "academic programs")
         _assert_no_duplicate_on_create(
             client,
             "academic_programs",
@@ -583,7 +599,7 @@ async def create_program(request: Request) -> Dict[str, Any]:
             {
                 "id": prog_id,
                 "institution_id": uni_id,
-                "department_id": body.get("departmentId") or None,
+                "department_id": req_dept_id,
                 "code": code,
                 "name": name,
                 "degree_level": level,
@@ -603,10 +619,11 @@ async def create_program(request: Request) -> Dict[str, Any]:
 
 @router.delete("/api/programs/{programId}")
 def delete_program(programId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     client = require_supabase_client()
     try:
         existing = _fetch_owned_row(client, "academic_programs", programId, auth_user, "Program")
+        assert_department_access(auth_user, existing.get("department_id"), "academic programs")
         uni_id = existing["institution_id"]
         _, pub_entries = _load_published_timetable_entries(client, uni_id)
         if pub_entries:
@@ -642,7 +659,7 @@ def list_batches(request: Request) -> Dict[str, Any]:
 
 @router.post("/api/batches", status_code=201)
 async def create_batch(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
     code = str(body.get("code") or "").strip().upper()
@@ -657,6 +674,12 @@ async def create_batch(request: Request) -> Dict[str, Any]:
     prog_id = str(body.get("programId") or "").strip() or None
     client = require_supabase_client()
     try:
+        if req_id:
+            existing_b = client.select_one("batches", filters={"id": f"eq.{req_id}", "institution_id": f"eq.{uni_id}"})
+            if existing_b:
+                depts_chk = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
+                progs_chk = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
+                assert_department_access(auth_user, resolve_batch_department_id(existing_b, depts_chk, progs_chk), "batches and cohorts")
         _assert_no_duplicate_on_create(
             client,
             "batches",
@@ -699,6 +722,11 @@ async def create_batch(request: Request) -> Dict[str, Any]:
             or resolve_batch_department_id(batch_probe, depts, progs)
             or None
         )
+        if is_department_admin(auth_user):
+            if not resolved_dept_id:
+                auth_depts = get_authorized_department_ids(auth_user)
+                resolved_dept_id = auth_depts[0] if auth_depts else None
+            assert_department_access(auth_user, resolved_dept_id, "batches and cohorts")
         if not prog_id:
             matched_prog = resolve_program_for_batch(batch_probe, progs, resolved_dept_id or "")
             prog_id = matched_prog["id"] if matched_prog else None
@@ -737,12 +765,16 @@ async def create_batch(request: Request) -> Dict[str, Any]:
 
 @router.patch("/api/batches/{batchId}")
 async def update_batch(batchId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     client = require_supabase_client()
     try:
         existing = _fetch_owned_row(client, "batches", batchId, auth_user, "Batch")
         uni_id = existing["institution_id"]
+        if is_department_admin(auth_user):
+            depts_chk = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
+            progs_chk = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
+            assert_department_access(auth_user, resolve_batch_department_id(existing, depts_chk, progs_chk), "batches and cohorts")
         patch: Dict[str, Any] = {}
         if "code" in body:
             patch["code"] = str(body["code"]).strip().upper()
@@ -774,6 +806,8 @@ async def update_batch(batchId: str, request: Request) -> Dict[str, Any]:
                 "program_code": str(body.get("programCode") or "").strip().upper(),
             }
             patch["department_id"] = req_dept if req_dept in valid_dept_ids else (resolve_batch_department_id(candidate, depts, progs) or None)
+            if is_department_admin(auth_user):
+                assert_department_access(auth_user, patch["department_id"], "batches and cohorts")
             if "programCode" in body and "programId" not in body:
                 matched_p = resolve_program_for_batch(candidate, progs, patch["department_id"] or "")
                 if matched_p:
@@ -806,11 +840,15 @@ async def update_batch(batchId: str, request: Request) -> Dict[str, Any]:
 
 @router.delete("/api/batches/{batchId}")
 def delete_batch(batchId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     client = require_supabase_client()
     try:
         existing = _fetch_owned_row(client, "batches", batchId, auth_user, "Batch")
         uni_id = existing["institution_id"]
+        if is_department_admin(auth_user):
+            depts_chk = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
+            progs_chk = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
+            assert_department_access(auth_user, resolve_batch_department_id(existing, depts_chk, progs_chk), "batches and cohorts")
         _, pub_entries = _load_published_timetable_entries(client, uni_id)
         if any(str(e.get("batch_id") or "") == batchId for e in pub_entries):
             raise HTTPException(
@@ -884,7 +922,7 @@ def list_courses(request: Request) -> Dict[str, Any]:
 
 @router.post("/api/courses", status_code=201)
 async def create_course(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
     code = str(body.get("code") or "").strip().upper()
@@ -946,6 +984,10 @@ async def create_course(request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
 
     try:
+        if req_id:
+            existing_c = client.select_one("courses", filters={"id": f"eq.{req_id}", "institution_id": f"eq.{uni_id}"})
+            if existing_c:
+                assert_department_access(auth_user, existing_c.get("department_id"), "courses")
         _assert_no_duplicate_on_create(
             client,
             "courses",
@@ -974,6 +1016,12 @@ async def create_course(request: Request) -> Dict[str, Any]:
                 resolved_prog_id = None
             elif not resolved_dept_id and prog_row.get("department_id"):
                 resolved_dept_id = prog_row["department_id"]
+
+        if is_department_admin(auth_user):
+            if not resolved_dept_id:
+                auth_depts = get_authorized_department_ids(auth_user)
+                resolved_dept_id = auth_depts[0] if auth_depts else None
+            assert_department_access(auth_user, resolved_dept_id, "courses")
 
         course_row = {
             "id": course_id,
@@ -1064,17 +1112,19 @@ async def create_course(request: Request) -> Dict[str, Any]:
 
 @router.patch("/api/courses/{courseId}")
 async def update_course(courseId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     client = require_supabase_client()
     try:
         existing = _fetch_owned_row(client, "courses", courseId, auth_user, "Course")
+        assert_department_access(auth_user, existing.get("department_id"), "courses")
         patch: Dict[str, Any] = {}
         if "code" in body:
             patch["code"] = str(body["code"]).strip().upper()
         if "title" in body:
             patch["title"] = str(body["title"]).strip()
         if "departmentId" in body:
+            assert_department_access(auth_user, body["departmentId"], "courses")
             patch["department_id"] = body["departmentId"] or None
         if "programId" in body:
             patch["program_id"] = body["programId"] or None
@@ -1117,10 +1167,11 @@ async def update_course(courseId: str, request: Request) -> Dict[str, Any]:
 
 @router.delete("/api/courses/{courseId}")
 def delete_course(courseId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     client = require_supabase_client()
     try:
         existing = _fetch_owned_row(client, "courses", courseId, auth_user, "Course")
+        assert_department_access(auth_user, existing.get("department_id"), "courses")
         uni_id = existing["institution_id"]
         _, pub_entries = _load_published_timetable_entries(client, uni_id)
         if pub_entries:
@@ -1192,7 +1243,7 @@ def list_instructors(request: Request) -> Dict[str, Any]:
 
 @router.post("/api/instructors", status_code=201)
 async def create_instructor(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
     name = str(body.get("name") or "").strip()
@@ -1218,6 +1269,10 @@ async def create_instructor(request: Request) -> Dict[str, Any]:
 
     client = require_supabase_client()
     try:
+        if req_id:
+            existing_inst = client.select_one("instructors", filters={"id": f"eq.{req_id}", "institution_id": f"eq.{uni_id}"})
+            if existing_inst:
+                assert_department_access(auth_user, existing_inst.get("department_id"), "instructors")
         if explicit_email:
             _assert_no_duplicate_on_create(
                 client,
@@ -1235,6 +1290,12 @@ async def create_instructor(request: Request) -> Dict[str, Any]:
                 select="id",
             )
             resolved_dept_id = dept["id"] if dept else None
+
+        if is_department_admin(auth_user):
+            if not resolved_dept_id:
+                auth_depts = get_authorized_department_ids(auth_user)
+                resolved_dept_id = auth_depts[0] if auth_depts else None
+            assert_department_access(auth_user, resolved_dept_id, "instructors")
 
         inserted = client.insert(
             "instructors",
@@ -1287,11 +1348,12 @@ async def create_instructor(request: Request) -> Dict[str, Any]:
 
 @router.patch("/api/instructors/{instId}")
 async def update_instructor(instId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     client = require_supabase_client()
     try:
         existing = _fetch_owned_row(client, "instructors", instId, auth_user, "Instructor")
+        assert_department_access(auth_user, existing.get("department_id"), "instructors")
         uni_id = existing["institution_id"]
         patch: Dict[str, Any] = {}
         if "name" in body:
@@ -1299,6 +1361,7 @@ async def update_instructor(instId: str, request: Request) -> Dict[str, Any]:
         if "email" in body:
             patch["email"] = str(body["email"]).strip().lower()
         if "departmentId" in body:
+            assert_department_access(auth_user, body["departmentId"], "instructors")
             patch["department_id"] = body["departmentId"] or None
         if "subDepartment" in body:
             patch["sub_department"] = str(body["subDepartment"] or "") or None
@@ -1341,7 +1404,7 @@ async def update_instructor(instId: str, request: Request) -> Dict[str, Any]:
 
 @router.put("/api/instructors/{instId}/availability")
 async def replace_instructor_availability(instId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=[*CATALOG_MANAGER_ROLES, *FACULTY_ROLES])
+    auth_user = require_auth_user(request, allowed_roles=[*DEPARTMENT_SCOPED_MANAGER_ROLES, *FACULTY_ROLES])
     body = await parse_json_body(request)
     client = require_supabase_client()
     try:
@@ -1349,6 +1412,7 @@ async def replace_instructor_availability(instId: str, request: Request) -> Dict
         role = str(auth_user.get("role") or "").lower()
         if role in FACULTY_ROLES and existing.get("user_id") != auth_user.get("userId"):
             raise HTTPException(status_code=403, detail={"error": "Faculty members can only update their own availability."})
+        assert_department_access(auth_user, existing.get("department_id"), "instructor availability")
         slots = body.get("unavailableSlots")
         if not isinstance(slots, list):
             raise HTTPException(status_code=400, detail={"error": "unavailableSlots array is required."})
@@ -1361,10 +1425,11 @@ async def replace_instructor_availability(instId: str, request: Request) -> Dict
 
 @router.delete("/api/instructors/{instId}")
 def delete_instructor(instId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     client = require_supabase_client()
     try:
         existing = _fetch_owned_row(client, "instructors", instId, auth_user, "Instructor")
+        assert_department_access(auth_user, existing.get("department_id"), "instructors")
         uni_id = existing["institution_id"]
         _, pub_entries = _load_published_timetable_entries(client, uni_id)
         if any(
@@ -1654,7 +1719,7 @@ def list_sections(request: Request) -> Dict[str, Any]:
 
 @router.post("/api/sections", status_code=201)
 async def create_section(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
     course_id = str(body.get("courseId") or "").strip()
@@ -1670,8 +1735,13 @@ async def create_section(request: Request) -> Dict[str, Any]:
 
     client = require_supabase_client()
     try:
-        _fetch_owned_row(client, "courses", course_id, auth_user, "Course")
-        _fetch_owned_row(client, "batches", batch_id, auth_user, "Batch")
+        course_row = _fetch_owned_row(client, "courses", course_id, auth_user, "Course")
+        batch_row = _fetch_owned_row(client, "batches", batch_id, auth_user, "Batch")
+        if is_department_admin(auth_user):
+            depts_chk = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
+            progs_chk = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
+            assert_department_access(auth_user, course_row.get("department_id"), "course sections")
+            assert_department_access(auth_user, resolve_batch_department_id(batch_row, depts_chk, progs_chk), "course sections")
         sems = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id")
         clean_term_id = sanitize_term_id(body.get("termId"), {s["id"] for s in sems if s.get("id")})
         inserted = client.insert(
@@ -1713,13 +1783,16 @@ async def create_section(request: Request) -> Dict[str, Any]:
 
 @router.patch("/api/sections/{sectionId}/slot")
 async def update_section_slot(sectionId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     client = require_supabase_client()
     canonical_sec_id = strip_synthetic_session_suffix(sectionId)
     try:
         existing = _fetch_owned_row(client, "course_sessions", canonical_sec_id, auth_user, "Section")
         uni_id = existing["institution_id"]
+        if is_department_admin(auth_user):
+            c_row = client.select_one("courses", filters={"id": f"eq.{existing.get('course_id')}"}) or {}
+            assert_department_access(auth_user, c_row.get("department_id"), "course sections")
         if bool(existing.get("is_locked", False)) and not bool(body.get("unlock") or body.get("force")):
             raise HTTPException(status_code=422, detail={"error": "Cannot modify a locked section slot without unlocking it first."})
         _, pub_entries = _load_published_timetable_entries(client, uni_id)
@@ -1746,12 +1819,15 @@ async def update_section_slot(sectionId: str, request: Request) -> Dict[str, Any
 
 @router.patch("/api/sections/{sectionId}/lock")
 async def toggle_section_lock(sectionId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     client = require_supabase_client()
     canonical_sec_id = strip_synthetic_session_suffix(sectionId)
     try:
         existing = _fetch_owned_row(client, "course_sessions", canonical_sec_id, auth_user, "Section")
+        if is_department_admin(auth_user):
+            c_row = client.select_one("courses", filters={"id": f"eq.{existing.get('course_id')}"}) or {}
+            assert_department_access(auth_user, c_row.get("department_id"), "course sections")
         next_locked = bool(body["isLocked"]) if "isLocked" in body else (not bool(existing.get("is_locked", False)))
         updated = client.update("course_sessions", {"id": f"eq.{canonical_sec_id}"}, {"is_locked": next_locked})
         write_audit_log(client, existing["institution_id"], auth_user, "update", "section", canonical_sec_id, f"{'Locked' if next_locked else 'Unlocked'} section {canonical_sec_id}")
@@ -1762,7 +1838,7 @@ async def toggle_section_lock(sectionId: str, request: Request) -> Dict[str, Any
 
 @router.post("/api/sections/swap")
 async def swap_section_slots(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     sec_a_id = strip_synthetic_session_suffix(body.get("sectionAId"))
     sec_b_id = strip_synthetic_session_suffix(body.get("sectionBId"))
@@ -1773,6 +1849,10 @@ async def swap_section_slots(request: Request) -> Dict[str, Any]:
         sec_a = _fetch_owned_row(client, "course_sessions", sec_a_id, auth_user, "Section A")
         sec_b = _fetch_owned_row(client, "course_sessions", sec_b_id, auth_user, "Section B")
         uni_id = sec_a["institution_id"]
+        if is_department_admin(auth_user):
+            for s_row in (sec_a, sec_b):
+                c_row = client.select_one("courses", filters={"id": f"eq.{s_row.get('course_id')}"}) or {}
+                assert_department_access(auth_user, c_row.get("department_id"), "course sections")
         if (bool(sec_a.get("is_locked")) or bool(sec_b.get("is_locked"))) and not bool(body.get("unlock") or body.get("force")):
             raise HTTPException(status_code=422, detail={"error": "Cannot swap locked sections without unlocking them first."})
         _, pub_entries = _load_published_timetable_entries(client, uni_id)
@@ -1803,7 +1883,7 @@ async def swap_section_slots(request: Request) -> Dict[str, Any]:
 
 @router.post("/api/sections/auto-generate")
 async def auto_generate_sections(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
     raw_term_id = body.get("termId")
@@ -1820,6 +1900,13 @@ async def auto_generate_sections(request: Request) -> Dict[str, Any]:
         instructors = client.select("instructors", filters={"institution_id": f"eq.{uni_id}"})
         existing_sessions = client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"})
         enrollments = client.select("course_enrollments", filters={"institution_id": f"eq.{uni_id}"})
+
+        if is_department_admin(auth_user):
+            auth_dept_ids = set(get_authorized_department_ids(auth_user))
+            if not auth_dept_ids:
+                raise HTTPException(status_code=403, detail={"error": "No authorized department assigned."})
+            courses = [c for c in courses if str(c.get("department_id") or "") in auth_dept_ids]
+            batches = [b for b in batches if resolve_batch_department_id(b, departments, programs) in auth_dept_ids]
 
         if term_id:
             batches = [b for b in batches if not b.get("term_id") or str(b.get("term_id")) == term_id]
@@ -1922,11 +2009,14 @@ async def auto_generate_sections(request: Request) -> Dict[str, Any]:
 
 @router.delete("/api/sections/{sectionId}")
 def delete_section(sectionId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     client = require_supabase_client()
     try:
         existing = _fetch_owned_row(client, "course_sessions", sectionId, auth_user, "Section")
         uni_id = existing["institution_id"]
+        if is_department_admin(auth_user):
+            c_row = client.select_one("courses", filters={"id": f"eq.{existing.get('course_id')}"}) or {}
+            assert_department_access(auth_user, c_row.get("department_id"), "course sections")
         _, pub_entries = _load_published_timetable_entries(client, uni_id)
         if any(str(e.get("course_session_id") or "") == sectionId for e in pub_entries):
             raise HTTPException(
@@ -2046,7 +2136,7 @@ def delete_constraint(constraintId: str, request: Request) -> Dict[str, Any]:
 
 @router.get("/api/audit-logs")
 def list_audit_logs(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     uni_id = scoped_uni_id(auth_user, get_query_param(request, "universityId", ""))
     client = require_supabase_client()
     try:
@@ -2058,7 +2148,7 @@ def list_audit_logs(request: Request) -> Dict[str, Any]:
 
 @router.post("/api/audit-logs", status_code=201)
 async def append_audit_log(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
     client = require_supabase_client()
@@ -2081,7 +2171,7 @@ async def append_audit_log(request: Request) -> Dict[str, Any]:
 
 @router.get("/api/students")
 def list_students(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     uni_id = scoped_uni_id(auth_user, get_query_param(request, "universityId", ""))
     batch_id = get_query_param(request, "batchId", "")
     client = require_supabase_client()
@@ -2097,6 +2187,17 @@ def list_students(request: Request) -> Dict[str, Any]:
             select="id,name,email,role,batch_id,registration_number,section,is_active,created_at",
             order="name.asc",
         )
+        if is_department_admin(auth_user):
+            auth_depts = set(get_authorized_department_ids(auth_user))
+            depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
+            progs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
+            batches = client.select("batches", filters={"institution_id": f"eq.{uni_id}"})
+            allowed_batch_ids = {
+                b["id"]
+                for b in batches
+                if b.get("id") and resolve_batch_department_id(b, depts, progs) in auth_depts
+            }
+            rows = [r for r in rows if str(r.get("batch_id") or "") in allowed_batch_ids]
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 

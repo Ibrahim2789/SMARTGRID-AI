@@ -20,6 +20,8 @@ import { FacultyDashboardPage } from './components/FacultyDashboardPage';
 import { AccountProfilePage } from './components/AccountProfilePage';
 import { ValidationReportsPage } from './components/ValidationReportsPage';
 import { UniversityOnboardingModal } from './components/UniversityOnboardingModal';
+import { SuperAdminDashboardPage } from './components/SuperAdminDashboardPage';
+import { UserManagementPage } from './components/UserManagementPage';
 import { ToastPopupHost, showAppPopup } from './components/ToastPopupHost';
 import { AppLoadingScreen } from './components/loading';
 import {
@@ -32,7 +34,13 @@ import {
   fetchInstitutionWorkspace
 } from './services/votingApi';
 import { institutionalStore } from './data/store';
-import { resolveUserCohort } from './utils/userTimetableScope';
+import {
+  getNormalizedUserRole,
+  isDepartmentAdminRole,
+  isSuperAdminRole,
+  isUniversityAdminRole,
+  resolveUserCohort
+} from './utils/userTimetableScope';
 
 const VALID_ROUTES: RouteType[] = [
   'home',
@@ -54,6 +62,8 @@ const VALID_ROUTES: RouteType[] = [
   'admin-voting',
   'admin-voting-analytics',
   'admin-br-management',
+  'super-admin',
+  'admin-users',
   'faculty-dashboard',
   'faculty-preferences',
   'account-settings'
@@ -96,19 +106,18 @@ const ADMIN_ALLOWED_ROUTES: RouteType[] = [
   'admin-voting',
   'admin-voting-analytics',
   'admin-br-management',
+  'super-admin',
+  'admin-users',
   'account-settings'
 ];
 
 function getNormalizedRole(user: AuthenticatedVotingUser | null): 'student' | 'br' | 'admin' | 'faculty' {
   if (!user) return 'student';
-  const r = (user.systemRole || user.role || '').toLowerCase();
-  if (r === 'admin' || r === 'registrar') return 'admin';
-  if (r === 'br') return 'br';
-  if (r === 'faculty') return 'faculty';
-  return 'student';
+  return getNormalizedUserRole(user);
 }
 
 function getDefaultDashboardForUser(user: AuthenticatedVotingUser): RouteType {
+  if (isSuperAdminRole(user)) return 'super-admin';
   const role = getNormalizedRole(user);
   if (role === 'admin') return 'home';
   if (role === 'br') return 'br-dashboard';
@@ -128,7 +137,19 @@ function enforceRoleRoute(route: RouteType, user: AuthenticatedVotingUser | null
   if (role === 'faculty') {
     return FACULTY_ALLOWED_ROUTES.includes(route) ? route : 'faculty-dashboard';
   }
-  return ADMIN_ALLOWED_ROUTES.includes(route) ? route : 'home';
+  if (!ADMIN_ALLOWED_ROUTES.includes(route)) {
+    return getDefaultDashboardForUser(user);
+  }
+  if (route === 'super-admin' && !isSuperAdminRole(user)) {
+    return 'home';
+  }
+  if (route === 'admin-users' && !isUniversityAdminRole(user)) {
+    return 'home';
+  }
+  if ((route === 'settings' || route === 'academic-config') && isDepartmentAdminRole(user)) {
+    return 'home';
+  }
+  return route;
 }
 
 export default function App() {
@@ -145,7 +166,9 @@ export default function App() {
     }
   });
 
-  const [showAuthPage, setShowAuthPage] = useState(false);
+  const [showAuthPage, setShowAuthPage] = useState(() =>
+    typeof window !== 'undefined' ? window.location.hash.includes('reset-token=') : false
+  );
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [setupStep, setSetupStep] = useState(0);
   const [isBootstrapping, setIsBootstrapping] = useState<boolean>(() => Boolean(currentUser?.token));
@@ -159,6 +182,7 @@ export default function App() {
 
   // Normalize route strings
   const normalizeRoute = useCallback((r: string): RouteType => {
+    if (r.startsWith('reset-token=')) return 'home';
     if (r === 'portal' || r === 'solutions') return 'home';
     if (r === 'timetable') return 'timetables';
     if (r === 'generator' || r === 'adaptive-engine') return 'generate';
@@ -174,6 +198,9 @@ export default function App() {
       const saved = sessionStorage.getItem('smartgrid_user');
       const parsed: AuthenticatedVotingUser | null = saved ? JSON.parse(saved) : null;
       if (parsed) {
+        if (!hash || hash.startsWith('reset-token=')) {
+          return getDefaultDashboardForUser(parsed);
+        }
         return enforceRoleRoute(normalized, parsed);
       }
     } catch {
@@ -216,6 +243,10 @@ export default function App() {
         prev.name === user.name &&
         prev.role === user.role &&
         prev.systemRole === user.systemRole &&
+        prev.institutionId === user.institutionId &&
+        prev.departmentId === user.departmentId &&
+        prev.institutionActive === user.institutionActive &&
+        prev.onboardingCompleted === user.onboardingCompleted &&
         prev.batchId === user.batchId &&
         prev.batchCode === user.batchCode &&
         prev.section === user.section &&
@@ -319,6 +350,12 @@ export default function App() {
   useEffect(() => {
     const handleHashChange = () => {
       const hash = window.location.hash.replace('#', '');
+      if (hash.startsWith('reset-token=')) {
+        if (!currentUser) {
+          setShowAuthPage(true);
+        }
+        return;
+      }
       const normalized = normalizeRoute(hash);
       if (currentUser) {
         const safeRoute = enforceRoleRoute(normalized, currentUser);
@@ -418,6 +455,30 @@ export default function App() {
     handleNavigate('setup');
   };
 
+  const handleSwitchUniversityWorkspace = (instId: string) => {
+    if (!currentUser || !instId) return;
+    institutionalStore.switchInstitution(instId);
+    const updatedUser: AuthenticatedVotingUser = {
+      ...currentUser,
+      institutionId: instId
+    };
+    persistUser(updatedUser);
+    void hydrateBackendWorkspace(updatedUser);
+    handleNavigate('home');
+  };
+
+  const handleOpenOnboardingForInstitution = (instId: string) => {
+    if (!instId) return;
+    institutionalStore.switchInstitution(instId);
+    const matched = institutionalStore.getAvailableInstitutions().find(i => i.id === instId);
+    setPendingOnboarding({
+      institutionId: instId,
+      institutionName: matched?.name || 'University Workspace',
+      institutionCode: matched?.code || 'UNIV',
+      campusName: matched?.campusName || 'Main Campus'
+    });
+  };
+
   // 0. Branded Initial App Loading Screen while resolving auth, role, and initial workspace
   if (isBootstrapping) {
     return (
@@ -490,7 +551,31 @@ export default function App() {
       onRetryWorkspaceSync={() => {
         if (currentUser) void hydrateBackendWorkspace(currentUser);
       }}
+      onOnboardingCompleted={newInstId => {
+        if (currentUser?.token) {
+          void verifyBackendSession(currentUser.token).then(u => {
+            if (u) handleSyncAuthenticatedUser(u);
+          });
+          void hydrateBackendWorkspace({ ...currentUser, institutionId: newInstId });
+        }
+      }}
     >
+      {/* =========================================================
+          SUPER ADMIN CONSOLE & MULTI-UNIVERSITY WORKSPACE MANAGEMENT
+         ========================================================= */}
+      {isSuperAdminRole(currentUser) && effectiveRoute === 'super-admin' && (
+        <SuperAdminDashboardPage
+          currentUser={currentUser}
+          activeInstitutionId={institutionalStore.getCurrentInstitutionId()}
+          onSwitchWorkspace={handleSwitchUniversityWorkspace}
+          onOpenOnboarding={handleOpenOnboardingForInstitution}
+        />
+      )}
+
+      {isUniversityAdminRole(currentUser) && effectiveRoute === 'admin-users' && (
+        <UserManagementPage currentUser={currentUser} />
+      )}
+
       {/* =========================================================
           ADMIN-ONLY PAGES (Strictly Blocked for Students & BRs)
          ========================================================= */}
@@ -530,7 +615,7 @@ export default function App() {
         <FeedbackScreen onNavigate={handleNavigate} currentUser={currentUser} />
       )}
 
-      {isAdmin && effectiveRoute === 'academic-config' && (
+      {isUniversityAdminRole(currentUser) && effectiveRoute === 'academic-config' && (
         <AcademicConfigurationPage
           onNavigate={handleNavigate}
           currentUser={currentUser}
@@ -538,7 +623,7 @@ export default function App() {
         />
       )}
 
-      {isAdmin && effectiveRoute === 'settings' && (
+      {isUniversityAdminRole(currentUser) && effectiveRoute === 'settings' && (
         <SettingsScreen
           onNavigate={handleNavigate}
           currentUser={currentUser}
@@ -649,6 +734,11 @@ export default function App() {
             institutionalStore.switchInstitution(newInstId);
             setPendingOnboarding(null);
             if (currentUser) {
+              if (currentUser.token) {
+                void verifyBackendSession(currentUser.token).then(u => {
+                  if (u) handleSyncAuthenticatedUser(u);
+                });
+              }
               void hydrateBackendWorkspace({ ...currentUser, institutionId: newInstId });
             }
           }}

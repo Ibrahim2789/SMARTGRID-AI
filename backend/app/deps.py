@@ -9,24 +9,60 @@ import json
 import re
 import uuid
 from collections import defaultdict
-from typing import Any, Dict, List, NoReturn, Optional, Set
+import hashlib
+import hmac
+import secrets
+from typing import Any, Callable, Dict, List, NoReturn, Optional, Set, Tuple
 
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from database import now_iso, sign_auth_token, verify_auth_token
 from fastapi_compat import HTTPException, Request
 
+SUPER_ADMIN_ROLES: List[str] = ["super_admin"]
 ADMIN_ROLES: List[str] = ["admin", "university_admin", "super_admin"]
 CATALOG_MANAGER_ROLES: List[str] = ["admin", "university_admin", "super_admin", "timetable_manager"]
+DEPARTMENT_SCOPED_MANAGER_ROLES: List[str] = [
+    "admin",
+    "university_admin",
+    "super_admin",
+    "timetable_manager",
+    "department_admin",
+]
 FACULTY_ROLES: List[str] = ["faculty"]
+
+ONBOARDING_STAGES: List[Dict[str, str]] = [
+    {"key": "institutional_info", "label": "Institutional Information"},
+    {"key": "university_admin", "label": "University Administrator Assignment"},
+    {"key": "academic_structure", "label": "Academic Structure & Timings"},
+    {"key": "departments", "label": "Department Configuration"},
+    {"key": "programs_cohorts", "label": "Programs & Cohorts"},
+    {"key": "rooms_labs", "label": "Rooms & Laboratories"},
+    {"key": "academic_terms", "label": "Academic Terms"},
+    {"key": "staff_faculty", "label": "Staff & Faculty Setup"},
+    {"key": "course_catalog", "label": "Course Catalog Setup"},
+    {"key": "readiness_review", "label": "Initial Readiness Review"},
+]
+
+SYSTEM_META_KEYS: Set[str] = {"institutionStatus", "onboardingState", "userScopes", "authTokens"}
 
 _PLACEHOLDER_TERM_IDS = {"term-default", "term-default-1", "term-spring-2026"}
 _PLACEHOLDER_BUILDING_IDS = {"bld-main"}
 
 
 def normalize_system_role(role: Optional[str]) -> str:
-    clean = str(role or "student").strip().lower()
-    if clean in ("instructor", "faculty"):
+    clean = str(role or "student").strip().lower().replace("-", "_").replace(" ", "_")
+    if clean in ("instructor", "faculty", "teacher"):
         return "faculty"
+    if clean in ("department_admin", "dept_admin", "hod", "chair"):
+        return "department_admin"
+    if clean in ("university_admin", "uni_admin"):
+        return "university_admin"
+    if clean in ("super_admin", "superadmin"):
+        return "super_admin"
+    if clean in ("timetable_manager", "scheduler"):
+        return "timetable_manager"
+    if clean in ("registrar", "admin"):
+        return "admin"
     return clean or "student"
 
 
@@ -62,7 +98,7 @@ def strip_synthetic_session_suffix(session_id: Any) -> str:
 
 def scoped_uni_id(auth_user: Dict[str, Any], requested_uni_id: str = "") -> str:
     user_inst = str(auth_user.get("institutionId") or "").strip()
-    role = str(auth_user.get("role") or "").lower()
+    role = normalize_system_role(auth_user.get("role"))
     req = str(requested_uni_id or "").strip()
     if req and role != "super_admin" and user_inst and req != user_inst:
         raise HTTPException(
@@ -76,7 +112,7 @@ def scoped_uni_id(auth_user: Dict[str, Any], requested_uni_id: str = "") -> str:
 
 
 def assert_institution_access(auth_user: Dict[str, Any], record_inst_id: Optional[str]) -> None:
-    role = str(auth_user.get("role") or "").lower()
+    role = normalize_system_role(auth_user.get("role"))
     if role == "super_admin":
         return
     user_inst = str(auth_user.get("institutionId") or "").strip()
@@ -86,6 +122,100 @@ def assert_institution_access(auth_user: Dict[str, Any], record_inst_id: Optiona
             status_code=403,
             detail={"error": "Access denied: Resource belongs to another university."},
         )
+
+
+def is_department_admin(auth_user: Dict[str, Any]) -> bool:
+    return normalize_system_role(auth_user.get("role")) == "department_admin"
+
+
+def get_authorized_department_ids(auth_user: Dict[str, Any]) -> List[str]:
+    depts: List[str] = []
+    primary = str(auth_user.get("departmentId") or "").strip()
+    if primary:
+        depts.append(primary)
+    for item in auth_user.get("departmentIds") or []:
+        s = str(item or "").strip()
+        if s and s not in depts:
+            depts.append(s)
+    return depts
+
+
+def assert_department_access(
+    auth_user: Dict[str, Any],
+    target_department_id: Optional[str],
+    resource_label: str = "resource",
+) -> None:
+    if not is_department_admin(auth_user):
+        return
+    authorized = set(get_authorized_department_ids(auth_user))
+    if not authorized:
+        raise HTTPException(
+            status_code=403,
+            detail={"error": "Your Department Administrator account is not assigned to any authorized department."},
+        )
+    target = str(target_department_id or "").strip()
+    if not target or target not in authorized:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": f"Access denied: Department Administrators can only manage {resource_label} within their authorized department."
+            },
+        )
+
+
+def enforce_department_scope_on_generation(
+    auth_user: Dict[str, Any],
+    scope_body: Optional[Dict[str, Any]],
+    client: Any = None,
+    uni_id: str = "",
+) -> Dict[str, Any]:
+    body = dict(scope_body or {})
+    if not is_department_admin(auth_user):
+        return body
+
+    authorized = get_authorized_department_ids(auth_user)
+    if not authorized:
+        raise HTTPException(
+            status_code=403,
+            detail={"error": "Your Department Administrator account has no assigned department scope."},
+        )
+
+    scope_in = dict(body.get("scope") or {}) if isinstance(body.get("scope"), dict) else {}
+    req_mode = str(scope_in.get("mode") or body.get("mode") or "").strip().lower()
+    req_dept = str(scope_in.get("departmentId") or body.get("departmentId") or "").strip()
+    if req_mode == "whole_university":
+        raise HTTPException(
+            status_code=403,
+            detail={"error": "Department Administrators cannot run Whole-University scheduling."},
+        )
+    if req_dept and req_dept != "all" and req_dept not in authorized:
+        raise HTTPException(
+            status_code=403,
+            detail={"error": "Access denied: Cannot schedule or validate resources outside your assigned department."},
+        )
+
+    target_dept_id = req_dept if (req_dept and req_dept in authorized) else authorized[0]
+
+    # Verify any custom batchIds belong to authorized department
+    req_batch_ids = scope_in.get("batchIds") or body.get("batchIds") or []
+    if req_batch_ids and client is not None and uni_id:
+        db_depts = safe_select_optional(client, "departments", filters={"institution_id": f"eq.{uni_id}"})
+        db_progs = safe_select_optional(client, "academic_programs", filters={"institution_id": f"eq.{uni_id}"})
+        db_batches = safe_select_optional(client, "batches", filters={"institution_id": f"eq.{uni_id}"})
+        batch_map = {str(b.get("id")): b for b in db_batches if b.get("id")}
+        for bid in req_batch_ids:
+            b_row = batch_map.get(str(bid))
+            if not b_row or resolve_batch_department_id(b_row, db_depts, db_progs) != target_dept_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error": f"Access denied: Batch '{bid}' is outside your assigned department."},
+                )
+
+    scope_in["mode"] = "department_wise"
+    scope_in["departmentId"] = target_dept_id
+    body["scope"] = scope_in
+    body["departmentId"] = target_dept_id
+    return body
 
 
 def is_missing_table_error(err: SupabaseQueryError) -> bool:
@@ -185,6 +315,306 @@ def safe_json_loads(raw: Any, default: Any) -> Any:
         return default
 
 
+def hash_reset_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def get_institution_meta(client: Any, institution_id: str) -> Dict[str, Any]:
+    if not institution_id or client is None:
+        return {}
+    try:
+        row = client.select_one("institution_data", filters={"institution_id": f"eq.{institution_id}"})
+        payload = (row or {}).get("payload")
+        if isinstance(payload, dict):
+            return dict(payload)
+        parsed = safe_json_loads(payload, {})
+        return dict(parsed) if isinstance(parsed, dict) else {}
+    except SupabaseQueryError as err:
+        if is_missing_table_error(err):
+            return {}
+        return {}
+
+
+def update_institution_meta(
+    client: Any,
+    institution_id: str,
+    mutator: Callable[[Dict[str, Any]], Dict[str, Any]],
+) -> Dict[str, Any]:
+    current = get_institution_meta(client, institution_id)
+    updated = mutator(dict(current))
+    safe_insert_optional(
+        client,
+        "institution_data",
+        {
+            "institution_id": institution_id,
+            "payload": updated,
+            "updated_at": now_iso(),
+        },
+        upsert=True,
+        on_conflict="institution_id",
+    )
+    return updated
+
+
+def is_institution_active(
+    client: Any,
+    institution_id: str,
+    inst_row: Optional[Dict[str, Any]] = None,
+    meta: Optional[Dict[str, Any]] = None,
+) -> bool:
+    if not institution_id:
+        return True
+    row = inst_row
+    if row is None and client is not None:
+        try:
+            row = client.select_one("institutions", filters={"id": f"eq.{institution_id}"})
+        except SupabaseQueryError:
+            row = None
+    if row and row.get("is_active") is not None:
+        return bool(row.get("is_active"))
+    m = meta if meta is not None else get_institution_meta(client, institution_id)
+    status_obj = m.get("institutionStatus") if isinstance(m.get("institutionStatus"), dict) else {}
+    if "isActive" in status_obj:
+        return bool(status_obj["isActive"])
+    return True
+
+
+def compute_onboarding_status(
+    client: Any,
+    institution_id: str,
+    inst_row: Optional[Dict[str, Any]] = None,
+    meta: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Evaluate persisted 10-stage university onboarding readiness from real DB state."""
+    row = inst_row or (
+        client.select_one("institutions", filters={"id": f"eq.{institution_id}"})
+        if client is not None and institution_id
+        else None
+    ) or {}
+    m = meta if meta is not None else get_institution_meta(client, institution_id)
+    ob_meta = dict(m.get("onboardingState") or {}) if isinstance(m.get("onboardingState"), dict) else {}
+
+    depts = safe_select_optional(client, "departments", filters={"institution_id": f"eq.{institution_id}"})
+    progs = safe_select_optional(client, "academic_programs", filters={"institution_id": f"eq.{institution_id}"})
+    batches = safe_select_optional(client, "batches", filters={"institution_id": f"eq.{institution_id}"})
+    rooms = safe_select_optional(client, "classrooms", filters={"institution_id": f"eq.{institution_id}"})
+    labs = safe_select_optional(client, "laboratories", filters={"institution_id": f"eq.{institution_id}"})
+    sems = safe_select_optional(client, "semesters", filters={"institution_id": f"eq.{institution_id}"})
+    instructors = safe_select_optional(client, "instructors", filters={"institution_id": f"eq.{institution_id}"})
+    courses = safe_select_optional(client, "courses", filters={"institution_id": f"eq.{institution_id}"})
+    users = safe_select_optional(client, "users", filters={"institution_id": f"eq.{institution_id}"})
+
+    admin_users = [
+        u for u in users
+        if normalize_system_role(u.get("role")) in ("admin", "university_admin", "super_admin")
+        and bool(u.get("is_active", True))
+    ]
+    active_terms = [
+        s for s in sems
+        if s.get("status") == "active" or bool(s.get("is_active"))
+    ]
+
+    day_start = str(row.get("day_start_time") or "09:00")
+    day_end = str(row.get("day_end_time") or "17:00")
+    period_len = int(row.get("period_length_minutes") or 50)
+    working_days_raw = row.get("working_days") or "Mon,Tue,Wed,Thu,Fri"
+    working_days = [d.strip() for d in str(working_days_raw).split(",") if d.strip()] if not isinstance(working_days_raw, list) else working_days_raw
+    structure_explicit = bool(ob_meta.get("academicStructureConfigured")) or bool(
+        row.get("day_start_time") and row.get("day_end_time") and len(working_days) >= 1 and 20 <= period_len <= 180 and day_start < day_end
+    )
+
+    stage_checks = {
+        "institutional_info": {
+            "complete": bool(str(row.get("name") or "").strip() and str(row.get("code") or "").strip()),
+            "missing": ([] if str(row.get("name") or "").strip() and str(row.get("code") or "").strip() else ["University name and code are required."]),
+        },
+        "university_admin": {
+            "complete": len(admin_users) >= 1,
+            "missing": ([] if len(admin_users) >= 1 else ["At least one active University Administrator account is required."]),
+        },
+        "academic_structure": {
+            "complete": structure_explicit and day_start < day_end and len(working_days) >= 1,
+            "missing": ([] if (structure_explicit and day_start < day_end and len(working_days) >= 1) else ["Configure working days, start/end hours, and period duration."]),
+        },
+        "departments": {
+            "complete": len(depts) >= 1,
+            "missing": ([] if len(depts) >= 1 else ["Add at least one academic department."]),
+        },
+        "programs_cohorts": {
+            "complete": len(batches) >= 1,
+            "missing": (
+                []
+                if len(batches) >= 1
+                else ["Add at least one program/cohort batch."]
+            ),
+        },
+        "rooms_labs": {
+            "complete": (len(rooms) + len(labs)) >= 1,
+            "missing": ([] if (len(rooms) + len(labs)) >= 1 else ["Add at least one lecture room or laboratory."]),
+        },
+        "academic_terms": {
+            "complete": len(sems) >= 1 and (len(active_terms) >= 1 or bool(ob_meta.get("termsReviewed"))),
+            "missing": ([] if len(sems) >= 1 else ["Configure at least one active academic term/semester."]),
+        },
+        "staff_faculty": {
+            "complete": len(instructors) >= 1,
+            "missing": ([] if len(instructors) >= 1 else ["Add at least one faculty instructor or lab engineer."]),
+        },
+        "course_catalog": {
+            "complete": len(courses) >= 1,
+            "missing": ([] if len(courses) >= 1 else ["Add at least one course to the catalog."]),
+        },
+    }
+
+    all_prereqs_ready = all(v["complete"] for v in stage_checks.values())
+
+    # Legacy compatibility: pre-existing active operational universities without an explicit
+    # incomplete onboardingState flag remain scheduling-ready if baseline data exists.
+    explicit_flag = ob_meta.get("completed")
+    if row.get("onboarding_completed") is not None:
+        is_completed = bool(row.get("onboarding_completed")) and all_prereqs_ready
+    elif explicit_flag is False:
+        is_completed = False
+    elif explicit_flag is True:
+        is_completed = all_prereqs_ready
+    else:
+        is_completed = (
+            len(depts) >= 1
+            and len(batches) >= 1
+            and (len(rooms) + len(labs)) >= 1
+            and len(courses) >= 1
+            and len(admin_users) >= 1
+        )
+
+    stage_checks["readiness_review"] = {
+        "complete": bool(is_completed and all_prereqs_ready),
+        "missing": ([] if (is_completed and all_prereqs_ready) else ["Complete all prerequisite stages and confirm Readiness Review."]),
+    }
+
+    steps_out: List[Dict[str, Any]] = []
+    completed_count = 0
+    first_incomplete_idx = len(ONBOARDING_STAGES) - 1
+    found_incomplete = False
+    for idx, st in enumerate(ONBOARDING_STAGES):
+        chk = stage_checks[st["key"]]
+        if chk["complete"]:
+            completed_count += 1
+        elif not found_incomplete:
+            first_incomplete_idx = idx
+            found_incomplete = True
+        steps_out.append(
+            {
+                "index": idx + 1,
+                "key": st["key"],
+                "label": st["label"],
+                "complete": chk["complete"],
+                "missing": chk["missing"],
+            }
+        )
+
+    saved_step = int(ob_meta.get("currentStep") or (first_incomplete_idx + 1))
+    current_step = max(1, min(len(ONBOARDING_STAGES), saved_step))
+    missing_items = [msg for st in steps_out for msg in st["missing"] if st["key"] != "readiness_review"]
+
+    return {
+        "institutionId": institution_id,
+        "completed": bool(is_completed),
+        "readyToComplete": all_prereqs_ready,
+        "currentStep": current_step,
+        "completedStepsCount": completed_count,
+        "totalSteps": len(ONBOARDING_STAGES),
+        "steps": steps_out,
+        "missingRequirements": missing_items,
+        "counts": {
+            "admins": len(admin_users),
+            "departments": len(depts),
+            "programs": len(progs),
+            "batches": len(batches),
+            "rooms": len(rooms),
+            "labs": len(labs),
+            "terms": len(sems),
+            "instructors": len(instructors),
+            "courses": len(courses),
+        },
+        "updatedAt": ob_meta.get("updatedAt"),
+        "completedAt": ob_meta.get("completedAt"),
+    }
+
+
+def require_scheduling_ready_institution(client: Any, institution_id: str) -> Dict[str, Any]:
+    if not institution_id:
+        raise HTTPException(status_code=400, detail={"error": "Institution context is required."})
+    inst_row = client.select_one("institutions", filters={"id": f"eq.{institution_id}"})
+    if not inst_row:
+        raise HTTPException(status_code=404, detail={"error": "University not found."})
+    meta = get_institution_meta(client, institution_id)
+    if not is_institution_active(client, institution_id, inst_row=inst_row, meta=meta):
+        raise HTTPException(
+            status_code=403,
+            detail={"error": "This university is currently deactivated. Operational scheduling is disabled until reactivated."},
+        )
+    ob = compute_onboarding_status(client, institution_id, inst_row=inst_row, meta=meta)
+    if not ob["completed"]:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": (
+                    "University onboarding is incomplete. Finish all required setup steps and complete the "
+                    "Initial Readiness Review before running timetable generation or publishing."
+                ),
+                "onboarding": ob,
+            },
+        )
+    return ob
+
+
+def get_user_department_scope(
+    client: Any,
+    user_row: Dict[str, Any],
+    meta: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[str], List[str], Optional[str]]:
+    inst_id = str(user_row.get("institution_id") or "").strip()
+    m = meta if meta is not None else (get_institution_meta(client, inst_id) if inst_id else {})
+    user_scopes = (m.get("userScopes") or {}) if isinstance(m.get("userScopes"), dict) else {}
+    scoped_rec = user_scopes.get(str(user_row.get("id") or "")) if isinstance(user_scopes, dict) else {}
+    if not isinstance(scoped_rec, dict):
+        scoped_rec = {}
+
+    dept_ids: List[str] = []
+    primary = str(user_row.get("department_id") or scoped_rec.get("departmentId") or "").strip()
+    if primary:
+        dept_ids.append(primary)
+    raw_list = user_row.get("department_ids") or scoped_rec.get("departmentIds") or []
+    if isinstance(raw_list, list):
+        for item in raw_list:
+            s = str(item or "").strip()
+            if s and s not in dept_ids:
+                dept_ids.append(s)
+
+    if not dept_ids and inst_id and client is not None and user_row.get("email"):
+        inst_match = client.select_one(
+            "instructors",
+            filters={"institution_id": f"eq.{inst_id}", "email": f"ilike.{user_row['email']}"},
+            select="department_id",
+        )
+        if inst_match and inst_match.get("department_id"):
+            did = str(inst_match["department_id"]).strip()
+            if did:
+                dept_ids.append(did)
+
+    primary_id = dept_ids[0] if dept_ids else None
+    dept_name = None
+    if primary_id and client is not None and inst_id:
+        d_row = client.select_one(
+            "departments",
+            filters={"id": f"eq.{primary_id}", "institution_id": f"eq.{inst_id}"},
+            select="name,code",
+        )
+        if d_row:
+            dept_name = f"{d_row.get('name') or ''} ({d_row.get('code') or ''})".strip()
+    return primary_id, dept_ids, dept_name
+
+
 def raise_supabase_http_error(err: SupabaseQueryError) -> NoReturn:
     from app.core.config import settings
 
@@ -217,9 +647,13 @@ def raise_supabase_http_error(err: SupabaseQueryError) -> NoReturn:
 
 def map_role_to_display_role(role: str) -> str:
     norm = normalize_system_role(role)
-    if norm in ("admin", "university_admin", "super_admin"):
-        return "Registrar"
-    if norm == "timetable_manager":
+    if norm == "super_admin":
+        return "Super Admin"
+    if norm == "university_admin":
+        return "University Admin"
+    if norm == "department_admin":
+        return "Department Admin"
+    if norm in ("admin", "timetable_manager"):
         return "Registrar"
     if norm == "br":
         return "BR"
@@ -302,7 +736,13 @@ def get_user_auth_context(user_id: str) -> Optional[Dict[str, Any]]:
         effective_batch_code = br_assignment["batch_code"] if br_assignment else user_batch.get("code")
         effective_batch_name = br_assignment["batch_name"] if br_assignment else user_batch.get("name")
         effective_br_gender = br_assignment["gender_role"] if br_assignment else None
-        inst_id = user.get("institution_id") or ""
+        inst_id = str(user.get("institution_id") or "").strip()
+
+        inst_row = client.select_one("institutions", filters={"id": f"eq.{inst_id}"}) if inst_id else None
+        meta = get_institution_meta(client, inst_id) if inst_id else {}
+        inst_active = is_institution_active(client, inst_id, inst_row=inst_row, meta=meta) if inst_id else True
+        ob_status = compute_onboarding_status(client, inst_id, inst_row=inst_row, meta=meta) if inst_id else {"completed": True}
+        primary_dept_id, dept_ids, dept_name = get_user_department_scope(client, user, meta=meta)
 
         canonical_role = normalize_system_role(user.get("role"))
         token = sign_auth_token(
@@ -312,6 +752,8 @@ def get_user_auth_context(user_id: str) -> Optional[Dict[str, Any]]:
                 "name": user["name"],
                 "role": canonical_role,
                 "institutionId": inst_id,
+                "departmentId": primary_dept_id,
+                "departmentIds": dept_ids,
                 "batchId": effective_batch_id,
                 "brGenderRole": effective_br_gender,
             }
@@ -323,8 +765,13 @@ def get_user_auth_context(user_id: str) -> Optional[Dict[str, Any]]:
             "email": user["email"],
             "role": map_role_to_display_role(canonical_role),
             "systemRole": canonical_role,
-            "institution": user.get("institution") or "",
+            "institution": (inst_row or {}).get("name") or user.get("institution") or "",
             "institutionId": inst_id,
+            "institutionActive": inst_active,
+            "onboardingCompleted": bool(ob_status.get("completed", True)),
+            "departmentId": primary_dept_id,
+            "departmentIds": dept_ids,
+            "departmentName": dept_name,
             "batchId": effective_batch_id,
             "batchCode": effective_batch_code,
             "batchName": effective_batch_name,
@@ -332,6 +779,7 @@ def get_user_auth_context(user_id: str) -> Optional[Dict[str, Any]]:
             "registrationNumber": user.get("registration_number") or None,
             "section": user.get("section") or None,
             "isActive": bool(user.get("is_active")),
+            "mustResetPassword": bool(user.get("must_reset_password")),
             "token": token,
         }
     except SupabaseQueryError as err:
@@ -353,7 +801,6 @@ def require_auth_user(request: Request, allowed_roles: Optional[List[str]] = Non
         db_user = client.select_one(
             "users",
             filters={"id": f"eq.{payload.get('userId')}"},
-            select="id,name,role,is_active,batch_id,institution_id",
         )
 
         if not db_user or not db_user.get("is_active"):
@@ -363,6 +810,18 @@ def require_auth_user(request: Request, allowed_roles: Optional[List[str]] = Non
             )
 
         canonical_role = normalize_system_role(db_user.get("role"))
+        inst_id = str(db_user.get("institution_id") or payload.get("institutionId") or "").strip()
+        meta = get_institution_meta(client, inst_id) if inst_id else {}
+
+        if inst_id and canonical_role != "super_admin":
+            if not is_institution_active(client, inst_id, meta=meta):
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "error": "This university has been deactivated by the Platform Administrator. Access is temporarily suspended."
+                    },
+                )
+
         if canonical_role == "br":
             active_assign = client.select_one(
                 "br_assignments",
@@ -374,9 +833,14 @@ def require_auth_user(request: Request, allowed_roles: Optional[List[str]] = Non
         else:
             payload["batchId"] = db_user.get("batch_id")
 
+        primary_dept_id, dept_ids, dept_name = get_user_department_scope(client, db_user, meta=meta)
         payload["role"] = canonical_role
         payload["name"] = db_user["name"]
-        payload["institutionId"] = db_user.get("institution_id") or payload.get("institutionId") or ""
+        payload["email"] = db_user.get("email") or payload.get("email") or ""
+        payload["institutionId"] = inst_id
+        payload["departmentId"] = primary_dept_id
+        payload["departmentIds"] = dept_ids
+        payload["departmentName"] = dept_name
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -463,6 +927,22 @@ def build_enriched_polls_for_user(auth_user: Dict[str, Any]) -> List[Dict[str, A
                 or p.get("submitted_by_user_id") == my_user_id
                 or p.get("status") in ("Published", "Closed")
             ]
+        elif role == "department_admin":
+            auth_depts = set(get_authorized_department_ids(auth_user))
+            depts_list = safe_select_optional(client, "departments", filters={"institution_id": f"eq.{user_inst_id}"})
+            progs_list = safe_select_optional(client, "academic_programs", filters={"institution_id": f"eq.{user_inst_id}"})
+            all_b_rows = client.select("batches", filters={"institution_id": f"eq.{user_inst_id}"})
+            dept_batch_ids = {
+                str(b["id"])
+                for b in all_b_rows
+                if b.get("id") and resolve_batch_department_id(b, depts_list, progs_list) in auth_depts
+            }
+            raw_polls = [
+                p
+                for p in all_inst_polls
+                if str(p.get("batch_id") or "") in dept_batch_ids
+                or any(str(tb) in dept_batch_ids for tb in (p.get("target_batch_ids") or []))
+            ]
         else:
             raw_polls = all_inst_polls
 
@@ -525,7 +1005,7 @@ def build_enriched_polls_for_user(auth_user: Dict[str, Any]) -> List[Dict[str, A
 
         can_view_results = False
         visibility = poll.get("result_visibility")
-        if role in CATALOG_MANAGER_ROLES:
+        if role in DEPARTMENT_SCOPED_MANAGER_ROLES:
             can_view_results = True
         elif role == "br":
             can_view_results = (

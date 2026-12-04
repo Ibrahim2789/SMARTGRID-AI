@@ -14,6 +14,11 @@ import {
   TimetableManagementPolicy,
   validateAcademicTimingConfig
 } from '../types/institutional';
+import {
+  getAuthorizedDepartmentId,
+  isDepartmentAdminRole,
+  isUniversityAdminRole
+} from '../utils/userTimetableScope';
 import { exportTimetableToGoogleSheetsWorkbook } from '../utils/googleSheetsExport';
 import {
   AuthenticatedVotingUser,
@@ -93,23 +98,37 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     });
   }, [store.terms]);
 
-  // 2. Scheduling Policy & Scope State (initialized from university's configured policy)
+  const isDeptAdmin = isDepartmentAdminRole(currentUser);
+  const isUniAdmin = isUniversityAdminRole(currentUser);
+  const authorizedDeptId = getAuthorizedDepartmentId(currentUser);
+
+  // 2. Scheduling Policy & Scope State (initialized from university's configured policy or department admin role)
   const [scopeMode, setScopeMode] = useState<SchedulingScopeMode>(() =>
-    configuredPolicy === 'department_wise' ? 'department_wise' : 'whole_university'
+    isDeptAdmin || configuredPolicy === 'department_wise' ? 'department_wise' : 'whole_university'
   );
-  const [selectedDeptId, setSelectedDeptId] = useState<string>(
-    store.departments[0]?.id || 'all'
+  const [selectedDeptId, setSelectedDeptId] = useState<string>(() =>
+    isDeptAdmin && authorizedDeptId ? authorizedDeptId : (store.departments[0]?.id || 'all')
   );
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>(() =>
     store.studentGroups.map(g => g.id)
   );
 
   useEffect(() => {
-    setScopeMode(configuredPolicy === 'department_wise' ? 'department_wise' : 'whole_university');
-  }, [configuredPolicy]);
+    setScopeMode(
+      isDeptAdmin || configuredPolicy === 'department_wise'
+        ? 'department_wise'
+        : 'whole_university'
+    );
+  }, [configuredPolicy, isDeptAdmin]);
 
   const userPickedDeptRef = useRef(false);
   useEffect(() => {
+    if (isDeptAdmin && authorizedDeptId) {
+      if (selectedDeptId !== authorizedDeptId) {
+        setSelectedDeptId(authorizedDeptId);
+      }
+      return;
+    }
     if (store.departments.length === 0) return;
     const isValid = selectedDeptId !== 'all' && store.departments.some(d => d.id === selectedDeptId);
     if (!isValid || !userPickedDeptRef.current) {
@@ -130,7 +149,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
         }
       }
     }
-  }, [store.departments, store.studentGroups, store.programs, selectedDeptId]);
+  }, [store.departments, store.studentGroups, store.programs, selectedDeptId, isDeptAdmin, authorizedDeptId]);
 
   const knownGroupIdsRef = useRef<Set<string>>(new Set(store.studentGroups.map(g => g.id)));
   useEffect(() => {
@@ -457,6 +476,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
   };
 
   const handleSelectDepartmentQuick = (deptId: string) => {
+    if (isDeptAdmin && authorizedDeptId && deptId !== authorizedDeptId) return;
     userPickedDeptRef.current = true;
     setSelectedDeptId(deptId);
     const groupsInDept = store.studentGroups
@@ -833,17 +853,26 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
       );
       setGenerationError(message);
 
-      if (err instanceof AssignmentApiError && err.status === 422 && err.data?.readiness) {
-        const readiness = err.data.readiness as {
-          blockers?: Array<{ courseCode?: string; sectionCode?: string; reason?: string }>;
-        };
-        if (Array.isArray(readiness.blockers)) {
-          setBackendReadinessBlockers(readiness.blockers);
-          setGenerationBlockers(
-            readiness.blockers.map(
-              b => `${b.courseCode || 'Course'} (${b.sectionCode || 'A'}): ${b.reason || 'Incomplete assignment'}`
-            )
-          );
+      if (err instanceof AssignmentApiError && err.status === 422) {
+        if (err.data?.readiness) {
+          const readiness = err.data.readiness as {
+            blockers?: Array<{ courseCode?: string; sectionCode?: string; reason?: string }>;
+          };
+          if (Array.isArray(readiness.blockers)) {
+            setBackendReadinessBlockers(readiness.blockers);
+            setGenerationBlockers(
+              readiness.blockers.map(
+                b => `${b.courseCode || 'Course'} (${b.sectionCode || 'A'}): ${b.reason || 'Incomplete assignment'}`
+              )
+            );
+          }
+        } else if (err.data?.onboarding) {
+          const onb = err.data.onboarding as {
+            missingRequirements?: string[];
+          };
+          if (Array.isArray(onb.missingRequirements) && onb.missingRequirements.length > 0) {
+            setGenerationBlockers(onb.missingRequirements);
+          }
         }
       }
 
@@ -923,14 +952,16 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => onNavigate('academic-config')}
-            className="btn-secondary text-xs h-9 px-3.5"
-          >
-            <Clock className="w-3.5 h-3.5" />
-            <span>Calendar &amp; Policy</span>
-          </button>
+          {isUniAdmin && (
+            <button
+              type="button"
+              onClick={() => onNavigate('academic-config')}
+              className="btn-secondary text-xs h-9 px-3.5"
+            >
+              <Clock className="w-3.5 h-3.5" />
+              <span>Calendar &amp; Policy</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onNavigate('timetables')}
@@ -1044,26 +1075,30 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
               id: 'custom_cohorts' as const,
               title: 'Custom Cohort Scope'
             }
-          ].map(opt => {
-            const active = scopeMode === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setScopeMode(opt.id)}
-                className={`p-4 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between ${
-                  active
-                    ? 'bg-[#171717] text-white border-[#171717]'
-                    : 'bg-white text-[#171717] border-[#E4E2DA] hover:bg-[#F7F6EF]'
-                }`}
-              >
-                <span className="font-serif-editorial text-base font-medium block">
-                  {opt.title}
-                </span>
-                {active && <Check className="w-4 h-4 text-[#B7F77C] shrink-0" />}
-              </button>
-            );
-          })}
+          ]
+            .filter(opt => !isDeptAdmin || opt.id === 'department_wise')
+            .map(opt => {
+              const active = scopeMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    if (!isDeptAdmin) setScopeMode(opt.id);
+                  }}
+                  className={`p-4 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between ${
+                    active
+                      ? 'bg-[#171717] text-white border-[#171717]'
+                      : 'bg-white text-[#171717] border-[#E4E2DA] hover:bg-[#F7F6EF]'
+                  }`}
+                >
+                  <span className="font-serif-editorial text-base font-medium block">
+                    {opt.title}
+                  </span>
+                  {active && <Check className="w-4 h-4 text-[#B7F77C] shrink-0" />}
+                </button>
+              );
+            })}
         </div>
 
         {/* Context Selector Bar */}
@@ -1087,36 +1122,38 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
             <>
               <div className="flex flex-wrap items-center gap-2 min-w-0">
                 <span className="text-xs font-semibold text-[#171717] shrink-0">
-                  Department:
+                  {isDeptAdmin ? 'Authorized Department:' : 'Department:'}
                 </span>
                 <div className="inline-flex flex-wrap items-center gap-1.5">
-                  {store.departments.map(dept => {
-                    const isDeptSelected = selectedDeptId === dept.id;
-                    const count = store.studentGroups.filter(g =>
-                      doesGroupMatchDepartment(g, dept, store.programs, store.departments)
-                    ).length;
-                    return (
-                      <button
-                        key={dept.id}
-                        type="button"
-                        onClick={() => handleSelectDepartmentQuick(dept.id)}
-                        className={`h-8 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                          isDeptSelected
-                            ? 'bg-[#171717] text-white border-[#171717]'
-                            : 'bg-white text-[#57564F] border-[#E4E2DA] hover:text-[#171717]'
-                        }`}
-                      >
-                        {dept.code} ({count})
-                      </button>
-                    );
-                  })}
+                  {store.departments
+                    .filter(dept => !isDeptAdmin || !authorizedDeptId || dept.id === authorizedDeptId)
+                    .map(dept => {
+                      const isDeptSelected = selectedDeptId === dept.id;
+                      const count = store.studentGroups.filter(g =>
+                        doesGroupMatchDepartment(g, dept, store.programs, store.departments)
+                      ).length;
+                      return (
+                        <button
+                          key={dept.id}
+                          type="button"
+                          onClick={() => handleSelectDepartmentQuick(dept.id)}
+                          className={`h-8 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                            isDeptSelected
+                              ? 'bg-[#171717] text-white border-[#171717]'
+                              : 'bg-white text-[#57564F] border-[#E4E2DA] hover:text-[#171717]'
+                          }`}
+                        >
+                          {dept.code} ({count})
+                        </button>
+                      );
+                    })}
                 </div>
               </div>
               <div className="flex items-center gap-3 shrink-0">
                 <span className="text-xs font-mono-tabular font-semibold text-[#171717]">
                   {scopedGroups.length} Sections · {scopedSections.length} Sessions
                 </span>
-                {scopedGroups.length === 0 && store.studentGroups.length > 0 && (
+                {!isDeptAdmin && scopedGroups.length === 0 && store.studentGroups.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setScopeMode('whole_university')}

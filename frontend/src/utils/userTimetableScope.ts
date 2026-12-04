@@ -2,15 +2,105 @@ import { Instructor, StudentGroup } from '../types/institutional';
 import { AuthenticatedVotingUser } from '../services/votingApi';
 
 export type NormalizedUserRole = 'admin' | 'br' | 'faculty' | 'student';
+export type DetailedSystemRole =
+  | 'super_admin'
+  | 'university_admin'
+  | 'department_admin'
+  | 'timetable_manager'
+  | 'admin'
+  | 'faculty'
+  | 'br'
+  | 'student';
+
+export function getDetailedSystemRole(
+  user?: { role?: string; systemRole?: string } | null
+): DetailedSystemRole {
+  if (!user) return 'student';
+  const r = String(user.systemRole || user.role || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  if (r === 'super_admin' || r === 'superadmin') return 'super_admin';
+  if (r === 'university_admin' || r === 'uni_admin') return 'university_admin';
+  if (r === 'department_admin' || r === 'dept_admin' || r === 'hod' || r === 'chair') {
+    return 'department_admin';
+  }
+  if (r === 'timetable_manager' || r === 'scheduler') return 'timetable_manager';
+  if (r === 'admin' || r === 'registrar' || r === 'coordinator') return 'admin';
+  if (r === 'br' || r === 'batch_representative') return 'br';
+  if (r === 'faculty' || r === 'instructor' || r === 'teacher') return 'faculty';
+  return 'student';
+}
+
+export function isSuperAdminRole(user?: { role?: string; systemRole?: string } | null): boolean {
+  return getDetailedSystemRole(user) === 'super_admin';
+}
+
+export function isUniversityAdminRole(
+  user?: { role?: string; systemRole?: string } | null
+): boolean {
+  const r = getDetailedSystemRole(user);
+  return r === 'super_admin' || r === 'university_admin' || r === 'admin';
+}
+
+export function isCatalogManagerRole(
+  user?: { role?: string; systemRole?: string } | null
+): boolean {
+  const r = getDetailedSystemRole(user);
+  return (
+    r === 'super_admin' ||
+    r === 'university_admin' ||
+    r === 'admin' ||
+    r === 'timetable_manager'
+  );
+}
+
+export function isDepartmentAdminRole(
+  user?: { role?: string; systemRole?: string } | null
+): boolean {
+  return getDetailedSystemRole(user) === 'department_admin';
+}
+
+export function isManagerRole(user?: { role?: string; systemRole?: string } | null): boolean {
+  const r = getDetailedSystemRole(user);
+  return (
+    r === 'super_admin' ||
+    r === 'university_admin' ||
+    r === 'admin' ||
+    r === 'timetable_manager' ||
+    r === 'department_admin'
+  );
+}
+
+export function getAuthorizedDepartmentId(
+  user?: { departmentId?: string | null; departmentIds?: string[] } | null
+): string {
+  if (!user) return '';
+  if (user.departmentId && String(user.departmentId).trim()) {
+    return String(user.departmentId).trim();
+  }
+  if (Array.isArray(user.departmentIds) && user.departmentIds.length > 0) {
+    return String(user.departmentIds[0] || '').trim();
+  }
+  return '';
+}
 
 export function getNormalizedUserRole(
   user?: { role?: string; systemRole?: string } | null
 ): NormalizedUserRole {
   if (!user) return 'admin';
-  const r = (user.systemRole || user.role || '').toLowerCase();
-  if (r === 'admin' || r === 'registrar') return 'admin';
+  const r = getDetailedSystemRole(user);
+  if (
+    r === 'admin' ||
+    r === 'university_admin' ||
+    r === 'super_admin' ||
+    r === 'timetable_manager' ||
+    r === 'department_admin'
+  ) {
+    return 'admin';
+  }
   if (r === 'br') return 'br';
-  if (r === 'faculty' || r === 'instructor') return 'faculty';
+  if (r === 'faculty') return 'faculty';
   if (r === 'student') return 'student';
   return 'admin';
 }

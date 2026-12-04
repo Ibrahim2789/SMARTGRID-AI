@@ -9,14 +9,20 @@ from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     ADMIN_ROLES,
     CATALOG_MANAGER_ROLES,
+    DEPARTMENT_SCOPED_MANAGER_ROLES,
     FACULTY_ROLES,
+    assert_department_access,
     assert_institution_access,
+    enforce_department_scope_on_generation,
+    get_authorized_department_ids,
     get_query_param,
+    is_department_admin,
     load_university_optimization_inputs,
     normalize_generation_scope,
     parse_json_body,
     raise_supabase_http_error,
     require_auth_user,
+    require_scheduling_ready_institution,
     scoped_uni_id,
     write_audit_log,
 )
@@ -51,7 +57,7 @@ ALLOWED_DISRUPTION_TYPES = {
 async def report_disruption_and_reschedule(request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(
         request,
-        allowed_roles=[*CATALOG_MANAGER_ROLES, *FACULTY_ROLES, "br"],
+        allowed_roles=[*DEPARTMENT_SCOPED_MANAGER_ROLES, *FACULTY_ROLES, "br"],
     )
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
@@ -68,6 +74,7 @@ async def report_disruption_and_reschedule(request: Request) -> Dict[str, Any]:
         full_description = description
 
     client = require_supabase_client()
+    require_scheduling_ready_institution(client, uni_id)
     current_assignments = body.get("currentAssignments")
     timetable_version_id = str(body.get("timetableVersionId") or "").strip() or None
 
@@ -96,14 +103,21 @@ async def report_disruption_and_reschedule(request: Request) -> Dict[str, Any]:
             raise_supabase_http_error(err)
 
     scope_body = dict(body)
-    if timetable_version_id and not scope_body.get("scope"):
+    if timetable_version_id:
         try:
             base_ver = client.select_one("timetable_versions", filters={"id": f"eq.{timetable_version_id}"})
-            if base_ver:
+            if not base_ver or str(base_ver.get("institution_id") or "") != uni_id:
+                raise HTTPException(status_code=404, detail={"error": "Base timetable version not found in this institution."})
+            if not scope_body.get("scope"):
                 inferred_scope, _ = load_version_generation_scope(client, uni_id, base_ver)
+                if is_department_admin(auth_user):
+                    if str(inferred_scope.get("mode") or "") != "department_wise":
+                        raise HTTPException(status_code=403, detail={"error": "Department Administrators can only reschedule department-scoped timetable versions."})
+                    assert_department_access(auth_user, inferred_scope.get("departmentId"), "rescheduling disruptions")
                 scope_body["scope"] = inferred_scope
         except SupabaseQueryError as err:
             raise_supabase_http_error(err)
+    scope_body = enforce_department_scope_on_generation(auth_user, scope_body, client=client, uni_id=uni_id)
 
     inputs = load_university_optimization_inputs(
         uni_id,
@@ -385,7 +399,7 @@ def list_rescheduling_proposals(request: Request) -> Dict[str, Any]:
 
 @router.post("/api/rescheduling/proposals/{proposalId}/approve")
 def approve_rescheduling_proposal(proposalId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=ADMIN_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=[*ADMIN_ROLES, "department_admin"])
     current_iso = now_iso()
     client = require_supabase_client()
 
@@ -395,6 +409,7 @@ def approve_rescheduling_proposal(proposalId: str, request: Request) -> Dict[str
             raise HTTPException(status_code=404, detail={"error": "Rescheduling proposal not found."})
         assert_institution_access(auth_user, prop.get("institution_id"))
         uni_id = prop["institution_id"]
+        require_scheduling_ready_institution(client, uni_id)
 
         base_ver_id = str(prop.get("base_timetable_version_id") or "").strip() or None
         base_ver = (
@@ -410,9 +425,15 @@ def approve_rescheduling_proposal(proposalId: str, request: Request) -> Dict[str
             db_batches = client.select("batches", filters={"institution_id": f"eq.{uni_id}"})
             db_programs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
             db_semesters = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"})
+            scope_in = {}
+            if is_department_admin(auth_user):
+                auth_depts = get_authorized_department_ids(auth_user)
+                if not auth_depts:
+                    raise HTTPException(status_code=403, detail={"error": "No authorized department assigned."})
+                scope_in = {"mode": "department_wise", "departmentId": auth_depts[0]}
             target_scope = normalize_generation_scope(
                 university_id=uni_id,
-                body={},
+                body={"scope": scope_in} if scope_in else {},
                 inst_row=inst_row,
                 db_departments=db_departments,
                 db_batches=db_batches,
@@ -420,6 +441,11 @@ def approve_rescheduling_proposal(proposalId: str, request: Request) -> Dict[str
                 db_programs=db_programs,
                 allow_empty_batches=True,
             )
+
+        if is_department_admin(auth_user):
+            if str(target_scope.get("mode") or "") != "department_wise":
+                raise HTTPException(status_code=403, detail={"error": "Department Administrators can only approve department-scoped rescheduling proposals."})
+            assert_department_access(auth_user, target_scope.get("departmentId"), "rescheduling proposals")
 
         target_semester_id = (base_ver or {}).get("semester_id") or target_scope.get("primaryTermId")
         new_tt_id = f"ttv-resched-{uuid.uuid4().hex[:6]}"
@@ -634,7 +660,7 @@ def approve_rescheduling_proposal(proposalId: str, request: Request) -> Dict[str
 
 @router.post("/api/rescheduling/proposals/{proposalId}/reject")
 def reject_rescheduling_proposal(proposalId: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=ADMIN_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=[*ADMIN_ROLES, "department_admin"])
     current_iso = now_iso()
     client = require_supabase_client()
     try:
@@ -642,6 +668,17 @@ def reject_rescheduling_proposal(proposalId: str, request: Request) -> Dict[str,
         if not prop:
             raise HTTPException(status_code=404, detail={"error": "Rescheduling proposal not found."})
         assert_institution_access(auth_user, prop.get("institution_id"))
+        if is_department_admin(auth_user):
+            base_ver_id = str(prop.get("base_timetable_version_id") or "").strip()
+            if not base_ver_id:
+                raise HTTPException(status_code=403, detail={"error": "Department Administrators can only reject department-scoped proposals."})
+            base_ver = client.select_one("timetable_versions", filters={"id": f"eq.{base_ver_id}"})
+            if not base_ver:
+                raise HTTPException(status_code=403, detail={"error": "Department Administrators cannot reject proposals without a department scope."})
+            target_scope, _ = load_version_generation_scope(client, prop["institution_id"], base_ver)
+            if str(target_scope.get("mode") or "") != "department_wise":
+                raise HTTPException(status_code=403, detail={"error": "Department Administrators cannot reject university-wide proposals."})
+            assert_department_access(auth_user, target_scope.get("departmentId"), "rescheduling proposals")
 
         client.update(
             "rescheduling_proposals",

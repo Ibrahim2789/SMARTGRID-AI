@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { RouteType } from './SmartGridNav';
 import { useInstitutionalData, institutionalStore, useWorkspaceLoadState } from '../data/store';
-import { isUserAdminRole } from '../types/institutional';
+import { isUniversityAdminRole } from '../utils/userTimetableScope';
 import {
   RotateCcw,
   Download,
@@ -51,7 +51,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const workspaceLoad = useWorkspaceLoadState();
   const profile = store.institutionProfile;
 
-  const isAdmin = isUserAdminRole(currentUser?.role || 'Registrar');
+  const isAdmin = isUniversityAdminRole(currentUser);
 
   // --- Institution Profile State ---
   const [name, setName] = useState(profile?.name || currentUser?.institution || '');

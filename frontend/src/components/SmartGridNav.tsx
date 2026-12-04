@@ -37,6 +37,8 @@ export type RouteType =
   | 'admin-voting'
   | 'admin-voting-analytics'
   | 'admin-br-management'
+  | 'super-admin'
+  | 'admin-users'
   | 'faculty-dashboard'
   | 'faculty-preferences'
   | 'account-settings'

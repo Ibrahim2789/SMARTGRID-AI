@@ -420,6 +420,8 @@ export interface InstitutionProfile {
   defaultSessionMinutes: number;
   timezone: string;
   isSample?: boolean;
+  isActive?: boolean;
+  onboardingCompleted?: boolean;
 }
 
 export interface InstitutionSummary {
@@ -429,6 +431,8 @@ export interface InstitutionSummary {
   campusName: string;
   accreditation?: string;
   isSample: boolean;
+  isActive?: boolean;
+  onboardingCompleted?: boolean;
   workingDays: DayOfWeek[];
   dayStartTime: string;
   dayEndTime: string;
@@ -636,6 +640,13 @@ export const institutionalStore = {
 
     currentInstitutionId = institutionId;
     currentStore = loadDataForInstitution(institutionId);
+    if (!institutionStoresMap.has(institutionId)) {
+      workspaceLoadState = {
+        ...workspaceLoadState,
+        hydratedInstitutionId: null,
+        error: null
+      };
+    }
     notifyListeners();
   },
 
@@ -3622,8 +3633,14 @@ export const institutionalStore = {
 
     // Reconcile the active scenario's timetableEntries onto hydratedSections.
     // Admins see their latest version (draft or published); non-admin roles only see published timetables.
-    const storedRole = String(getStoredUser()?.role || '').toLowerCase();
-    const canViewDrafts = ['admin', 'university_admin', 'super_admin', 'timetable_manager'].includes(storedRole);
+    const storedRole = String(getStoredUser()?.systemRole || getStoredUser()?.role || '').toLowerCase();
+    const canViewDrafts = [
+      'admin',
+      'university_admin',
+      'super_admin',
+      'timetable_manager',
+      'department_admin'
+    ].includes(storedRole);
     const displayScenario = canViewDrafts
       ? hydratedScenarios[0]
       : hydratedScenarios.find(s => s.status === 'published');
@@ -3857,7 +3874,9 @@ export const institutionalStore = {
       autoConflictSweep: Boolean(rawInst.autoConflictSweep ?? true),
       defaultSessionMinutes: Number(rawInst.defaultSessionMinutes || hydratedTimeStructure.periodLengthMinutes || 50),
       timezone: 'UTC',
-      isSample: false
+      isSample: false,
+      isActive: rawInst.isActive !== false,
+      onboardingCompleted: rawInst.onboardingCompleted !== false
     };
 
     const hydrated: InstitutionalDataStore = {
@@ -3892,6 +3911,8 @@ export const institutionalStore = {
       campusName: profile.campusName || 'Main Campus',
       accreditation: profile.accreditation,
       isSample: false,
+      isActive: profile.isActive,
+      onboardingCompleted: profile.onboardingCompleted,
       workingDays: computedTs.workingDays,
       dayStartTime: computedTs.dayStartTime,
       dayEndTime: computedTs.dayEndTime,

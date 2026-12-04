@@ -12,8 +12,16 @@ from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     ADMIN_ROLES,
     CATALOG_MANAGER_ROLES,
+    DEPARTMENT_SCOPED_MANAGER_ROLES,
+    ONBOARDING_STAGES,
+    SYSTEM_META_KEYS,
+    compute_onboarding_status,
     get_header,
+    get_institution_meta,
+    get_query_param,
     get_user_auth_context,
+    is_institution_active,
+    normalize_system_role,
     parse_json_body,
     raise_supabase_http_error,
     require_auth_user,
@@ -24,6 +32,7 @@ from app.deps import (
     safe_json_loads,
     safe_select_optional,
     scoped_uni_id,
+    update_institution_meta,
     write_audit_log,
 )
 from database import hash_password, now_iso
@@ -563,6 +572,10 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
         for a in audit_logs
     ]
 
+    meta = get_institution_meta(client, inst_id)
+    inst_active = is_institution_active(client, inst_id, inst_row=inst, meta=meta)
+    ob_status = compute_onboarding_status(client, inst_id, inst_row=inst, meta=meta)
+
     time_structure = _build_time_structure_from_inst(inst)
     profile = {
         "universityId": inst["id"],
@@ -579,10 +592,13 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
         "activeTermIds": safe_json_loads(inst.get("active_term_ids"), [t["id"] for t in mapped_terms if t["status"] == "active"]),
         "academicYear": inst.get("academic_year") or "2026–2027",
         "currentTerm": inst.get("current_term") or "Fall Semester 2026",
+        "isActive": inst_active,
+        "onboardingCompleted": ob_status["completed"],
     }
 
     return {
         "institution": profile,
+        "onboardingStatus": ob_status,
         "campuses": mapped_campuses,
         "buildings": mapped_buildings,
         "terms": mapped_terms,
@@ -617,7 +633,7 @@ def list_institutions(request: Request) -> Dict[str, Any]:
     try:
         if auth_hdr:
             auth_user = require_auth_user(request)
-            role = str(auth_user.get("role") or "").lower()
+            role = normalize_system_role(auth_user.get("role"))
             user_inst_id = str(auth_user.get("institutionId") or "").strip()
             if role != "super_admin" and user_inst_id:
                 rows = client.select(
@@ -629,15 +645,25 @@ def list_institutions(request: Request) -> Dict[str, Any]:
             rows = client.select("institutions", order="created_at.asc")
             return {"institutions": rows}
 
-        # Unauthenticated signup/registration lookup: return only minimal public identifiers
+        # Unauthenticated signup/registration lookup: only active universities with minimal public identifiers
         rows = client.select(
             "institutions",
-            select="id,name,code,campus_name,is_sample",
             order="created_at.asc",
         )
+        active_public = [
+            {
+                "id": r["id"],
+                "name": r.get("name"),
+                "code": r.get("code"),
+                "campus_name": r.get("campus_name"),
+                "is_sample": bool(r.get("is_sample")),
+            }
+            for r in rows
+            if is_institution_active(client, r["id"], inst_row=r)
+        ]
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
-    return {"institutions": rows}
+    return {"institutions": active_public}
 
 
 @router.post("/api/institutions/register")
@@ -667,6 +693,13 @@ async def register_institution(request: Request) -> Dict[str, Any]:
             status_code=400,
             detail={"error": "University name, code, admin email, and password are required."},
         )
+    if len(admin_password) < 6:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "Administrator password must be at least 6 characters long."},
+        )
+    if day_start_time >= day_end_time:
+        raise HTTPException(status_code=400, detail={"error": "Day start time must be earlier than day end time."})
 
     clean_code = code.upper()
     slug = re.sub(r"[^a-z0-9]", "-", clean_code.lower())
@@ -677,6 +710,32 @@ async def register_institution(request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
     inst_created = False
     try:
+        # Prevent duplicate university name or code before inserting
+        all_existing_insts = client.select("institutions", select="id,name,code")
+        for ex in all_existing_insts:
+            if str(ex.get("code") or "").strip().upper() == clean_code:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"error": f"A university with short code '{clean_code}' is already registered."},
+                )
+            if str(ex.get("name") or "").strip().lower() == name.lower():
+                raise HTTPException(
+                    status_code=409,
+                    detail={"error": f"A university named '{name}' is already registered."},
+                )
+
+        existing_user = client.select_one("users", filters={"email": f"ilike.{admin_email}"}, select="id")
+        if existing_user:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error": (
+                        f"An account with registrar email '{admin_email}' already exists. "
+                        "Sign in instead or use a different official email address."
+                    )
+                },
+            )
+
         client.insert(
             "institutions",
             {
@@ -701,6 +760,8 @@ async def register_institution(request: Request) -> Dict[str, Any]:
                 "lab_duration_minutes": lab_duration_minutes,
                 "timezone": "UTC",
                 "is_sample": False,
+                "is_active": True,
+                "onboarding_completed": False,
                 "created_at": current_iso,
             },
         )
@@ -713,7 +774,7 @@ async def register_institution(request: Request) -> Dict[str, Any]:
                 "name": admin_name,
                 "email": admin_email,
                 "password_hash": hash_password(admin_password),
-                "role": "admin",
+                "role": "university_admin",
                 "gender": "male",
                 "batch_id": None,
                 "registration_number": None,
@@ -759,34 +820,29 @@ async def register_institution(request: Request) -> Dict[str, Any]:
             },
         )
         client.update("institutions", {"id": f"eq.{inst_id}"}, {"active_term_ids": [sem_id]})
+
+        update_institution_meta(
+            client,
+            inst_id,
+            lambda meta: {
+                **meta,
+                "institutionStatus": {"isActive": True, "updatedAt": current_iso},
+                "onboardingState": {
+                    "completed": False,
+                    "currentStep": 4,
+                    "academicStructureConfigured": True,
+                    "termsReviewed": True,
+                    "startedAt": current_iso,
+                    "updatedAt": current_iso,
+                },
+            },
+        )
     except SupabaseQueryError as err:
         if inst_created:
             try:
                 client.delete("institutions", {"id": f"eq.{inst_id}"})
             except Exception:
                 pass
-        low_msg = (err.message or "").lower()
-        if err.status_code == 409 or "duplicate key" in low_msg or "unique constraint" in low_msg:
-            if "email" in low_msg:
-                raise HTTPException(
-                    status_code=409,
-                    detail={
-                        "error": (
-                            f"An account with registrar email '{admin_email}' already exists. "
-                            "Sign in instead or use a different official email address."
-                        )
-                    },
-                )
-            if "code" in low_msg:
-                raise HTTPException(
-                    status_code=409,
-                    detail={
-                        "error": (
-                            f"A university with short code '{clean_code}' is already registered. "
-                            "Choose a different short code or sign in to the existing workspace."
-                        )
-                    },
-                )
         raise_supabase_http_error(err)
 
     auth_context = get_user_auth_context(admin_id)
@@ -813,6 +869,545 @@ async def register_institution(request: Request) -> Dict[str, Any]:
     }
 
 
+@router.get("/api/institutions/{id}/onboarding")
+def get_institution_onboarding(id: str, request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
+    uni_id = scoped_uni_id(auth_user, id)
+    client = require_supabase_client()
+    try:
+        inst = client.select_one("institutions", filters={"id": f"eq.{uni_id}"})
+        if not inst:
+            raise HTTPException(status_code=404, detail={"error": "University not found."})
+        status = compute_onboarding_status(client, uni_id, inst_row=inst)
+        users = safe_select_optional(client, "users", filters={"institution_id": f"eq.{uni_id}"})
+        admins = [
+            {
+                "id": u["id"],
+                "name": u.get("name"),
+                "email": u.get("email"),
+                "systemRole": normalize_system_role(u.get("role")),
+                "isActive": bool(u.get("is_active", True)),
+            }
+            for u in users
+            if normalize_system_role(u.get("role")) in ("admin", "university_admin", "super_admin")
+            and bool(u.get("is_active", True))
+        ]
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    return {
+        "onboarding": status,
+        "institution": {
+            "id": inst["id"],
+            "name": inst.get("name") or "",
+            "code": inst.get("code") or "",
+            "campusName": inst.get("campus_name") or "Main Campus",
+            "accreditation": inst.get("accreditation") or "",
+            "academicYear": inst.get("academic_year") or "2026–2027",
+            "registrarName": inst.get("registrar_name") or "",
+            "registrarEmail": inst.get("registrar_email") or "",
+            "timetableManagementPolicy": inst.get("timetable_management_policy") or "whole_university",
+        },
+        "timeStructure": _build_time_structure_from_inst(inst),
+        "administrators": admins,
+    }
+
+
+@router.put("/api/institutions/{id}/onboarding/step")
+async def save_onboarding_step(id: str, request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request, allowed_roles=ADMIN_ROLES)
+    uni_id = scoped_uni_id(auth_user, id)
+    body = await parse_json_body(request)
+
+    step_key = str(body.get("stepKey") or "").strip()
+    step_index = int(body.get("stepIndex") or 0)
+    if not step_key and 1 <= step_index <= len(ONBOARDING_STAGES):
+        step_key = ONBOARDING_STAGES[step_index - 1]["key"]
+    valid_keys = [s["key"] for s in ONBOARDING_STAGES]
+    if step_key not in valid_keys:
+        raise HTTPException(status_code=400, detail={"error": f"Unknown onboarding stage '{step_key}'."})
+    stage_num = valid_keys.index(step_key) + 1
+    data = body.get("data") if isinstance(body.get("data"), dict) else body
+    current_iso = now_iso()
+
+    client = require_supabase_client()
+    try:
+        inst = client.select_one("institutions", filters={"id": f"eq.{uni_id}"})
+        if not inst:
+            raise HTTPException(status_code=404, detail={"error": "University not found."})
+
+        if step_key == "institutional_info":
+            name = str(data.get("universityName") or data.get("name") or inst.get("name") or "").strip()
+            code = str(data.get("universityCode") or data.get("code") or inst.get("code") or "").strip().upper()
+            campus_name = str(data.get("campusName") or inst.get("campus_name") or "Main Campus").strip()
+            accreditation = str(data.get("accreditation") or inst.get("accreditation") or "Higher Education Commission").strip()
+            academic_year = str(data.get("academicYear") or inst.get("academic_year") or "2026–2027").strip()
+            if len(name) < 3 or len(code) < 2:
+                raise HTTPException(status_code=400, detail={"error": "University name and code are required."})
+            others = client.select("institutions", select="id,name,code")
+            for ex in others:
+                if ex["id"] != uni_id and str(ex.get("code") or "").strip().upper() == code:
+                    raise HTTPException(status_code=409, detail={"error": f"Short code '{code}' is already in use by another university."})
+            client.update(
+                "institutions",
+                {"id": f"eq.{uni_id}"},
+                {
+                    "name": name,
+                    "code": code,
+                    "campus_name": campus_name,
+                    "accreditation": accreditation,
+                    "academic_year": academic_year,
+                },
+            )
+
+        elif step_key == "university_admin":
+            admin_name = str(data.get("adminName") or "").strip()
+            admin_email = str(data.get("adminEmail") or "").strip().lower()
+            admin_pw = str(data.get("adminPassword") or "").strip()
+            if admin_email:
+                if len(admin_name) < 2 or not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", admin_email):
+                    raise HTTPException(status_code=400, detail={"error": "Valid administrator name and email are required."})
+                existing_user = client.select_one("users", filters={"email": f"ilike.{admin_email}"})
+                if existing_user:
+                    if existing_user.get("institution_id") != uni_id:
+                        raise HTTPException(status_code=409, detail={"error": f"Email '{admin_email}' is registered at another institution."})
+                    client.update(
+                        "users",
+                        {"id": f"eq.{existing_user['id']}"},
+                        {"name": admin_name, "role": "university_admin", "is_active": True},
+                    )
+                else:
+                    if admin_pw and len(admin_pw) < 6:
+                        raise HTTPException(status_code=400, detail={"error": "Password must be at least 6 characters long."})
+                    secret_pw = admin_pw or re.sub(r"[^A-Za-z0-9]", "", uuid.uuid4().hex + uuid.uuid4().hex)[:24]
+                    client.insert(
+                        "users",
+                        {
+                            "id": f"user-admin-{uuid.uuid4().hex[:8]}",
+                            "name": admin_name,
+                            "email": admin_email,
+                            "password_hash": hash_password(secret_pw),
+                            "role": "university_admin",
+                            "is_active": True,
+                            "must_reset_password": not bool(admin_pw),
+                            "credential_hint": None,
+                            "institution": inst["name"],
+                            "institution_id": uni_id,
+                            "created_at": current_iso,
+                        },
+                    )
+                client.update(
+                    "institutions",
+                    {"id": f"eq.{uni_id}"},
+                    {"registrar_name": admin_name, "registrar_email": admin_email},
+                )
+
+        elif step_key == "academic_structure":
+            from app.optimization.constraints import canonicalize_working_days
+
+            friday_enabled = bool(data.get("fridayEnabled", True))
+            raw_days = data.get("workingDays") or inst.get("working_days") or "Mon,Tue,Wed,Thu,Fri"
+            if isinstance(raw_days, str):
+                raw_days = [d.strip() for d in raw_days.split(",") if d.strip()]
+            working_days = canonicalize_working_days(raw_days, friday_enabled)
+            if not working_days:
+                raise HTTPException(status_code=400, detail={"error": "Select at least one working day."})
+
+            day_start = str(data.get("dayStartTime") or inst.get("day_start_time") or "09:00").strip()
+            day_end = str(data.get("dayEndTime") or inst.get("day_end_time") or "17:00").strip()
+            period_len = int(data.get("periodLengthMinutes") or inst.get("period_length_minutes") or 50)
+            short_break = int(data.get("shortBreakMinutes") if "shortBreakMinutes" in data else inst.get("short_break_minutes", 10))
+            midday_enabled = bool(data.get("middayBreakEnabled", True))
+            midday_start = str(data.get("middayBreakStartTime") or inst.get("midday_break_start") or "13:00").strip()
+            midday_dur = int(data.get("middayBreakDurationMinutes") or inst.get("midday_break_duration") or 60)
+            lab_dur = int(data.get("labDurationMinutes") or inst.get("lab_duration_minutes") or 180)
+            friday_mode = str(data.get("fridayMode") or inst.get("friday_mode") or "jummah_break")
+            policy = str(data.get("timetableManagementPolicy") or inst.get("timetable_management_policy") or "whole_university")
+
+            if day_start >= day_end:
+                raise HTTPException(status_code=400, detail={"error": "Day start time must be earlier than day end time."})
+            if not (20 <= period_len <= 180):
+                raise HTTPException(status_code=400, detail={"error": "Lecture period length must be between 20 and 180 minutes."})
+            if lab_dur < period_len:
+                raise HTTPException(status_code=400, detail={"error": "Lab block duration must be at least one lecture period."})
+
+            client.update(
+                "institutions",
+                {"id": f"eq.{uni_id}"},
+                {
+                    "working_days": ",".join(working_days),
+                    "day_start_time": day_start,
+                    "day_end_time": day_end,
+                    "period_length_minutes": period_len,
+                    "short_break_minutes": max(0, short_break),
+                    "midday_break_enabled": midday_enabled,
+                    "midday_break_start": midday_start,
+                    "midday_break_duration": max(15, midday_dur) if midday_enabled else 0,
+                    "lab_duration_minutes": lab_dur,
+                    "friday_enabled": friday_enabled,
+                    "friday_mode": friday_mode,
+                    "timetable_management_policy": policy if policy in ("whole_university", "department_wise") else "whole_university",
+                },
+            )
+            update_institution_meta(
+                client,
+                uni_id,
+                lambda m: {
+                    **m,
+                    "onboardingState": {
+                        **(m.get("onboardingState") if isinstance(m.get("onboardingState"), dict) else {}),
+                        "academicStructureConfigured": True,
+                    },
+                },
+            )
+
+        elif step_key == "departments":
+            items = data.get("departments") if isinstance(data.get("departments"), list) else []
+            existing_depts = {
+                str(d.get("code") or "").strip().upper(): d
+                for d in safe_select_optional(client, "departments", filters={"institution_id": f"eq.{uni_id}"})
+            }
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                d_code = str(item.get("code") or "").strip().upper()
+                d_name = str(item.get("name") or "").strip()
+                if not d_code or not d_name:
+                    continue
+                if d_code in existing_depts:
+                    client.update("departments", {"id": f"eq.{existing_depts[d_code]['id']}"}, {"name": d_name})
+                else:
+                    new_id = str(item.get("id") or f"dept-{re.sub(r'[^a-z0-9]', '-', d_code.lower())}-{uuid.uuid4().hex[:6]}")
+                    client.insert(
+                        "departments",
+                        {
+                            "id": new_id,
+                            "institution_id": uni_id,
+                            "code": d_code,
+                            "name": d_name,
+                            "head_name": str(item.get("headName") or "").strip() or None,
+                            "created_at": current_iso,
+                        },
+                    )
+                    existing_depts[d_code] = {"id": new_id, "code": d_code, "name": d_name}
+
+        elif step_key == "programs_cohorts":
+            depts = safe_select_optional(client, "departments", filters={"institution_id": f"eq.{uni_id}"})
+            dept_by_id = {d["id"]: d for d in depts if d.get("id")}
+            dept_by_code = {str(d.get("code") or "").upper(): d for d in depts if d.get("code")}
+
+            prog_items = data.get("programs") if isinstance(data.get("programs"), list) else []
+            existing_progs = {
+                str(p.get("code") or "").strip().upper(): p
+                for p in safe_select_optional(client, "academic_programs", filters={"institution_id": f"eq.{uni_id}"})
+            }
+            for item in prog_items:
+                if not isinstance(item, dict):
+                    continue
+                p_code = str(item.get("code") or "").strip().upper()
+                p_name = str(item.get("name") or "").strip()
+                if not p_code or not p_name:
+                    continue
+                d_id = str(item.get("departmentId") or "").strip()
+                if d_id not in dept_by_id:
+                    d_code = str(item.get("departmentCode") or "").strip().upper()
+                    d_id = str((dept_by_code.get(d_code) or (depts[0] if depts else {})).get("id") or "")
+                if p_code in existing_progs:
+                    client.update(
+                        "academic_programs",
+                        {"id": f"eq.{existing_progs[p_code]['id']}"},
+                        {"name": p_name, **({"department_id": d_id} if d_id else {})},
+                    )
+                elif d_id:
+                    pid = f"prog-{uuid.uuid4().hex[:8]}"
+                    client.insert(
+                        "academic_programs",
+                        {
+                            "id": pid,
+                            "institution_id": uni_id,
+                            "department_id": d_id,
+                            "code": p_code,
+                            "name": p_name,
+                            "degree_level": str(item.get("degreeLevel") or "BS"),
+                            "total_semesters": int(item.get("durationSemesters") or 8),
+                            "created_at": current_iso,
+                        },
+                    )
+                    existing_progs[p_code] = {"id": pid, "code": p_code, "department_id": d_id}
+
+            batch_items = data.get("batches") if isinstance(data.get("batches"), list) else []
+            existing_batches = {
+                str(b.get("code") or "").strip().upper(): b
+                for b in safe_select_optional(client, "batches", filters={"institution_id": f"eq.{uni_id}"})
+            }
+            for item in batch_items:
+                if not isinstance(item, dict):
+                    continue
+                b_code = str(item.get("code") or "").strip().upper()
+                b_name = str(item.get("name") or b_code).strip()
+                if not b_code:
+                    continue
+                d_code = str(item.get("departmentCode") or (depts[0]["code"] if depts else "GEN")).strip().upper()
+                d_id = str(item.get("departmentId") or (dept_by_code.get(d_code) or {}).get("id") or (depts[0]["id"] if depts else "")).strip() or None
+                p_code = str(item.get("programCode") or "").strip().upper()
+                p_id = str(item.get("programId") or (existing_progs.get(p_code) or {}).get("id") or "").strip() or None
+                payload = {
+                    "name": b_name,
+                    "department_code": d_code,
+                    "department_id": d_id,
+                    "program_id": p_id,
+                    "year": int(item.get("year") or 1),
+                    "semester": int(item.get("semester") or 1),
+                    "section": str(item.get("section") or "A").strip().upper(),
+                    "student_count": int(item.get("studentCount") or 50),
+                }
+                if b_code in existing_batches:
+                    client.update("batches", {"id": f"eq.{existing_batches[b_code]['id']}"}, payload)
+                else:
+                    bid = f"batch-{re.sub(r'[^a-z0-9]', '-', b_code.lower())}-{uuid.uuid4().hex[:6]}"
+                    client.insert("batches", {"id": bid, "institution_id": uni_id, "code": b_code, **payload, "created_at": current_iso})
+                    existing_batches[b_code] = {"id": bid, "code": b_code}
+
+        elif step_key == "rooms_labs":
+            room_items = data.get("rooms") if isinstance(data.get("rooms"), list) else []
+            existing_cls = {
+                str(r.get("code") or "").strip().upper(): r
+                for r in safe_select_optional(client, "classrooms", filters={"institution_id": f"eq.{uni_id}"})
+            }
+            existing_labs = {
+                str(l.get("code") or "").strip().upper(): l
+                for l in safe_select_optional(client, "laboratories", filters={"institution_id": f"eq.{uni_id}"})
+            }
+            for item in room_items:
+                if not isinstance(item, dict):
+                    continue
+                r_code = str(item.get("code") or "").strip().upper()
+                r_name = str(item.get("name") or r_code).strip()
+                r_type = str(item.get("type") or "lecture").strip().lower()
+                cap = max(5, int(item.get("capacity") or 40))
+                if not r_code:
+                    continue
+                if "lab" in r_type:
+                    if r_code in existing_labs:
+                        client.update("laboratories", {"id": f"eq.{existing_labs[r_code]['id']}"}, {"name": r_name, "capacity": cap})
+                    else:
+                        lid = f"lab-{re.sub(r'[^a-z0-9]', '-', r_code.lower())}-{uuid.uuid4().hex[:6]}"
+                        client.insert("laboratories", {"id": lid, "institution_id": uni_id, "code": r_code, "name": r_name, "capacity": cap, "lab_type": "Computing Lab", "is_available": True, "created_at": current_iso})
+                        existing_labs[r_code] = {"id": lid}
+                else:
+                    if r_code in existing_cls:
+                        client.update("classrooms", {"id": f"eq.{existing_cls[r_code]['id']}"}, {"name": r_name, "capacity": cap})
+                    else:
+                        cid = f"room-{re.sub(r'[^a-z0-9]', '-', r_code.lower())}-{uuid.uuid4().hex[:6]}"
+                        client.insert("classrooms", {"id": cid, "institution_id": uni_id, "code": r_code, "name": r_name, "capacity": cap, "room_type": "lecture", "is_available": True, "created_at": current_iso})
+                        existing_cls[r_code] = {"id": cid}
+
+        elif step_key == "academic_terms":
+            term_items = data.get("terms") if isinstance(data.get("terms"), list) else []
+            existing_terms = {
+                str(t.get("code") or "").strip().upper(): t
+                for t in safe_select_optional(client, "semesters", filters={"institution_id": f"eq.{uni_id}"})
+            }
+            for item in term_items:
+                if not isinstance(item, dict):
+                    continue
+                t_code = str(item.get("code") or "").strip().upper()
+                t_name = str(item.get("name") or t_code).strip()
+                if not t_code:
+                    continue
+                t_status = str(item.get("status") or "active").lower()
+                payload = {
+                    "name": t_name,
+                    "academic_year": str(item.get("academicYear") or inst.get("academic_year") or "2026–2027"),
+                    "start_date": str(item.get("startDate") or "2026-09-01"),
+                    "end_date": str(item.get("endDate") or "2026-12-20"),
+                    "is_active": t_status == "active",
+                    "status": t_status if t_status in ("active", "draft", "archived") else "active",
+                }
+                if t_code in existing_terms:
+                    client.update("semesters", {"id": f"eq.{existing_terms[t_code]['id']}"}, payload)
+                else:
+                    tid = f"term-{uuid.uuid4().hex[:8]}"
+                    client.insert("semesters", {"id": tid, "institution_id": uni_id, "code": t_code, "semester_number": 1, "weeks_count": 16, **payload, "created_at": current_iso})
+            sems_after = safe_select_optional(client, "semesters", filters={"institution_id": f"eq.{uni_id}"})
+            active_ids = [s["id"] for s in sems_after if s.get("status") == "active" or s.get("is_active")]
+            if active_ids:
+                client.update("institutions", {"id": f"eq.{uni_id}"}, {"active_term_ids": active_ids})
+            update_institution_meta(
+                client,
+                uni_id,
+                lambda m: {
+                    **m,
+                    "onboardingState": {
+                        **(m.get("onboardingState") if isinstance(m.get("onboardingState"), dict) else {}),
+                        "termsReviewed": True,
+                    },
+                },
+            )
+
+        elif step_key == "staff_faculty":
+            depts = safe_select_optional(client, "departments", filters={"institution_id": f"eq.{uni_id}"})
+            dept_by_code = {str(d.get("code") or "").upper(): d for d in depts if d.get("code")}
+            staff_items = data.get("instructors") if isinstance(data.get("instructors"), list) else []
+            existing_staff = safe_select_optional(client, "instructors", filters={"institution_id": f"eq.{uni_id}"})
+            by_email = {str(i.get("email") or "").strip().lower(): i for i in existing_staff if i.get("email")}
+            by_name = {str(i.get("name") or "").strip().lower(): i for i in existing_staff if i.get("name")}
+            for item in staff_items:
+                if not isinstance(item, dict):
+                    continue
+                s_name = str(item.get("name") or "").strip()
+                s_email = str(item.get("email") or "").strip().lower()
+                if not s_name:
+                    continue
+                d_code = str(item.get("departmentCode") or "").strip().upper()
+                d_id = str(item.get("departmentId") or (dept_by_code.get(d_code) or {}).get("id") or (depts[0]["id"] if depts else "")).strip() or None
+                match = (by_email.get(s_email) if s_email else None) or by_name.get(s_name.lower())
+                role_str = str(item.get("staffRole") or "faculty").lower()
+                payload = {
+                    "name": s_name,
+                    "email": s_email or None,
+                    "department_id": d_id,
+                    "designation": str(item.get("designation") or ("Lab Engineer" if role_str == "lab_engineer" else "Faculty Member")),
+                    "staff_role": role_str if role_str in ("faculty", "lab_engineer") else "faculty",
+                    "max_weekly_hours": int(item.get("maxWeeklyHours") or 16),
+                    "max_daily_classes": int(item.get("maxDailyClasses") or 4),
+                    "is_active": True,
+                }
+                if match:
+                    client.update("instructors", {"id": f"eq.{match['id']}"}, payload)
+                else:
+                    iid = f"inst-{uuid.uuid4().hex[:8]}"
+                    client.insert("instructors", {"id": iid, "institution_id": uni_id, **payload, "created_at": current_iso})
+                    if s_email:
+                        by_email[s_email] = {"id": iid}
+                    by_name[s_name.lower()] = {"id": iid}
+
+        elif step_key == "course_catalog":
+            depts = safe_select_optional(client, "departments", filters={"institution_id": f"eq.{uni_id}"})
+            dept_by_code = {str(d.get("code") or "").upper(): d for d in depts if d.get("code")}
+            course_items = data.get("courses") if isinstance(data.get("courses"), list) else []
+            existing_courses = {
+                str(c.get("code") or "").strip().upper(): c
+                for c in safe_select_optional(client, "courses", filters={"institution_id": f"eq.{uni_id}"})
+            }
+            for item in course_items:
+                if not isinstance(item, dict):
+                    continue
+                c_code = str(item.get("code") or "").strip().upper()
+                c_title = str(item.get("title") or "").strip()
+                if not c_code or not c_title:
+                    continue
+                d_code = str(item.get("departmentCode") or "").strip().upper()
+                d_id = str(item.get("departmentId") or (dept_by_code.get(d_code) or {}).get("id") or (depts[0]["id"] if depts else "")).strip() or None
+                lec_cr = int(item.get("lectureCredits") if item.get("lectureCredits") is not None else 3)
+                lab_cr = int(item.get("labCredits") if item.get("labCredits") is not None else 0)
+                ctype = "lecture_lab" if (lec_cr > 0 and lab_cr > 0) else ("lab" if lab_cr > 0 else "lecture")
+                payload = {
+                    "title": c_title,
+                    "department_id": d_id,
+                    "credit_hours": max(1, lec_cr + lab_cr),
+                    "lecture_credit_hours": lec_cr,
+                    "lab_credit_hours": lab_cr,
+                    "lecture_hours_per_week": lec_cr,
+                    "lab_hours_per_week": lab_cr * 3,
+                    "course_type": ctype,
+                    "semester_number": int(item.get("semesterNumber") or 1),
+                    "is_compulsory": True,
+                }
+                if c_code in existing_courses:
+                    client.update("courses", {"id": f"eq.{existing_courses[c_code]['id']}"}, payload)
+                else:
+                    cid = f"crs-{re.sub(r'[^a-z0-9]', '-', c_code.lower())}-{uuid.uuid4().hex[:6]}"
+                    client.insert("courses", {"id": cid, "institution_id": uni_id, "code": c_code, **payload, "created_at": current_iso})
+                    existing_courses[c_code] = {"id": cid, "code": c_code}
+
+        next_step = min(len(ONBOARDING_STAGES), stage_num + 1)
+        update_institution_meta(
+            client,
+            uni_id,
+            lambda m: {
+                **m,
+                "onboardingState": {
+                    **(m.get("onboardingState") if isinstance(m.get("onboardingState"), dict) else {}),
+                    "currentStep": int(body.get("nextStep") or next_step),
+                    "updatedAt": current_iso,
+                },
+            },
+        )
+        status = compute_onboarding_status(client, uni_id)
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    return {
+        "message": f"Saved onboarding stage: {ONBOARDING_STAGES[stage_num - 1]['label']}.",
+        "onboarding": status,
+    }
+
+
+@router.post("/api/institutions/{id}/onboarding/complete")
+async def complete_institution_onboarding(id: str, request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request, allowed_roles=ADMIN_ROLES)
+    uni_id = scoped_uni_id(auth_user, id)
+    client = require_supabase_client()
+    current_iso = now_iso()
+
+    try:
+        inst = client.select_one("institutions", filters={"id": f"eq.{uni_id}"})
+        if not inst:
+            raise HTTPException(status_code=404, detail={"error": "University not found."})
+
+        status = compute_onboarding_status(client, uni_id, inst_row=inst)
+        if not status["readyToComplete"]:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": "Cannot finalize university onboarding because required institutional configuration is still missing.",
+                    "missingRequirements": status["missingRequirements"],
+                    "onboarding": status,
+                },
+            )
+
+        try:
+            client.update("institutions", {"id": f"eq.{uni_id}"}, {"onboarding_completed": True})
+        except SupabaseQueryError:
+            pass
+
+        update_institution_meta(
+            client,
+            uni_id,
+            lambda m: {
+                **m,
+                "onboardingState": {
+                    **(m.get("onboardingState") if isinstance(m.get("onboardingState"), dict) else {}),
+                    "completed": True,
+                    "currentStep": len(ONBOARDING_STAGES),
+                    "completedAt": current_iso,
+                    "completedBy": auth_user.get("userId"),
+                    "updatedAt": current_iso,
+                },
+            },
+        )
+        write_audit_log(
+            client,
+            uni_id,
+            auth_user,
+            "update",
+            "campus",
+            uni_id,
+            "Completed 10-stage university onboarding and unlocked active operational scheduling",
+        )
+        final_status = compute_onboarding_status(client, uni_id)
+        refreshed_user = get_user_auth_context(auth_user["userId"])
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    return {
+        "message": f"Onboarding complete for {inst.get('name')}. Operational timetable scheduling is now enabled.",
+        "onboarding": final_status,
+        "user": refreshed_user,
+    }
+
+
 @router.get("/api/institutions/{id}/workspace")
 def get_institution_workspace(id: str, request: Request) -> Dict[str, Any]:
     auth_hdr = get_header(request, "Authorization").strip()
@@ -820,7 +1415,7 @@ def get_institution_workspace(id: str, request: Request) -> Dict[str, Any]:
     if auth_hdr:
         auth_user = require_auth_user(request)
         user_inst_id = str(auth_user.get("institutionId") or "").strip()
-        if str(auth_user.get("role") or "").lower() != "super_admin" and user_inst_id and id != user_inst_id:
+        if normalize_system_role(auth_user.get("role")) != "super_admin" and user_inst_id and id != user_inst_id:
             raise HTTPException(
                 status_code=403,
                 detail={"error": "Access denied: Cross-institution workspace access is prohibited."},
@@ -851,7 +1446,7 @@ def get_institution_data(id: str, request: Request) -> Dict[str, Any]:
     if auth_hdr:
         auth_user = require_auth_user(request)
         user_inst_id = str(auth_user.get("institutionId") or "").strip()
-        if str(auth_user.get("role") or "").lower() != "super_admin" and user_inst_id and id != user_inst_id:
+        if normalize_system_role(auth_user.get("role")) != "super_admin" and user_inst_id and id != user_inst_id:
             raise HTTPException(
                 status_code=403,
                 detail={"error": "Access denied: Cross-institution data access is prohibited."},
@@ -904,7 +1499,11 @@ async def save_institution_data(id: str, request: Request) -> Dict[str, Any]:
     if data is None or not isinstance(data, dict):
         raise HTTPException(status_code=400, detail={"error": "Missing data payload object."})
 
-    sanitized_data = {k: v for k, v in data.items() if k not in _BLOCKED_CATALOG_SNAPSHOT_KEYS}
+    # Strip normalized catalog collections and reserved server-side metadata keys
+    sanitized_data = {
+        k: v for k, v in data.items()
+        if k not in _BLOCKED_CATALOG_SNAPSHOT_KEYS and k not in SYSTEM_META_KEYS
+    }
     if data and not sanitized_data:
         raise HTTPException(
             status_code=400,
@@ -918,15 +1517,11 @@ async def save_institution_data(id: str, request: Request) -> Dict[str, Any]:
 
     client = require_supabase_client()
     try:
-        client.insert(
-            "institution_data",
-            {
-                "institution_id": id,
-                "payload": sanitized_data,
-                "updated_at": now_iso(),
-            },
-            upsert=True,
-            on_conflict="institution_id",
+        # Merge with existing metadata so institutionStatus, onboardingState, userScopes, authTokens stay intact
+        update_institution_meta(
+            client,
+            id,
+            lambda existing: {**existing, **sanitized_data},
         )
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
@@ -935,13 +1530,34 @@ async def save_institution_data(id: str, request: Request) -> Dict[str, Any]:
 
 
 @router.get("/api/universities")
-def get_universities() -> Dict[str, Any]:
+def get_universities(request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
+    auth_hdr = get_header(request, "Authorization").strip()
     try:
-        rows = client.select("institutions", order="created_at.asc")
+        if auth_hdr:
+            auth_user = require_auth_user(request)
+            role = normalize_system_role(auth_user.get("role"))
+            user_inst_id = str(auth_user.get("institutionId") or "").strip()
+            if role != "super_admin" and user_inst_id:
+                rows = client.select("institutions", filters={"id": f"eq.{user_inst_id}"}, order="created_at.asc")
+            else:
+                rows = client.select("institutions", order="created_at.asc")
+            return {"universities": rows}
+
+        all_rows = client.select("institutions", order="created_at.asc")
+        active_public = [
+            {
+                "id": r["id"],
+                "name": r.get("name"),
+                "code": r.get("code"),
+                "campus_name": r.get("campus_name"),
+            }
+            for r in all_rows
+            if is_institution_active(client, r["id"], inst_row=r)
+        ]
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
-    return {"universities": rows}
+    return {"universities": active_public}
 
 
 @router.patch("/api/universities/{universityId}/settings")
@@ -967,20 +1583,36 @@ async def update_university_settings(universityId: str, request: Request) -> Dic
         if isinstance(raw_days, str):
             raw_days = [d.strip() for d in raw_days.split(",") if d.strip()]
         working_days_list = canonicalize_working_days(raw_days, friday_enabled)
+        if not working_days_list:
+            raise HTTPException(status_code=400, detail={"error": "At least one working day is required."})
         working_days = ",".join(working_days_list)
 
-        day_start = body.get("dayStartTime") or existing["day_start_time"]
-        day_end = body.get("dayEndTime") or existing["day_end_time"]
+        day_start = str(body.get("dayStartTime") or existing["day_start_time"]).strip()
+        day_end = str(body.get("dayEndTime") or existing["day_end_time"]).strip()
+        if day_start >= day_end:
+            raise HTTPException(status_code=400, detail={"error": "Day start time must be earlier than day end time."})
+
         period_len = int(body.get("periodLengthMinutes") or existing["period_length_minutes"])
+        if not (20 <= period_len <= 180):
+            raise HTTPException(status_code=400, detail={"error": "Lecture period duration must be between 20 and 180 minutes."})
+
         short_break = int(
             body.get("shortBreakMinutes") if "shortBreakMinutes" in body else existing["short_break_minutes"]
         )
+        if not (0 <= short_break <= 60):
+            raise HTTPException(status_code=400, detail={"error": "Short break minutes must be between 0 and 60."})
+
         midday_enabled = bool(body.get("middayBreakEnabled", bool(existing["midday_break_enabled"])))
-        midday_start = body.get("middayBreakStartTime") or body.get("middayBreakStart") or existing["midday_break_start"]
+        midday_start = str(body.get("middayBreakStartTime") or body.get("middayBreakStart") or existing["midday_break_start"]).strip()
         midday_dur = int(
             body.get("middayBreakDurationMinutes") or body.get("middayBreakDuration") or existing["midday_break_duration"]
         )
+        if midday_enabled and not (15 <= midday_dur <= 180):
+            raise HTTPException(status_code=400, detail={"error": "Midday break duration must be between 15 and 180 minutes."})
+
         lab_dur = int(body.get("labDurationMinutes") or existing["lab_duration_minutes"])
+        if lab_dur < period_len or lab_dur > 360:
+            raise HTTPException(status_code=400, detail={"error": "Laboratory duration must be between one lecture period and 360 minutes."})
 
         fri_break_start = (
             body.get("fridayBreakStartTime")
@@ -1070,6 +1702,17 @@ async def update_university_settings(universityId: str, request: Request) -> Dic
 
         updated_rows = client.update("institutions", {"id": f"eq.{universityId}"}, patch)
         updated = updated_rows[0] if updated_rows else existing
+        update_institution_meta(
+            client,
+            universityId,
+            lambda m: {
+                **m,
+                "onboardingState": {
+                    **(m.get("onboardingState") if isinstance(m.get("onboardingState"), dict) else {}),
+                    "academicStructureConfigured": True,
+                },
+            },
+        )
         write_audit_log(
             client,
             universityId,
@@ -1160,9 +1803,17 @@ async def reset_institution_workspace(id: str, request: Request) -> Dict[str, An
         client.delete("notifications", {"institution_id": f"eq.{uni_id}"})
         client.delete("student_preferences", {"institution_id": f"eq.{uni_id}"})
         client.delete("students", {"institution_id": f"eq.{uni_id}"})
-        client.delete("institution_data", {"institution_id": f"eq.{uni_id}"})
         client.delete("feedback", {"institution_id": f"eq.{uni_id}"})
         client.update("institutions", {"id": f"eq.{uni_id}"}, {"active_term_ids": []})
+        # Preserve institutionStatus while resetting onboarding state cleanly
+        update_institution_meta(
+            client,
+            uni_id,
+            lambda m: {
+                "institutionStatus": m.get("institutionStatus") or {"isActive": True},
+                "onboardingState": {"completed": False, "currentStep": 3, "updatedAt": now_iso()},
+            },
+        )
         write_audit_log(
             client,
             uni_id,
@@ -1181,79 +1832,13 @@ async def reset_institution_workspace(id: str, request: Request) -> Dict[str, An
 
 @router.delete("/api/institutions/{id}")
 def delete_institution(id: str, request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=ADMIN_ROLES)
-    uni_id = scoped_uni_id(auth_user, id)
-    client = require_supabase_client()
-
-    try:
-        inst = client.select_one("institutions", filters={"id": f"eq.{uni_id}"}, select="id,is_sample,name")
-        if not inst:
-            raise HTTPException(status_code=404, detail={"error": "Institution not found."})
-        if bool(inst.get("is_sample")):
-            raise HTTPException(status_code=400, detail={"error": "Built-in sample institution cannot be deleted."})
-
-        optional_tables = {
-            "timetable_feedback",
-            "optimization_poll_traceability",
-            "buildings",
-            "campuses",
-            "schedule_proposals",
-            "audit_logs",
-            "import_history",
-        }
-        tables_to_clear = [
-            "timetable_feedback",
-            "optimization_poll_traceability",
-            "optimization_scores",
-            "timetable_entries",
-            "optimization_runs",
-            "rescheduling_history",
-            "rescheduling_proposals",
-            "disruptions",
-            "timetable_versions",
-            "course_enrollments",
-            "course_sessions",
-            "scheduling_constraints",
-            "courses",
-            "batches",
-            "instructor_availability",
-            "instructor_preferences",
-            "instructors",
-            "room_equipment_capacities",
-            "classrooms",
-            "laboratories",
-            "academic_programs",
-            "departments",
-            "semesters",
-            "buildings",
-            "campuses",
-            "schedule_proposals",
-            "audit_logs",
-        ]
-        inst_polls = client.select("polls", filters={"institution_id": f"eq.{uni_id}"}, select="id")
-        if inst_polls:
-            p_filter = f"in.({','.join(p['id'] for p in inst_polls)})"
-            client.delete("poll_votes", {"poll_id": p_filter})
-            client.delete("poll_options", {"poll_id": p_filter})
-        client.delete("polls", {"institution_id": f"eq.{uni_id}"})
-        inst_users = client.select("users", filters={"institution_id": f"eq.{uni_id}"}, select="id")
-        if inst_users:
-            u_filter = f"in.({','.join(u['id'] for u in inst_users)})"
-            client.delete("br_assignments", {"user_id": u_filter})
-        client.delete("notifications", {"institution_id": f"eq.{uni_id}"})
-        client.delete("student_preferences", {"institution_id": f"eq.{uni_id}"})
-        client.delete("students", {"institution_id": f"eq.{uni_id}"})
-        client.delete("institution_data", {"institution_id": f"eq.{uni_id}"})
-        client.delete("feedback", {"institution_id": f"eq.{uni_id}"})
-        for tbl in tables_to_clear:
-            if tbl in optional_tables:
-                safe_delete_optional(client, tbl, {"institution_id": f"eq.{uni_id}"})
-            else:
-                client.delete(tbl, {"institution_id": f"eq.{uni_id}"})
-        safe_delete_optional(client, "import_history", {"institution_id": f"eq.{uni_id}"})
-        client.delete("users", {"institution_id": f"eq.{uni_id}"})
-        client.delete("institutions", {"id": f"eq.{uni_id}"})
-    except SupabaseQueryError as err:
-        raise_supabase_http_error(err)
-
-    return {"success": True, "deletedInstitutionId": uni_id, "message": "Institution and all tenant records removed from Supabase."}
+    require_auth_user(request, allowed_roles=ADMIN_ROLES)
+    raise HTTPException(
+        status_code=403,
+        detail={
+            "error": (
+                "Destructive institution deletion is disabled. Use Super Admin institutional deactivation to suspend "
+                "access while preserving all university users, academic structures, and historical timetables."
+            )
+        },
+    )

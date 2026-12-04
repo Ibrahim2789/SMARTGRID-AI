@@ -10,11 +10,14 @@ from typing import Any, Dict, List
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     CATALOG_MANAGER_ROLES,
+    DEPARTMENT_SCOPED_MANAGER_ROLES,
+    enforce_department_scope_on_generation,
     get_query_param,
     load_university_optimization_inputs,
     parse_json_body,
     raise_supabase_http_error,
     require_auth_user,
+    require_scheduling_ready_institution,
     safe_insert_optional,
     sanitize_term_id,
     scoped_uni_id,
@@ -285,11 +288,15 @@ def _build_timetable_entries_from_canonical(
 
 @router.post("/api/optimization/run")
 async def run_optimization(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
 
-    inputs = load_university_optimization_inputs(uni_id, body, allow_payload_overrides=False)
+    client = require_supabase_client()
+    require_scheduling_ready_institution(client, uni_id)
+    body = enforce_department_scope_on_generation(auth_user, body, client=client, uni_id=uni_id)
+
+    inputs = load_university_optimization_inputs(uni_id, body, client=client, allow_payload_overrides=False)
     scope = dict(inputs.get("scope") or {})
     cross_locks = dict(inputs.get("cross_scope_locks") or {})
 
@@ -656,10 +663,14 @@ async def validate_timetable_endpoint(request: Request) -> Dict[str, Any]:
         bool(body.get("simulationMode")) or (isinstance(body.get("assignments"), dict) and has_simulation_catalog)
     )
     validation_mode = "simulation" if is_simulation else "persisted_version"
+    client = require_supabase_client()
+    if not is_simulation:
+        body = enforce_department_scope_on_generation(auth_user, body, client=client, uni_id=uni_id)
 
     inputs = load_university_optimization_inputs(
         uni_id,
         body,
+        client=client,
         allow_payload_overrides=is_simulation,
         exclude_version_id=version_id,
     )
@@ -693,7 +704,7 @@ async def validate_timetable_endpoint(request: Request) -> Dict[str, Any]:
 
 @router.post("/api/optimization/compare")
 async def compare_optimization(request: Request) -> Dict[str, Any]:
-    auth_user = require_auth_user(request, allowed_roles=CATALOG_MANAGER_ROLES)
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
     has_simulation_catalog = any(
@@ -701,9 +712,14 @@ async def compare_optimization(request: Request) -> Dict[str, Any]:
         for k in ("courses", "sections", "classrooms", "studentGroups", "instructors")
     )
     is_simulation = bool(body.get("simulationMode")) or has_simulation_catalog
+    client = require_supabase_client()
+    if not is_simulation:
+        require_scheduling_ready_institution(client, uni_id)
+    body = enforce_department_scope_on_generation(auth_user, body, client=client, uni_id=uni_id)
     inputs = load_university_optimization_inputs(
         uni_id,
         body,
+        client=client,
         allow_payload_overrides=is_simulation,
     )
 

@@ -9,9 +9,9 @@ import {
   DEFAULT_ACADEMIC_TIMING_CONFIG,
   computeAcademicScheduleConfig,
   validateAcademicTimingConfig,
-  orderWorkingDaysFridayRightmost,
-  isUserAdminRole
+  orderWorkingDaysFridayRightmost
 } from '../types/institutional';
+import { isUniversityAdminRole } from '../utils/userTimetableScope';
 import {
   RotateCcw,
   Check,
@@ -52,6 +52,8 @@ interface AcademicConfigurationPageProps {
     institution?: string;
     token?: string;
     institutionId?: string;
+    systemRole?: string;
+    departmentId?: string | null;
   } | null;
   onSwitchUser?: (user: {
     name: string;
@@ -140,7 +142,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
   const institutionName =
     profile?.name || currentUser?.institution || 'University Workspace';
 
-  const isAdmin = isUserAdminRole(currentUser?.role || 'Registrar');
+  const isAdmin = isUniversityAdminRole(currentUser);
 
   const [activeTab, setActiveTab] = useState<ConfigTab>('timings');
   const [isSavingConfig, setIsSavingConfig] = useState(false);
