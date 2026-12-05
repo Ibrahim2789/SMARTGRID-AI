@@ -47,7 +47,7 @@ export const PublicNavbar: React.FC<PublicNavbarProps> = ({
             onScrollTop();
           }}
           whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
-          className="group pointer-events-auto inline-flex items-center gap-2 h-[42px] px-4 sm:px-5 rounded-full bg-white text-[#ff4a22] shadow-[0_6px_24px_-12px_rgba(6,43,66,0.2)] cursor-pointer hover:scale-[1.02] transition-transform duration-200 focus:outline-none"
+          className="group pointer-events-auto inline-flex items-center gap-2 h-[42px] px-4 sm:px-5 rounded-full bg-white text-[#ff4a22] shadow-[0_6px_24px_-12px_rgba(6,43,66,0.2)] cursor-pointer hover:scale-[1.02] transition-transform duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#062b42]"
           aria-label="SmartGrid AI Home"
         >
           <FlowerMark className="w-3.5 h-3.5 text-[#ff4a22] transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:rotate-90" />
@@ -68,7 +68,7 @@ export const PublicNavbar: React.FC<PublicNavbarProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => handleNav(item.id)}
-                className={`group text-[16px] sg-jm-sans font-normal tracking-[-0.03em] whitespace-nowrap cursor-pointer transition-colors ${
+                className={`group text-[16px] sg-jm-sans font-normal tracking-[-0.03em] whitespace-nowrap cursor-pointer transition-colors focus:outline-none focus-visible:underline ${
                   isActive ? 'text-[#062b42] font-medium' : 'text-[#ff4a22]'
                 }`}
               >
@@ -78,49 +78,80 @@ export const PublicNavbar: React.FC<PublicNavbarProps> = ({
           })}
         </nav>
 
-        {/* Zone 3: Right Floating Auth Entry Points (Crisp White Log In + Vibrant Filled Get Started Pill) */}
+        {/* Zone 3: Right Floating Auth Entry Points with Jemini Horizontal Left-to-Right Fill Sweep */}
         <div className="pointer-events-auto hidden md:flex items-center gap-1.5">
+          {/* Log In: Crisp White Pill -> Horizontal #062b42 Navy Fill */}
           <motion.button
             type="button"
             onClick={() => onOpenAuth('signin')}
             whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
-            className="group relative overflow-hidden inline-flex items-center h-[42px] px-4 rounded-full bg-white text-[#ff4a22] text-[15px] sg-jm-sans font-normal tracking-[-0.025em] whitespace-nowrap shadow-[0_6px_24px_-12px_rgba(6,43,66,0.2)] cursor-pointer transition-colors"
+            className="group relative overflow-hidden inline-flex items-center justify-center h-[42px] px-4 rounded-full bg-white text-[15px] sg-jm-sans font-normal tracking-[-0.025em] whitespace-nowrap shadow-[0_6px_24px_-12px_rgba(6,43,66,0.22)] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#062b42]"
           >
             <span
               aria-hidden="true"
-              className="absolute inset-0 rounded-full bg-[#062b42] translate-y-[102%] group-hover:translate-y-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+              className="pointer-events-none absolute inset-y-0 left-0 w-[112%] z-[1] bg-[#062b42] -translate-x-[104%] group-hover:translate-x-0 group-focus-visible:translate-x-0 transition-transform duration-[400ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
             />
-            <span className="relative z-10 group-hover:text-[#f9f0e5] transition-colors duration-200">
-              <RollingNavText label="Log In" />
+            <span className="relative z-10 grid place-items-center overflow-hidden">
+              <span className="col-start-1 row-start-1 text-[#ff4a22] transition-all duration-[350ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:-translate-y-[140%] group-hover:opacity-0 group-focus-visible:-translate-y-[140%] group-focus-visible:opacity-0">
+                Log In
+              </span>
+              <span
+                aria-hidden="true"
+                className="col-start-1 row-start-1 text-[#f9f0e5] translate-y-[140%] opacity-0 transition-all duration-[370ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:translate-y-0 group-hover:opacity-100 group-focus-visible:translate-y-0 group-focus-visible:opacity-100"
+              >
+                Log In
+              </span>
             </span>
           </motion.button>
 
+          {/* Get Started + Companion Capsule: White with crisp #ff4a22 outline at idle -> Sweeps Solid #ff4a22 Orange on Hover */}
           <motion.button
             type="button"
             onClick={() => onOpenAuth('signup')}
             whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
-            className="group inline-flex items-center gap-1.5 cursor-pointer select-none focus:outline-none"
+            className="group inline-flex items-center gap-1.5 rounded-full cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#062b42]"
           >
-            <span className="relative overflow-hidden inline-flex items-center h-[42px] px-5 rounded-full bg-[#ff4a22] border-2 border-white text-[#f9f0e5] text-[15px] sg-jm-sans font-normal tracking-[-0.025em] whitespace-nowrap shadow-[0_8px_24px_-10px_rgba(6,43,66,0.32)]">
+            <span className="relative overflow-hidden inline-flex items-center justify-center h-[42px] px-5 rounded-full bg-white text-[15px] sg-jm-sans font-normal tracking-[-0.025em] whitespace-nowrap shadow-[0_6px_24px_-12px_rgba(6,43,66,0.22)]">
               <span
                 aria-hidden="true"
-                className="absolute inset-0 rounded-full bg-[#062b42] translate-y-[102%] group-hover:translate-y-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                className="pointer-events-none absolute inset-0 rounded-full z-20 shadow-[inset_0_0_0_1px_#ff4a22]"
               />
-              <span className="relative z-10">
-                <RollingNavText label="Get Started" />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 left-0 w-[112%] z-[1] bg-[#ff4a22] -translate-x-[104%] group-hover:translate-x-0 group-focus-visible:translate-x-0 transition-transform duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+              />
+              <span className="relative z-10 grid place-items-center overflow-hidden">
+                <span className="col-start-1 row-start-1 text-[#ff4a22] transition-all duration-[350ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:-translate-y-[140%] group-hover:opacity-0 group-focus-visible:-translate-y-[140%] group-focus-visible:opacity-0">
+                  Get Started
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="col-start-1 row-start-1 text-[#f9f0e5] translate-y-[140%] opacity-0 transition-all duration-[370ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:translate-y-0 group-hover:opacity-100 group-focus-visible:translate-y-0 group-focus-visible:opacity-100"
+                >
+                  Get Started
+                </span>
               </span>
             </span>
 
             <span
-              className="relative overflow-hidden inline-flex items-center gap-1.5 h-[42px] px-3.5 rounded-full bg-[#ff4a22] border-2 border-white text-[#f9f0e5] shadow-[0_8px_24px_-10px_rgba(6,43,66,0.32)]"
+              className="relative overflow-hidden inline-flex items-center justify-center gap-1.5 h-[42px] px-3.5 rounded-full bg-white shadow-[0_6px_24px_-12px_rgba(6,43,66,0.22)]"
               aria-hidden="true"
             >
               <span
                 aria-hidden="true"
-                className="absolute inset-0 rounded-full bg-[#062b42] translate-y-[102%] group-hover:translate-y-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                className="pointer-events-none absolute inset-0 rounded-full z-20 shadow-[inset_0_0_0_1px_#ff4a22]"
               />
-              <ArrowUpRight className="relative z-10 w-4 h-4 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
-              <FlowerMark className="relative z-10 w-3.5 h-3.5 transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:rotate-180" />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 left-0 w-[112%] z-[1] bg-[#ff4a22] -translate-x-[104%] group-hover:translate-x-0 group-focus-visible:translate-x-0 transition-transform duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+              />
+              <span className="relative z-10 w-4 h-4 inline-flex items-center justify-center">
+                <ArrowUpRight className="absolute inset-0 w-4 h-4 text-[#ff4a22] origin-top-right transition-all duration-[340ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-0 group-hover:opacity-0 group-focus-visible:scale-0 group-focus-visible:opacity-0" />
+                <ArrowUpRight className="absolute inset-0 w-4 h-4 text-[#f9f0e5] origin-bottom-left scale-0 opacity-0 transition-all duration-[360ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-100 group-hover:opacity-100 group-focus-visible:scale-100 group-focus-visible:opacity-100" />
+              </span>
+              <span className="relative z-10 inline-flex transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:rotate-180 group-focus-visible:rotate-180">
+                <FlowerMark className="w-3.5 h-3.5 text-[#ff4a22] group-hover:text-[#f9f0e5] group-focus-visible:text-[#f9f0e5] transition-colors duration-300" />
+              </span>
             </span>
           </motion.button>
         </div>
@@ -138,7 +169,7 @@ export const PublicNavbar: React.FC<PublicNavbarProps> = ({
         </button>
       </motion.div>
 
-      {/* Fullscreen Mobile Menu Drawer matching Jemini's playful violet/cream overlay */}
+      {/* Fullscreen Mobile Menu Drawer */}
       <AnimatePresence>
         {mobileMenuOpen && (
           <motion.div
@@ -181,7 +212,7 @@ export const PublicNavbar: React.FC<PublicNavbarProps> = ({
                   setMobileMenuOpen(false);
                   onOpenAuth('signup');
                 }}
-                className="h-11 rounded-full bg-[#ff4a22] text-[#f9f0e5] text-[14px] font-medium cursor-pointer"
+                className="h-11 rounded-full border border-[#f9f0e5] text-[#f9f0e5] hover:bg-[#ff4a22] hover:border-[#ff4a22] text-[14px] font-medium transition-colors cursor-pointer"
               >
                 Get Started
               </button>

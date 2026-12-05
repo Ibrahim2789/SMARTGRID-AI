@@ -1,6 +1,6 @@
 import React, { useRef } from 'react';
-import { motion, useScroll, useTransform, useReducedMotion } from 'motion/react';
-import { FlowerMark, JeminiActionPill, JeminiFilledButton } from './JeminiPrimitives';
+import { motion, useScroll, useReducedMotion } from 'motion/react';
+import { FlowerMark, JeminiActionPill, JeminiFilledButton, useScrubTransform } from './JeminiPrimitives';
 
 interface FinalCtaFooterProps {
   onOpenAuth: (mode?: 'signin' | 'signup') => void;
@@ -23,46 +23,53 @@ export const FinalCtaFooter: React.FC<FinalCtaFooterProps> = ({
     offset: ['start end', 'end end']
   });
 
-  // Signature bottom twin cream-peach arches rise smoothly upward as footer enters viewport
-  const archY = useTransform(scrollYProgress, [0.15, 0.95], [shouldReduceMotion ? 0 : 64, 0]);
-  const archOpacity = useTransform(scrollYProgress, [0.1, 0.6], [0.45, 1]);
+  // Progressive scroll emergence clamped solidly at 1.0 once headline & CTA enter focal zone
+  const ctaHeadlineOpacity = useScrubTransform(scrollYProgress, [0.06, 0.44], shouldReduceMotion ? [1, 1] : [0.22, 1]);
+  const ctaHeadlineY = useScrubTransform(scrollYProgress, [0.06, 0.44], shouldReduceMotion ? [0, 0] : [44, 0]);
+  const ctaHeadlineScale = useScrubTransform(scrollYProgress, [0.06, 0.44], shouldReduceMotion ? [1, 1] : [0.95, 1]);
+
+  const ctaActionsOpacity = useScrubTransform(scrollYProgress, [0.14, 0.50], shouldReduceMotion ? [1, 1] : [0.28, 1]);
+  const ctaActionsY = useScrubTransform(scrollYProgress, [0.14, 0.50], shouldReduceMotion ? [0, 0] : [28, 0]);
+
+  // Twin sweeping bottom cream-peach arches rise smoothly as footer settles
+  const archY = useScrubTransform(scrollYProgress, [0.22, 0.94], shouldReduceMotion ? [0, 0] : [84, 0]);
+  const archOpacity = useScrubTransform(scrollYProgress, [0.18, 0.72], shouldReduceMotion ? [1, 1] : [0.35, 1]);
 
   return (
     <footer
       ref={footerRef}
       className="relative z-30 -mt-8 rounded-t-[32px] bg-[#ff4a22] text-[#f9f0e5] overflow-hidden"
     >
-      {/* Top Centered Monumental CTA */}
+      {/* Top Centered Monumental CTA scrubbed progressively via scrollYProgress */}
       <div className="max-w-[1380px] mx-auto px-5 sm:px-8 lg:px-12 pt-20 sm:pt-28 pb-16 sm:pb-24 text-center">
         <motion.h2
-          initial={shouldReduceMotion ? false : { opacity: 0, y: 28 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true, amount: 0.35 }}
-          transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
-          className="sg-jm-condensed text-[clamp(3.2rem,9.2vw,8.6rem)] leading-[0.84] tracking-[-0.025em] text-[#f9f0e5] max-w-[1000px] mx-auto"
+          style={{
+            opacity: ctaHeadlineOpacity,
+            y: ctaHeadlineY,
+            scale: ctaHeadlineScale
+          }}
+          className="sg-jm-condensed text-[clamp(3.2rem,9.2vw,8.6rem)] leading-[0.84] tracking-[-0.025em] text-[#f9f0e5] max-w-[1000px] mx-auto will-change-transform"
         >
           <span className="block">READY TO SCHEDULE</span>
           <span className="block">WHAT&apos;S NEXT?</span>
         </motion.h2>
 
         <motion.div
-          initial={shouldReduceMotion ? false : { opacity: 0, y: 18 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true, amount: 0.35 }}
-          transition={{ duration: 0.55, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
-          className="mt-8 sm:mt-10 flex flex-wrap items-center justify-center gap-3.5"
+          style={{ opacity: ctaActionsOpacity, y: ctaActionsY }}
+          className="mt-8 sm:mt-10 flex flex-wrap items-center justify-center gap-3.5 will-change-transform"
         >
           <JeminiActionPill
             label="Get Started"
             onClick={() => onOpenAuth('signup')}
             tone="cream"
-            variant="filled"
+            variant="outline"
             size="lg"
           />
           <JeminiFilledButton
             label="Log In"
             onClick={() => onOpenAuth('signin')}
-            tone="navy"
+            tone="cream"
+            variant="outline"
             size="lg"
           />
         </motion.div>
@@ -164,7 +171,7 @@ export const FinalCtaFooter: React.FC<FinalCtaFooterProps> = ({
       <motion.div
         aria-hidden="true"
         style={{ y: archY, opacity: archOpacity }}
-        className="w-full h-[140px] sm:h-[220px] lg:h-[270px] relative overflow-hidden pointer-events-none select-none -mt-10 sm:-mt-20"
+        className="w-full h-[140px] sm:h-[220px] lg:h-[270px] relative overflow-hidden pointer-events-none select-none -mt-10 sm:-mt-20 will-change-transform"
       >
         <svg
           viewBox="0 0 1440 280"
@@ -173,13 +180,13 @@ export const FinalCtaFooter: React.FC<FinalCtaFooterProps> = ({
         >
           <defs>
             <linearGradient id="jmArchLeft" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stopColor="#f9f0e5" stopOpacity="0.92" />
-              <stop offset="65%" stopColor="#ff9478" stopOpacity="0.35" />
+              <stop offset="0%" stopColor="#f9f0e5" stopOpacity="0.94" />
+              <stop offset="62%" stopColor="#ff9478" stopOpacity="0.4" />
               <stop offset="100%" stopColor="#ff4a22" stopOpacity="0" />
             </linearGradient>
             <linearGradient id="jmArchRight" x1="1" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#f9f0e5" stopOpacity="0.92" />
-              <stop offset="65%" stopColor="#ff9478" stopOpacity="0.35" />
+              <stop offset="0%" stopColor="#f9f0e5" stopOpacity="0.94" />
+              <stop offset="62%" stopColor="#ff9478" stopOpacity="0.4" />
               <stop offset="100%" stopColor="#ff4a22" stopOpacity="0" />
             </linearGradient>
           </defs>

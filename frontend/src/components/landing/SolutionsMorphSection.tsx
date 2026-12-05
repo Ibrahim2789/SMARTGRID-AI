@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence, useScroll, useReducedMotion } from 'motion/react';
-import { JeminiActionPill, JeminiButtonTone } from './JeminiPrimitives';
+import { JeminiActionPill, JeminiButtonTone, useScrubTransform } from './JeminiPrimitives';
 
 interface SolutionsMorphSectionProps {
   onOpenLiveMatrix: () => void;
@@ -189,15 +189,17 @@ export const SolutionsMorphSection: React.FC<SolutionsMorphSectionProps> = ({
     offset: ['start center', 'end center']
   });
 
-  // Scroll-linked chromatic band progression matching Jemini
+  // Reversible continuous heading vertical glide linked directly to scroll progress
+  const subheadY = useScrubTransform(scrollYProgress, [0, 0.25], shouldReduceMotion ? [0, 0] : [22, 0]);
+  const subheadOpacity = useScrubTransform(scrollYProgress, [0, 0.2], shouldReduceMotion ? [1, 1] : [0.35, 1]);
+
+  // Continuous bidirectional scroll-driven band progression
   useEffect(() => {
     if (shouldReduceMotion || manualOverride) return;
     return scrollYProgress.on('change', latest => {
-      const idx = Math.min(
-        SOLUTION_BANDS.length - 1,
-        Math.max(0, Math.floor(latest * SOLUTION_BANDS.length))
-      );
-      setActiveIndex(idx);
+      const clamped = Math.max(0, Math.min(0.9999, latest));
+      const idx = Math.min(SOLUTION_BANDS.length - 1, Math.floor(clamped * SOLUTION_BANDS.length));
+      setActiveIndex(prev => (prev === idx ? prev : idx));
     });
   }, [scrollYProgress, shouldReduceMotion, manualOverride]);
 
@@ -212,7 +214,7 @@ export const SolutionsMorphSection: React.FC<SolutionsMorphSectionProps> = ({
         backgroundColor: currentBand.bg,
         transition: shouldReduceMotion
           ? 'none'
-          : 'background-color 480ms cubic-bezier(0.22, 1, 0.36, 1)'
+          : 'background-color 500ms cubic-bezier(0.22, 1, 0.36, 1)'
       }}
       className="relative z-10 py-20 sm:py-28 lg:py-36 px-4 sm:px-8 scroll-mt-12 overflow-x-clip"
       onMouseLeave={() => {
@@ -221,17 +223,15 @@ export const SolutionsMorphSection: React.FC<SolutionsMorphSectionProps> = ({
       }}
     >
       <div className="max-w-[1380px] mx-auto text-center">
-        {/* Editorial Serif Subheading */}
+        {/* Scroll-linked Editorial Serif Subheading */}
         <motion.h2
-          initial={shouldReduceMotion ? false : { opacity: 0, y: 18 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true, amount: 0.3 }}
-          transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
           style={{
             color: currentBand.activeText,
+            y: subheadY,
+            opacity: subheadOpacity,
             transition: shouldReduceMotion ? 'none' : 'color 360ms ease'
           }}
-          className="sg-jm-serif text-[28px] sm:text-[36px] lg:text-[42px] leading-[1.1] tracking-[-0.04em] max-w-[680px] mx-auto mb-12 sm:mb-16"
+          className="sg-jm-serif text-[28px] sm:text-[36px] lg:text-[42px] leading-[1.1] tracking-[-0.04em] max-w-[680px] mx-auto mb-12 sm:mb-16 will-change-transform"
         >
           With optimization intelligence that turns academic constraints into clarity
         </motion.h2>
@@ -266,16 +266,15 @@ export const SolutionsMorphSection: React.FC<SolutionsMorphSectionProps> = ({
                     color: isActive ? currentBand.activeText : currentBand.mutedText,
                     transition: shouldReduceMotion
                       ? 'none'
-                      : 'color 300ms ease, transform 260ms cubic-bezier(0.22, 1, 0.36, 1)'
+                      : 'color 320ms ease, transform 280ms cubic-bezier(0.22, 1, 0.36, 1)'
                   }}
                   className={`sg-jm-condensed relative z-10 w-full text-center text-[clamp(2.55rem,7.2vw,6.8rem)] leading-[0.86] tracking-[-0.025em] cursor-pointer focus:outline-none ${
-                    isActive ? 'scale-[1.015]' : 'hover:scale-[1.01]'
+                    isActive ? 'scale-[1.018]' : 'hover:scale-[1.01]'
                   }`}
                 >
                   {band.label}
                 </button>
 
-                {/* Iconic Jemini Floating Tilted Dual-Pane Card shown smoothly on hover or active selection */}
                 <AnimatePresence>
                   {hoveredIndex === idx && (
                     <motion.div
@@ -299,7 +298,6 @@ export const SolutionsMorphSection: React.FC<SolutionsMorphSectionProps> = ({
                       transition={{ type: 'spring', stiffness: 320, damping: 24 }}
                       className="pointer-events-none relative md:absolute md:top-[68%] md:left-1/2 md:-translate-x-1/2 z-30 my-3 md:my-0 w-[92vw] max-w-[440px] sm:w-[460px] rounded-[22px] overflow-hidden shadow-[0_28px_60px_-16px_rgba(6,43,66,0.38)] grid grid-cols-12 text-left"
                     >
-                      {/* Left Swatch Pane with Textured Vector Artifact */}
                       <div
                         style={{ backgroundColor: band.swatchBg }}
                         className="col-span-5 flex items-center justify-center p-5 min-h-[168px] sm:min-h-[192px]"
@@ -311,7 +309,6 @@ export const SolutionsMorphSection: React.FC<SolutionsMorphSectionProps> = ({
                         />
                       </div>
 
-                      {/* Right Prose Pane */}
                       <div
                         style={{
                           backgroundColor: band.proseBg,
@@ -331,7 +328,7 @@ export const SolutionsMorphSection: React.FC<SolutionsMorphSectionProps> = ({
           })}
         </div>
 
-        {/* Concise Active Capability Detail when not hovering */}
+        {/* Concise Active Capability Detail */}
         <div className="min-h-[76px] mt-8 sm:mt-10 flex items-center justify-center px-2">
           <AnimatePresence mode="wait">
             <motion.p
@@ -348,7 +345,7 @@ export const SolutionsMorphSection: React.FC<SolutionsMorphSectionProps> = ({
           </AnimatePresence>
         </div>
 
-        {/* Signature Two-Part Action Pill with Sliding Ink Fill */}
+        {/* Jemini Horizontal Ink-Fill CTA */}
         <div className="mt-7 sm:mt-9 flex justify-center">
           <JeminiActionPill
             label="Explore live matrix"

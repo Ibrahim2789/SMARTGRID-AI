@@ -1,6 +1,37 @@
 import React, { useId } from 'react';
 import { ArrowUpRight } from 'lucide-react';
-import { motion, useReducedMotion } from 'motion/react';
+import { motion, useReducedMotion, useTransform, MotionValue } from 'motion/react';
+
+function interpolateClamped(val: number, input: number[], output: number[]): number {
+  if (input.length === 0 || output.length === 0) return 0;
+  if (val <= input[0]) return output[0];
+  const last = input.length - 1;
+  if (val >= input[last]) return output[last];
+
+  for (let i = 0; i < last; i++) {
+    const x0 = input[i];
+    const x1 = input[i + 1];
+    if (val >= x0 && val <= x1) {
+      const span = x1 - x0;
+      const t = span === 0 ? 0 : (val - x0) / span;
+      return output[i] + (output[i + 1] - output[i]) * t;
+    }
+  }
+  return output[last];
+}
+
+/**
+ * Pure clamped MotionValue interpolator for bidirectional scroll scrubbing.
+ * Uses functional useTransform so Motion evaluates every scroll tick cleanly
+ * without WAAPI ScrollTimeline keyframe reset bugs on opacity or clamped endpoints.
+ */
+export function useScrubTransform(
+  source: MotionValue<number>,
+  input: number[],
+  output: number[]
+): MotionValue<number> {
+  return useTransform(source, latest => interpolateClamped(latest, input, output));
+}
 
 interface FlowerMarkProps {
   className?: string;
@@ -35,13 +66,13 @@ interface RollingNavTextProps {
 }
 
 /**
- * Vertical triple-stack rolling hover text matching Jemini's navigation & button hover mechanics.
+ * Vertical triple-stack rolling hover text used on Jemini navigation links.
  */
 export const RollingNavText: React.FC<RollingNavTextProps> = ({ label, className = '' }) => (
   <span
     className={`relative inline-block overflow-hidden h-[22px] leading-[22px] align-middle ${className}`}
   >
-    <span className="flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:-translate-y-1/3">
+    <span className="flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:-translate-y-1/3 group-focus-visible:-translate-y-1/3">
       <span className="block h-[22px] whitespace-nowrap">{label}</span>
       <span className="block h-[22px] whitespace-nowrap" aria-hidden="true">
         {label}
@@ -61,73 +92,127 @@ interface JeminiActionPillProps {
   tone?: JeminiButtonTone;
   variant?: 'outline' | 'filled';
   size?: 'md' | 'lg';
+  disabled?: boolean;
   className?: string;
 }
 
 const ACTION_TONE_STYLES: Record<
   JeminiButtonTone,
   {
-    outlineIdle: string;
+    outlineBg: string;
+    outlineRing: string;
+    outlineIdleText: string;
+    outlineFillLayer: string;
     outlineHoverText: string;
-    outlineFill: string;
-    filledIdle: string;
+    outlineHoverFlower: string;
+    filledBg: string;
+    filledRing: string;
+    filledIdleText: string;
+    filledFillLayer: string;
     filledHoverText: string;
-    filledHoverCurtain: string;
+    filledHoverFlower: string;
+    focusRing: string;
   }
 > = {
   orange: {
-    outlineIdle: 'border-[#ff4a22] text-[#ff4a22] bg-transparent',
-    outlineHoverText: 'group-hover:text-[#f9f0e5]',
-    outlineFill: 'bg-[#ff4a22]',
-    filledIdle: 'border-[#ff4a22] bg-[#ff4a22] text-[#f9f0e5]',
-    filledHoverText: 'group-hover:text-[#f9f0e5]',
-    filledHoverCurtain: 'bg-[#062b42]'
+    outlineBg: 'bg-transparent',
+    outlineRing: 'shadow-[inset_0_0_0_1px_#ff4a22]',
+    outlineIdleText: 'text-[#ff4a22]',
+    outlineFillLayer: 'bg-[#ff4a22]',
+    outlineHoverText: 'text-[#f9f0e5]',
+    outlineHoverFlower: 'group-hover:text-[#f9f0e5] group-focus-visible:text-[#f9f0e5]',
+    filledBg: 'bg-[#ff4a22]',
+    filledRing: 'shadow-[inset_0_0_0_1.5px_#ff4a22]',
+    filledIdleText: 'text-[#f9f0e5]',
+    filledFillLayer: 'bg-[#062b42]',
+    filledHoverText: 'text-[#f9f0e5]',
+    filledHoverFlower: 'group-hover:text-[#c9fcff] group-focus-visible:text-[#c9fcff]',
+    focusRing: 'focus-visible:ring-[#062b42]'
   },
   white: {
-    outlineIdle: 'border-white text-white bg-transparent',
-    outlineHoverText: 'group-hover:text-[#062b42]',
-    outlineFill: 'bg-white',
-    filledIdle: 'border-white bg-white text-[#062b42]',
-    filledHoverText: 'group-hover:text-[#062b42]',
-    filledHoverCurtain: 'bg-[#c9fcff]'
+    outlineBg: 'bg-transparent',
+    outlineRing: 'shadow-[inset_0_0_0_1px_#ffffff]',
+    outlineIdleText: 'text-white',
+    outlineFillLayer: 'bg-white',
+    outlineHoverText: 'text-[#062b42]',
+    outlineHoverFlower: 'group-hover:text-[#5300ff] group-focus-visible:text-[#5300ff]',
+    filledBg: 'bg-white',
+    filledRing: 'shadow-[inset_0_0_0_1.5px_#ffffff]',
+    filledIdleText: 'text-[#062b42]',
+    filledFillLayer: 'bg-[#c9fcff]',
+    filledHoverText: 'text-[#062b42]',
+    filledHoverFlower: 'group-hover:text-[#5300ff] group-focus-visible:text-[#5300ff]',
+    focusRing: 'focus-visible:ring-[#c9fcff]'
   },
   navy: {
-    outlineIdle: 'border-[#062b42] text-[#062b42] bg-transparent',
-    outlineHoverText: 'group-hover:text-[#f9f0e5]',
-    outlineFill: 'bg-[#062b42]',
-    filledIdle: 'border-[#062b42] bg-[#062b42] text-[#f9f0e5]',
-    filledHoverText: 'group-hover:text-[#f9f0e5]',
-    filledHoverCurtain: 'bg-[#ff4a22]'
+    outlineBg: 'bg-transparent',
+    outlineRing: 'shadow-[inset_0_0_0_1px_#062b42]',
+    outlineIdleText: 'text-[#062b42]',
+    outlineFillLayer: 'bg-[#062b42]',
+    outlineHoverText: 'text-[#f9f0e5]',
+    outlineHoverFlower: 'group-hover:text-[#c9fcff] group-focus-visible:text-[#c9fcff]',
+    filledBg: 'bg-[#062b42]',
+    filledRing: 'shadow-[inset_0_0_0_1.5px_#062b42]',
+    filledIdleText: 'text-[#f9f0e5]',
+    filledFillLayer: 'bg-[#ff4a22]',
+    filledHoverText: 'text-[#f9f0e5]',
+    filledHoverFlower: 'group-hover:text-[#f9f0e5] group-focus-visible:text-[#f9f0e5]',
+    focusRing: 'focus-visible:ring-[#5300ff]'
   },
   cream: {
-    outlineIdle: 'border-[#f9f0e5] text-[#f9f0e5] bg-transparent',
-    outlineHoverText: 'group-hover:text-[#ff4a22]',
-    outlineFill: 'bg-[#f9f0e5]',
-    filledIdle: 'border-[#f9f0e5] bg-[#f9f0e5] text-[#ff4a22]',
-    filledHoverText: 'group-hover:text-[#f9f0e5]',
-    filledHoverCurtain: 'bg-[#062b42]'
+    outlineBg: 'bg-transparent',
+    outlineRing: 'shadow-[inset_0_0_0_1px_#f9f0e5]',
+    outlineIdleText: 'text-[#f9f0e5]',
+    outlineFillLayer: 'bg-[#f9f0e5]',
+    outlineHoverText: 'text-[#ff4a22]',
+    outlineHoverFlower: 'group-hover:text-[#ff4a22] group-focus-visible:text-[#ff4a22]',
+    filledBg: 'bg-[#f9f0e5]',
+    filledRing: 'shadow-[inset_0_0_0_1.5px_#f9f0e5]',
+    filledIdleText: 'text-[#ff4a22]',
+    filledFillLayer: 'bg-[#062b42]',
+    filledHoverText: 'text-[#f9f0e5]',
+    filledHoverFlower: 'group-hover:text-[#c9fcff] group-focus-visible:text-[#c9fcff]',
+    focusRing: 'focus-visible:ring-white'
   },
   violet: {
-    outlineIdle: 'border-[#5300ff] text-[#5300ff] bg-transparent',
-    outlineHoverText: 'group-hover:text-[#c9fcff]',
-    outlineFill: 'bg-[#5300ff]',
-    filledIdle: 'border-[#5300ff] bg-[#5300ff] text-[#f9f0e5]',
-    filledHoverText: 'group-hover:text-[#062b42]',
-    filledHoverCurtain: 'bg-[#c9fcff]'
+    outlineBg: 'bg-transparent',
+    outlineRing: 'shadow-[inset_0_0_0_1px_#5300ff]',
+    outlineIdleText: 'text-[#5300ff]',
+    outlineFillLayer: 'bg-[#5300ff]',
+    outlineHoverText: 'text-[#f9f0e5]',
+    outlineHoverFlower: 'group-hover:text-[#c9fcff] group-focus-visible:text-[#c9fcff]',
+    filledBg: 'bg-[#5300ff]',
+    filledRing: 'shadow-[inset_0_0_0_1.5px_#5300ff]',
+    filledIdleText: 'text-[#f9f0e5]',
+    filledFillLayer: 'bg-[#062b42]',
+    filledHoverText: 'text-[#c9fcff]',
+    filledHoverFlower: 'group-hover:text-[#c9fcff] group-focus-visible:text-[#c9fcff]',
+    focusRing: 'focus-visible:ring-[#5300ff]'
   },
   cyan: {
-    outlineIdle: 'border-[#c9fcff] text-[#c9fcff] bg-transparent',
-    outlineHoverText: 'group-hover:text-[#062b42]',
-    outlineFill: 'bg-[#c9fcff]',
-    filledIdle: 'border-[#c9fcff] bg-[#c9fcff] text-[#062b42]',
-    filledHoverText: 'group-hover:text-[#062b42]',
-    filledHoverCurtain: 'bg-white'
+    outlineBg: 'bg-transparent',
+    outlineRing: 'shadow-[inset_0_0_0_1px_#c9fcff]',
+    outlineIdleText: 'text-[#c9fcff]',
+    outlineFillLayer: 'bg-[#c9fcff]',
+    outlineHoverText: 'text-[#062b42]',
+    outlineHoverFlower: 'group-hover:text-[#5300ff] group-focus-visible:text-[#5300ff]',
+    filledBg: 'bg-[#c9fcff]',
+    filledRing: 'shadow-[inset_0_0_0_1.5px_#c9fcff]',
+    filledIdleText: 'text-[#062b42]',
+    filledFillLayer: 'bg-white',
+    filledHoverText: 'text-[#062b42]',
+    filledHoverFlower: 'group-hover:text-[#ff4a22] group-focus-visible:text-[#ff4a22]',
+    focusRing: 'focus-visible:ring-white'
   }
 };
 
 /**
- * Signature Jemini two-part capsule button with rising color curtain fill,
- * rolling label text, arrow micro-shift, and 6-petal flower spin.
+ * Exact Jemini two-part capsule button:
+ * - Left-to-right horizontal fill curtain (`width: 112%`, `-translate-x-[104%]` -> `translate-x-0`)
+ * - Crisp inset border overlay above fill layer (`z-20`)
+ * - Single-grid stacked label roll swap (`idleText` rolls out top, `contrastText` rolls in from bottom)
+ * - Dual-origin diagonal arrow swap (`origin-top-right scale-0` out / `origin-bottom-left scale-100` in)
+ * - 180deg rotating 6-petal flower
  */
 export const JeminiActionPill: React.FC<JeminiActionPillProps> = ({
   label,
@@ -135,50 +220,116 @@ export const JeminiActionPill: React.FC<JeminiActionPillProps> = ({
   tone = 'orange',
   variant = 'outline',
   size = 'md',
+  disabled = false,
   className = ''
 }) => {
   const shouldReduceMotion = useReducedMotion();
-  const palette = ACTION_TONE_STYLES[tone];
+  const p = ACTION_TONE_STYLES[tone];
 
-  const heightCls = size === 'lg' ? 'h-[50px] px-7 text-[16px]' : 'h-[44px] px-6 text-[15px]';
-  const iconCls = size === 'lg' ? 'h-[50px] px-4' : 'h-[44px] px-3.5';
+  const heightCls = size === 'lg' ? 'h-[52px] px-7 text-[16px]' : 'h-[44px] px-6 text-[15px]';
+  const iconCls = size === 'lg' ? 'h-[52px] px-4' : 'h-[44px] px-3.5';
 
-  const baseCls =
-    variant === 'filled'
-      ? `${palette.filledIdle} ${palette.filledHoverText}`
-      : `${palette.outlineIdle} ${palette.outlineHoverText}`;
-  const curtainCls = variant === 'filled' ? palette.filledHoverCurtain : palette.outlineFill;
+  const containerBg = variant === 'filled' ? p.filledBg : p.outlineBg;
+  const ringShadow = variant === 'filled' ? p.filledRing : p.outlineRing;
+  const idleText = variant === 'filled' ? p.filledIdleText : p.outlineIdleText;
+  const fillLayer = variant === 'filled' ? p.filledFillLayer : p.outlineFillLayer;
+  const hoverText = variant === 'filled' ? p.filledHoverText : p.outlineHoverText;
+  const hoverFlower = variant === 'filled' ? p.filledHoverFlower : p.outlineHoverFlower;
 
   return (
     <motion.button
       type="button"
+      disabled={disabled}
       onClick={onClick}
-      whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
+      whileTap={shouldReduceMotion || disabled ? undefined : { scale: 0.96 }}
       transition={{ duration: 0.14 }}
-      className={`group inline-flex items-center gap-1.5 cursor-pointer select-none focus:outline-none ${className}`}
+      className={`group inline-flex items-center gap-1.5 rounded-full select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${p.focusRing} ${
+        disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
+      } ${className}`}
     >
+      {/* Part 1: Label Capsule */}
       <span
-        className={`relative overflow-hidden inline-flex items-center justify-center rounded-full border sg-jm-sans font-normal tracking-[-0.02em] whitespace-nowrap transition-colors duration-300 ${heightCls} ${baseCls}`}
+        className={`relative overflow-hidden inline-flex items-center justify-center rounded-full sg-jm-sans font-normal tracking-[-0.025em] whitespace-nowrap shrink-0 ${heightCls} ${containerBg}`}
       >
+        {/* Crisp top border ring */}
         <span
           aria-hidden="true"
-          className={`absolute inset-0 rounded-full translate-y-[102%] group-hover:translate-y-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${curtainCls}`}
+          className={`pointer-events-none absolute inset-0 rounded-full z-20 ${ringShadow}`}
         />
-        <span className="relative z-10">
-          <RollingNavText label={label} />
+
+        {/* Horizontal Left-to-Right Fill Curtain */}
+        {!disabled && (
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-y-0 left-0 w-[112%] z-[1] -translate-x-[104%] group-hover:translate-x-0 group-focus-visible:translate-x-0 transition-transform duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${fillLayer}`}
+          />
+        )}
+
+        {/* Dual-Stack Vertical Roll Text */}
+        <span className="relative z-10 grid place-items-center overflow-hidden">
+          <span
+            className={`col-start-1 row-start-1 whitespace-nowrap transition-all duration-[360ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              disabled
+                ? ''
+                : 'group-hover:-translate-y-[140%] group-hover:opacity-0 group-focus-visible:-translate-y-[140%] group-focus-visible:opacity-0'
+            } ${idleText}`}
+          >
+            {label}
+          </span>
+          {!disabled && (
+            <span
+              aria-hidden="true"
+              className={`col-start-1 row-start-1 whitespace-nowrap translate-y-[140%] opacity-0 transition-all duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:translate-y-0 group-hover:opacity-100 group-focus-visible:translate-y-0 group-focus-visible:opacity-100 ${hoverText}`}
+            >
+              {label}
+            </span>
+          )}
         </span>
       </span>
 
+      {/* Part 2: Companion Icon Capsule (↗ + ✿) */}
       <span
-        className={`relative overflow-hidden inline-flex items-center justify-center gap-1.5 rounded-full border transition-colors duration-300 ${iconCls} ${baseCls}`}
         aria-hidden="true"
+        className={`relative overflow-hidden inline-flex items-center justify-center gap-2 rounded-full shrink-0 ${iconCls} ${containerBg}`}
       >
         <span
           aria-hidden="true"
-          className={`absolute inset-0 rounded-full translate-y-[102%] group-hover:translate-y-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${curtainCls}`}
+          className={`pointer-events-none absolute inset-0 rounded-full z-20 ${ringShadow}`}
         />
-        <ArrowUpRight className="relative z-10 w-4 h-4 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
-        <FlowerMark className="relative z-10 w-3.5 h-3.5 opacity-90 group-hover:opacity-65 transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:rotate-180" />
+
+        {!disabled && (
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-y-0 left-0 w-[112%] z-[1] -translate-x-[104%] group-hover:translate-x-0 group-focus-visible:translate-x-0 transition-transform duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${fillLayer}`}
+          />
+        )}
+
+        {/* Dual-origin diagonal arrow swap */}
+        <span className="relative z-10 w-4 h-4 inline-flex items-center justify-center">
+          <ArrowUpRight
+            className={`absolute inset-0 w-4 h-4 origin-top-right transition-all duration-[340ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              disabled
+                ? ''
+                : 'group-hover:scale-0 group-hover:opacity-0 group-focus-visible:scale-0 group-focus-visible:opacity-0'
+            } ${idleText}`}
+          />
+          {!disabled && (
+            <ArrowUpRight
+              className={`absolute inset-0 w-4 h-4 origin-bottom-left scale-0 opacity-0 transition-all duration-[360ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-100 group-hover:opacity-100 group-focus-visible:scale-100 group-focus-visible:opacity-100 ${hoverText}`}
+            />
+          )}
+        </span>
+
+        {/* 180deg rotating flower mark */}
+        <span
+          className={`relative z-10 inline-flex transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            disabled
+              ? idleText
+              : `${idleText} ${hoverFlower} group-hover:rotate-180 group-focus-visible:rotate-180`
+          }`}
+        >
+          <FlowerMark className="w-3.5 h-3.5 transition-colors duration-300" />
+        </span>
       </span>
     </motion.button>
   );
@@ -188,54 +339,119 @@ interface JeminiFilledButtonProps {
   label: string;
   onClick: () => void;
   tone?: 'orange' | 'navy' | 'cream' | 'violet' | 'cyan' | 'white';
+  variant?: 'outline' | 'filled';
   size?: 'sm' | 'md' | 'lg';
+  disabled?: boolean;
   className?: string;
 }
 
 const SOLID_BUTTON_STYLES: Record<
   NonNullable<JeminiFilledButtonProps['tone']>,
-  { base: string; hoverCurtain: string; hoverText: string }
+  {
+    outlineBg: string;
+    outlineRing: string;
+    outlineIdleText: string;
+    outlineFillLayer: string;
+    outlineHoverText: string;
+    filledBg: string;
+    filledRing: string;
+    filledIdleText: string;
+    filledFillLayer: string;
+    filledHoverText: string;
+    focusRing: string;
+  }
 > = {
   orange: {
-    base: 'bg-[#ff4a22] text-[#f9f0e5] border-[#ff4a22]',
-    hoverCurtain: 'bg-[#062b42]',
-    hoverText: 'group-hover:text-[#f9f0e5] group-hover:border-[#062b42]'
+    outlineBg: 'bg-transparent',
+    outlineRing: 'shadow-[inset_0_0_0_1px_#ff4a22]',
+    outlineIdleText: 'text-[#ff4a22]',
+    outlineFillLayer: 'bg-[#ff4a22]',
+    outlineHoverText: 'text-[#f9f0e5]',
+    filledBg: 'bg-[#ff4a22]',
+    filledRing: 'shadow-[inset_0_0_0_1.5px_#ff4a22]',
+    filledIdleText: 'text-[#f9f0e5]',
+    filledFillLayer: 'bg-[#062b42]',
+    filledHoverText: 'text-[#f9f0e5]',
+    focusRing: 'focus-visible:ring-[#062b42]'
   },
   navy: {
-    base: 'bg-[#062b42] text-[#f9f0e5] border-[#062b42]',
-    hoverCurtain: 'bg-[#5300ff]',
-    hoverText: 'group-hover:text-[#c9fcff] group-hover:border-[#5300ff]'
+    outlineBg: 'bg-transparent',
+    outlineRing: 'shadow-[inset_0_0_0_1px_#062b42]',
+    outlineIdleText: 'text-[#062b42]',
+    outlineFillLayer: 'bg-[#062b42]',
+    outlineHoverText: 'text-[#f9f0e5]',
+    filledBg: 'bg-[#062b42]',
+    filledRing: 'shadow-[inset_0_0_0_1.5px_#062b42]',
+    filledIdleText: 'text-[#f9f0e5]',
+    filledFillLayer: 'bg-[#5300ff]',
+    filledHoverText: 'text-[#c9fcff]',
+    focusRing: 'focus-visible:ring-white'
   },
   cream: {
-    base: 'bg-[#f9f0e5] text-[#ff4a22] border-[#f9f0e5]',
-    hoverCurtain: 'bg-[#062b42]',
-    hoverText: 'group-hover:text-[#f9f0e5] group-hover:border-[#062b42]'
+    outlineBg: 'bg-transparent',
+    outlineRing: 'shadow-[inset_0_0_0_1px_#f9f0e5]',
+    outlineIdleText: 'text-[#f9f0e5]',
+    outlineFillLayer: 'bg-[#f9f0e5]',
+    outlineHoverText: 'text-[#ff4a22]',
+    filledBg: 'bg-[#f9f0e5]',
+    filledRing: 'shadow-[inset_0_0_0_1.5px_#f9f0e5]',
+    filledIdleText: 'text-[#ff4a22]',
+    filledFillLayer: 'bg-[#062b42]',
+    filledHoverText: 'text-[#f9f0e5]',
+    focusRing: 'focus-visible:ring-white'
   },
   violet: {
-    base: 'bg-[#5300ff] text-[#f9f0e5] border-[#5300ff]',
-    hoverCurtain: 'bg-[#ff4a22]',
-    hoverText: 'group-hover:text-[#f9f0e5] group-hover:border-[#ff4a22]'
+    outlineBg: 'bg-transparent',
+    outlineRing: 'shadow-[inset_0_0_0_1px_#5300ff]',
+    outlineIdleText: 'text-[#5300ff]',
+    outlineFillLayer: 'bg-[#5300ff]',
+    outlineHoverText: 'text-[#f9f0e5]',
+    filledBg: 'bg-[#5300ff]',
+    filledRing: 'shadow-[inset_0_0_0_1.5px_#5300ff]',
+    filledIdleText: 'text-[#f9f0e5]',
+    filledFillLayer: 'bg-[#ff4a22]',
+    filledHoverText: 'text-[#f9f0e5]',
+    focusRing: 'focus-visible:ring-[#5300ff]'
   },
   cyan: {
-    base: 'bg-[#c9fcff] text-[#062b42] border-[#c9fcff]',
-    hoverCurtain: 'bg-white',
-    hoverText: 'group-hover:text-[#062b42] group-hover:border-white'
+    outlineBg: 'bg-transparent',
+    outlineRing: 'shadow-[inset_0_0_0_1px_#c9fcff]',
+    outlineIdleText: 'text-[#c9fcff]',
+    outlineFillLayer: 'bg-[#c9fcff]',
+    outlineHoverText: 'text-[#062b42]',
+    filledBg: 'bg-[#c9fcff]',
+    filledRing: 'shadow-[inset_0_0_0_1.5px_#c9fcff]',
+    filledIdleText: 'text-[#062b42]',
+    filledFillLayer: 'bg-white',
+    filledHoverText: 'text-[#062b42]',
+    focusRing: 'focus-visible:ring-white'
   },
   white: {
-    base: 'bg-white text-[#ff4a22] border-white',
-    hoverCurtain: 'bg-[#ff4a22]',
-    hoverText: 'group-hover:text-[#f9f0e5] group-hover:border-[#ff4a22]'
+    outlineBg: 'bg-transparent',
+    outlineRing: 'shadow-[inset_0_0_0_1px_#ffffff]',
+    outlineIdleText: 'text-white',
+    outlineFillLayer: 'bg-white',
+    outlineHoverText: 'text-[#062b42]',
+    filledBg: 'bg-white',
+    filledRing: 'shadow-[inset_0_0_0_1.5px_#ffffff]',
+    filledIdleText: 'text-[#ff4a22]',
+    filledFillLayer: 'bg-[#062b42]',
+    filledHoverText: 'text-[#f9f0e5]',
+    focusRing: 'focus-visible:ring-[#062b42]'
   }
 };
 
 /**
- * Single solid color-filled pill button with rising curtain hover fill and rolling label.
+ * Single pill button with Jemini left-to-right horizontal sweep fill,
+ * outlined at idle by default so color fills dynamically on hover/focus.
  */
 export const JeminiFilledButton: React.FC<JeminiFilledButtonProps> = ({
   label,
   onClick,
   tone = 'orange',
+  variant = 'outline',
   size = 'md',
+  disabled = false,
   className = ''
 }) => {
   const shouldReduceMotion = useReducedMotion();
@@ -244,23 +460,56 @@ export const JeminiFilledButton: React.FC<JeminiFilledButtonProps> = ({
     size === 'sm'
       ? 'h-[42px] px-5 text-[15px]'
       : size === 'lg'
-      ? 'h-[50px] px-7 text-[16px]'
+      ? 'h-[52px] px-7 text-[16px]'
       : 'h-[44px] px-6 text-[15px]';
+
+  const bgCls = variant === 'filled' ? s.filledBg : s.outlineBg;
+  const ringCls = variant === 'filled' ? s.filledRing : s.outlineRing;
+  const idleTextCls = variant === 'filled' ? s.filledIdleText : s.outlineIdleText;
+  const fillLayerCls = variant === 'filled' ? s.filledFillLayer : s.outlineFillLayer;
+  const hoverTextCls = variant === 'filled' ? s.filledHoverText : s.outlineHoverText;
 
   return (
     <motion.button
       type="button"
+      disabled={disabled}
       onClick={onClick}
-      whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
+      whileTap={shouldReduceMotion || disabled ? undefined : { scale: 0.96 }}
       transition={{ duration: 0.14 }}
-      className={`group relative overflow-hidden inline-flex items-center justify-center rounded-full border sg-jm-sans font-normal tracking-[-0.02em] whitespace-nowrap cursor-pointer select-none focus:outline-none transition-colors duration-300 ${sizeCls} ${s.base} ${s.hoverText} ${className}`}
+      className={`group relative overflow-hidden inline-flex items-center justify-center rounded-full sg-jm-sans font-normal tracking-[-0.025em] whitespace-nowrap shrink-0 select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${s.focusRing} ${
+        disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
+      } ${sizeCls} ${bgCls} ${className}`}
     >
       <span
         aria-hidden="true"
-        className={`absolute inset-0 rounded-full translate-y-[102%] group-hover:translate-y-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${s.hoverCurtain}`}
+        className={`pointer-events-none absolute inset-0 rounded-full z-20 ${ringCls}`}
       />
-      <span className="relative z-10">
-        <RollingNavText label={label} />
+
+      {!disabled && (
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-y-0 left-0 w-[112%] z-[1] -translate-x-[104%] group-hover:translate-x-0 group-focus-visible:translate-x-0 transition-transform duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${fillLayerCls}`}
+        />
+      )}
+
+      <span className="relative z-10 grid place-items-center overflow-hidden">
+        <span
+          className={`col-start-1 row-start-1 whitespace-nowrap transition-all duration-[360ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            disabled
+              ? ''
+              : 'group-hover:-translate-y-[140%] group-hover:opacity-0 group-focus-visible:-translate-y-[140%] group-focus-visible:opacity-0'
+          } ${idleTextCls}`}
+        >
+          {label}
+        </span>
+        {!disabled && (
+          <span
+            aria-hidden="true"
+            className={`col-start-1 row-start-1 whitespace-nowrap translate-y-[140%] opacity-0 transition-all duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:translate-y-0 group-hover:opacity-100 group-focus-visible:translate-y-0 group-focus-visible:opacity-100 ${hoverTextCls}`}
+          >
+            {label}
+          </span>
+        )}
       </span>
     </motion.button>
   );

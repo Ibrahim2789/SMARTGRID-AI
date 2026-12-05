@@ -235,10 +235,14 @@ export const LiveMatrixModal: React.FC<LiveMatrixModalProps> = ({
                     onClose();
                     onOpenAuth('signup');
                   }}
-                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-[#5300ff] text-white text-[12.5px] font-semibold hover:bg-[#062b42] transition-colors cursor-pointer"
+                  className="group relative overflow-hidden inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-[#5300ff] text-white text-[12.5px] font-semibold cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#062b42]"
                 >
-                  <span>Sign Up to Generate</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 left-0 w-[112%] z-[1] bg-[#062b42] -translate-x-[104%] group-hover:translate-x-0 group-focus-visible:translate-x-0 transition-transform duration-[400ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+                  />
+                  <span className="relative z-10">Sign Up to Generate</span>
+                  <ArrowRight className="relative z-10 w-3.5 h-3.5 transition-transform duration-300 group-hover:translate-x-0.5" />
                 </button>
               </div>
             </div>
