@@ -489,3 +489,73 @@
     box-shadow: none !important;
   }
 }
+
+/* ============================================================================
+   SmartGrid AI — Scoped Public Website (Jemini.co Exact Visual System)
+   Strictly scoped to .sg-public-surface so authenticated dashboards remain untouched.
+   ============================================================================ */
+.sg-public-surface {
+  --jm-cream: #f9f0e5;
+  --jm-orange: #ff4a22;
+  --jm-navy: #062b42;
+  --jm-cyan: #c9fcff;
+  --jm-pink: #ff9cdd;
+  --jm-violet: #5300ff;
+  --jm-teal: #22595c;
+  --jm-lavender: #dddcff;
+  --jm-white: #ffffff;
+  --jm-black: #000000;
+
+  background-color: var(--jm-cream);
+  color: var(--jm-navy);
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.sg-jm-condensed {
+  font-family: 'Anton', 'Arial Narrow', Impact, sans-serif;
+  text-transform: uppercase;
+  font-weight: 400;
+  line-height: 0.84;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+.sg-jm-serif {
+  font-family: 'Newsreader', Georgia, serif;
+  font-weight: 300;
+  letter-spacing: -0.035em;
+  line-height: 1.12;
+  text-wrap: balance;
+}
+
+.sg-jm-sans {
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-weight: 300;
+  letter-spacing: -0.025em;
+}
+
+@keyframes jmMarqueeScroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.jm-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: jmMarqueeScroll 26s linear infinite;
+}
+
+.jm-marquee-track:hover {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jm-marquee-track {
+    animation: none !important;
+  }
+}
+
