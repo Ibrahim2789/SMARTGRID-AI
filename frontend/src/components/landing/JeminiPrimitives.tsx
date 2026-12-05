@@ -88,11 +88,14 @@ export type JeminiButtonTone = 'orange' | 'white' | 'navy' | 'cream' | 'violet' 
 
 interface JeminiActionPillProps {
   label: string;
-  onClick: () => void;
+  onClick?: () => void;
+  type?: 'button' | 'submit';
   tone?: JeminiButtonTone;
   variant?: 'outline' | 'filled';
   size?: 'md' | 'lg';
   disabled?: boolean;
+  fullWidth?: boolean;
+  id?: string;
   className?: string;
 }
 
@@ -217,10 +220,13 @@ const ACTION_TONE_STYLES: Record<
 export const JeminiActionPill: React.FC<JeminiActionPillProps> = ({
   label,
   onClick,
+  type = 'button',
   tone = 'orange',
   variant = 'outline',
   size = 'md',
   disabled = false,
+  fullWidth = false,
+  id,
   className = ''
 }) => {
   const shouldReduceMotion = useReducedMotion();
@@ -238,18 +244,21 @@ export const JeminiActionPill: React.FC<JeminiActionPillProps> = ({
 
   return (
     <motion.button
-      type="button"
+      id={id}
+      type={type}
       disabled={disabled}
       onClick={onClick}
       whileTap={shouldReduceMotion || disabled ? undefined : { scale: 0.96 }}
       transition={{ duration: 0.14 }}
       className={`group inline-flex items-center gap-1.5 rounded-full select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${p.focusRing} ${
-        disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
-      } ${className}`}
+        fullWidth ? 'w-full' : ''
+      } ${disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'} ${className}`}
     >
       {/* Part 1: Label Capsule */}
       <span
-        className={`relative overflow-hidden inline-flex items-center justify-center rounded-full sg-jm-sans font-normal tracking-[-0.025em] whitespace-nowrap shrink-0 ${heightCls} ${containerBg}`}
+        className={`relative overflow-hidden inline-flex items-center justify-center rounded-full sg-jm-sans font-normal tracking-[-0.025em] whitespace-nowrap ${
+          fullWidth ? 'flex-1 min-w-0' : 'shrink-0'
+        } ${heightCls} ${containerBg}`}
       >
         {/* Crisp top border ring */}
         <span
@@ -337,11 +346,14 @@ export const JeminiActionPill: React.FC<JeminiActionPillProps> = ({
 
 interface JeminiFilledButtonProps {
   label: string;
-  onClick: () => void;
+  onClick?: () => void;
+  type?: 'button' | 'submit';
   tone?: 'orange' | 'navy' | 'cream' | 'violet' | 'cyan' | 'white';
   variant?: 'outline' | 'filled';
   size?: 'sm' | 'md' | 'lg';
   disabled?: boolean;
+  fullWidth?: boolean;
+  id?: string;
   className?: string;
 }
 
@@ -448,10 +460,13 @@ const SOLID_BUTTON_STYLES: Record<
 export const JeminiFilledButton: React.FC<JeminiFilledButtonProps> = ({
   label,
   onClick,
+  type = 'button',
   tone = 'orange',
   variant = 'outline',
   size = 'md',
   disabled = false,
+  fullWidth = false,
+  id,
   className = ''
 }) => {
   const shouldReduceMotion = useReducedMotion();
@@ -471,14 +486,15 @@ export const JeminiFilledButton: React.FC<JeminiFilledButtonProps> = ({
 
   return (
     <motion.button
-      type="button"
+      id={id}
+      type={type}
       disabled={disabled}
       onClick={onClick}
       whileTap={shouldReduceMotion || disabled ? undefined : { scale: 0.96 }}
       transition={{ duration: 0.14 }}
       className={`group relative overflow-hidden inline-flex items-center justify-center rounded-full sg-jm-sans font-normal tracking-[-0.025em] whitespace-nowrap shrink-0 select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${s.focusRing} ${
-        disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
-      } ${sizeCls} ${bgCls} ${className}`}
+        fullWidth ? 'w-full' : ''
+      } ${disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'} ${sizeCls} ${bgCls} ${className}`}
     >
       <span
         aria-hidden="true"
