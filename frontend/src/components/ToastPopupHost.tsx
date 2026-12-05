@@ -107,15 +107,15 @@ const ToastItem: React.FC<{ toast: ActiveToast }> = ({ toast }) => {
 
   const iconStyle =
     toast.variant === 'error'
-      ? 'bg-[#FDE8E8] border-[#F5B7B7] text-[#8A1C1C]'
+      ? 'bg-[#fee2e2] border-[#dc2626]/25 text-[#dc2626]'
       : toast.variant === 'info'
-      ? 'bg-[#B8EEEE] border-[#96D9D9] text-[#171717]'
-      : 'bg-[#B7F77C] border-[#98DF58] text-[#171717]';
+      ? 'bg-[#dddcff] border-[#5300ff]/25 text-[#5300ff]'
+      : 'bg-[#dcfce7] border-[#16a34a]/25 text-[#15803d]';
 
   const cardBorderStyle =
     toast.variant === 'error'
-      ? 'border-[#F5B7B7]'
-      : 'border-[#E4E2DA]';
+      ? 'border-[#dc2626]/30'
+      : 'border-[#062b42]/14';
 
   return (
     <motion.div
@@ -128,10 +128,10 @@ const ToastItem: React.FC<{ toast: ActiveToast }> = ({ toast }) => {
       onMouseLeave={() => setIsPaused(false)}
       role="status"
       aria-live={toast.variant === 'error' ? 'assertive' : 'polite'}
-      className={`pointer-events-auto bg-white border ${cardBorderStyle} rounded-2xl shadow-[0_18px_48px_rgba(23,23,23,0.16)] p-4 flex items-start gap-3`}
+      className={`pointer-events-auto w-full bg-white border ${cardBorderStyle} rounded-2xl shadow-[0_24px_60px_-20px_rgba(6,43,66,0.24)] p-4 flex items-start gap-3`}
     >
       <div
-        className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${iconStyle}`}
+        className={`w-8.5 h-8.5 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${iconStyle}`}
       >
         {toast.variant === 'error' ? (
           <AlertCircle className="w-4 h-4" />
@@ -144,20 +144,20 @@ const ToastItem: React.FC<{ toast: ActiveToast }> = ({ toast }) => {
 
       <div className="flex-1 min-w-0 space-y-1.5">
         <div className="flex items-start justify-between gap-2">
-          <div className="text-xs font-bold text-[#171717] leading-snug">
+          <div className="text-[13px] font-bold text-[#062b42] leading-snug">
             {toast.title}
           </div>
           <button
             type="button"
             onClick={() => dismissAppPopup(toast.id)}
             aria-label="Dismiss notification"
-            className="text-[#77766F] hover:text-[#171717] p-0.5 rounded-md transition-colors cursor-pointer shrink-0 -mt-0.5 -mr-1"
+            className="text-[#062b42]/45 hover:text-[#062b42] hover:bg-[#f9f0e5] p-1 rounded-full transition-colors cursor-pointer shrink-0 -mt-0.5 -mr-1"
           >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <p className="text-xs text-[#57564F] leading-relaxed break-words">
+        <p className="text-xs text-[#062b42]/70 leading-relaxed break-words">
           {toast.message}
         </p>
 
@@ -171,13 +171,11 @@ const ToastItem: React.FC<{ toast: ActiveToast }> = ({ toast }) => {
                   dismissAppPopup(toast.id);
                   action.onClick();
                 }}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  action.variant === 'primary'
-                    ? 'bg-[#171717] text-white hover:bg-[#2b2b2b]'
-                    : 'bg-[#F7F6EF] text-[#171717] border border-[#E4E2DA] hover:bg-[#EDEAE0]'
-                }`}
+                className={`${
+                  action.variant === 'primary' ? 'btn-primary' : 'btn-secondary'
+                } h-7 px-3 text-[11px] font-semibold`}
               >
-                {action.label}
+                <span>{action.label}</span>
               </button>
             ))}
           </div>

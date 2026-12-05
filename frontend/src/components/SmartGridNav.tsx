@@ -118,7 +118,7 @@ export const SmartGridNav: React.FC<SmartGridNavProps> = ({
 
 
   return (
-    <header className="sticky top-0 z-40 w-full bg-[#F7F6EF]/95 backdrop-blur-md border-b border-[#E4E2DA]">
+    <header className="sticky top-0 z-40 w-full bg-[#f9f0e5]/95 backdrop-blur-md border-b border-[#062b42]/12">
       <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
         {/* Left: Brand Identity + Term Selector */}
         <div className="flex items-center gap-4">
@@ -130,32 +130,32 @@ export const SmartGridNav: React.FC<SmartGridNavProps> = ({
           </button>
 
           {currentUser && (
-            <div className="relative hidden xl:block pl-3 border-l border-[#E4E2DA]">
+            <div className="relative hidden xl:block pl-3 border-l border-[#062b42]/12">
               <button
                 onClick={() => setTermMenuOpen(!termMenuOpen)}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#EDEAE0] hover:bg-[#E4E2DA] text-xs font-medium text-[#171717] transition-colors cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-white hover:bg-[#dddcff]/40 border border-[#062b42]/14 text-xs font-medium text-[#062b42] transition-colors cursor-pointer"
               >
-                <span className="w-1.5 h-1.5 rounded-full bg-[#B7F77C] border border-[#171717]/20"></span>
+                <span className="w-1.5 h-1.5 rounded-full bg-[#ff4a22]" />
                 <span>{activeTerm}</span>
-                <ChevronDown className="w-3.5 h-3.5 text-[#77766F]" />
+                <ChevronDown className="w-3.5 h-3.5 text-[#062b42]/55" />
               </button>
 
               {termMenuOpen && (
-                <div className="absolute left-3 mt-1.5 w-48 bg-white border border-[#E4E2DA] rounded-xl shadow-lg py-1 z-50">
-                  <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                <div className="absolute left-3 mt-1.5 w-48 bg-white border border-[#062b42]/14 rounded-2xl shadow-[0_24px_60px_-18px_rgba(6,43,66,0.22)] py-1.5 z-50">
+                  <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#062b42]/50">
                     Active Academic Term
                   </div>
                   {['Fall 2026', 'Spring 2027', 'Summer Intensive 2027'].map(term => (
                     <button
                       key={term}
                       onClick={() => handleSelectTerm(term)}
-                      className={`w-full text-left px-3 py-2 text-xs flex items-center justify-between hover:bg-[#F7F6EF] cursor-pointer ${
-                        activeTerm === term ? 'font-semibold text-[#171717]' : 'text-[#77766F]'
+                      className={`w-full text-left px-3 py-2 text-xs flex items-center justify-between hover:bg-[#f9f0e5]/75 cursor-pointer ${
+                        activeTerm === term ? 'font-semibold text-[#062b42]' : 'text-[#062b42]/65'
                       }`}
                     >
                       <span>{term}</span>
                       {activeTerm === term && (
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#171717]"></span>
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#ff4a22]" />
                       )}
                     </button>
                   ))}
@@ -175,10 +175,10 @@ export const SmartGridNav: React.FC<SmartGridNavProps> = ({
                 <button
                   key={item.id}
                   onClick={() => onNavigate?.(item.id)}
-                  className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-full text-[13px] font-medium transition-colors cursor-pointer ${
                     active
-                      ? 'bg-[#171717] text-white'
-                      : 'text-[#77766F] hover:text-[#171717] hover:bg-[#EDEAE0]'
+                      ? 'bg-[#062b42] text-[#f9f0e5]'
+                      : 'text-[#062b42]/65 hover:text-[#062b42] hover:bg-white/75'
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
@@ -193,8 +193,8 @@ export const SmartGridNav: React.FC<SmartGridNavProps> = ({
         <div className="flex items-center gap-2.5">
           {currentUser ? (
             <>
-              <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl border border-[#E4E2DA] bg-white text-left">
-                <div className="w-6 h-6 rounded-full bg-[#F2D8FA] text-[#171717] font-semibold text-xs flex items-center justify-center shrink-0">
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-full border border-[#062b42]/14 bg-white text-left">
+                <div className="w-6 h-6 rounded-full bg-[#dddcff] text-[#062b42] font-semibold text-xs flex items-center justify-center shrink-0">
                   {currentUser.name
                     .split(' ')
                     .map(n => n[0])
@@ -202,10 +202,10 @@ export const SmartGridNav: React.FC<SmartGridNavProps> = ({
                     .slice(0, 2)}
                 </div>
                 <div className="hidden md:block">
-                  <div className="text-xs font-semibold text-[#171717] leading-tight">
+                  <div className="text-xs font-semibold text-[#062b42] leading-tight">
                     {currentUser.name}
                   </div>
-                  <div className="text-[11px] text-[#77766F] leading-tight flex items-center gap-1">
+                  <div className="text-[11px] text-[#062b42]/60 leading-tight flex items-center gap-1">
                     <span>{currentUser.role}</span>
                   </div>
                 </div>
@@ -214,7 +214,7 @@ export const SmartGridNav: React.FC<SmartGridNavProps> = ({
               {onSignOut && (
                 <button
                   onClick={onSignOut}
-                  className="p-2 rounded-xl text-[#77766F] hover:text-[#171717] hover:bg-[#EDEAE0] transition-colors cursor-pointer"
+                  className="p-2 rounded-full text-[#062b42]/60 hover:text-[#062b42] hover:bg-white/80 transition-colors cursor-pointer"
                   title="Sign Out"
                   aria-label="Sign Out"
                 >
@@ -224,7 +224,7 @@ export const SmartGridNav: React.FC<SmartGridNavProps> = ({
 
               <button
                 onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-                className="lg:hidden p-2 rounded-xl text-[#171717] hover:bg-[#EDEAE0] cursor-pointer"
+                className="lg:hidden p-2 rounded-full text-[#062b42] hover:bg-white/80 cursor-pointer"
                 aria-label="Toggle Menu"
               >
                 {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -234,15 +234,15 @@ export const SmartGridNav: React.FC<SmartGridNavProps> = ({
             <div className="flex items-center gap-2.5">
               <button
                 onClick={() => onOpenAuth?.('signin')}
-                className="px-3.5 py-2 text-xs font-semibold text-[#171717] hover:bg-[#EDEAE0] rounded-xl transition-colors cursor-pointer"
+                className="btn-secondary h-9 px-4 text-xs"
               >
-                Sign In
+                <span>Sign In</span>
               </button>
               <button
                 onClick={() => onOpenAuth?.('signup')}
-                className="btn-primary text-xs py-2 px-4"
+                className="btn-primary h-9 px-4 text-xs"
               >
-                Open Workspace
+                <span>Open Workspace</span>
               </button>
             </div>
           )}
@@ -251,7 +251,7 @@ export const SmartGridNav: React.FC<SmartGridNavProps> = ({
 
       {/* Mobile Navigation Drawer */}
       {currentUser && mobileMenuOpen && (
-        <div className="lg:hidden border-t border-[#E4E2DA] bg-[#F7F6EF] px-4 py-3 space-y-1">
+        <div className="lg:hidden border-t border-[#062b42]/12 bg-[#f9f0e5] px-4 py-3 space-y-1">
           {navItems.map(item => {
             const Icon = item.icon;
             const active = isRouteActive(item.id);
@@ -263,7 +263,7 @@ export const SmartGridNav: React.FC<SmartGridNavProps> = ({
                   setMobileMenuOpen(false);
                 }}
                 className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-                  active ? 'bg-[#171717] text-white' : 'text-[#77766F] hover:bg-[#EDEAE0]'
+                  active ? 'bg-[#062b42] text-[#f9f0e5]' : 'text-[#062b42]/70 hover:bg-white/75'
                 }`}
               >
                 <Icon className="w-4 h-4" />

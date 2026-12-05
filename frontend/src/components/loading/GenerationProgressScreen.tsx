@@ -120,12 +120,12 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
       className="sf-card-white p-6 sm:p-8 max-w-3xl mx-auto space-y-6"
     >
       {/* Header Row */}
-      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-5 border-b border-[#E4E2DA]">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-5 border-b border-[#062b42]/12">
         <div className="space-y-1">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#062b42]/55">
             Timetable Generation
           </div>
-          <h2 className="font-serif-editorial text-2xl sm:text-3xl text-[#171717]">
+          <h2 className="font-serif-editorial text-2xl sm:text-3xl text-[#062b42]">
             {isFailed
               ? 'Generation Stopped'
               : isSuccess
@@ -136,11 +136,11 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
               ? `${activeStage.label}...`
               : 'Preparing Generation'}
           </h2>
-          <p className="text-xs sm:text-sm text-[#57564F]">{scopeTitle}</p>
+          <p className="text-xs sm:text-sm text-[#062b42]/70">{scopeTitle}</p>
         </div>
 
-        <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#F7F6EF] border border-[#E4E2DA] text-xs font-mono-tabular text-[#171717] shrink-0 self-start">
-          <Clock className="w-3.5 h-3.5 text-[#77766F]" />
+        <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#f9f0e5] border border-[#062b42]/14 text-xs font-mono-tabular text-[#062b42] shrink-0 self-start">
+          <Clock className="w-3.5 h-3.5 text-[#062b42]/55" />
           <span>{formatElapsed(elapsedSeconds)}</span>
         </div>
       </div>
@@ -148,10 +148,10 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
       {/* Honest Indeterminate Execution Track while running */}
       {isRunning && (
         <div className="space-y-2">
-          <div className="w-full h-1.5 rounded-full bg-[#EDEAE0] overflow-hidden">
-            <div className="h-full rounded-full bg-[#171717] sg-indeterminate-bar" />
+          <div className="w-full h-1.5 rounded-full bg-[#062b42]/10 overflow-hidden">
+            <div className="h-full rounded-full bg-[#ff4a22] sg-indeterminate-bar" />
           </div>
-          <div className="flex items-center justify-between text-[11px] text-[#77766F]">
+          <div className="flex items-center justify-between text-[11px] text-[#062b42]/60">
             <span>
               {activeStage?.id === 'generate'
                 ? 'Running solver, conflict validation, and draft persistence on server...'
@@ -163,7 +163,7 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
       )}
 
       {/* 6 Honest Stage Checklist */}
-      <div className="border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] bg-white overflow-hidden">
+      <div className="border border-[#062b42]/12 rounded-xl divide-y divide-[#062b42]/10 bg-white overflow-hidden">
         {stages.map((stage, idx) => {
           const isCompleted = stage.status === 'completed';
           const isActive = stage.status === 'active';
@@ -174,22 +174,22 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
               key={stage.id}
               className={`px-4 py-3 flex items-center justify-between gap-4 transition-colors ${
                 isActive
-                  ? 'bg-[#F7F6EF]'
+                  ? 'bg-[#f9f0e5]/85'
                   : isStageFailed
-                  ? 'bg-[#FDE8E8]/50'
+                  ? 'bg-[#fee2e2]/55'
                   : 'bg-white'
               }`}
             >
               <div className="flex items-center gap-3 min-w-0">
                 <div className="shrink-0">
                   {isCompleted ? (
-                    <CheckCircle2 className="w-4 h-4 text-[#1B5E20]" />
+                    <CheckCircle2 className="w-4 h-4 text-[#15803d]" />
                   ) : isActive ? (
-                    <Loader2 className="w-4 h-4 text-[#171717] animate-spin" />
+                    <Loader2 className="w-4 h-4 text-[#ff4a22] animate-spin" />
                   ) : isStageFailed ? (
-                    <XCircle className="w-4 h-4 text-[#8B1E1E]" />
+                    <XCircle className="w-4 h-4 text-[#dc2626]" />
                   ) : (
-                    <Circle className="w-4 h-4 text-[#D6D3C9]" />
+                    <Circle className="w-4 h-4 text-[#062b42]/20" />
                   )}
                 </div>
 
@@ -197,19 +197,19 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
                   <div
                     className={`text-xs sm:text-sm font-medium truncate ${
                       isCompleted || isActive
-                        ? 'text-[#171717]'
+                        ? 'text-[#062b42]'
                         : isStageFailed
-                        ? 'text-[#8B1E1E]'
-                        : 'text-[#77766F]'
+                        ? 'text-[#dc2626]'
+                        : 'text-[#062b42]/55'
                     }`}
                   >
-                    <span className="font-mono-tabular text-[11px] text-[#77766F] mr-2">
+                    <span className="font-mono-tabular text-[11px] text-[#062b42]/45 mr-2">
                       0{idx + 1}
                     </span>
                     {stage.label}
                   </div>
                   {stage.detail && (
-                    <div className="text-[11px] text-[#57564F] truncate mt-0.5 pl-6">
+                    <div className="text-[11px] text-[#062b42]/65 truncate mt-0.5 pl-6">
                       {stage.detail}
                     </div>
                   )}
@@ -219,12 +219,12 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
               <span
                 className={`text-[11px] font-mono-tabular font-semibold shrink-0 ${
                   isCompleted
-                    ? 'text-[#1B5E20]'
+                    ? 'text-[#15803d]'
                     : isActive
-                    ? 'text-[#171717]'
+                    ? 'text-[#ff4a22]'
                     : isStageFailed
-                    ? 'text-[#8B1E1E]'
-                    : 'text-[#9E9D96]'
+                    ? 'text-[#dc2626]'
+                    : 'text-[#062b42]/40'
                 }`}
               >
                 {isCompleted
@@ -242,12 +242,12 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
 
       {/* Error State / Blockers */}
       {isFailed && (
-        <div className="p-4 rounded-xl bg-[#FDE8E8] border border-[#F5B5B5] space-y-2 text-xs text-[#8B1E1E]">
+        <div className="p-4 rounded-xl bg-[#fee2e2] border border-[#dc2626]/25 space-y-2 text-xs text-[#991b1b]">
           <div className="font-semibold">
             {errorMessage || 'Timetable generation could not complete.'}
           </div>
           {blockers.length > 0 && (
-            <ul className="list-disc list-inside space-y-1 text-[11px] text-[#6D1717]">
+            <ul className="list-disc list-inside space-y-1 text-[11px] text-[#7f1d1d]">
               {blockers.map((b, idx) => (
                 <li key={idx}>{b}</li>
               ))}
@@ -261,17 +261,17 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
         <div
           className={`p-4 rounded-xl border space-y-3 ${
             resultSummary.clashCount > 0 || resultSummary.unplacedCount > 0
-              ? 'bg-[#FFF6D6]/60 border-[#F0D98C]'
-              : 'bg-[#F7F6EF] border-[#E4E2DA]'
+              ? 'bg-[#fef3c7]/65 border-[#d97706]/30'
+              : 'bg-[#f9f0e5]/75 border-[#062b42]/12'
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-[#171717]">
+            <span className="font-semibold text-[#062b42]">
               {resultSummary.version} · {resultSummary.scenarioName}
             </span>
-            <div className="flex items-center gap-2 font-mono-tabular text-[#57564F]">
+            <div className="flex items-center gap-2 font-mono-tabular text-[#062b42]/70">
               {resultSummary.timetableVersionId && (
-                <span className="text-[11px] text-[#77766F]">
+                <span className="text-[11px] text-[#062b42]/50">
                   {resultSummary.timetableVersionId}
                 </span>
               )}
@@ -280,35 +280,35 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs pt-1">
-            <div className="bg-white border border-[#E4E2DA] rounded-lg px-3 py-2">
-              <div className="text-[10.5px] uppercase text-[#77766F]">Scheduled</div>
-              <div className="font-mono-tabular font-bold text-sm text-[#171717]">
+            <div className="bg-white border border-[#062b42]/12 rounded-xl px-3 py-2">
+              <div className="text-[10.5px] uppercase text-[#062b42]/55">Scheduled</div>
+              <div className="font-mono-tabular font-bold text-sm text-[#062b42]">
                 {resultSummary.placedCount}
               </div>
             </div>
-            <div className="bg-white border border-[#E4E2DA] rounded-lg px-3 py-2">
-              <div className="text-[10.5px] uppercase text-[#77766F]">Unplaced</div>
+            <div className="bg-white border border-[#062b42]/12 rounded-xl px-3 py-2">
+              <div className="text-[10.5px] uppercase text-[#062b42]/55">Unplaced</div>
               <div
                 className={`font-mono-tabular font-bold text-sm ${
-                  resultSummary.unplacedCount === 0 ? 'text-[#1B5E20]' : 'text-[#8B5E00]'
+                  resultSummary.unplacedCount === 0 ? 'text-[#15803d]' : 'text-[#b45309]'
                 }`}
               >
                 {resultSummary.unplacedCount}
               </div>
             </div>
-            <div className="bg-white border border-[#E4E2DA] rounded-lg px-3 py-2">
-              <div className="text-[10.5px] uppercase text-[#77766F]">Hard Violations</div>
+            <div className="bg-white border border-[#062b42]/12 rounded-xl px-3 py-2">
+              <div className="text-[10.5px] uppercase text-[#062b42]/55">Hard Violations</div>
               <div
                 className={`font-mono-tabular font-bold text-sm ${
-                  resultSummary.clashCount === 0 ? 'text-[#1B5E20]' : 'text-[#8B1E1E]'
+                  resultSummary.clashCount === 0 ? 'text-[#15803d]' : 'text-[#dc2626]'
                 }`}
               >
                 {resultSummary.clashCount}
               </div>
             </div>
-            <div className="bg-white border border-[#E4E2DA] rounded-lg px-3 py-2">
-              <div className="text-[10.5px] uppercase text-[#77766F]">Execution Time</div>
-              <div className="font-mono-tabular font-bold text-sm text-[#171717]">
+            <div className="bg-white border border-[#062b42]/12 rounded-xl px-3 py-2">
+              <div className="text-[10.5px] uppercase text-[#062b42]/55">Execution Time</div>
+              <div className="font-mono-tabular font-bold text-sm text-[#062b42]">
                 {resultSummary.executionTimeMs !== undefined
                   ? resultSummary.executionTimeMs >= 1000
                     ? `${(resultSummary.executionTimeMs / 1000).toFixed(2)}s`
@@ -317,33 +317,33 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
               </div>
             </div>
 
-            <div className="bg-white border border-[#E4E2DA] rounded-lg px-3 py-2">
-              <div className="text-[10.5px] uppercase text-[#77766F]">Fitness Score</div>
-              <div className="font-mono-tabular font-bold text-sm text-[#171717]">
+            <div className="bg-white border border-[#062b42]/12 rounded-xl px-3 py-2">
+              <div className="text-[10.5px] uppercase text-[#062b42]/55">Fitness Score</div>
+              <div className="font-mono-tabular font-bold text-sm text-[#062b42]">
                 {resultSummary.fitnessScore !== undefined
                   ? `${Number(resultSummary.fitnessScore).toFixed(1)}%`
                   : '—'}
               </div>
             </div>
-            <div className="bg-white border border-[#E4E2DA] rounded-lg px-3 py-2">
-              <div className="text-[10.5px] uppercase text-[#77766F]">Satisfaction</div>
-              <div className="font-mono-tabular font-bold text-sm text-[#171717]">
+            <div className="bg-white border border-[#062b42]/12 rounded-xl px-3 py-2">
+              <div className="text-[10.5px] uppercase text-[#062b42]/55">Satisfaction</div>
+              <div className="font-mono-tabular font-bold text-sm text-[#062b42]">
                 {resultSummary.studentSatisfaction !== undefined
                   ? `${Number(resultSummary.studentSatisfaction).toFixed(1)}%`
                   : '—'}
               </div>
             </div>
-            <div className="bg-white border border-[#E4E2DA] rounded-lg px-3 py-2">
-              <div className="text-[10.5px] uppercase text-[#77766F]">Fairness</div>
-              <div className="font-mono-tabular font-bold text-sm text-[#171717]">
+            <div className="bg-white border border-[#062b42]/12 rounded-xl px-3 py-2">
+              <div className="text-[10.5px] uppercase text-[#062b42]/55">Fairness</div>
+              <div className="font-mono-tabular font-bold text-sm text-[#062b42]">
                 {resultSummary.fairnessScore !== undefined
                   ? `${Number(resultSummary.fairnessScore).toFixed(1)}%`
                   : '—'}
               </div>
             </div>
-            <div className="bg-white border border-[#E4E2DA] rounded-lg px-3 py-2">
-              <div className="text-[10.5px] uppercase text-[#77766F]">Room Utilization</div>
-              <div className="font-mono-tabular font-bold text-sm text-[#171717]">
+            <div className="bg-white border border-[#062b42]/12 rounded-xl px-3 py-2">
+              <div className="text-[10.5px] uppercase text-[#062b42]/55">Room Utilization</div>
+              <div className="font-mono-tabular font-bold text-sm text-[#062b42]">
                 {resultSummary.roomUtilization !== undefined
                   ? `${Number(resultSummary.roomUtilization).toFixed(1)}%`
                   : '—'}
@@ -352,24 +352,24 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
           </div>
 
           {resultSummary.algorithmSummary && (
-            <p className="text-[11px] font-mono-tabular text-[#57564F]">
+            <p className="text-[11px] font-mono-tabular text-[#062b42]/70">
               {resultSummary.algorithmSummary}
             </p>
           )}
 
           {resultSummary.statusNote && (
-            <p className="text-[11px] text-[#57564F]">{resultSummary.statusNote}</p>
+            <p className="text-[11px] text-[#062b42]/70">{resultSummary.statusNote}</p>
           )}
 
           {resultSummary.unplacedDiagnostics && resultSummary.unplacedDiagnostics.length > 0 && (
-            <div className="p-3 rounded-lg bg-white border border-[#E4E2DA] space-y-1.5">
-              <div className="text-[11px] font-semibold text-[#8B1E1E]">
+            <div className="p-3 rounded-xl bg-white border border-[#062b42]/12 space-y-1.5">
+              <div className="text-[11px] font-semibold text-[#dc2626]">
                 Unplaced Session Diagnostics ({resultSummary.unplacedDiagnostics.length})
               </div>
-              <ul className="list-disc list-inside space-y-1 text-[11px] text-[#57564F]">
+              <ul className="list-disc list-inside space-y-1 text-[11px] text-[#062b42]/70">
                 {resultSummary.unplacedDiagnostics.slice(0, 6).map((d, idx) => (
                   <li key={idx}>
-                    <span className="font-mono-tabular font-semibold text-[#171717]">
+                    <span className="font-mono-tabular font-semibold text-[#062b42]">
                       {d.courseCode || 'Course'} ({d.batchCode || d.sectionCode || 'Batch'})
                     </span>
                     : {d.message || d.reasonCode || 'Unable to place session'}
@@ -382,7 +382,7 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
       )}
 
       {/* Action Footer */}
-      <div className="pt-2 border-t border-[#E4E2DA] flex flex-wrap items-center justify-between gap-3">
+      <div className="pt-3 border-t border-[#062b42]/12 flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
           disabled={isRunning}

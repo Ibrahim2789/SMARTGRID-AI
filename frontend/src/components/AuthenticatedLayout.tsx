@@ -30,7 +30,6 @@ import {
   User,
   Upload,
   Check,
-  AlertCircle,
   Loader2,
   Building2
 } from 'lucide-react';
@@ -58,6 +57,7 @@ import { DataImportWizard } from './DataImportWizard';
 import { GlobalSearch } from './GlobalSearch';
 import { showAppPopup } from './ToastPopupHost';
 import { InlineButtonLoader } from './loading';
+import { Breadcrumbs, Button, FlowerMark, StatusCard } from './ui';
 
 interface AuthenticatedLayoutProps {
   activeRoute: RouteType;
@@ -849,8 +849,62 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
     setActiveUtilityPanel(prev => (prev === panel ? null : panel));
   };
 
+  const activeRouteLabel = React.useMemo(() => {
+    switch (activeRoute) {
+      case 'home':
+        return 'Dashboard';
+      case 'super-admin':
+        return 'Super Admin Console';
+      case 'setup':
+        if (setupStep === 1) return 'Rooms & Laboratories';
+        if (setupStep === 2) return 'Courses';
+        if (setupStep === 3 || setupStep === 6) return 'Instructors';
+        return 'Classes & Sections';
+      case 'assignments':
+        return 'Course Assignments';
+      case 'generate':
+        return 'Generate Schedule';
+      case 'timetables':
+        return isAdminRole ? 'Timetable Matrix' : isBrRole ? 'Batch Timetable' : 'My Timetable';
+      case 'validation-reports':
+        return 'Validation & Reports';
+      case 'feedback':
+        return activeInsightSubView === 'history' ? 'Schedule History' : 'Schedule Analytics';
+      case 'admin-voting':
+      case 'admin-voting-analytics':
+        return 'Voting Management';
+      case 'admin-br-management':
+        return 'Batch Representatives';
+      case 'admin-users':
+        return 'Users & Roles';
+      case 'academic-config':
+        return 'Academic Configuration';
+      case 'settings':
+        return 'Workspace Settings';
+      case 'student-dashboard':
+        return 'Student Dashboard';
+      case 'student-voting':
+        return 'Student Voting';
+      case 'student-preferences':
+        return 'My Preferences';
+      case 'br-dashboard':
+      case 'br-submit':
+      case 'br-submissions':
+      case 'br-results':
+        return 'BR Workspace';
+      case 'faculty-dashboard':
+        return 'My Teaching Schedule';
+      case 'faculty-preferences':
+        return 'Availability & Blocks';
+      case 'account-settings':
+        return isFacultyRole ? 'Faculty Profile' : 'Account Profile';
+      default:
+        return 'Workspace';
+    }
+  }, [activeRoute, setupStep, activeInsightSubView, isAdminRole, isBrRole, isFacultyRole]);
+
   return (
-    <div className="h-screen w-full overflow-hidden flex bg-[#F7F6EF] text-[#171717]">
+    <div className="h-screen w-full overflow-hidden flex bg-[#f9f0e5] text-[#062b42]">
       {/* =========================================================
            1. LEFT COLUMN (72px, Fixed 100vh):
               Personal Utilities & Account (Hover opens Right Sidebar)
@@ -858,7 +912,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
       <aside
         onMouseEnter={handleSidebarMouseEnter}
         onMouseLeave={handleSidebarMouseLeave}
-        className="fixed inset-y-0 left-0 z-40 hidden md:flex flex-col items-center justify-between w-[72px] h-screen bg-[#171717] text-white py-3.5 shrink-0 select-none border-r border-[#242424]"
+        className="fixed inset-y-0 left-0 z-40 hidden md:flex flex-col items-center justify-between w-[72px] h-screen bg-[#062b42] text-[#f9f0e5] py-3.5 shrink-0 select-none border-r border-white/10"
         aria-label="Personal utilities and account controls"
       >
         <div className="flex flex-col items-center gap-3 w-full px-2">
@@ -870,12 +924,12 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
             }}
             title={institutionName}
             aria-label="Dashboard"
-            className="rounded-xl transition-transform hover:scale-105 cursor-pointer focus:outline-none"
+            className="rounded-xl transition-transform hover:scale-105 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c9fcff]"
           >
             <SmartGridLogo variant="icon" theme="dark" size="md" />
           </button>
 
-          <div className="w-7 h-[1px] bg-[#2E2E2E]" />
+          <div className="w-7 h-[1px] bg-white/12" />
 
           <div className="flex flex-col items-center gap-2 w-full">
             <button
@@ -884,13 +938,13 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
               aria-label="Notifications"
               className={`relative w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
                 activeUtilityPanel === 'notifications'
-                  ? 'bg-[#2E2E2E] text-white'
-                  : 'text-[#9E9D96] hover:text-white hover:bg-[#242424]'
+                  ? 'bg-[#09334d] text-[#c9fcff] ring-1 ring-white/18'
+                  : 'text-[#f9f0e5]/65 hover:text-[#f9f0e5] hover:bg-white/10'
               }`}
             >
               <Bell className="w-[18px] h-[18px]" />
               {unreadCount > 0 && (
-                <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[#B7F77C]" />
+                <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[#ff4a22] ring-2 ring-[#062b42]" />
               )}
             </button>
 
@@ -900,8 +954,8 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
               aria-label="Help and support"
               className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
                 activeUtilityPanel === 'help'
-                  ? 'bg-[#2E2E2E] text-white'
-                  : 'text-[#9E9D96] hover:text-white hover:bg-[#242424]'
+                  ? 'bg-[#09334d] text-[#c9fcff] ring-1 ring-white/18'
+                  : 'text-[#f9f0e5]/65 hover:text-[#f9f0e5] hover:bg-white/10'
               }`}
             >
               <HelpCircle className="w-[18px] h-[18px]" />
@@ -913,8 +967,8 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
               aria-label="Application information"
               className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
                 activeUtilityPanel === 'info'
-                  ? 'bg-[#2E2E2E] text-white'
-                  : 'text-[#9E9D96] hover:text-white hover:bg-[#242424]'
+                  ? 'bg-[#09334d] text-[#c9fcff] ring-1 ring-white/18'
+                  : 'text-[#f9f0e5]/65 hover:text-[#f9f0e5] hover:bg-white/10'
               }`}
             >
               <Info className="w-[18px] h-[18px]" />
@@ -924,7 +978,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
 
         {/* Bottom: Settings, User Profile/Avatar, Single Logout Button */}
         <div className="flex flex-col items-center gap-2.5 w-full px-2">
-          <div className="w-7 h-[1px] bg-[#2E2E2E]" />
+          <div className="w-7 h-[1px] bg-white/12" />
 
           <button
             onClick={() => {
@@ -935,8 +989,8 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
             aria-label="Settings"
             className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
               activeRoute === 'academic-config' || activeRoute === 'account-settings'
-                ? 'bg-[#2E2E2E] text-white'
-                : 'text-[#9E9D96] hover:text-white hover:bg-[#242424]'
+                ? 'bg-[#09334d] text-[#c9fcff] ring-1 ring-white/18'
+                : 'text-[#f9f0e5]/65 hover:text-[#f9f0e5] hover:bg-white/10'
             }`}
           >
             <Settings className="w-[18px] h-[18px]" />
@@ -946,10 +1000,10 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
             onClick={() => toggleUtilityPanel('profile')}
             title={`Account Profile: ${currentUser.name} (${currentUser.role})`}
             aria-label="User profile"
-            className={`w-9 h-9 rounded-full bg-[#F2D8FA] text-[#171717] font-semibold text-xs flex items-center justify-center cursor-pointer border transition-all ${
+            className={`w-9 h-9 rounded-full bg-[#dddcff] text-[#062b42] font-bold text-xs flex items-center justify-center cursor-pointer border transition-all ${
               activeUtilityPanel === 'profile'
-                ? 'border-[#B8EEEE] ring-2 ring-[#B8EEEE]/40'
-                : 'border-white/20 hover:opacity-90'
+                ? 'border-[#c9fcff] ring-2 ring-[#ff4a22]/60'
+                : 'border-white/25 hover:border-[#ff4a22]'
             }`}
           >
             {currentUser.name
@@ -963,7 +1017,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
             onClick={onSignOut}
             title="Log Out"
             aria-label="Log out"
-            className="w-9 h-9 rounded-xl flex items-center justify-center text-[#9E9D96] hover:text-white hover:bg-[#242424] transition-colors cursor-pointer"
+            className="w-9 h-9 rounded-xl flex items-center justify-center text-[#f9f0e5]/65 hover:text-[#ff9cdd] hover:bg-white/10 transition-colors cursor-pointer"
           >
             <LogOut className="w-[16px] h-[16px]" />
           </button>
@@ -991,7 +1045,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
               exit={{ opacity: 0, scale: 0.96, x: -6 }}
               transition={{ type: 'spring', stiffness: 400, damping: 32, mass: 0.8 }}
               onClick={e => e.stopPropagation()}
-              className="fixed left-[80px] w-80 bg-[#1F1F1F] text-[#EAE8E1] border border-[#383838] rounded-2xl shadow-2xl p-4 z-50"
+              className="fixed left-[82px] w-80 bg-[#062b42] text-[#f9f0e5] border border-white/15 rounded-2xl shadow-[0_24px_60px_-15px_rgba(6,43,66,0.48)] p-4 z-50"
               style={{
                 top: activeUtilityPanel === 'profile' ? 'auto' : '64px',
                 bottom: activeUtilityPanel === 'profile' ? '24px' : 'auto'
@@ -999,15 +1053,15 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
             >
             {activeUtilityPanel === 'notifications' && (
               <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-[#333333] pb-2.5">
+                <div className="flex items-center justify-between border-b border-white/12 pb-2.5">
                   <div className="flex items-center gap-2">
-                    <Bell className="w-4 h-4 text-[#B8EEEE]" />
-                    <span className="text-xs font-semibold text-white">Notifications</span>
+                    <Bell className="w-4 h-4 text-[#c9fcff]" />
+                    <span className="text-xs font-semibold text-[#f9f0e5]">Notifications</span>
                   </div>
                   {notifications.some(n => n.unread) && (
                     <button
                       onClick={handleMarkAllNotificationsRead}
-                      className="text-[11px] text-[#B8EEEE] hover:underline cursor-pointer"
+                      className="text-[11px] text-[#c9fcff] hover:underline cursor-pointer"
                     >
                       Mark all read
                     </button>
@@ -1015,7 +1069,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                 </div>
                 <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
                   {notifications.length === 0 ? (
-                    <div className="py-6 text-center text-xs text-[#8E8C84]">
+                    <div className="py-6 text-center text-xs text-[#f9f0e5]/55">
                       No notifications
                     </div>
                   ) : (
@@ -1025,15 +1079,15 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                         onClick={() => handleMarkNotificationRead(n.id, n.fromBackend)}
                         className={`p-2.5 rounded-xl border text-xs space-y-1 transition-colors cursor-pointer ${
                           n.unread
-                            ? 'bg-[#292929] border-[#3E3E3E] hover:border-[#B8EEEE]/40'
-                            : 'bg-[#222222] border-[#2E2E2E] opacity-80'
+                            ? 'bg-[#09334d] border-white/15 hover:border-[#ff4a22]/50'
+                            : 'bg-[#09334d]/50 border-white/8 opacity-75'
                         }`}
                       >
-                        <div className="flex items-center justify-between font-medium text-white gap-2">
+                        <div className="flex items-center justify-between font-medium text-[#f9f0e5] gap-2">
                           <span className="truncate">{n.title}</span>
-                          <span className="text-[10px] text-[#8E8C84] shrink-0">{n.time}</span>
+                          <span className="text-[10px] text-[#c9fcff]/75 shrink-0">{n.time}</span>
                         </div>
-                        <p className="text-[11px] text-[#B5B3AB] leading-relaxed">{n.detail}</p>
+                        <p className="text-[11px] text-[#f9f0e5]/75 leading-relaxed">{n.detail}</p>
                       </div>
                     ))
                   )}
@@ -1043,37 +1097,37 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
 
             {activeUtilityPanel === 'help' && (
               <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-[#333333] pb-2.5">
+                <div className="flex items-center justify-between border-b border-white/12 pb-2.5">
                   <div className="flex items-center gap-2">
-                    <HelpCircle className="w-4 h-4 text-[#B7F77C]" />
-                    <span className="text-xs font-semibold text-white">
+                    <HelpCircle className="w-4 h-4 text-[#ff4a22]" />
+                    <span className="text-xs font-semibold text-[#f9f0e5]">
                       University Scheduling Guide
                     </span>
                   </div>
                   <button
                     onClick={() => setActiveUtilityPanel(null)}
-                    className="text-[#8E8C84] hover:text-white cursor-pointer"
+                    className="text-[#f9f0e5]/55 hover:text-[#f9f0e5] cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <div className="space-y-2 text-[11.5px] text-[#C2C0B8]">
-                  <div className="p-2.5 rounded-xl bg-[#292929] border border-[#383838]">
-                    <div className="font-semibold text-white mb-0.5">
+                <div className="space-y-2 text-[11.5px] text-[#f9f0e5]/85">
+                  <div className="p-2.5 rounded-xl bg-[#09334d] border border-white/12">
+                    <div className="font-semibold text-[#f9f0e5] mb-0.5">
                       Operating Hours ({activeTiming.operatingHoursLabel})
                     </div>
-                    <p className="text-[11px] text-[#A6A49D]">
+                    <p className="text-[11px] text-[#f9f0e5]/70">
                       {activeTiming.slots.length} daily slots across {activeTiming.workingDays.join('–')}.
                       {activeTiming.middayBreak.enabled
                         ? ` Protected Midday Break: ${activeTiming.middayBreak.fullRangeLabel}.`
                         : ' Continuous daytime scheduling.'}
                     </p>
                   </div>
-                  <div className="p-2.5 rounded-xl bg-[#292929] border border-[#383838]">
-                    <div className="font-semibold text-white mb-0.5">
+                  <div className="p-2.5 rounded-xl bg-[#09334d] border border-white/12">
+                    <div className="font-semibold text-[#f9f0e5] mb-0.5">
                       {activeTiming.periodLengthMinutes}m Lectures &amp; {activeTiming.labDurationMinutes}m Labs
                     </div>
-                    <p className="text-[11px] text-[#A6A49D]">
+                    <p className="text-[11px] text-[#f9f0e5]/70">
                       Lectures: {activeTiming.periodLengthMinutes} mins · Labs: {activeTiming.labSpanSlots} continuous slots
                     </p>
                   </div>
@@ -1083,22 +1137,22 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
 
             {activeUtilityPanel === 'info' && (
               <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-[#333333] pb-2.5">
+                <div className="flex items-center justify-between border-b border-white/12 pb-2.5">
                   <div className="flex items-center gap-2">
-                    <Info className="w-4 h-4 text-[#F2D8FA]" />
-                    <span className="text-xs font-semibold text-white">Workspace Overview</span>
+                    <Info className="w-4 h-4 text-[#dddcff]" />
+                    <span className="text-xs font-semibold text-[#f9f0e5]">Workspace Overview</span>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 divide-x divide-[#333333] border border-[#333333] rounded-xl text-xs">
+                <div className="grid grid-cols-2 divide-x divide-white/12 border border-white/12 bg-[#09334d] rounded-xl text-xs">
                   <div className="p-2.5">
-                    <div className="text-[10px] text-[#8E8C84]">Courses</div>
-                    <div className="font-semibold text-white text-sm mt-0.5 font-mono-tabular">
+                    <div className="text-[10px] text-[#f9f0e5]/60">Courses</div>
+                    <div className="font-semibold text-[#f9f0e5] text-sm mt-0.5 font-mono-tabular">
                       {storeSnapshot.courses.length}
                     </div>
                   </div>
                   <div className="p-2.5">
-                    <div className="text-[10px] text-[#8E8C84]">Scheduled</div>
-                    <div className="font-semibold text-white text-sm mt-0.5 font-mono-tabular">
+                    <div className="text-[10px] text-[#f9f0e5]/60">Scheduled</div>
+                    <div className="font-semibold text-[#c9fcff] text-sm mt-0.5 font-mono-tabular">
                       {scheduledCount} / {totalSections}
                     </div>
                   </div>
@@ -1144,7 +1198,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                         setIsResettingWorkspace(false);
                       }
                     }}
-                    className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#292929] hover:bg-[#333333] disabled:opacity-60 text-xs font-medium text-[#EAE8E1] border border-[#383838] cursor-pointer"
+                    className="w-full flex items-center justify-center gap-1.5 py-2 rounded-full bg-[#09334d] hover:bg-[#ff4a22] disabled:opacity-60 text-xs font-medium text-[#f9f0e5] border border-white/15 hover:border-[#ff4a22] transition-colors cursor-pointer"
                   >
                     <InlineButtonLoader loading={isResettingWorkspace} loadingText="Resetting...">
                       <RotateCcw className="w-3.5 h-3.5" />
@@ -1157,8 +1211,8 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
 
             {activeUtilityPanel === 'profile' && (
               <div className="space-y-3">
-                <div className="flex items-center gap-2.5 pb-2.5 border-b border-[#333333]">
-                  <div className="w-9 h-9 rounded-full bg-[#F2D8FA] text-[#171717] font-semibold text-xs flex items-center justify-center shrink-0">
+                <div className="flex items-center gap-2.5 pb-2.5 border-b border-white/12">
+                  <div className="w-9 h-9 rounded-full bg-[#dddcff] text-[#062b42] font-bold text-xs flex items-center justify-center shrink-0">
                     {currentUser.name
                       .split(' ')
                       .map(n => n[0])
@@ -1166,17 +1220,17 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                       .slice(0, 2)}
                   </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-white truncate">
+                    <div className="text-xs font-semibold text-[#f9f0e5] truncate">
                       {currentUser.name}
                     </div>
-                    <div className="text-[11px] text-[#9E9D96] truncate">{currentUser.email}</div>
+                    <div className="text-[11px] text-[#f9f0e5]/65 truncate">{currentUser.email}</div>
                   </div>
                 </div>
 
-                <div className="p-2.5 rounded-xl bg-[#292929] border border-[#383838] text-xs space-y-1">
-                  <div className="text-[10px] text-[#8E8C84]">Verified Backend Role</div>
-                  <div className="font-semibold text-white flex items-center gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-[#B7F77C]" />
+                <div className="p-2.5 rounded-xl bg-[#09334d] border border-white/12 text-xs space-y-1">
+                  <div className="text-[10px] text-[#f9f0e5]/60">Verified Backend Role</div>
+                  <div className="font-semibold text-[#f9f0e5] flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#c9fcff]" />
                     <span>
                       {isBrRole
                         ? `Batch Representative (${
@@ -1186,20 +1240,20 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                     </span>
                   </div>
                   {currentUser.batchCode && (
-                    <div className="text-[11px] text-[#B8EEEE]">
+                    <div className="text-[11px] text-[#c9fcff]">
                       Cohort: {currentUser.batchCode}
                       {currentUser.section ? ` · ${currentUser.section}` : ''}
                     </div>
                   )}
                 </div>
 
-                <div className="pt-2 border-t border-[#333333] flex items-center justify-between gap-2">
+                <div className="pt-2 border-t border-white/12 flex items-center justify-between gap-2">
                   <button
                     onClick={() => {
                       setActiveUtilityPanel(null);
                       onNavigate('account-settings');
                     }}
-                    className="w-full py-1.5 px-2.5 rounded-lg bg-[#292929] hover:bg-[#333333] text-xs text-white cursor-pointer"
+                    className="w-full py-2 px-3 rounded-full bg-[#ff4a22] hover:bg-[#ff623f] text-xs font-semibold text-[#f9f0e5] transition-colors cursor-pointer"
                   >
                     Account Settings
                   </button>
@@ -1222,9 +1276,9 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
       <aside
         onMouseEnter={handleSidebarMouseEnter}
         onMouseLeave={handleSidebarMouseLeave}
-        className={`fixed inset-y-0 left-[72px] z-30 hidden md:flex flex-col h-screen bg-[#292929] text-[#EAE8E1] shrink-0 select-none transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] overflow-hidden ${
+        className={`fixed inset-y-0 left-[72px] z-30 hidden md:flex flex-col h-screen bg-[#09334d] text-[#f9f0e5] shrink-0 select-none transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] overflow-hidden ${
           isRightSidebarExpanded
-            ? 'w-[256px] opacity-100 border-r border-[#1F1F1F] shadow-xl'
+            ? 'w-[256px] opacity-100 border-r border-[#062b42] shadow-[16px_0_40px_-20px_rgba(6,43,66,0.35)]'
             : 'w-0 opacity-0 pointer-events-none border-r-0'
         }`}
         aria-label="Main application navigation"
@@ -1233,16 +1287,16 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
         {isRightSidebarExpanded && (
           <div className="w-[256px] h-screen flex flex-col justify-between overflow-hidden">
             {/* Context & Term Selector Header (No Web App Name, No Collapse Icon) */}
-            <div className="px-3 py-3 border-b border-[#363636] relative flex flex-col gap-2 shrink-0">
+            <div className="px-3 py-3 border-b border-white/10 relative flex flex-col gap-2 shrink-0">
               <button
                 onClick={() => {
                   if (isUniversityAdmin) setTermDropdownOpen(prev => !prev);
                 }}
                 title={`${institutionName} · ${activeTerm}`}
-                className="w-full min-w-0 flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-lg bg-[#323232] hover:bg-[#383838] transition-colors text-left cursor-pointer"
+                className="w-full min-w-0 flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl bg-[#062b42]/75 hover:bg-[#062b42] border border-white/10 transition-colors text-left cursor-pointer"
               >
                 <div className="min-w-0">
-                  <div className="text-[10px] font-medium uppercase tracking-wider text-[#9E9D96] truncate leading-tight flex items-center gap-1.5">
+                  <div className="text-[10px] font-medium uppercase tracking-wider text-[#c9fcff]/75 truncate leading-tight flex items-center gap-1.5">
                     <span className="truncate">
                       {isStudentRole
                         ? `STUDENT · ${currentUser.batchCode || 'COHORT'}`
@@ -1255,11 +1309,11 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                         : institutionName}
                     </span>
                   </div>
-                  <div className="text-[11.5px] font-semibold text-white flex items-center gap-1.5 leading-tight mt-0.5">
+                  <div className="text-[11.5px] font-semibold text-[#f9f0e5] flex items-center gap-1.5 leading-tight mt-0.5">
                     <span className="truncate">{activeTerm}</span>
                   </div>
                 </div>
-                {isUniversityAdmin && <ChevronDown className="w-3.5 h-3.5 text-[#9E9D96] shrink-0" />}
+                {isUniversityAdmin && <ChevronDown className="w-3.5 h-3.5 text-[#c9fcff]/75 shrink-0" />}
               </button>
 
               <AnimatePresence>
@@ -1269,13 +1323,13 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: -6, scale: 0.97 }}
                     transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                    className="absolute left-2.5 right-2.5 top-[58px] bg-[#1F1F1F] border border-[#3E3E3E] rounded-xl p-2 shadow-2xl z-50 space-y-1 max-h-[320px] overflow-y-auto origin-top"
+                    className="absolute left-2.5 right-2.5 top-[58px] bg-[#062b42] border border-white/15 rounded-xl p-2 shadow-2xl z-50 space-y-1 max-h-[320px] overflow-y-auto origin-top"
                   >
-                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#8E8C84]">
+                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#f9f0e5]/55">
                       Academic Semesters
                     </div>
                     {storeSnapshot.terms.length === 0 ? (
-                      <div className="px-2 py-2 text-[11px] text-[#9E9D96]">
+                      <div className="px-2 py-2 text-[11px] text-[#f9f0e5]/60">
                         No semesters configured
                       </div>
                     ) : (
@@ -1289,17 +1343,17 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                             onClick={() => handleToggleTermActive(term.id)}
                             className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors disabled:opacity-60 ${
                               isTermActive
-                                ? 'bg-[#383838] text-white'
-                                : 'text-[#C2C0B8] hover:bg-[#2C2C2C] hover:text-white'
+                                ? 'bg-white/14 text-[#f9f0e5]'
+                                : 'text-[#f9f0e5]/75 hover:bg-white/8 hover:text-[#f9f0e5]'
                             }`}
                           >
                             <span className="text-[11.5px] truncate text-left pr-2">
                               {term.name}
                             </span>
                             {isToggling ? (
-                              <Loader2 className="w-3.5 h-3.5 text-[#B8EEEE] animate-spin shrink-0" />
+                              <Loader2 className="w-3.5 h-3.5 text-[#c9fcff] animate-spin shrink-0" />
                             ) : isTermActive ? (
-                              <Check className="w-3.5 h-3.5 text-[#B7F77C] shrink-0" />
+                              <Check className="w-3.5 h-3.5 text-[#ff4a22] shrink-0" />
                             ) : null}
                           </button>
                         );
@@ -1326,21 +1380,21 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                         type="button"
                         onClick={() => toggleGroupCollapse(group.id)}
                         aria-expanded={!isGroupCollapsed}
-                        className="w-full px-2.5 py-1 rounded-md flex items-center justify-between gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#8A8880] hover:text-[#EAE8E1] hover:bg-white/[0.04] transition-colors select-none cursor-pointer"
+                        className="w-full px-2.5 py-1 rounded-md flex items-center justify-between gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#f9f0e5]/55 hover:text-[#f9f0e5] hover:bg-white/[0.06] transition-colors select-none cursor-pointer"
                       >
                         <span className="flex items-center gap-1.5 truncate">
-                          <span className="font-mono-tabular text-[#6E6C65]">{group.code}.</span>
+                          <span className="font-mono-tabular text-[#ff4a22]/85">{group.code}.</span>
                           <span className="truncate">{group.heading}</span>
                         </span>
                         <ChevronDown
-                          className={`w-3.5 h-3.5 text-[#8A8880] shrink-0 transition-transform duration-200 ${
+                          className={`w-3.5 h-3.5 text-[#f9f0e5]/55 shrink-0 transition-transform duration-200 ${
                             isGroupCollapsed ? '-rotate-90' : 'rotate-0'
                           }`}
                         />
                       </button>
                     ) : (
-                      <div className="px-2.5 py-1 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#8A8880] select-none">
-                        <span className="font-mono-tabular text-[#6E6C65]">{group.code}.</span>
+                      <div className="px-2.5 py-1 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#f9f0e5]/55 select-none">
+                        <span className="font-mono-tabular text-[#ff4a22]/85">{group.code}.</span>
                         <span>{group.heading}</span>
                       </div>
                     )}
@@ -1362,17 +1416,17 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                                 onClick={item.onClick}
                                 title={`${item.label}${item.meta ? ` (${item.meta})` : ''} · ${group.heading}`}
                                 aria-current={item.isActive ? 'page' : undefined}
-                                className={`group relative w-full h-[29px] flex items-center justify-between gap-2 px-2.5 rounded-md text-[12.5px] leading-none transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer active:scale-[0.985] ${
+                                className={`group relative w-full h-[31px] flex items-center justify-between gap-2 px-2.5 rounded-lg text-[12.5px] leading-none transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer active:scale-[0.985] ${
                                   item.isActive
-                                    ? 'bg-[#383838] text-white font-medium'
-                                    : 'text-[#C2C0B8] hover:bg-white/[0.05] hover:text-white font-normal'
+                                    ? 'bg-white/[0.14] text-[#f9f0e5] font-medium shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)]'
+                                    : 'text-[#f9f0e5]/74 hover:bg-white/[0.07] hover:text-[#f9f0e5] font-normal'
                                 }`}
                               >
                                 {item.isActive && (
                                   <motion.span
                                     layoutId="sidebar-active-bar"
                                     transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-                                    className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[#B8EEEE]"
+                                    className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[#ff4a22]"
                                     aria-hidden="true"
                                   />
                                 )}
@@ -1381,8 +1435,8 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                                   <Icon
                                     className={`w-[15px] h-[15px] shrink-0 transition-colors duration-200 ${
                                       item.isActive
-                                        ? 'text-[#B8EEEE]'
-                                        : 'text-[#96948C] group-hover:text-[#D6D4CE]'
+                                        ? 'text-[#c9fcff]'
+                                        : 'text-[#f9f0e5]/55 group-hover:text-[#f9f0e5]'
                                     }`}
                                   />
                                   <span className="truncate">{item.label}</span>
@@ -1390,12 +1444,12 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
 
                                 {item.meta && (
                                   <span
-                                    className={`text-[11px] font-mono-tabular shrink-0 ${
+                                    className={`text-[10.5px] font-mono-tabular shrink-0 ${
                                       item.isActive
-                                        ? 'text-[#B8EEEE] font-medium'
+                                        ? 'text-[#c9fcff] font-medium'
                                         : item.metaAccent
-                                        ? 'text-[#A6A49D]'
-                                        : 'text-[#7E7C74] group-hover:text-[#A6A49D]'
+                                        ? 'text-[#f9f0e5]/75'
+                                        : 'text-[#f9f0e5]/50 group-hover:text-[#f9f0e5]/75'
                                     }`}
                                   >
                                     {item.meta}
@@ -1413,10 +1467,10 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
             </nav>
 
             {/* Bottom Logged-In User Summary (No Duplicate Logout Button) */}
-            <div className="px-3 py-2.5 border-t border-[#363636] flex items-center justify-between gap-2 text-xs">
+            <div className="px-3 py-2.5 border-t border-white/10 bg-[#062b42]/45 flex items-center justify-between gap-2 text-xs">
               <div className="min-w-0">
-                <div className="font-semibold text-white truncate">{currentUser.name}</div>
-                <div className="text-[11px] text-[#9E9D96] truncate">
+                <div className="font-semibold text-[#f9f0e5] truncate">{currentUser.name}</div>
+                <div className="text-[11px] text-[#c9fcff]/75 truncate">
                   {isBrRole
                     ? `${currentUser.brGenderRole === 'female' ? 'Female' : 'Male'} BR · ${
                         currentUser.batchCode || ''
@@ -1438,16 +1492,16 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           ========================================================= */}
       <div
         ref={mainScrollRef}
-        className={`flex-1 min-w-0 h-screen overflow-y-auto overflow-x-hidden flex flex-col bg-[#F7F6EF] transition-[margin-left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`flex-1 min-w-0 h-screen overflow-y-auto overflow-x-hidden flex flex-col bg-[#f9f0e5] transition-[margin-left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           isRightSidebarExpanded ? 'md:ml-[328px]' : 'md:ml-[72px]'
         }`}
       >
         {/* Mobile Sticky Header */}
-        <header className="md:hidden sticky top-0 z-30 h-14 px-4 bg-[#171717] text-white flex items-center justify-between shrink-0">
+        <header className="md:hidden sticky top-0 z-30 h-14 px-4 bg-[#062b42] text-[#f9f0e5] border-b border-white/10 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <button
               onClick={() => setMobileDrawerOpen(true)}
-              className="p-1.5 rounded-lg text-[#C2C0B8] hover:text-white cursor-pointer"
+              className="p-1.5 rounded-full text-[#f9f0e5]/75 hover:text-[#f9f0e5] hover:bg-white/10 cursor-pointer"
               aria-label="Open navigation menu"
             >
               <Menu className="w-5 h-5" />
@@ -1463,19 +1517,23 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
               />
             )}
             {isAdminRole ? (
-              <button
+              <Button
+                variant="primary"
+                fillStyle="filled"
+                size="xs"
                 onClick={() => onNavigate('generate')}
-                className="px-3 py-1.5 rounded-lg bg-[#B8EEEE] text-[#171717] text-xs font-semibold cursor-pointer"
               >
                 Generate
-              </button>
+              </Button>
             ) : (
-              <button
+              <Button
+                variant="secondary"
+                fillStyle="outline"
+                size="xs"
                 onClick={onSignOut}
-                className="px-3 py-1.5 rounded-lg bg-[#292929] text-white text-xs font-semibold cursor-pointer"
               >
                 Logout
-              </button>
+              </Button>
             )}
           </div>
         </header>
@@ -1489,7 +1547,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                className="fixed inset-0 bg-black/50 backdrop-blur-xs"
+                className="fixed inset-0 bg-[#062b42]/55 backdrop-blur-xs"
                 onClick={() => setMobileDrawerOpen(false)}
               />
               <motion.div
@@ -1497,16 +1555,16 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                 animate={{ x: 0 }}
                 exit={{ x: '-100%' }}
                 transition={{ type: 'spring', stiffness: 360, damping: 36 }}
-                className="relative w-72 max-w-[85vw] bg-[#292929] text-white h-full flex flex-col justify-between p-4 z-10 overflow-y-auto shadow-2xl"
+                className="relative w-72 max-w-[85vw] bg-[#09334d] text-[#f9f0e5] h-full flex flex-col justify-between p-4 z-10 overflow-y-auto shadow-2xl border-r border-white/10"
               >
               <div className="space-y-4">
-                <div className="flex items-center justify-between pb-3 border-b border-[#383838]">
-                  <div className="text-xs font-semibold text-white">
+                <div className="flex items-center justify-between pb-3 border-b border-white/12">
+                  <div className="text-xs font-semibold text-[#f9f0e5]">
                     {institutionName} · {activeTerm}
                   </div>
                   <button
                     onClick={() => setMobileDrawerOpen(false)}
-                    className="p-1 text-[#A6A49D] hover:text-white cursor-pointer"
+                    className="p-1 text-[#f9f0e5]/65 hover:text-[#f9f0e5] cursor-pointer"
                   >
                     <X className="w-5 h-5" />
                   </button>
@@ -1521,10 +1579,10 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                         <button
                           type="button"
                           onClick={() => toggleGroupCollapse(group.id)}
-                          className="w-full px-2.5 py-1 flex items-center justify-between gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#8E8C84] cursor-pointer"
+                          className="w-full px-2.5 py-1 flex items-center justify-between gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#f9f0e5]/55 cursor-pointer"
                         >
                           <span className="flex items-center gap-1.5">
-                            <span className="font-mono-tabular text-[#6E6C65]">{group.code}.</span>
+                            <span className="font-mono-tabular text-[#ff4a22]/85">{group.code}.</span>
                             <span>{group.heading}</span>
                           </span>
                           <ChevronDown
@@ -1534,8 +1592,8 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                           />
                         </button>
                       ) : (
-                        <div className="px-2.5 py-1 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#8E8C84]">
-                          <span className="font-mono-tabular text-[#6E6C65]">{group.code}.</span>
+                        <div className="px-2.5 py-1 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#f9f0e5]/55">
+                          <span className="font-mono-tabular text-[#ff4a22]/85">{group.code}.</span>
                           <span>{group.heading}</span>
                         </div>
                       )}
@@ -1547,22 +1605,22 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                               <button
                                 key={item.id}
                                 onClick={item.onClick}
-                                className={`relative w-full flex items-center justify-between px-3 py-2 rounded-md text-xs cursor-pointer ${
+                                className={`relative w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs cursor-pointer ${
                                   item.isActive
-                                    ? 'bg-[#383838] text-white font-medium'
-                                    : 'text-[#C2C0B8] hover:bg-white/[0.05] hover:text-white'
+                                    ? 'bg-white/[0.14] text-[#f9f0e5] font-medium'
+                                    : 'text-[#f9f0e5]/75 hover:bg-white/[0.07] hover:text-[#f9f0e5]'
                                 }`}
                               >
                                 {item.isActive && (
                                   <span
-                                    className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[#B8EEEE]"
+                                    className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[#ff4a22]"
                                     aria-hidden="true"
                                   />
                                 )}
                                 <span className="flex items-center gap-2.5">
                                   <Icon
                                     className={`w-4 h-4 ${
-                                      item.isActive ? 'text-[#B8EEEE]' : 'text-[#A6A49D]'
+                                      item.isActive ? 'text-[#c9fcff]' : 'text-[#f9f0e5]/60'
                                     }`}
                                   />
                                   <span>{item.label}</span>
@@ -1570,7 +1628,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                                 {item.meta && (
                                   <span
                                     className={`text-[10.5px] font-mono-tabular ${
-                                      item.isActive ? 'text-[#B8EEEE]' : 'text-[#8E8C84]'
+                                      item.isActive ? 'text-[#c9fcff]' : 'text-[#f9f0e5]/55'
                                     }`}
                                   >
                                     {item.meta}
@@ -1586,40 +1644,37 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                 })}
               </div>
 
-              <div className="pt-4 mt-4 border-t border-[#383838] flex items-center justify-between">
-                <div className="text-xs">
-                  <div className="font-medium text-white">{currentUser.name}</div>
-                  <div className="text-[#9E9D96] flex items-center gap-1">
-                    <UserCheck className="w-3 h-3 text-[#B7F77C]" />
-                    <span>{currentUser.role}</span>
+              <div className="pt-4 mt-4 border-t border-white/12 flex items-center justify-between gap-2">
+                <div className="text-xs min-w-0">
+                  <div className="font-medium text-[#f9f0e5] truncate">{currentUser.name}</div>
+                  <div className="text-[#c9fcff]/80 flex items-center gap-1 truncate">
+                    <UserCheck className="w-3 h-3 text-[#ff4a22] shrink-0" />
+                    <span className="truncate">{currentUser.role}</span>
                   </div>
                 </div>
-                <button
-                  onClick={onSignOut}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#383838] text-xs text-white cursor-pointer"
-                >
+                <Button variant="primary" fillStyle="outline" size="xs" onClick={onSignOut}>
                   Sign out
-                </button>
+                </Button>
               </div>
               </motion.div>
             </div>
           )}
         </AnimatePresence>
 
-        {/* Main Background Top Bar with Collapse Sidebar Icon, Global Search, and Onboard/Import Actions */}
-        <div className="hidden md:flex items-center justify-between gap-4 px-6 sm:px-10 pt-4 pb-1 shrink-0">
-          <div className="flex items-center gap-3 shrink-0">
+        {/* Main Background Top Bar with Collapse Sidebar Icon, Breadcrumbs, Global Search, and Onboard/Import Actions */}
+        <div className="hidden md:flex items-center justify-between gap-4 px-6 sm:px-10 pt-4 pb-2 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={handleToggleSidebar}
               title={secondaryOpen ? 'Collapse sidebar' : 'Pin sidebar open'}
               aria-label={secondaryOpen ? 'Collapse sidebar' : 'Pin sidebar open'}
-              className="w-9 h-9 rounded-xl bg-white/80 hover:bg-white border border-[#E4E2DA] text-[#171717] flex items-center justify-center transition-all cursor-pointer shadow-2xs"
+              className="w-9.5 h-9.5 rounded-full bg-white/90 hover:bg-white border border-[#062b42]/16 hover:border-[#ff4a22] text-[#062b42] flex items-center justify-center transition-all cursor-pointer shadow-[0_2px_10px_rgba(6,43,66,0.06)] shrink-0"
             >
               {/* Sidebar Split-Panel Collapse Icon */}
               <svg
-                width="18"
-                height="18"
+                width="17"
+                height="17"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -1635,16 +1690,22 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
               </svg>
             </button>
 
-            {isAdminRole && (
-              <div className="flex items-center gap-2 text-xs">
-                <span className="font-semibold text-[#171717]">{institutionName}</span>
-                {isDeptAdmin && authorizedDept && (
-                  <span className="px-2 py-0.5 rounded-md bg-[#EDEAE0] border border-[#E4E2DA] text-[11px] font-mono-tabular font-semibold text-[#171717]">
-                    {authorizedDept.code}
-                  </span>
-                )}
-              </div>
-            )}
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#062b42] truncate">
+                <FlowerMark className="w-3 h-3 shrink-0" color="#ff4a22" />
+                <span className="truncate">{institutionName}</span>
+              </span>
+              {isDeptAdmin && authorizedDept && (
+                <span className="px-2 py-0.5 rounded-md bg-[#dddcff]/65 border border-[#5300ff]/18 text-[10.5px] font-mono-tabular font-semibold text-[#5300ff] shrink-0">
+                  {authorizedDept.code}
+                </span>
+              )}
+              <span className="text-[#062b42]/25 select-none hidden xl:inline">/</span>
+              <Breadcrumbs
+                className="hidden xl:flex"
+                items={[{ label: activeRouteLabel }]}
+              />
+            </div>
           </div>
 
           {/* Global Workspace Search Component */}
@@ -1657,66 +1718,74 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           {isAdminRole && (
             <div className="flex items-center gap-2 shrink-0">
               {isSuperAdmin && activeRoute !== 'super-admin' && (
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  fillStyle="filled"
+                  size="sm"
+                  leftIcon={<Building2 className="w-3.5 h-3.5 text-[#c9fcff]" />}
                   onClick={() => onNavigate('super-admin')}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#171717] hover:bg-[#2E2E2E] text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer shadow-2xs"
                 >
-                  <Building2 className="w-3.5 h-3.5 text-[#B7F77C]" />
-                  <span>Super Admin Console</span>
-                </button>
+                  Super Admin Console
+                </Button>
               )}
               {isCatalogManager && !isDeptAdmin && (
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  fillStyle="outline"
+                  size="sm"
+                  leftIcon={<Upload className="w-3.5 h-3.5" />}
                   onClick={() => setShowImportWizard(true)}
-                  className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#F7F6EF] border border-[#E4E2DA] text-xs font-medium text-[#171717] flex items-center gap-1.5 cursor-pointer shadow-2xs"
                   title="Universal CSV & Excel Data Importer"
                 >
-                  <Upload className="w-3.5 h-3.5 text-[#171717]" />
-                  <span>Import Data</span>
-                </button>
+                  Import Data
+                </Button>
               )}
             </div>
           )}
         </div>
 
-        <main className="flex-1 w-full max-w-[1340px] mx-auto px-6 sm:px-10 lg:px-12 py-6 lg:py-8">
+        <main className="flex-1 w-full max-w-[1360px] mx-auto px-6 sm:px-10 lg:px-12 py-6 lg:py-8">
           {isCatalogManager &&
             storeSnapshot.institutionProfile?.onboardingCompleted === false &&
             activeRoute !== 'super-admin' &&
             activeRoute !== 'home' && (
-              <div className="mb-5 p-3.5 rounded-xl bg-[#FFF8E6] border border-[#E8D36B] flex flex-wrap items-center justify-between gap-3 text-xs text-[#171717]">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Sliders className="w-4 h-4 text-[#856404] shrink-0" />
-                  <span className="font-medium">
-                    University setup incomplete — finish the 10-stage onboarding workflow to unlock optimization and publishing.
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowOnboardingModal(true)}
-                  className="px-3 py-1.5 rounded-lg bg-[#171717] text-white font-semibold hover:bg-[#2E2E2E] cursor-pointer shrink-0"
-                >
-                  Resume Setup
-                </button>
+              <div className="mb-5">
+                <StatusCard
+                  status="warning"
+                  title="University setup incomplete"
+                  description="Finish the 10-stage onboarding workflow to unlock optimization and publishing."
+                  action={
+                    <Button
+                      variant="primary"
+                      fillStyle="outline"
+                      size="xs"
+                      onClick={() => setShowOnboardingModal(true)}
+                    >
+                      Resume Setup
+                    </Button>
+                  }
+                />
               </div>
             )}
           {workspaceLoadState.error && !workspaceLoadState.isLoading && (
-            <div className="mb-5 p-3.5 rounded-xl bg-[#FDE8E8] border border-[#F5B5B5] flex flex-wrap items-center justify-between gap-3 text-xs text-[#8B1E1E]">
-              <div className="flex items-center gap-2 min-w-0">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span className="truncate font-medium">{workspaceLoadState.error}</span>
-              </div>
-              {onRetryWorkspaceSync && (
-                <button
-                  type="button"
-                  onClick={onRetryWorkspaceSync}
-                  className="px-3 py-1.5 rounded-lg bg-white border border-[#F5B5B5] text-[#8B1E1E] font-semibold hover:bg-[#FFF5F5] cursor-pointer shrink-0"
-                >
-                  Retry Sync
-                </button>
-              )}
+            <div className="mb-5">
+              <StatusCard
+                status="error"
+                title="Workspace sync failed"
+                description={workspaceLoadState.error}
+                action={
+                  onRetryWorkspaceSync ? (
+                    <Button
+                      variant="destructive"
+                      fillStyle="outline"
+                      size="xs"
+                      onClick={onRetryWorkspaceSync}
+                    >
+                      Retry Sync
+                    </Button>
+                  ) : undefined
+                }
+              />
             </div>
           )}
           <AnimatePresence mode="wait" initial={false}>

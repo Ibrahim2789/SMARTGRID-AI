@@ -19,7 +19,7 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
       role="status"
       aria-live="polite"
       aria-busy="true"
-      className="fixed inset-0 z-50 bg-[#F7F6EF] flex flex-col items-center justify-center px-6"
+      className="fixed inset-0 z-50 bg-[#f9f0e5] flex flex-col items-center justify-center px-6"
     >
       <motion.div
         initial={{ opacity: 0, y: 8, scale: 0.98 }}
@@ -30,10 +30,10 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
         <SmartGridLogo size="lg" theme="light" />
 
         <div className="w-full space-y-2.5">
-          <div className="w-full h-1 rounded-full bg-[#E4E2DA] overflow-hidden">
-            <div className="h-full rounded-full bg-[#171717] sg-indeterminate-bar" />
+          <div className="w-full h-1.5 rounded-full bg-[#062b42]/12 overflow-hidden">
+            <div className="h-full rounded-full bg-[#ff4a22] sg-indeterminate-bar" />
           </div>
-          <p className="text-xs font-medium text-[#77766F] tracking-tight">
+          <p className="text-xs font-medium text-[#062b42]/65 tracking-tight">
             {statusLabel}
           </p>
         </div>

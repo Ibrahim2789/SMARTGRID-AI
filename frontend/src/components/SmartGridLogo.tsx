@@ -82,38 +82,38 @@ export const SmartGridLogo: React.FC<SmartGridLogoProps> = ({
   const isDarkSurface = theme === 'dark' || theme === 'mono-dark';
   const isMono = theme === 'mono-light' || theme === 'mono-dark';
 
-  // Tile & block palette
+  // Tile & block palette anchored to Jemini visual system (#062b42, #ff4a22, #c9fcff, #f9f0e5)
   const tileFill =
     theme === 'mono-dark'
-      ? '#FFFFFF'
+      ? '#f9f0e5'
       : theme === 'dark'
-      ? '#202020'
-      : '#171717';
+      ? '#09334d'
+      : '#062b42';
 
   const tileStroke =
     theme === 'mono-dark'
-      ? '#E4E2DA'
+      ? 'rgba(6,43,66,0.16)'
       : theme === 'dark'
-      ? '#383838'
-      : '#2E2E2E';
+      ? 'rgba(201,252,255,0.2)'
+      : 'rgba(249,240,229,0.12)';
 
   const horizontalSpanFill = isMono
     ? theme === 'mono-dark'
-      ? '#171717'
-      : '#FFFFFF'
-    : '#F7F6EF';
+      ? '#062b42'
+      : '#f9f0e5'
+    : '#f9f0e5';
 
   const verticalSpanFill = isMono
     ? theme === 'mono-dark'
-      ? '#171717'
-      : '#FFFFFF'
-    : '#B8EEEE';
+      ? '#062b42'
+      : '#f9f0e5'
+    : '#c9fcff';
 
   const centerNodeFill = isMono
     ? theme === 'mono-dark'
-      ? '#171717'
-      : '#FFFFFF'
-    : '#B7F77C';
+      ? '#062b42'
+      : '#f9f0e5'
+    : '#ff4a22';
 
   const iconMark = (
     <svg
@@ -203,22 +203,22 @@ export const SmartGridLogo: React.FC<SmartGridLogoProps> = ({
       <span className="flex flex-col justify-center min-w-0 leading-none">
         <span className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
           <span
-            className={`font-sans font-bold tracking-[-0.025em] leading-none ${cfg.wordmarkClass} ${
-              isDarkSurface ? 'text-white' : 'text-[#171717]'
+            className={`font-sans font-bold tracking-[-0.03em] leading-none ${cfg.wordmarkClass} ${
+              isDarkSurface ? 'text-[#f9f0e5]' : 'text-[#062b42]'
             }`}
           >
             SmartGrid
           </span>
           {showAiBadge && (
             <span
-              className={`font-sans font-semibold tracking-[-0.01em] leading-none ${cfg.aiClass} ${
+              className={`font-sans font-bold tracking-[-0.015em] leading-none ${cfg.aiClass} ${
                 isMono
                   ? isDarkSurface
-                    ? 'text-white/80'
-                    : 'text-[#171717]/80'
+                    ? 'text-[#f9f0e5]/80'
+                    : 'text-[#062b42]/80'
                   : isDarkSurface
-                  ? 'text-[#B8EEEE]'
-                  : 'text-[#57564F]'
+                  ? 'text-[#c9fcff]'
+                  : 'text-[#ff4a22]'
               }`}
             >
               AI
@@ -228,7 +228,7 @@ export const SmartGridLogo: React.FC<SmartGridLogoProps> = ({
         {subtitle && (
           <span
             className={`font-sans font-medium tracking-normal truncate mt-1 ${cfg.subtitleClass} ${
-              isDarkSurface ? 'text-[#9E9D96]' : 'text-[#77766F]'
+              isDarkSurface ? 'text-[#f9f0e5]/60' : 'text-[#062b42]/60'
             }`}
           >
             {subtitle}

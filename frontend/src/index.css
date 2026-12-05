@@ -1,45 +1,156 @@
 @import "tailwindcss";
 
 @theme {
-  --color-brand: #171717;
-  --color-brand-hover: #2E2E2E;
-  --color-surface: #FFFFFF;
-  --color-subtle: #F7F6EF;
-  --color-primary: #171717;
-  --color-secondary: #77766F;
-  --color-tertiary: #9E9D96;
-  --color-border: #E4E2DA;
+  /* ============================================================================
+     SmartGrid AI — Unified Tailwind v4 Theme Tokens
+     ============================================================================ */
+  --color-brand: #ff4a22;
+  --color-brand-hover: #e63b14;
+  --color-navy: #062b42;
+  --color-violet: #5300ff;
+  --color-cyan: #c9fcff;
+  --color-pink: #ff9cdd;
+  --color-lavender: #dddcff;
+  --color-teal: #22595c;
+
+  --color-surface: #ffffff;
+  --color-subtle: #f9f0e5;
+  --color-muted: #f3e6d6;
+  --color-primary: #062b42;
+  --color-secondary: rgba(6, 43, 66, 0.72);
+  --color-tertiary: rgba(6, 43, 66, 0.54);
+  --color-border: rgba(6, 43, 66, 0.14);
+
+  --font-display: 'Anton', 'Arial Narrow', Impact, sans-serif;
   --font-serif: 'Newsreader', Georgia, Cambria, "Times New Roman", Times, serif;
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: 'IBM Plex Mono', monospace;
 }
 
 :root {
-  /* StudyFetch Visual Identity Tokens */
-  --app-background: #F7F6EF;
-  --sidebar-primary: #171717;
-  --sidebar-secondary: #292929;
-  --sidebar-active: #383838;
-  --surface: #FFFFFF;
-  --surface-muted: #EDEAE0;
-  --text-primary: #171717;
-  --text-secondary: #77766F;
-  --border: #E4E2DA;
+  /* ============================================================================
+     SmartGrid AI — Centralized Design Token System
+     Source of Truth: Public Landing Page & Auth Experience (Jemini-Inspired SaaS)
+     ============================================================================ */
 
-  /* StudyFetch Pastel Accent System */
-  --accent-cyan: #B8EEEE;
-  --accent-lavender: #F2D8FA;
-  --accent-mint: #B8F2E6;
-  --accent-lime: #B7F77C;
-  --accent-mustard: #E8D36B;
+  /* Brand & Palette */
+  --sg-orange: #ff4a22;
+  --sg-orange-hover: #e63b14;
+  --sg-navy: #062b42;
+  --sg-navy-elevated: #0a3652;
+  --sg-navy-hover: #0d4163;
+  --sg-violet: #5300ff;
+  --sg-cyan: #c9fcff;
+  --sg-pink: #ff9cdd;
+  --sg-lavender: #dddcff;
+  --sg-teal: #22595c;
+  --sg-cream: #f9f0e5;
+  --sg-cream-muted: #f3e6d6;
+  --sg-white: #ffffff;
+
+  /* Background & Surface Tokens */
+  --sg-bg-canvas: #f9f0e5;
+  --sg-bg-subtle: #f3e6d6;
+  --sg-surface: #ffffff;
+  --sg-surface-cream: #fcf7f1;
+  --sg-surface-tint: rgba(249, 240, 229, 0.58);
+  --sg-sidebar-rail: #062b42;
+  --sg-sidebar-panel: #09334d;
+  --sg-sidebar-active: rgba(255, 255, 255, 0.13);
+
+  /* Text Hierarchy */
+  --sg-text-primary: #062b42;
+  --sg-text-secondary: rgba(6, 43, 66, 0.74);
+  --sg-text-muted: rgba(6, 43, 66, 0.56);
+  --sg-text-inverse: #f9f0e5;
+  --sg-text-on-brand: #f9f0e5;
+
+  /* Borders & Dividers */
+  --sg-border-subtle: rgba(6, 43, 66, 0.12);
+  --sg-border-default: rgba(6, 43, 66, 0.18);
+  --sg-border-strong: rgba(6, 43, 66, 0.30);
+  --sg-border-focus: #ff4a22;
+
+  /* Semantic Status Colors */
+  --sg-success-bg: #dcfce7;
+  --sg-success-border: rgba(22, 163, 74, 0.36);
+  --sg-success-text: #14532d;
+  --sg-success-solid: #16a34a;
+
+  --sg-warning-bg: #fef3c7;
+  --sg-warning-border: rgba(217, 119, 6, 0.40);
+  --sg-warning-text: #92400e;
+  --sg-warning-solid: #d97706;
+
+  --sg-error-bg: #fee2e2;
+  --sg-error-border: rgba(220, 38, 38, 0.38);
+  --sg-error-text: #991b1b;
+  --sg-error-solid: #dc2626;
+
+  --sg-info-bg: #dddcff;
+  --sg-info-border: rgba(83, 0, 255, 0.25);
+  --sg-info-text: #062b42;
+  --sg-info-solid: #5300ff;
 
   /* Typography */
-  --font-serif: 'Newsreader', Georgia, Cambria, "Times New Roman", Times, serif;
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-mono: 'IBM Plex Mono', monospace;
+  --sg-font-display: 'Anton', 'Arial Narrow', Impact, sans-serif;
+  --sg-font-serif: 'Newsreader', Georgia, Cambria, "Times New Roman", Times, serif;
+  --sg-font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --sg-font-mono: 'IBM Plex Mono', monospace;
 
-  /* Apple-Inspired Motion Curves */
-  --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-apple-spring: cubic-bezier(0.16, 1, 0.3, 1);
+  /* Radii Scale */
+  --sg-radius-xs: 8px;
+  --sg-radius-sm: 12px;
+  --sg-radius-md: 16px;
+  --sg-radius-lg: 22px;
+  --sg-radius-xl: 28px;
+  --sg-radius-pill: 9999px;
+
+  /* Shadows */
+  --sg-shadow-xs: 0 2px 10px -4px rgba(6, 43, 66, 0.10);
+  --sg-shadow-sm: 0 8px 24px -12px rgba(6, 43, 66, 0.14);
+  --sg-shadow-md: 0 18px 44px -20px rgba(6, 43, 66, 0.20);
+  --sg-shadow-lg: 0 28px 72px -28px rgba(6, 43, 66, 0.26);
+  --sg-shadow-floating: 0 6px 22px rgba(6, 43, 66, 0.08);
+
+  /* Motion & Focus */
+  --sg-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --sg-ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+  --sg-duration-fast: 160ms;
+  --sg-duration-base: 260ms;
+  --sg-duration-fill: 400ms;
+  --sg-focus-ring: 0 0 0 3px rgba(255, 74, 34, 0.18);
+
+  /* Z-Index Scale */
+  --sg-z-sidebar: 30;
+  --sg-z-rail: 40;
+  --sg-z-dropdown: 50;
+  --sg-z-modal: 90;
+  --sg-z-toast: 140;
+
+  /* Legacy Variable Aliases (preserves full compatibility with existing stylesheets/dashboards) */
+  --app-background: var(--sg-bg-canvas);
+  --sidebar-primary: var(--sg-sidebar-rail);
+  --sidebar-secondary: var(--sg-sidebar-panel);
+  --sidebar-active: var(--sg-sidebar-active);
+  --surface: var(--sg-surface);
+  --surface-muted: var(--sg-bg-subtle);
+  --text-primary: var(--sg-text-primary);
+  --text-secondary: var(--sg-text-secondary);
+  --border: var(--sg-border-subtle);
+
+  --accent-cyan: var(--sg-cyan);
+  --accent-lavender: var(--sg-lavender);
+  --accent-mint: #d8f8ee;
+  --accent-lime: #c9fcff;
+  --accent-mustard: #ffe7c2;
+
+  --font-serif: var(--sg-font-serif);
+  --font-sans: var(--sg-font-sans);
+  --font-mono: var(--sg-font-mono);
+
+  --ease-apple: var(--sg-ease);
+  --ease-apple-spring: var(--sg-ease-spring);
 }
 
 @layer base {
@@ -48,9 +159,9 @@
   }
 
   body {
-    background-color: var(--app-background);
-    color: var(--text-primary);
-    font-family: var(--font-sans);
+    background-color: var(--sg-bg-canvas);
+    color: var(--sg-text-primary);
+    font-family: var(--sg-font-sans);
     font-size: 14px;
     line-height: 1.5;
     -webkit-font-smoothing: antialiased;
@@ -59,8 +170,9 @@
   }
 
   h1, h2, h3, h4, h5, h6, .font-serif-editorial {
-    font-family: var(--font-serif);
-    letter-spacing: -0.015em;
+    font-family: var(--sg-font-serif);
+    letter-spacing: -0.02em;
+    color: var(--sg-text-primary);
   }
 
   /* Prevent icons from shrinking, stretching, or collapsing inside flex/grid layouts */
@@ -71,221 +183,300 @@
 
 @layer components {
   .font-serif-editorial {
-    font-family: var(--font-serif);
+    font-family: var(--sg-font-serif);
   }
 
   .font-mono-tabular {
-    font-family: var(--font-mono);
+    font-family: var(--sg-font-mono);
     font-variant-numeric: tabular-nums;
   }
 
-  /* Minimal Black & White Controls with Tactile Apple Response */
+  /* ============================================================================
+     Jemini-Inspired Horizontal Sweep Fill Buttons (.btn-primary & .btn-secondary)
+     Preserves existing class names while enforcing the landing/auth fill animation.
+     ============================================================================ */
   .btn-primary {
-    background-color: #171717;
-    color: #FFFFFF;
-    font-weight: 600;
-    font-size: 13px;
-    height: 38px;
-    padding: 0 16px;
-    border-radius: 10px;
-    border: 1px solid #171717;
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    background-color: transparent;
+    color: var(--sg-orange);
+    font-family: var(--sg-font-sans);
+    font-weight: 500;
+    font-size: 13.5px;
+    letter-spacing: -0.02em;
+    height: 40px;
+    padding: 0 18px;
+    border-radius: var(--sg-radius-pill);
+    border: 1.5px solid var(--sg-orange);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 8px;
     line-height: 1.2;
+    white-space: nowrap;
     transition:
-      background-color 220ms var(--ease-apple),
-      transform 180ms var(--ease-apple),
-      box-shadow 220ms var(--ease-apple);
+      color var(--sg-duration-base) var(--sg-ease),
+      border-color var(--sg-duration-base) var(--sg-ease),
+      transform var(--sg-duration-fast) var(--sg-ease),
+      box-shadow var(--sg-duration-base) var(--sg-ease);
     cursor: pointer;
     will-change: transform;
   }
 
-  .btn-primary:hover:not(:disabled) {
-    background-color: #2A2A2A;
-    box-shadow: 0 4px 12px -2px rgba(23, 23, 23, 0.16);
+  .btn-primary::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: 112%;
+    z-index: -1;
+    background-color: var(--sg-orange);
+    transform: translateX(-104%);
+    transition: transform var(--sg-duration-fill) var(--sg-ease);
+  }
+
+  .btn-primary:hover:not(:disabled),
+  .btn-primary:focus-visible:not(:disabled) {
+    color: var(--sg-cream);
+    box-shadow: 0 10px 24px -10px rgba(255, 74, 34, 0.45);
+  }
+
+  .btn-primary:hover:not(:disabled)::before,
+  .btn-primary:focus-visible:not(:disabled)::before {
+    transform: translateX(0);
+  }
+
+  .btn-primary:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px var(--sg-navy);
   }
 
   .btn-primary:active:not(:disabled) {
     transform: scale(0.97);
-    box-shadow: none;
   }
 
   .btn-primary:disabled {
-    background-color: #EDEAE0;
-    border-color: #E4E2DA;
-    color: #77766F;
+    opacity: 0.48;
     cursor: not-allowed;
   }
 
   .btn-secondary {
-    background-color: #FFFFFF;
-    color: #171717;
-    font-weight: 600;
-    font-size: 13px;
-    height: 38px;
-    padding: 0 14px;
-    border-radius: 10px;
-    border: 1px solid #E4E2DA;
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    background-color: var(--sg-white);
+    color: var(--sg-navy);
+    font-family: var(--sg-font-sans);
+    font-weight: 500;
+    font-size: 13.5px;
+    letter-spacing: -0.02em;
+    height: 40px;
+    padding: 0 16px;
+    border-radius: var(--sg-radius-pill);
+    border: 1px solid rgba(6, 43, 66, 0.24);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 8px;
     line-height: 1.2;
+    white-space: nowrap;
     transition:
-      background-color 220ms var(--ease-apple),
-      border-color 220ms var(--ease-apple),
-      transform 180ms var(--ease-apple),
-      box-shadow 220ms var(--ease-apple);
+      color var(--sg-duration-base) var(--sg-ease),
+      border-color var(--sg-duration-base) var(--sg-ease),
+      transform var(--sg-duration-fast) var(--sg-ease),
+      box-shadow var(--sg-duration-base) var(--sg-ease);
     cursor: pointer;
     will-change: transform;
   }
 
-  .btn-secondary:hover:not(:disabled) {
-    background-color: #F7F6EF;
-    border-color: #171717;
-    box-shadow: 0 2px 8px -2px rgba(23, 23, 23, 0.08);
+  .btn-secondary::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: 112%;
+    z-index: -1;
+    background-color: var(--sg-navy);
+    transform: translateX(-104%);
+    transition: transform var(--sg-duration-fill) var(--sg-ease);
+  }
+
+  .btn-secondary:hover:not(:disabled),
+  .btn-secondary:focus-visible:not(:disabled) {
+    color: var(--sg-cream);
+    border-color: var(--sg-navy);
+    box-shadow: var(--sg-shadow-sm);
+  }
+
+  .btn-secondary:hover:not(:disabled)::before,
+  .btn-secondary:focus-visible:not(:disabled)::before {
+    transform: translateX(0);
+  }
+
+  .btn-secondary:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px var(--sg-violet);
   }
 
   .btn-secondary:active:not(:disabled) {
     transform: scale(0.97);
-    box-shadow: none;
   }
 
   .btn-secondary:disabled {
-    opacity: 0.5;
+    opacity: 0.48;
     cursor: not-allowed;
   }
 
-  /* Reusable StudyFetch Card Variants */
+  /* ============================================================================
+     Unified Card Variants (Aligned with Jemini Editorial & Navy/Cream System)
+     ============================================================================ */
   .sf-card-white {
-    background-color: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 14px;
+    background-color: var(--sg-surface);
+    border: 1px solid var(--sg-border-subtle);
+    border-radius: var(--sg-radius-lg);
+    box-shadow: var(--sg-shadow-xs);
     transition:
-      border-color 240ms var(--ease-apple),
-      transform 240ms var(--ease-apple),
-      box-shadow 260ms var(--ease-apple);
+      border-color var(--sg-duration-base) var(--sg-ease),
+      transform var(--sg-duration-base) var(--sg-ease),
+      box-shadow var(--sg-duration-base) var(--sg-ease);
   }
 
   .sf-card-white:hover {
-    border-color: #CFCBC0;
+    border-color: var(--sg-border-default);
   }
 
   .sf-card-charcoal {
-    background-color: #171717;
-    color: #FFFFFF;
-    border: 1px solid #292929;
-    border-radius: 16px;
+    background-color: var(--sg-navy);
+    color: var(--sg-cream);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: var(--sg-radius-lg);
+    box-shadow: var(--sg-shadow-md);
     transition:
-      border-color 240ms var(--ease-apple),
-      transform 240ms var(--ease-apple),
-      box-shadow 260ms var(--ease-apple);
+      border-color var(--sg-duration-base) var(--sg-ease),
+      transform var(--sg-duration-base) var(--sg-ease),
+      box-shadow var(--sg-duration-base) var(--sg-ease);
   }
 
   .sf-card-muted {
-    background-color: var(--surface-muted);
-    border: 1px solid var(--border);
-    border-radius: 14px;
+    background-color: var(--sg-surface-cream);
+    border: 1px solid var(--sg-border-subtle);
+    border-radius: var(--sg-radius-lg);
     transition:
-      border-color 240ms var(--ease-apple),
-      background-color 240ms var(--ease-apple);
+      border-color var(--sg-duration-base) var(--sg-ease),
+      background-color var(--sg-duration-base) var(--sg-ease);
   }
 
   .sf-card-stat {
-    background-color: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 12px;
+    background-color: var(--sg-surface);
+    border: 1px solid var(--sg-border-subtle);
+    border-radius: var(--sg-radius-md);
     padding: 16px;
+    box-shadow: var(--sg-shadow-xs);
     transition:
-      border-color 220ms var(--ease-apple),
-      transform 220ms var(--ease-apple),
-      box-shadow 240ms var(--ease-apple);
+      border-color var(--sg-duration-base) var(--sg-ease),
+      transform var(--sg-duration-base) var(--sg-ease),
+      box-shadow var(--sg-duration-base) var(--sg-ease);
   }
 
-  /* Pastel Feature Card Variants */
+  /* Brand Pastel Feature Surfaces */
   .sf-pastel-cyan {
-    background-color: var(--accent-cyan);
-    color: #171717;
-    border: 1px solid rgba(23, 23, 23, 0.08);
-    border-radius: 14px;
-    transition: transform 240ms var(--ease-apple), box-shadow 260ms var(--ease-apple), border-color 220ms var(--ease-apple);
+    background-color: var(--sg-cyan);
+    color: var(--sg-navy);
+    border: 1px solid rgba(6, 43, 66, 0.10);
+    border-radius: var(--sg-radius-lg);
+    transition: transform var(--sg-duration-base) var(--sg-ease), box-shadow var(--sg-duration-base) var(--sg-ease), border-color var(--sg-duration-base) var(--sg-ease);
   }
 
   .sf-pastel-lavender {
-    background-color: var(--accent-lavender);
-    color: #171717;
-    border: 1px solid rgba(23, 23, 23, 0.08);
-    border-radius: 14px;
-    transition: transform 240ms var(--ease-apple), box-shadow 260ms var(--ease-apple), border-color 220ms var(--ease-apple);
+    background-color: var(--sg-lavender);
+    color: var(--sg-navy);
+    border: 1px solid rgba(6, 43, 66, 0.10);
+    border-radius: var(--sg-radius-lg);
+    transition: transform var(--sg-duration-base) var(--sg-ease), box-shadow var(--sg-duration-base) var(--sg-ease), border-color var(--sg-duration-base) var(--sg-ease);
   }
 
   .sf-pastel-mint {
-    background-color: var(--accent-mint);
-    color: #171717;
-    border: 1px solid rgba(23, 23, 23, 0.08);
-    border-radius: 14px;
-    transition: transform 240ms var(--ease-apple), box-shadow 260ms var(--ease-apple), border-color 220ms var(--ease-apple);
+    background-color: #d8f8ee;
+    color: var(--sg-navy);
+    border: 1px solid rgba(6, 43, 66, 0.10);
+    border-radius: var(--sg-radius-lg);
+    transition: transform var(--sg-duration-base) var(--sg-ease), box-shadow var(--sg-duration-base) var(--sg-ease), border-color var(--sg-duration-base) var(--sg-ease);
   }
 
   .sf-pastel-lime {
-    background-color: var(--accent-lime);
-    color: #171717;
-    border: 1px solid rgba(23, 23, 23, 0.08);
-    border-radius: 14px;
-    transition: transform 240ms var(--ease-apple), box-shadow 260ms var(--ease-apple), border-color 220ms var(--ease-apple);
+    background-color: #e4fccf;
+    color: var(--sg-navy);
+    border: 1px solid rgba(6, 43, 66, 0.10);
+    border-radius: var(--sg-radius-lg);
+    transition: transform var(--sg-duration-base) var(--sg-ease), box-shadow var(--sg-duration-base) var(--sg-ease), border-color var(--sg-duration-base) var(--sg-ease);
   }
 
   .sf-pastel-mustard {
-    background-color: var(--accent-mustard);
-    color: #171717;
-    border: 1px solid rgba(23, 23, 23, 0.08);
-    border-radius: 14px;
-    transition: transform 240ms var(--ease-apple), box-shadow 260ms var(--ease-apple), border-color 220ms var(--ease-apple);
+    background-color: #ffe7c2;
+    color: var(--sg-navy);
+    border: 1px solid rgba(6, 43, 66, 0.10);
+    border-radius: var(--sg-radius-lg);
+    transition: transform var(--sg-duration-base) var(--sg-ease), box-shadow var(--sg-duration-base) var(--sg-ease), border-color var(--sg-duration-base) var(--sg-ease);
   }
 
-  /* Input Controls */
+  /* ============================================================================
+     Standardized Form Field Controls
+     ============================================================================ */
   .input-field {
-    height: 38px;
-    padding: 8px 12px;
-    background-color: #FFFFFF;
-    border: 1px solid #E4E2DA;
-    border-radius: 10px;
-    font-size: 13px;
-    color: #171717;
+    height: 40px;
+    padding: 8px 14px;
+    background-color: var(--sg-surface);
+    border: 1px solid var(--sg-border-default);
+    border-radius: var(--sg-radius-sm);
+    font-family: var(--sg-font-sans);
+    font-size: 13.5px;
+    color: var(--sg-text-primary);
     width: 100%;
     transition:
-      border-color 200ms var(--ease-apple),
-      box-shadow 220ms var(--ease-apple),
-      background-color 200ms var(--ease-apple);
+      border-color var(--sg-duration-fast) var(--sg-ease),
+      box-shadow var(--sg-duration-fast) var(--sg-ease),
+      background-color var(--sg-duration-fast) var(--sg-ease);
+  }
+
+  .input-field::placeholder {
+    color: rgba(6, 43, 66, 0.42);
+  }
+
+  .input-field:hover:not(:disabled) {
+    border-color: var(--sg-border-strong);
   }
 
   .input-field:focus {
     outline: none;
-    border-color: #171717;
-    box-shadow: 0 0 0 3px rgba(23, 23, 23, 0.08);
+    background-color: var(--sg-surface);
+    border-color: var(--sg-orange);
+    box-shadow: var(--sg-focus-ring);
   }
 
-  /* Dedicated Flex Container for Inputs with Icons (prevents icon/text overlap) */
+  /* Dedicated Flex Container for Inputs with Icons */
   .input-group-field {
     display: flex;
     align-items: center;
     gap: 10px;
-    height: 38px;
-    padding: 0 12px;
-    background-color: #FFFFFF;
-    border: 1px solid #E4E2DA;
-    border-radius: 10px;
+    height: 40px;
+    padding: 0 14px;
+    background-color: var(--sg-surface);
+    border: 1px solid var(--sg-border-default);
+    border-radius: var(--sg-radius-sm);
     width: 100%;
     transition:
-      border-color 200ms var(--ease-apple),
-      box-shadow 220ms var(--ease-apple);
+      border-color var(--sg-duration-fast) var(--sg-ease),
+      box-shadow var(--sg-duration-fast) var(--sg-ease),
+      background-color var(--sg-duration-fast) var(--sg-ease);
+  }
+
+  .input-group-field:hover {
+    border-color: var(--sg-border-strong);
   }
 
   .input-group-field:focus-within {
-    border-color: #171717;
-    box-shadow: 0 0 0 3px rgba(23, 23, 23, 0.08);
+    background-color: var(--sg-surface);
+    border-color: var(--sg-orange);
+    box-shadow: var(--sg-focus-ring);
   }
 
   .input-group-field input {
@@ -295,8 +486,13 @@
     background: transparent;
     border: 0;
     padding: 0;
-    font-size: 13px;
-    color: #171717;
+    font-family: var(--sg-font-sans);
+    font-size: 13.5px;
+    color: var(--sg-text-primary);
+  }
+
+  .input-group-field input::placeholder {
+    color: rgba(6, 43, 66, 0.42);
   }
 
   .input-group-field input:focus {
@@ -313,11 +509,11 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #D6D3C9;
+  background: rgba(6, 43, 66, 0.20);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #77766F;
+  background: rgba(6, 43, 66, 0.42);
 }
 
 @keyframes floatSubtle {
@@ -353,11 +549,11 @@
 @keyframes sgStepIconPulse {
   0%, 100% {
     transform: scale(1);
-    box-shadow: 0 0 0 0 rgba(183, 247, 124, 0.45);
+    box-shadow: 0 0 0 0 rgba(255, 74, 34, 0.40);
   }
   50% {
     transform: scale(1.06);
-    box-shadow: 0 0 0 8px rgba(183, 247, 124, 0);
+    box-shadow: 0 0 0 8px rgba(255, 74, 34, 0);
   }
 }
 
@@ -392,11 +588,11 @@
 }
 
 .animate-fadeIn {
-  animation: appleFadeUp 280ms var(--ease-apple) both;
+  animation: appleFadeUp 280ms var(--sg-ease) both;
 }
 
 .animate-scaleUp {
-  animation: appleScaleIn 260ms var(--ease-apple) both;
+  animation: appleScaleIn 260ms var(--sg-ease) both;
 }
 
 @keyframes sgSkeletonShimmer {
@@ -409,12 +605,12 @@
 }
 
 .sg-skeleton {
-  background-color: #EDEAE0;
+  background-color: #efdfcd;
   background-image: linear-gradient(
     90deg,
-    #EDEAE0 0%,
-    #F6F4EC 48%,
-    #EDEAE0 100%
+    #efdfcd 0%,
+    #f9f0e5 48%,
+    #efdfcd 100%
   );
   background-size: 200% 100%;
   animation: sgSkeletonShimmer 1.85s ease-in-out infinite;
@@ -434,7 +630,7 @@
 
 .sg-indeterminate-bar {
   width: 42%;
-  animation: sgIndeterminateBar 1.65s var(--ease-apple) infinite;
+  animation: sgIndeterminateBar 1.65s var(--sg-ease) infinite;
   will-change: transform;
 }
 
@@ -468,8 +664,8 @@
   }
 
   body {
-    background-color: #FFFFFF !important;
-    color: #171717 !important;
+    background-color: #ffffff !important;
+    color: #062b42 !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
@@ -485,14 +681,13 @@
   }
 
   .sf-card-white {
-    border-color: #CFCBC0 !important;
+    border-color: rgba(6, 43, 66, 0.25) !important;
     box-shadow: none !important;
   }
 }
 
 /* ============================================================================
-   SmartGrid AI — Scoped Public Website (Jemini.co Exact Visual System)
-   Strictly scoped to .sg-public-surface so authenticated dashboards remain untouched.
+   SmartGrid AI — Scoped Public Website & Auth Visual Utilities
    ============================================================================ */
 .sg-public-surface {
   --jm-cream: #f9f0e5;
@@ -508,11 +703,11 @@
 
   background-color: var(--jm-cream);
   color: var(--jm-navy);
-  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: var(--sg-font-sans);
 }
 
 .sg-jm-condensed {
-  font-family: 'Anton', 'Arial Narrow', Impact, sans-serif;
+  font-family: var(--sg-font-display);
   text-transform: uppercase;
   font-weight: 400;
   line-height: 0.84;
@@ -521,7 +716,7 @@
 }
 
 .sg-jm-serif {
-  font-family: 'Newsreader', Georgia, serif;
+  font-family: var(--sg-font-serif);
   font-weight: 300;
   letter-spacing: -0.035em;
   line-height: 1.12;
@@ -529,7 +724,7 @@
 }
 
 .sg-jm-sans {
-  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: var(--sg-font-sans);
   font-weight: 300;
   letter-spacing: -0.025em;
 }
@@ -558,4 +753,3 @@
     animation: none !important;
   }
 }
-

@@ -26,33 +26,33 @@ export const TableSkeleton: React.FC<TableSkeletonProps> = ({
       className={`space-y-4 animate-fadeIn ${className}`}
     >
       {showHeader && (
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[#E4E2DA]">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[#062b42]/12">
           <div className="space-y-2">
             <SkeletonBlock className="h-8 w-64 rounded-xl" />
             <SkeletonBlock className="h-3.5 w-36 rounded-md" />
           </div>
           <div className="flex items-center gap-2">
-            <SkeletonBlock className="h-9 w-32 rounded-[10px]" />
-            <SkeletonBlock className="h-9 w-36 rounded-[10px]" />
+            <SkeletonBlock className="h-9 w-32 rounded-full" />
+            <SkeletonBlock className="h-9 w-36 rounded-full" />
           </div>
         </div>
       )}
 
       <div className="sf-card-white overflow-hidden">
         {showToolbar && (
-          <div className="px-4 py-3.5 border-b border-[#E4E2DA] flex flex-wrap items-center justify-between gap-3">
+          <div className="px-4 py-3.5 border-b border-[#062b42]/12 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
-              <SkeletonBlock className="h-9 w-56 rounded-[10px]" />
-              <SkeletonBlock className="h-9 w-28 rounded-[10px]" />
-              <SkeletonBlock className="h-9 w-28 rounded-[10px]" />
+              <SkeletonBlock className="h-9 w-56 rounded-full" />
+              <SkeletonBlock className="h-9 w-28 rounded-xl" />
+              <SkeletonBlock className="h-9 w-28 rounded-xl" />
             </div>
-            <SkeletonBlock className="h-9 w-28 rounded-[10px]" />
+            <SkeletonBlock className="h-9 w-28 rounded-full" />
           </div>
         )}
 
-        <div className="divide-y divide-[#E4E2DA]">
+        <div className="divide-y divide-[#062b42]/10">
           {/* Table Header */}
-          <div className="px-5 py-3 bg-[#F7F6EF] grid grid-flow-col auto-cols-fr gap-4">
+          <div className="px-5 py-3 bg-[#f9f0e5]/75 grid grid-flow-col auto-cols-fr gap-4">
             {Array.from({ length: columns }).map((_, cIdx) => (
               <SkeletonBlock
                 key={`th-${cIdx}`}

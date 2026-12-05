@@ -329,21 +329,21 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
     <AnimatePresence>
       {isOpen && (
         <motion.div
-          initial={{ opacity: 0, y: -4 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -4 }}
+          initial={{ opacity: 0, y: -4, scale: 0.99 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -4, scale: 0.99 }}
           transition={{ duration: 0.16, ease: CALM_EASE }}
           role="listbox"
           aria-label="Search suggestions"
           className={
             variant === 'compact'
-              ? 'fixed left-4 right-4 top-16 z-50 bg-white border border-[#E4E2DA] rounded-xl shadow-xl overflow-hidden'
-              : 'absolute left-0 right-0 top-full mt-1.5 z-50 bg-white border border-[#E4E2DA] rounded-xl shadow-lg overflow-hidden'
+              ? 'fixed left-4 right-4 top-16 z-50 bg-white border border-[#062b42]/14 rounded-2xl shadow-[0_24px_60px_-18px_rgba(6,43,66,0.28)] overflow-hidden'
+              : 'absolute left-0 right-0 top-full mt-2 z-50 bg-white border border-[#062b42]/14 rounded-2xl shadow-[0_24px_60px_-18px_rgba(6,43,66,0.24)] overflow-hidden'
           }
         >
           {variant === 'compact' && (
-            <div className="px-3 py-2 border-b border-[#E4E2DA] bg-[#F7F6EF] flex items-center gap-2">
-              <Search className="w-3.5 h-3.5 text-[#77766F] shrink-0" />
+            <div className="px-3.5 py-2.5 border-b border-[#062b42]/10 bg-[#f9f0e5]/75 flex items-center gap-2">
+              <Search className="w-3.5 h-3.5 text-[#062b42]/55 shrink-0" />
               <input
                 ref={inputRef}
                 type="text"
@@ -351,7 +351,7 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
                 onChange={e => setQuery(e.target.value)}
                 onKeyDown={handleKeyDownInput}
                 placeholder="Search departments, cohorts, courses, faculty..."
-                className="w-full bg-transparent text-xs font-medium text-[#171717] placeholder:text-[#77766F] focus:outline-hidden"
+                className="w-full bg-transparent text-xs font-medium text-[#062b42] placeholder:text-[#062b42]/45 focus:outline-hidden"
               />
               {query && (
                 <button
@@ -360,7 +360,7 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
                     setQuery('');
                     inputRef.current?.focus();
                   }}
-                  className="p-0.5 text-[#77766F] hover:text-[#171717] cursor-pointer"
+                  className="p-0.5 text-[#062b42]/50 hover:text-[#062b42] cursor-pointer"
                   aria-label="Clear search"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -369,7 +369,7 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
             </div>
           )}
 
-          <div className="max-h-72 overflow-y-auto divide-y divide-[#F0EFEA]">
+          <div className="max-h-72 overflow-y-auto divide-y divide-[#062b42]/8">
             {searchResults.length > 0 ? (
               searchResults.map((item, idx) => {
                 const isSelected = idx === selectedIndex;
@@ -385,19 +385,25 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
                       item.onSelect();
                     }}
                     onMouseEnter={() => setSelectedIndex(idx)}
-                    className={`w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
-                      isSelected ? 'bg-[#F7F6EF]' : 'bg-white hover:bg-[#F7F6EF]/60'
+                    className={`w-full px-4 py-2.5 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                      isSelected ? 'bg-[#f9f0e5]/85' : 'bg-white hover:bg-[#f9f0e5]/50'
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className="text-[13px] font-medium text-[#171717] truncate">
+                      <div className="text-[13px] font-medium text-[#062b42] truncate">
                         {item.title}
                       </div>
-                      <div className="text-[11px] text-[#77766F] truncate mt-0.5">
+                      <div className="text-[11px] text-[#062b42]/60 truncate mt-0.5">
                         {item.subtitle}
                       </div>
                     </div>
-                    <span className="text-[11px] font-medium text-[#77766F] shrink-0 whitespace-nowrap">
+                    <span
+                      className={`text-[10.5px] font-mono-tabular font-medium px-2 py-0.5 rounded-md shrink-0 whitespace-nowrap ${
+                        isSelected
+                          ? 'bg-[#dddcff]/75 text-[#5300ff]'
+                          : 'bg-[#f9f0e5] text-[#062b42]/65'
+                      }`}
+                    >
                       {item.categoryLabel}
                     </span>
                   </button>
@@ -405,12 +411,12 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
               })
             ) : (
               <div className="px-4 py-6 text-center">
-                <div className="text-xs font-medium text-[#171717]">
+                <div className="text-xs font-medium text-[#062b42]">
                   {query.trim()
                     ? `No matching records for "${query.trim()}"`
                     : 'No catalog records yet'}
                 </div>
-                <div className="text-[11px] text-[#77766F] mt-1">
+                <div className="text-[11px] text-[#062b42]/55 mt-1">
                   {query.trim()
                     ? 'Try a department, cohort, course, instructor, or room.'
                     : 'Add or import academic data to search.'}
@@ -430,7 +436,7 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
           <button
             type="button"
             onClick={() => setIsOpen(prev => !prev)}
-            className="w-8 h-8 rounded-lg bg-[#292929] hover:bg-[#333333] border border-[#3E3E3E] text-[#C2C0B8] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+            className="w-8.5 h-8.5 rounded-full bg-[#09334d] hover:bg-[#ff4a22] border border-white/15 text-[#c9fcff] hover:text-[#f9f0e5] flex items-center justify-center transition-colors cursor-pointer"
             title="Search academic records"
             aria-label="Search academic records"
             aria-expanded={isOpen}
@@ -455,13 +461,17 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
         className="relative z-40 w-full max-w-md"
       >
         <div
-          className={`h-9 px-3 w-full rounded-xl border flex items-center gap-2 transition-colors ${
+          className={`h-10 px-3.5 w-full rounded-full border flex items-center gap-2 transition-all duration-200 ${
             isOpen
-              ? 'bg-white border-[#171717]'
-              : 'bg-[#F7F6EF] hover:bg-white border-[#E4E2DA]'
+              ? 'bg-white border-[#ff4a22] ring-2 ring-[#ff4a22]/15 shadow-[0_4px_18px_rgba(6,43,66,0.08)]'
+              : 'bg-white/85 hover:bg-white border-[#062b42]/16 shadow-[0_2px_10px_rgba(6,43,66,0.04)]'
           }`}
         >
-          <Search className="w-3.5 h-3.5 text-[#77766F] shrink-0" />
+          <Search
+            className={`w-3.5 h-3.5 shrink-0 transition-colors ${
+              isOpen ? 'text-[#ff4a22]' : 'text-[#062b42]/50'
+            }`}
+          />
           <input
             ref={inputRef}
             type="text"
@@ -475,20 +485,24 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
             placeholder="Search departments, cohorts, courses, faculty..."
             aria-label="Search institutional catalog"
             aria-expanded={isOpen}
-            className="w-full bg-transparent text-xs font-medium text-[#171717] placeholder:text-[#77766F] focus:outline-hidden"
+            className="w-full bg-transparent text-xs font-medium text-[#062b42] placeholder:text-[#062b42]/45 focus:outline-hidden"
           />
-          {query && (
+          {query ? (
             <button
               type="button"
               onClick={() => {
                 setQuery('');
                 inputRef.current?.focus();
               }}
-              className="p-0.5 text-[#77766F] hover:text-[#171717] rounded-sm cursor-pointer shrink-0"
+              className="p-0.5 text-[#062b42]/50 hover:text-[#062b42] rounded-full cursor-pointer shrink-0"
               aria-label="Clear search"
             >
               <X className="w-3.5 h-3.5" />
             </button>
+          ) : (
+            <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-md bg-[#f9f0e5] border border-[#062b42]/10 text-[10px] font-mono-tabular font-medium text-[#062b42]/55 shrink-0">
+              ⌘K
+            </kbd>
           )}
         </div>
 
