@@ -1,4 +1,5 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { AlertCircle, CheckCircle2, Info, AlertTriangle, X } from 'lucide-react';
 import { Button } from './Button';
@@ -313,38 +314,83 @@ export const Popover: React.FC<PopoverProps> = ({
 
 export interface TooltipProps {
   content: string;
-  side?: 'top' | 'bottom';
+  side?: 'top' | 'bottom' | 'right';
   children: React.ReactNode;
 }
 
 export const Tooltip: React.FC<TooltipProps> = ({ content, side = 'top', children }) => {
   const [visible, setVisible] = useState(false);
+  const triggerRef = useRef<HTMLSpanElement>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
+
+  const updatePosition = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (side === 'right') {
+      setCoords({ top: rect.top + rect.height / 2, left: rect.right + 10 });
+    } else if (side === 'top') {
+      setCoords({ top: rect.top - 8, left: rect.left + rect.width / 2 });
+    } else {
+      setCoords({ top: rect.bottom + 8, left: rect.left + rect.width / 2 });
+    }
+  }, [side]);
+
+  const showTooltip = () => {
+    updatePosition();
+    setVisible(true);
+  };
+
+  useEffect(() => {
+    if (!visible) return;
+    const handleReposition = () => updatePosition();
+    window.addEventListener('scroll', handleReposition, true);
+    window.addEventListener('resize', handleReposition);
+    return () => {
+      window.removeEventListener('scroll', handleReposition, true);
+      window.removeEventListener('resize', handleReposition);
+    };
+  }, [visible, updatePosition]);
+
+  const motionInitial =
+    side === 'right' ? { opacity: 0, x: -4 } : { opacity: 0, y: side === 'top' ? 4 : -4 };
+
+  const transformClass =
+    side === 'right'
+      ? '-translate-y-1/2'
+      : side === 'top'
+      ? '-translate-x-1/2 -translate-y-full'
+      : '-translate-x-1/2';
+
+  const tooltipNode = (
+    <AnimatePresence>
+      {visible && coords && (
+        <motion.span
+          role="tooltip"
+          initial={motionInitial}
+          animate={{ opacity: 1, x: 0, y: 0 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.14 }}
+          style={{ top: coords.top, left: coords.left }}
+          className={`pointer-events-none fixed ${transformClass} px-2.5 py-1 rounded-lg bg-[#062b42] border border-white/15 text-[#f9f0e5] text-[11px] font-medium whitespace-nowrap shadow-[0_12px_30px_-8px_rgba(6,43,66,0.45)] z-[90]`}
+        >
+          {content}
+        </motion.span>
+      )}
+    </AnimatePresence>
+  );
 
   return (
     <span
+      ref={triggerRef}
       className="relative inline-flex"
-      onMouseEnter={() => setVisible(true)}
+      onMouseEnter={showTooltip}
       onMouseLeave={() => setVisible(false)}
-      onFocus={() => setVisible(true)}
+      onFocus={showTooltip}
       onBlur={() => setVisible(false)}
     >
       {children}
-      <AnimatePresence>
-        {visible && (
-          <motion.span
-            role="tooltip"
-            initial={{ opacity: 0, y: side === 'top' ? 4 : -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.14 }}
-            className={`pointer-events-none absolute left-1/2 -translate-x-1/2 ${
-              side === 'top' ? 'bottom-full mb-2' : 'top-full mt-2'
-            } px-2.5 py-1 rounded-lg bg-[#062b42] text-[#f9f0e5] text-[11px] font-medium whitespace-nowrap shadow-md z-[70]`}
-          >
-            {content}
-          </motion.span>
-        )}
-      </AnimatePresence>
+      {typeof document !== 'undefined' ? createPortal(tooltipNode, document.body) : null}
     </span>
   );
 };
