@@ -24,6 +24,8 @@ import { SuperAdminDashboardPage } from './components/SuperAdminDashboardPage';
 import { UserManagementPage } from './components/UserManagementPage';
 import { ToastPopupHost, showAppPopup } from './components/ToastPopupHost';
 import { AppLoadingScreen } from './components/loading';
+import { DisruptionReschedulingPanel } from './components/DisruptionReschedulingPanel';
+import { Button, PageHeader } from './components/ui';
 import {
   AuthenticatedVotingUser,
   verifyBackendSession,
@@ -35,6 +37,7 @@ import {
 } from './services/votingApi';
 import { institutionalStore } from './data/store';
 import {
+  getAuthorizedDepartmentId,
   getNormalizedUserRole,
   isDepartmentAdminRole,
   isSuperAdminRole,
@@ -47,6 +50,7 @@ const VALID_ROUTES: RouteType[] = [
   'setup',
   'assignments',
   'generate',
+  'rescheduling',
   'timetables',
   'validation-reports',
   'feedback',
@@ -98,6 +102,7 @@ const ADMIN_ALLOWED_ROUTES: RouteType[] = [
   'setup',
   'assignments',
   'generate',
+  'rescheduling',
   'timetables',
   'validation-reports',
   'feedback',
@@ -605,6 +610,37 @@ export default function App() {
 
       {isAdmin && effectiveRoute === 'generate' && (
         <GenerateScreen onNavigate={handleNavigate} currentUser={currentUser} />
+      )}
+
+      {isAdmin && effectiveRoute === 'rescheduling' && (
+        <div className="space-y-6">
+          <PageHeader
+            kicker="Minimal-Perturbation Recovery"
+            title="Disruption Rescheduling"
+            subtitle="Report unexpected faculty absences, room outages, or cohort adjustments and synthesize minimal-change repairs with Tabu Search."
+            actions={
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Button variant="secondary" size="sm" onClick={() => handleNavigate('timetables')}>
+                  Timetable Matrix
+                </Button>
+                <Button variant="secondary" size="sm" onClick={() => handleNavigate('validation-reports')}>
+                  Validation Reports
+                </Button>
+              </div>
+            }
+          />
+          <DisruptionReschedulingPanel
+            currentUser={currentUser}
+            selectedDeptId={
+              isDepartmentAdminRole(currentUser) && getAuthorizedDepartmentId(currentUser)
+                ? getAuthorizedDepartmentId(currentUser)
+                : 'ALL'
+            }
+            onApprovedRefresh={() => {
+              if (currentUser) void hydrateBackendWorkspace(currentUser);
+            }}
+          />
+        </div>
       )}
 
       {isAdmin && effectiveRoute === 'validation-reports' && (

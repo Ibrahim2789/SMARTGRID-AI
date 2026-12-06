@@ -7,14 +7,23 @@ import {
   Download,
   Building2,
   ShieldCheck,
-  Search,
-  X,
   Clock,
-  Calendar,
-  Lock
+  Calendar
 } from 'lucide-react';
 import { showAppPopup } from './ToastPopupHost';
-import { PageSkeleton, InlineButtonLoader } from './loading';
+import { PageSkeleton } from './loading';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  ConfirmDialog,
+  EmptyState,
+  PageHeader,
+  SearchInput,
+  Select,
+  Switch
+} from './ui';
 import {
   AuthenticatedVotingUser,
   getStoredUser,
@@ -203,328 +212,285 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   return (
     <div className="space-y-8">
       {/* 1. PAGE HEADING */}
-      <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-[#E4E2DA]">
-        <div>
-          <h1 className="font-serif-editorial text-3xl sm:text-4xl text-[#171717] tracking-tight">
-            Workspace Settings
-          </h1>
-          <p className="text-xs sm:text-sm text-[#77766F] mt-1">
-            {name} · {isAdmin ? currentUser?.role || 'Registrar' : `Read-Only (${currentUser?.role})`}
-          </p>
-        </div>
+      <PageHeader
+        kicker={`${name || 'University'} · ${isAdmin ? currentUser?.role || 'Registrar' : `Read-Only (${currentUser?.role})`}`}
+        title="Workspace Settings"
+        subtitle="Manage institutional profile metadata, conflict-sweep rules, JSON backups, and live audit logs."
+        actions={
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => onNavigate('academic-config')}
+              leftIcon={<Clock className="w-3.5 h-3.5" />}
+            >
+              Academic Config
+            </Button>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => onNavigate('academic-config')}
-            className="btn-secondary text-xs h-9 px-3.5"
-          >
-            <Clock className="w-3.5 h-3.5" />
-            <span>Academic Config</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('timetables')}
-            className="btn-primary text-xs h-9 px-3.5"
-          >
-            <Calendar className="w-3.5 h-3.5" />
-            <span>View Timetables</span>
-          </button>
-        </div>
-      </header>
+            <Button
+              variant="primary"
+              fillStyle="filled"
+              size="sm"
+              onClick={() => onNavigate('timetables')}
+              leftIcon={<Calendar className="w-3.5 h-3.5" />}
+            >
+              View Timetables
+            </Button>
+          </div>
+        }
+      />
 
       {/* Role-Based Access Notice for Non-Admin Users */}
       {!isAdmin && (
-        <div className="p-4 rounded-2xl bg-[#F2D8FA]/60 border border-[#DFB9EC] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <Lock className="w-4 h-4 text-[#171717] shrink-0 mt-0.5" />
-            <div className="space-y-0.5">
-              <div className="text-xs font-semibold text-[#171717]">
-                Read-Only Workspace Settings ({currentUser?.role})
-              </div>
-              <p className="text-xs text-[#77766F]">
-                Only authorized administrators (Registrar / Admin) can modify institutional settings.
-              </p>
-            </div>
-          </div>
-
-        </div>
+        <Alert
+          variant="info"
+          title={`Read-Only Workspace Settings (${currentUser?.role})`}
+        >
+          Only authorized administrators (Registrar / Admin) can modify institutional settings.
+        </Alert>
       )}
 
       {/* Confirm Factory Reset Modal */}
-      {showResetConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 space-y-4 border border-[#E4E2DA]">
-            <div className="flex items-center justify-between">
-              <h3 className="font-serif-editorial text-xl text-[#171717]">
-                Reset all workspace data?
-              </h3>
-              <button
-                onClick={() => setShowResetConfirm(false)}
-                className="text-[#77766F] hover:text-[#171717] p-1 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <p className="text-xs text-[#77766F] leading-relaxed">
-              This will clear all rooms, courses, faculty, cohorts, academic timings, and timetable builds back to a clean blank baseline.
-            </p>
-            <div className="flex justify-end gap-2.5 pt-3 border-t border-[#E4E2DA]">
-              <button
-                type="button"
-                disabled={isResettingWorkspace}
-                onClick={() => setShowResetConfirm(false)}
-                className="btn-secondary text-xs h-9 disabled:opacity-60 disabled:cursor-not-allowed"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={isResettingWorkspace}
-                onClick={handleConfirmReset}
-                className="btn-primary text-xs h-9 disabled:opacity-60 disabled:cursor-not-allowed"
-              >
-                <InlineButtonLoader loading={isResettingWorkspace} loadingText="Resetting...">
-                  <span>Confirm Factory Reset</span>
-                </InlineButtonLoader>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDialog
+        open={showResetConfirm}
+        onClose={() => {
+          if (!isResettingWorkspace) setShowResetConfirm(false);
+        }}
+        onConfirm={handleConfirmReset}
+        title="Reset all workspace data?"
+        description="This will clear all rooms, courses, faculty, cohorts, academic timings, and timetable builds back to a clean blank baseline."
+        confirmLabel="Confirm Factory Reset"
+        destructive
+        loading={isResettingWorkspace}
+      />
 
       {workspaceLoad.isLoading && !profile?.name && store.auditLogs.length === 0 ? (
         <PageSkeleton cards={2} columns={2} showHeaderActions={false} />
       ) : (
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left (6 cols): Institutional Profile Form */}
-        <div className="lg:col-span-6 space-y-6">
-          <form onSubmit={handleSaveProfile} className="sf-card-white p-5 sm:p-6 space-y-5">
-            <div className="flex items-center justify-between border-b border-[#E4E2DA] pb-3">
-              <div className="flex items-center gap-2">
-                <Building2 className="w-4 h-4 text-[#171717]" />
-                <h2 className="font-serif-editorial text-xl text-[#171717]">
-                  Institution Profile
-                </h2>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                  Institution Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  disabled={!isAdmin}
-                  value={name}
-                  onChange={e => setName(e.target.value)}
-                  className="input-field text-xs disabled:opacity-60"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                  Campus Code
-                </label>
-                <input
-                  type="text"
-                  required
-                  disabled={!isAdmin}
-                  value={campusCode}
-                  onChange={e => setCampusCode(e.target.value)}
-                  className="input-field text-xs font-mono-tabular disabled:opacity-60"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                Accreditation Authority
-              </label>
-              <input
-                type="text"
-                required
-                disabled={!isAdmin}
-                value={accreditation}
-                onChange={e => setAccreditation(e.target.value)}
-                className="input-field text-xs disabled:opacity-60"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                  Chief Registrar Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  disabled={!isAdmin}
-                  value={registrarName}
-                  onChange={e => setRegistrarName(e.target.value)}
-                  className="input-field text-xs disabled:opacity-60"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                  Registrar Contact Email
-                </label>
-                <input
-                  type="email"
-                  required
-                  disabled={!isAdmin}
-                  value={registrarEmail}
-                  onChange={e => setRegistrarEmail(e.target.value)}
-                  className="input-field text-xs font-mono-tabular disabled:opacity-60"
-                />
-              </div>
-            </div>
-
-            <div className="pt-4 border-t border-[#E4E2DA] flex items-center justify-between gap-4">
-              <div className="text-xs font-semibold text-[#171717]">
-                Auto-Sweep on Slot Edit
-              </div>
-              <button
-                type="button"
-                disabled={!isAdmin}
-                onClick={() => setAutoConflictSweep(!autoConflictSweep)}
-                aria-label="Auto-Sweep on Slot Edit"
-                className={`w-10 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer shrink-0 disabled:opacity-60 ${
-                  autoConflictSweep ? 'bg-[#171717]' : 'bg-[#D6D3C9]'
-                }`}
-              >
-                <div
-                  className={`bg-white w-4 h-4 rounded-full transition-transform ${
-                    autoConflictSweep ? 'translate-x-4' : 'translate-x-0'
-                  }`}
-                />
-              </button>
-            </div>
-
-            <div className="flex justify-between items-center pt-3 border-t border-[#E4E2DA]">
-              <button
-                type="button"
-                disabled={isExporting}
-                onClick={handleExportJSON}
-                className="btn-secondary text-xs h-9 px-3.5 disabled:opacity-60 disabled:cursor-not-allowed"
-              >
-                <InlineButtonLoader loading={isExporting} loadingText="Exporting...">
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Export</span>
-                </InlineButtonLoader>
-              </button>
-
-              <button
-                type="submit"
-                disabled={!isAdmin || isSavingProfile}
-                className="btn-primary text-xs h-9 px-4 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <InlineButtonLoader loading={isSavingProfile} loadingText="Saving...">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Save Changes</span>
-                </InlineButtonLoader>
-              </button>
-            </div>
-          </form>
-
-          {/* Dataset & Reset Controls — Clean Hairline Rows */}
-          <div className="sf-card-white p-5 sm:p-6 space-y-4">
-            <h3 className="font-serif-editorial text-xl text-[#171717] border-b border-[#E4E2DA] pb-3">
-              Data &amp; Baseline
-            </h3>
-            <div className="divide-y divide-[#E4E2DA]">
-              <div className="py-3 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="text-xs font-semibold text-[#171717]">Clean Workspace Reset</div>
-                <button
-                  type="button"
-                  disabled={!isAdmin}
-                  onClick={() => setShowResetConfirm(true)}
-                  className="btn-secondary text-xs h-8 px-3 shrink-0 disabled:opacity-50"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Reset Workspace</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Right (6 cols): Searchable Audit Log */}
-        <div className="lg:col-span-6">
-          <div className="sf-card-white overflow-hidden flex flex-col h-full">
-            <div className="p-5 border-b border-[#E4E2DA] space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="font-serif-editorial text-xl text-[#171717]">
-                  Audit Log
-                </h2>
-                <span className="text-xs font-mono-tabular text-[#77766F]">
-                  {filteredLogs.length} events
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Left (6 cols): Institutional Profile Form */}
+          <div className="lg:col-span-6 space-y-6">
+            <Card
+              title={
+                <span className="inline-flex items-center gap-2">
+                  <Building2 className="w-4 h-4 text-[#ff4a22]" />
+                  <span>Institution Profile</span>
                 </span>
-              </div>
+              }
+            >
+              <form onSubmit={handleSaveProfile} className="space-y-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                      Institution Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      disabled={!isAdmin}
+                      value={name}
+                      onChange={e => setName(e.target.value)}
+                      className="input-field text-xs disabled:opacity-60"
+                    />
+                  </div>
 
-              <div className="flex flex-col sm:flex-row gap-2.5">
-                <div className="input-group-field h-9 px-3 gap-2.5 flex-1">
-                  <Search className="w-3.5 h-3.5 text-[#77766F] shrink-0" />
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                      Campus Code
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      disabled={!isAdmin}
+                      value={campusCode}
+                      onChange={e => setCampusCode(e.target.value)}
+                      className="input-field text-xs font-mono-tabular disabled:opacity-60"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                    Accreditation Authority
+                  </label>
                   <input
                     type="text"
-                    placeholder="Filter logs..."
-                    value={logSearch}
-                    onChange={e => setLogSearch(e.target.value)}
-                    className="text-xs"
+                    required
+                    disabled={!isAdmin}
+                    value={accreditation}
+                    onChange={e => setAccreditation(e.target.value)}
+                    className="input-field text-xs disabled:opacity-60"
                   />
                 </div>
-                <select
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                      Chief Registrar Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      disabled={!isAdmin}
+                      value={registrarName}
+                      onChange={e => setRegistrarName(e.target.value)}
+                      className="input-field text-xs disabled:opacity-60"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                      Registrar Contact Email
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      disabled={!isAdmin}
+                      value={registrarEmail}
+                      onChange={e => setRegistrarEmail(e.target.value)}
+                      className="input-field text-xs font-mono-tabular disabled:opacity-60"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-4 border-t border-[#062b42]/10 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-xs font-semibold text-[#062b42]">
+                      Auto-Sweep on Slot Edit
+                    </div>
+                    <p className="text-[11px] text-[#062b42]/60 mt-0.5">
+                      Re-evaluate clashes automatically after manual slot adjustments
+                    </p>
+                  </div>
+                  <Switch
+                    checked={autoConflictSweep}
+                    disabled={!isAdmin}
+                    onChange={setAutoConflictSweep}
+                  />
+                </div>
+
+                <div className="flex justify-between items-center pt-3 border-t border-[#062b42]/10">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={isExporting}
+                    loading={isExporting}
+                    loadingText="Exporting..."
+                    onClick={handleExportJSON}
+                    leftIcon={<Download className="w-3.5 h-3.5" />}
+                  >
+                    Export
+                  </Button>
+
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    fillStyle="filled"
+                    size="sm"
+                    disabled={!isAdmin || isSavingProfile}
+                    loading={isSavingProfile}
+                    loadingText="Saving..."
+                    leftIcon={<ShieldCheck className="w-3.5 h-3.5" />}
+                  >
+                    Save Changes
+                  </Button>
+                </div>
+              </form>
+            </Card>
+
+            {/* Dataset & Reset Controls — Clean Hairline Rows */}
+            <Card title="Data & Baseline">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-semibold text-[#062b42]">Clean Workspace Reset</div>
+                  <p className="text-[11px] text-[#062b42]/60 mt-0.5">
+                    Restore this institution workspace to a clean blank baseline.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  disabled={!isAdmin}
+                  onClick={() => setShowResetConfirm(true)}
+                  leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
+                >
+                  Reset Workspace
+                </Button>
+              </div>
+            </Card>
+          </div>
+
+          {/* Right (6 cols): Searchable Audit Log */}
+          <div className="lg:col-span-6">
+            <Card
+              title="Audit Log"
+              padding="none"
+              action={
+                <span className="text-xs font-mono-tabular font-semibold text-[#062b42]/65">
+                  {filteredLogs.length} events
+                </span>
+              }
+            >
+              <div className="p-4 sm:px-6 border-b border-[#062b42]/10 bg-[#fcf7f1]/70 flex flex-col sm:flex-row gap-2.5">
+                <SearchInput
+                  value={logSearch}
+                  onValueChange={setLogSearch}
+                  placeholder="Filter logs..."
+                  size="sm"
+                  className="flex-1"
+                />
+                <Select
+                  size="sm"
                   value={logActionFilter}
                   onChange={e => setLogActionFilter(e.target.value)}
-                  className="input-field h-9 sm:w-auto text-xs font-medium shrink-0"
+                  className="sm:w-44 shrink-0"
                 >
                   <option value="all">All Actions</option>
                   <option value="generate">Solver Runs</option>
                   <option value="create">Created</option>
                   <option value="update">Updated</option>
                   <option value="delete">Deleted</option>
-                </select>
+                </Select>
               </div>
-            </div>
 
-            <div className="divide-y divide-[#E4E2DA] max-h-[540px] overflow-y-auto bg-white">
-              {filteredLogs.length === 0 ? (
-                <div className="p-8 text-center text-xs text-[#77766F]">
-                  No audit events match your filter.
-                </div>
-              ) : (
-                filteredLogs.map(log => (
-                  <div
-                    key={log.id}
-                    className="px-5 py-3 text-xs hover:bg-[#F7F6EF]/60 transition-colors space-y-1"
-                  >
-                    <div className="flex items-center justify-between text-[#77766F]">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="font-semibold text-[#171717] truncate">{log.userName}</span>
-                        <span>·</span>
-                        <span className="font-mono-tabular text-[11px] uppercase text-[#57564F]">
-                          {log.action} {log.entityType}
+              <div className="divide-y divide-[#062b42]/10 max-h-[540px] overflow-y-auto bg-white">
+                {filteredLogs.length === 0 ? (
+                  <div className="p-6">
+                    <EmptyState
+                      title="No audit events match your filter"
+                      description="Try clearing the search query or switching the action filter."
+                    />
+                  </div>
+                ) : (
+                  filteredLogs.map(log => (
+                    <div
+                      key={log.id}
+                      className="px-5 py-3.5 text-xs hover:bg-[#fcf7f1] transition-colors space-y-1"
+                    >
+                      <div className="flex items-center justify-between text-[#062b42]/65">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-semibold text-[#062b42] truncate">{log.userName}</span>
+                          <Badge tone="neutral">
+                            {log.action} {log.entityType}
+                          </Badge>
+                        </div>
+                        <span className="text-[11px] text-[#062b42]/58 font-mono-tabular shrink-0 ml-2">
+                          {new Date(log.timestamp).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit'
+                          })}
                         </span>
                       </div>
-                      <span className="text-[11px] text-[#77766F] font-mono-tabular shrink-0 ml-2">
-                        {new Date(log.timestamp).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit'
-                        })}
-                      </span>
+                      <p className="text-[#062b42]/74 leading-relaxed">{log.summary}</p>
                     </div>
-                    <p className="text-[#57564F] leading-relaxed">{log.summary}</p>
-                  </div>
-                ))
-              )}
-            </div>
+                  ))
+                )}
+              </div>
+            </Card>
           </div>
         </div>
-      </div>
       )}
     </div>
   );

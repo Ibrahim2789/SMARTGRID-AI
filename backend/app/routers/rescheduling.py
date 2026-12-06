@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
@@ -103,6 +103,8 @@ async def report_disruption_and_reschedule(request: Request) -> Dict[str, Any]:
             raise_supabase_http_error(err)
 
     scope_body = dict(body)
+    if scope_body.get("departmentId") and str(scope_body.get("departmentId")) != "ALL" and not scope_body.get("scope"):
+        scope_body["scope"] = {"mode": "department_wise", "departmentId": str(scope_body["departmentId"])}
     if timetable_version_id:
         try:
             base_ver = client.select_one("timetable_versions", filters={"id": f"eq.{timetable_version_id}"})
@@ -213,6 +215,51 @@ async def report_disruption_and_reschedule(request: Request) -> Dict[str, Any]:
         raw_times = list(inputs["time_config"].generate_daily_lecture_slots())
     affected_start_times = [str(s).strip() for s in raw_times if str(s).strip()]
 
+    disruption_id = f"disr-{uuid.uuid4().hex[:8]}"
+    current_iso = now_iso()
+
+    if bool(body.get("reportOnly")):
+        try:
+            has_sync = getattr(client, "has_column", lambda t, c: True)("timetable_entries", "slot_source")
+            db_disruption_type = disruption_type
+            if not has_sync:
+                if disruption_type == "lab_engineer_unavailable":
+                    db_disruption_type = "instructor_unavailable"
+                elif disruption_type == "forced_course_move":
+                    db_disruption_type = "admin_slot_adjustment"
+            client.insert(
+                "disruptions",
+                {
+                    "id": disruption_id,
+                    "institution_id": uni_id,
+                    "disruption_type": db_disruption_type,
+                    "affected_resource_id": affected_resource_id,
+                    "affected_days": [str(d) for d in affected_days],
+                    "affected_start_times": [str(s) for s in affected_start_times],
+                    "description": full_description,
+                    "status": "open",
+                    "reported_by": auth_user.get("userId"),
+                    "created_at": current_iso,
+                },
+            )
+            write_audit_log(
+                client,
+                uni_id,
+                auth_user,
+                "create",
+                "scenario",
+                disruption_id,
+                f"Logged schedule disruption ({disruption_type}) in repair queue",
+            )
+        except SupabaseQueryError as err:
+            raise_supabase_http_error(err)
+
+        return {
+            "disruptionId": disruption_id,
+            "status": "open",
+            "message": "Disruption logged in queue for Tabu Search repair.",
+        }
+
     hp = body.get("hyperparameters") if isinstance(body.get("hyperparameters"), dict) else {}
     proposal_result = generate_rescheduling_proposal(
         disruption_type=disruption_type,
@@ -235,9 +282,7 @@ async def report_disruption_and_reschedule(request: Request) -> Dict[str, Any]:
         constraints_config=inputs.get("constraints_config"),
     )
 
-    disruption_id = f"disr-{uuid.uuid4().hex[:8]}"
     proposal_id = f"prop-{uuid.uuid4().hex[:8]}"
-    current_iso = now_iso()
 
     try:
         has_sync = getattr(client, "has_column", lambda t, c: True)("timetable_entries", "slot_source")
@@ -320,21 +365,94 @@ async def report_disruption_and_reschedule(request: Request) -> Dict[str, Any]:
     }
 
 
+def _build_resource_labels(client: Any, uni_id: str) -> Dict[str, str]:
+    labels: Dict[str, str] = {}
+    try:
+        for row in client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}):
+            rid = str(row.get("id") or "")
+            if rid:
+                labels[rid] = str(row.get("name") or rid)
+        for row in client.select("classrooms", filters={"institution_id": f"eq.{uni_id}"}):
+            rid = str(row.get("id") or "")
+            if rid:
+                code = str(row.get("code") or rid)
+                name = str(row.get("name") or "")
+                labels[rid] = f"{code} — {name}" if name else code
+        for row in client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}):
+            rid = str(row.get("id") or "")
+            if rid:
+                code = str(row.get("code") or rid)
+                name = str(row.get("name") or "")
+                labels[rid] = f"{code} — {name}" if name else code
+        for row in client.select("courses", filters={"institution_id": f"eq.{uni_id}"}):
+            cid = str(row.get("id") or "")
+            ccode = str(row.get("code") or "")
+            ctitle = str(row.get("title") or "")
+            label = f"{ccode} — {ctitle}" if ccode and ctitle else (ccode or ctitle or cid)
+            if cid:
+                labels[cid] = label
+            if ccode:
+                labels[ccode] = label
+    except Exception:
+        pass
+    return labels
+
+
 @router.get("/api/rescheduling/disruptions")
 def list_disruptions(request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request)
     uni_id = scoped_uni_id(auth_user, get_query_param(request, "universityId", ""))
+    status_filter = get_query_param(request, "status", "").strip()
     client = require_supabase_client()
     try:
+        filters: Dict[str, Any] = {"institution_id": f"eq.{uni_id}"}
+        if status_filter and status_filter.upper() != "ALL":
+            filters["status"] = f"eq.{status_filter}"
         disruptions = client.select(
             "disruptions",
+            filters=filters,
+            order="created_at.desc",
+            limit=50,
+        )
+        proposals = client.select(
+            "rescheduling_proposals",
             filters={"institution_id": f"eq.{uni_id}"},
             order="created_at.desc",
             limit=50,
         )
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
-    return {"disruptions": disruptions}
+
+    labels = _build_resource_labels(client, uni_id)
+    prop_by_disr: Dict[str, Dict[str, Any]] = {}
+    for p in proposals:
+        did = str(p.get("disruption_id") or "")
+        if did and did not in prop_by_disr:
+            prop_by_disr[did] = p
+
+    enriched = []
+    for d in disruptions:
+        did = str(d.get("id") or "")
+        res_id = str(d.get("affected_resource_id") or "")
+        desc = str(d.get("description") or "")
+        dismissed_reason = None
+        marker = "[Dismissed:"
+        if marker in desc:
+            after = desc.split(marker, 1)[1]
+            dismissed_reason = after.rstrip("]").strip()
+        prop = prop_by_disr.get(did)
+        enriched.append(
+            {
+                **d,
+                "resourceLabel": labels.get(res_id) or res_id or d.get("disruption_type"),
+                "title": d.get("disruption_type"),
+                "dismissedReason": dismissed_reason,
+                "affectedPublishedSessionsCount": (
+                    int(prop.get("affected_sessions_count")) if prop and prop.get("affected_sessions_count") is not None else None
+                ),
+            }
+        )
+    return {"disruptions": enriched}
 
 
 @router.get("/api/rescheduling/history")
@@ -371,30 +489,454 @@ def list_rescheduling_proposals(request: Request) -> Dict[str, Any]:
             "disruptions",
             filters={"institution_id": f"eq.{uni_id}"},
         )
+        versions = client.select(
+            "timetable_versions",
+            filters={"institution_id": f"eq.{uni_id}"},
+            order="created_at.desc",
+            limit=25,
+        )
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
+    labels = _build_resource_labels(client, uni_id)
     disr_by_id = {d["id"]: d for d in disruptions}
+    ver_by_id = {v["id"]: v for v in versions}
+    latest_published = next((v for v in versions if str(v.get("status") or "").lower() == "published"), None)
     enriched = []
     for p in proposals:
         d = disr_by_id.get(p.get("disruption_id") or "", {})
+        base_ver_id = p.get("base_timetable_version_id")
+        base_ver = ver_by_id.get(base_ver_id or "")
+        res_id = str(d.get("affected_resource_id") or "")
+        is_stale = bool(
+            p.get("status") == "pending_approval"
+            and base_ver_id
+            and latest_published
+            and str(latest_published.get("id") or "") != str(base_ver_id)
+        )
         enriched.append(
             {
                 **p,
                 "university_id": p["institution_id"],
                 "disruption_event_id": p.get("disruption_id"),
-                "timetable_version_id": p.get("base_timetable_version_id"),
+                "timetable_version_id": base_ver_id,
+                "base_version_name": base_ver.get("name") if base_ver else None,
                 "disruption_type": d.get("disruption_type"),
                 "disruption_title": d.get("disruption_type"),
                 "disruption_description": d.get("description"),
+                "resource_label": labels.get(res_id) or res_id or d.get("disruption_type"),
                 "stability_score": p.get("stability_percentage", 100.0),
                 "new_fitness_score": p.get("proposed_quality_score", 0.0),
                 "moved_classes_count": p.get("changed_sessions_count", 0),
+                "feasible": int(p.get("remaining_hard_violations") or 0) == 0,
+                "isStale": is_stale,
                 "changes": p.get("changes_detail") or [],
                 "updatedEntries": p.get("proposed_assignments") or {},
             }
         )
     return {"proposals": enriched}
+
+
+@router.get("/api/rescheduling/proposals/{proposalId}")
+def get_rescheduling_proposal_detail(proposalId: str, request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request)
+    client = require_supabase_client()
+    try:
+        prop = client.select_one("rescheduling_proposals", filters={"id": f"eq.{proposalId}"})
+        if not prop:
+            raise HTTPException(status_code=404, detail={"error": "Rescheduling proposal not found."})
+        uni_id = str(prop.get("institution_id") or "")
+        assert_institution_access(auth_user, uni_id)
+
+        disruption = (
+            client.select_one("disruptions", filters={"id": f"eq.{prop['disruption_id']}"})
+            if prop.get("disruption_id")
+            else None
+        )
+        base_ver_id = prop.get("base_timetable_version_id")
+        base_ver = (
+            client.select_one("timetable_versions", filters={"id": f"eq.{base_ver_id}"})
+            if base_ver_id
+            else None
+        )
+        latest_published = client.select_one(
+            "timetable_versions",
+            filters={"institution_id": f"eq.{uni_id}", "status": "eq.published"},
+            order="created_at.desc",
+        )
+        courses = {c["id"]: c for c in client.select("courses", filters={"institution_id": f"eq.{uni_id}"}) if c.get("id")}
+        batches = {b["id"]: b for b in client.select("batches", filters={"institution_id": f"eq.{uni_id}"}) if b.get("id")}
+        sections = {s["id"]: s for s in client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"}) if s.get("id")}
+        instructors = {i["id"]: i for i in client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}) if i.get("id")}
+        rooms: Dict[str, str] = {}
+        for r in client.select("classrooms", filters={"institution_id": f"eq.{uni_id}"}):
+            if r.get("id"):
+                rooms[r["id"]] = str(r.get("code") or r.get("name") or r["id"])
+        for l in client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}):
+            if l.get("id"):
+                rooms[l["id"]] = str(l.get("code") or l.get("name") or l["id"])
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    is_stale = bool(
+        prop.get("status") == "pending_approval"
+        and base_ver_id
+        and latest_published
+        and str(latest_published.get("id") or "") != str(base_ver_id)
+    )
+    stale_reason = (
+        f"Published timetable '{latest_published.get('name') or latest_published.get('id')}' replaced the baseline after this proposal was generated."
+        if is_stale and latest_published
+        else None
+    )
+
+    orig_assign = prop.get("original_assignments") or {}
+    prop_assign = prop.get("proposed_assignments") or {}
+    changes_detail = prop.get("changes_detail") or []
+    changes_by_session: Dict[str, Dict[str, Any]] = {}
+    for ch in changes_detail:
+        if isinstance(ch, dict):
+            key = str(ch.get("sessionId") or ch.get("sectionId") or "")
+            if key:
+                changes_by_session[key] = ch
+
+    comparison_rows: list[Dict[str, Any]] = []
+    moved_slots = 0
+    room_changes = 0
+    unplaced_sessions = 0
+
+    def _slot_obj(day: Any, st: Any, room_id: Any) -> Optional[Dict[str, Any]]:
+        if not day and not st and not room_id:
+            return None
+        rid = str(room_id or "")
+        return {
+            "day": str(day or ""),
+            "startTime": str(st or ""),
+            "roomId": rid,
+            "roomCode": rooms.get(rid, rid),
+        }
+
+    def _classify_change(before: Optional[Dict[str, Any]], after: Optional[Dict[str, Any]]) -> str:
+        if before and not after:
+            return "unplaced"
+        if not before and after:
+            return "moved"
+        if not before or not after:
+            return "unchanged"
+        time_diff = (before.get("day") != after.get("day")) or (before.get("startTime") != after.get("startTime"))
+        room_diff = before.get("roomId") != after.get("roomId")
+        if time_diff and room_diff:
+            return "moved_and_room_changed"
+        if time_diff:
+            return "moved"
+        if room_diff:
+            return "room_changed"
+        return "unchanged"
+
+    if isinstance(orig_assign, dict) and orig_assign:
+        all_sec_ids = list(dict.fromkeys([*orig_assign.keys(), *(prop_assign.keys() if isinstance(prop_assign, dict) else [])]))
+        for sec_id in all_sec_ids:
+            o_val = orig_assign.get(sec_id) if isinstance(orig_assign, dict) else {}
+            p_val = prop_assign.get(sec_id) if isinstance(prop_assign, dict) else {}
+            o_val = o_val if isinstance(o_val, dict) else {}
+            p_val = p_val if isinstance(p_val, dict) else {}
+            sec_meta = sections.get(sec_id) or {}
+            course_meta = courses.get(str(sec_meta.get("course_id") or "")) or {}
+            batch_meta = batches.get(str(sec_meta.get("batch_id") or "")) or {}
+            inst_meta = instructors.get(str(sec_meta.get("instructor_id") or "")) or {}
+
+            o_meetings = o_val.get("meetings") if isinstance(o_val.get("meetings"), list) and o_val.get("meetings") else [o_val]
+            p_meetings = p_val.get("meetings") if isinstance(p_val.get("meetings"), list) and p_val.get("meetings") else [p_val]
+            max_m = max(len(o_meetings), len(p_meetings), 1)
+            for idx in range(max_m):
+                om = o_meetings[idx] if idx < len(o_meetings) and isinstance(o_meetings[idx], dict) else {}
+                pm = p_meetings[idx] if idx < len(p_meetings) and isinstance(p_meetings[idx], dict) else {}
+                sid = str(pm.get("sessionId") or om.get("sessionId") or f"{sec_id}-m{idx}")
+                ch = changes_by_session.get(sid) or changes_by_session.get(sec_id) or {}
+                before = _slot_obj(
+                    (ch.get("before") or {}).get("day") or om.get("day"),
+                    (ch.get("before") or {}).get("startTime") or om.get("startTime"),
+                    (ch.get("before") or {}).get("roomId") or om.get("roomId"),
+                )
+                after = _slot_obj(
+                    (ch.get("after") or {}).get("day") or pm.get("day"),
+                    (ch.get("after") or {}).get("startTime") or pm.get("startTime"),
+                    (ch.get("after") or {}).get("roomId") or pm.get("roomId"),
+                )
+                ctype = _classify_change(before, after)
+                if ctype in ("moved", "moved_and_room_changed"):
+                    moved_slots += 1
+                if ctype in ("room_changed", "moved_and_room_changed"):
+                    room_changes += 1
+                if ctype == "unplaced":
+                    unplaced_sessions += 1
+                comparison_rows.append(
+                    {
+                        "sessionId": sid,
+                        "sectionId": sec_id,
+                        "courseCode": ch.get("courseCode") or course_meta.get("code") or sec_id,
+                        "courseTitle": ch.get("courseTitle") or course_meta.get("title") or "",
+                        "batchCode": batch_meta.get("code") or "",
+                        "sectionCode": ch.get("sectionCode") or sec_meta.get("section_code") or "A",
+                        "sessionType": "Lab" if sec_meta.get("is_lab") else "Theory",
+                        "instructorName": inst_meta.get("name") or "",
+                        "changeType": ctype,
+                        "isAffected": ctype != "unchanged" or sid in changes_by_session,
+                        "before": before,
+                        "after": after,
+                        "reason": ch.get("reason") or (disruption.get("description") if disruption and ctype != "unchanged" else ""),
+                    }
+                )
+    else:
+        for idx, ch in enumerate(changes_detail):
+            if not isinstance(ch, dict):
+                continue
+            b = ch.get("before") or {}
+            a = ch.get("after") or {}
+            before = _slot_obj(b.get("day") or ch.get("oldDay"), b.get("startTime") or ch.get("oldStartTime"), b.get("roomId") or ch.get("oldRoomId"))
+            after = _slot_obj(a.get("day") or ch.get("newDay"), a.get("startTime") or ch.get("newStartTime"), a.get("roomId") or ch.get("newRoomId"))
+            ctype = _classify_change(before, after)
+            if ctype in ("moved", "moved_and_room_changed"):
+                moved_slots += 1
+            if ctype in ("room_changed", "moved_and_room_changed"):
+                room_changes += 1
+            if ctype == "unplaced":
+                unplaced_sessions += 1
+            comparison_rows.append(
+                {
+                    "sessionId": str(ch.get("sessionId") or ch.get("sectionId") or f"chg-{idx}"),
+                    "sectionId": str(ch.get("sectionId") or ""),
+                    "courseCode": ch.get("courseCode") or ch.get("sectionId") or "",
+                    "courseTitle": ch.get("courseTitle") or "",
+                    "sectionCode": ch.get("sectionCode") or "",
+                    "changeType": ctype,
+                    "isAffected": True,
+                    "before": before,
+                    "after": after,
+                    "reason": ch.get("reason") or "",
+                }
+            )
+
+    rem_hard = int(prop.get("remaining_hard_violations") or 0)
+    feasible = rem_hard == 0 and unplaced_sessions == 0
+    return {
+        "id": prop["id"],
+        "institution_id": uni_id,
+        "disruption_id": prop.get("disruption_id"),
+        "base_timetable_version_id": base_ver_id,
+        "baseVersionName": base_ver.get("name") if base_ver else None,
+        "status": prop.get("status", "pending_approval"),
+        "review_notes": prop.get("review_notes"),
+        "remaining_hard_violations": rem_hard,
+        "stability_percentage": float(prop.get("stability_percentage") or 100.0),
+        "changed_sessions_count": int(prop.get("changed_sessions_count") or 0),
+        "feasible": feasible,
+        "infeasibleReason": (
+            f"Proposal retains {rem_hard} hard constraint violation(s) or {unplaced_sessions} unplaced session(s)."
+            if not feasible
+            else None
+        ),
+        "blockingConstraints": [],
+        "isStale": is_stale,
+        "staleReason": stale_reason,
+        "summary": {
+            "stabilityPercentage": float(prop.get("stability_percentage") or 100.0),
+            "changedSessions": int(prop.get("changed_sessions_count") or 0),
+            "movedSlots": moved_slots,
+            "roomChanges": room_changes,
+            "unplacedSessions": unplaced_sessions,
+            "originalQualityScore": float(prop.get("original_quality_score") or 0.0),
+            "proposedQualityScore": float(prop.get("proposed_quality_score") or 0.0),
+        },
+        "comparisonRows": comparison_rows,
+    }
+
+
+@router.post("/api/rescheduling/disruptions/{disruptionId}/reschedule")
+async def reschedule_existing_disruption(disruptionId: str, request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(
+        request,
+        allowed_roles=[*DEPARTMENT_SCOPED_MANAGER_ROLES, *FACULTY_ROLES, "br"],
+    )
+    body = await parse_json_body(request)
+    client = require_supabase_client()
+    try:
+        disr = client.select_one("disruptions", filters={"id": f"eq.{disruptionId}"})
+        if not disr:
+            raise HTTPException(status_code=404, detail={"error": "Disruption not found."})
+        uni_id = str(disr.get("institution_id") or "")
+        assert_institution_access(auth_user, uni_id)
+        require_scheduling_ready_institution(client, uni_id)
+
+        latest_run = client.select_one(
+            "optimization_runs",
+            filters={"institution_id": f"eq.{uni_id}"},
+            select="timetable_version_id,assignments_snapshot",
+            order="created_at.desc",
+        )
+        current_assignments = (latest_run or {}).get("assignments_snapshot")
+        timetable_version_id = (latest_run or {}).get("timetable_version_id")
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    scope_body = enforce_department_scope_on_generation(auth_user, dict(body), client=client, uni_id=uni_id)
+    inputs = load_university_optimization_inputs(
+        uni_id,
+        scope_body,
+        client=client,
+        allow_payload_overrides=False,
+        exclude_version_id=timetable_version_id,
+    )
+    if (not isinstance(current_assignments, (dict, list))) or not current_assignments:
+        initial_run = run_hybrid_timetable_pipeline(
+            sections=inputs["sections"],
+            courses=inputs["courses"],
+            rooms_raw=inputs["rooms_raw"],
+            student_groups=inputs["student_groups"],
+            instructors=inputs["instructors"],
+            time_config=inputs["time_config"],
+            weights=inputs["weights"],
+            unavailable_instructor_slots=inputs["unavailable_instructor_slots"],
+            unavailable_room_slots=inputs["unavailable_room_slots"],
+            algorithm="hybrid_dsatur_ga_sa",
+            constraints_config=inputs.get("constraints_config"),
+        )
+        current_assignments = initial_run["assignments"]
+
+    affected_days = [str(d) for d in (disr.get("affected_days") or inputs["time_config"].working_days[:1] or ["Mon"])]
+    affected_start_times = [str(s) for s in (disr.get("affected_start_times") or inputs["time_config"].generate_daily_lecture_slots())]
+    proposal_result = generate_rescheduling_proposal(
+        disruption_type=str(disr.get("disruption_type") or "admin_slot_adjustment"),
+        affected_resource_id=str(disr.get("affected_resource_id") or ""),
+        affected_days=affected_days,
+        affected_start_times=affected_start_times,
+        reason=str(disr.get("description") or "Tabu Search rescheduling repair"),
+        current_section_assignments=current_assignments,
+        sections=inputs["sections"],
+        courses=inputs["courses"],
+        rooms_raw=inputs["rooms_raw"],
+        student_groups=inputs["student_groups"],
+        time_config=inputs["time_config"],
+        weights=inputs["weights"],
+        instructors=inputs["instructors"],
+        unavailable_instructor_slots=inputs["unavailable_instructor_slots"],
+        unavailable_room_slots=inputs["unavailable_room_slots"],
+        constraints_config=inputs.get("constraints_config"),
+    )
+
+    proposal_id = f"prop-{uuid.uuid4().hex[:8]}"
+    current_iso = now_iso()
+    try:
+        client.insert(
+            "rescheduling_proposals",
+            {
+                "id": proposal_id,
+                "institution_id": uni_id,
+                "disruption_id": disruptionId,
+                "base_timetable_version_id": timetable_version_id,
+                "status": "pending_approval",
+                "algorithm_used": "tabu_search",
+                "affected_sessions_count": int(proposal_result["affectedSessionsCount"]),
+                "changed_sessions_count": int(proposal_result["changedSessionsCount"]),
+                "unchanged_sessions_count": int(proposal_result["unchangedSessionsCount"]),
+                "stability_percentage": float(proposal_result["stabilityPercentage"]),
+                "remaining_hard_violations": int(proposal_result["remainingHardViolations"]),
+                "original_quality_score": float(proposal_result.get("originalQualityScore") or 0),
+                "proposed_quality_score": float(proposal_result["proposedQualityScore"]),
+                "repair_execution_time_ms": float(proposal_result["repairExecutionTimeMs"]),
+                "changes_detail": proposal_result["changes"],
+                "original_assignments": current_assignments,
+                "proposed_assignments": proposal_result["proposedAssignments"],
+                "created_at": current_iso,
+                "updated_at": current_iso,
+            },
+        )
+        client.update("disruptions", {"id": f"eq.{disruptionId}"}, {"status": "proposal_generated"})
+        client.insert(
+            "rescheduling_history",
+            {
+                "institution_id": uni_id,
+                "proposal_id": proposal_id,
+                "action": "created",
+                "actor_user_id": auth_user.get("userId"),
+                "actor_name": auth_user.get("name") or "User",
+                "notes": str(disr.get("description") or ""),
+                "created_at": current_iso,
+            },
+        )
+        write_audit_log(
+            client,
+            uni_id,
+            auth_user,
+            "create",
+            "scenario",
+            proposal_id,
+            f"Generated Tabu Search proposal {proposal_id} for disruption {disruptionId}",
+        )
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    return {
+        "disruptionId": disruptionId,
+        "proposalId": proposal_id,
+        "status": "Pending",
+        **proposal_result,
+    }
+
+
+@router.post("/api/rescheduling/disruptions/{disruptionId}/dismiss")
+async def dismiss_disruption(disruptionId: str, request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request, allowed_roles=[*ADMIN_ROLES, "department_admin"])
+    body = await parse_json_body(request)
+    reason = str(body.get("reason") or "Dismissed by administrator after review.").strip()
+    current_iso = now_iso()
+    client = require_supabase_client()
+    try:
+        disr = client.select_one("disruptions", filters={"id": f"eq.{disruptionId}"})
+        if not disr:
+            raise HTTPException(status_code=404, detail={"error": "Disruption not found."})
+        uni_id = str(disr.get("institution_id") or "")
+        assert_institution_access(auth_user, uni_id)
+
+        existing_desc = str(disr.get("description") or "").strip()
+        updated_desc = (
+            existing_desc
+            if "[Dismissed:" in existing_desc
+            else f"{existing_desc} [Dismissed: {reason}]".strip()
+        )
+        client.update(
+            "disruptions",
+            {"id": f"eq.{disruptionId}"},
+            {"status": "dismissed", "description": updated_desc},
+        )
+        pending_props = client.select(
+            "rescheduling_proposals",
+            filters={"disruption_id": f"eq.{disruptionId}", "status": "eq.pending_approval"},
+        )
+        for p in pending_props:
+            client.update(
+                "rescheduling_proposals",
+                {"id": f"eq.{p['id']}"},
+                {
+                    "status": "rejected",
+                    "reviewed_by": auth_user.get("userId"),
+                    "review_notes": reason,
+                    "updated_at": current_iso,
+                },
+            )
+        write_audit_log(
+            client,
+            uni_id,
+            auth_user,
+            "update",
+            "scenario",
+            disruptionId,
+            f"Dismissed disruption {disruptionId}: {reason}",
+        )
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    return {"message": "Disruption dismissed.", "disruptionId": disruptionId}
 
 
 @router.post("/api/rescheduling/proposals/{proposalId}/approve")
@@ -577,11 +1119,19 @@ def approve_rescheduling_proposal(proposalId: str, request: Request) -> Dict[str
                 "published_at": current_iso,
             },
         )
+        review_notes = get_query_param(request, "reviewNotes", "").strip() or None
         _sync_sections_from_version_entries(client, uni_id, entries)
+        proposal_updates: Dict[str, Any] = {
+            "status": "approved",
+            "reviewed_by": auth_user.get("userId"),
+            "updated_at": current_iso,
+        }
+        if review_notes:
+            proposal_updates["review_notes"] = review_notes
         client.update(
             "rescheduling_proposals",
             {"id": f"eq.{proposalId}"},
-            {"status": "approved", "reviewed_by": auth_user.get("userId"), "updated_at": current_iso},
+            proposal_updates,
         )
         if prop.get("disruption_id"):
             client.update("disruptions", {"id": f"eq.{prop['disruption_id']}"}, {"status": "resolved"})
@@ -610,17 +1160,17 @@ def approve_rescheduling_proposal(proposalId: str, request: Request) -> Dict[str
                 },
             )
 
-        client.insert(
-            "rescheduling_history",
-            {
-                "institution_id": uni_id,
-                "proposal_id": proposalId,
-                "action": "approved",
-                "actor_user_id": auth_user.get("userId"),
-                "actor_name": auth_user.get("name") or "Administrator",
-                "created_at": current_iso,
-            },
-        )
+        history_row: Dict[str, Any] = {
+            "institution_id": uni_id,
+            "proposal_id": proposalId,
+            "action": "approved",
+            "actor_user_id": auth_user.get("userId"),
+            "actor_name": auth_user.get("name") or "Administrator",
+            "created_at": current_iso,
+        }
+        if review_notes:
+            history_row["notes"] = review_notes
+        client.insert("rescheduling_history", history_row)
 
         changes = prop.get("changes_detail") or []
         client.insert(
@@ -680,22 +1230,30 @@ def reject_rescheduling_proposal(proposalId: str, request: Request) -> Dict[str,
                 raise HTTPException(status_code=403, detail={"error": "Department Administrators cannot reject university-wide proposals."})
             assert_department_access(auth_user, target_scope.get("departmentId"), "rescheduling proposals")
 
+        review_notes = get_query_param(request, "reviewNotes", "").strip() or None
+        reject_updates: Dict[str, Any] = {
+            "status": "rejected",
+            "reviewed_by": auth_user.get("userId"),
+            "updated_at": current_iso,
+        }
+        if review_notes:
+            reject_updates["review_notes"] = review_notes
         client.update(
             "rescheduling_proposals",
             {"id": f"eq.{proposalId}"},
-            {"status": "rejected", "reviewed_by": auth_user.get("userId"), "updated_at": current_iso},
+            reject_updates,
         )
-        client.insert(
-            "rescheduling_history",
-            {
-                "institution_id": prop["institution_id"],
-                "proposal_id": proposalId,
-                "action": "rejected",
-                "actor_user_id": auth_user.get("userId"),
-                "actor_name": auth_user.get("name") or "Administrator",
-                "created_at": current_iso,
-            },
-        )
+        reject_history: Dict[str, Any] = {
+            "institution_id": prop["institution_id"],
+            "proposal_id": proposalId,
+            "action": "rejected",
+            "actor_user_id": auth_user.get("userId"),
+            "actor_name": auth_user.get("name") or "Administrator",
+            "created_at": current_iso,
+        }
+        if review_notes:
+            reject_history["notes"] = review_notes
+        client.insert("rescheduling_history", reject_history)
         write_audit_log(
             client,
             prop["institution_id"],

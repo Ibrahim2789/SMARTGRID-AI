@@ -34,7 +34,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Layers,
-  Search,
+  Loader2,
   Users,
   User,
   Lock,
@@ -63,12 +63,15 @@ import {
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
 import {
+  getAuthorizedDepartmentId,
   getNormalizedUserRole,
+  isDepartmentAdminRole,
   resolveUserCohort,
   resolveBrBatchCohorts,
   resolveFacultyInstructor
 } from '../utils/userTimetableScope';
-import { TimetableSkeleton, InlineButtonLoader } from './loading';
+import { TimetableSkeleton } from './loading';
+import { Badge, Button, FlowerMark, Modal, SearchInput, Select } from './ui';
 
 interface TimetableMatrixProps {
   onNavigate?: (route: RouteType) => void;
@@ -79,11 +82,11 @@ interface TimetableMatrixProps {
 }
 
 const PASTEL_PALETTE = [
-  { bg: '#B8EEEE', border: '#95DFDF', fillRgb: [184, 238, 238] as const, label: 'Cyan' },
-  { bg: '#F2D8FA', border: '#DFB9EC', fillRgb: [242, 216, 250] as const, label: 'Lavender' },
-  { bg: '#B8F2E6', border: '#93DEC9', fillRgb: [184, 242, 230] as const, label: 'Mint' },
-  { bg: '#B7F77C', border: '#98DF58', fillRgb: [183, 247, 124] as const, label: 'Lime' },
-  { bg: '#E8D36B', border: '#D4BC4C', fillRgb: [232, 211, 107] as const, label: 'Mustard' }
+  { bg: '#d9f8fb', border: 'rgba(6, 43, 66, 0.16)', accent: '#22595c', fillRgb: [217, 248, 251] as const, label: 'Cyan' },
+  { bg: '#e8e7ff', border: 'rgba(83, 0, 255, 0.20)', accent: '#5300ff', fillRgb: [232, 231, 255] as const, label: 'Lavender' },
+  { bg: '#ffe5f3', border: 'rgba(190, 24, 93, 0.20)', accent: '#be185d', fillRgb: [255, 229, 243] as const, label: 'Rose' },
+  { bg: '#f7ead9', border: 'rgba(6, 43, 66, 0.18)', accent: '#ff4a22', fillRgb: [247, 234, 217] as const, label: 'Sand' },
+  { bg: '#ddf6eb', border: 'rgba(22, 163, 74, 0.22)', accent: '#15803d', fillRgb: [221, 246, 235] as const, label: 'Sage' }
 ];
 
 function getCoursePastel(code: string) {
@@ -187,6 +190,8 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
 
   const userRole = getNormalizedUserRole(currentUser);
   const isAdmin = !currentUser || userRole === 'admin';
+  const isDeptAdmin = isDepartmentAdminRole(currentUser);
+  const authorizedDeptId = getAuthorizedDepartmentId(currentUser);
   const isStudent = userRole === 'student';
   const isBr = userRole === 'br';
   const isFaculty = userRole === 'faculty';
@@ -209,7 +214,9 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
   const [perspective, setPerspective] = useState<'cohort' | 'master' | 'instructor' | 'room'>(() =>
     isFaculty ? 'instructor' : 'cohort'
   );
-  const [selectedDeptId, setSelectedDeptId] = useState<string>('all');
+  const [selectedDeptId, setSelectedDeptId] = useState<string>(() =>
+    isDeptAdmin && authorizedDeptId ? authorizedDeptId : 'all'
+  );
   const [selectedBatchFilter, setSelectedBatchFilter] = useState<string>('all');
   const [selectedCohortId, setSelectedCohortId] = useState<string>(() => {
     if (isStudent) return matchedStudentCohort?.id || '';
@@ -265,6 +272,9 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
   } | null>(null);
 
   useEffect(() => {
+    if (isDeptAdmin && authorizedDeptId) {
+      setSelectedDeptId(authorizedDeptId);
+    }
     if (isStudent) {
       setPerspective('cohort');
       setSelectedCohortId(matchedStudentCohort?.id || '');
@@ -288,6 +298,8 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       setSelectedCohortId(store.studentGroups[0].id);
     }
   }, [
+    isDeptAdmin,
+    authorizedDeptId,
     isStudent,
     isBr,
     isFaculty,
@@ -892,17 +904,17 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
     const margin = 10;
     const contentWidth = pageWidth - margin * 2;
 
-    doc.setFillColor(23, 23, 23);
+    doc.setFillColor(6, 43, 66);
     doc.rect(margin, 8, contentWidth, 2, 'F');
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11.5);
-    doc.setTextColor(23, 23, 23);
+    doc.setTextColor(6, 43, 66);
     doc.text(headerTitle, margin, 15.5);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
-    doc.setTextColor(87, 86, 79);
+    doc.setTextColor(70, 92, 108);
     doc.text(headerSubtitle, margin, 20);
 
     const dateStr = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
@@ -921,14 +933,14 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
     const mmPerMin = gridHeight / spanMins;
 
     // Header row background
-    doc.setFillColor(237, 234, 224);
-    doc.setDrawColor(214, 211, 201);
+    doc.setFillColor(249, 240, 229);
+    doc.setDrawColor(198, 206, 212);
     doc.setLineWidth(0.25);
     doc.rect(margin, headerY, contentWidth, headerH, 'FD');
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7);
-    doc.setTextColor(23, 23, 23);
+    doc.setTextColor(6, 43, 66);
     doc.text('TIME (24H)', margin + 2, headerY + 4.7);
 
     model.days.forEach((day, dIdx) => {
@@ -943,14 +955,14 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
           : day.toUpperCase();
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.5);
-      doc.setTextColor(23, 23, 23);
+      doc.setTextColor(6, 43, 66);
       doc.text(dayTitle, colX + 2.5, headerY + 4.7);
     });
 
     // Outer frame + Left time gutter background
-    doc.setFillColor(247, 246, 239);
+    doc.setFillColor(252, 247, 241);
     doc.rect(margin, gridTopY, timeColW, gridHeight, 'F');
-    doc.setDrawColor(214, 211, 201);
+    doc.setDrawColor(198, 206, 212);
     doc.rect(margin, gridTopY, contentWidth, gridHeight, 'S');
     doc.line(margin + timeColW, gridTopY, margin + timeColW, gridBottomY);
 
@@ -1249,58 +1261,66 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
 
   if (!hasGeneratedTimetable) {
     return (
-      <div className="space-y-4">
-        <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-3 border-b border-[#E4E2DA]">
-          <div>
-            <h1 className="font-serif-editorial text-2xl sm:text-3xl text-[#171717] tracking-tight">
+      <div className="space-y-5">
+        <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-4 border-b border-[#062b42]/12">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.09em] text-[#ff4a22]">
+              <FlowerMark className="w-3 h-3" />
+              <span>Schedule Matrix</span>
+            </div>
+            <h1 className="font-serif-editorial text-2xl sm:text-3xl text-[#062b42] tracking-tight">
               Timetables
             </h1>
-            <p className="text-xs text-[#77766F] mt-1">
-              {store.institutionProfile?.name || 'University'} · Schedule Matrix
+            <p className="text-xs text-[#062b42]/68">
+              {store.institutionProfile?.name || 'University'} · Interactive Calendar Grid
             </p>
           </div>
         </header>
 
-        <div className="sf-card-white p-10 sm:p-14 text-center space-y-5">
-          <div className="w-12 h-12 rounded-2xl bg-[#F7F6EF] border border-[#E4E2DA] flex items-center justify-center mx-auto text-[#171717]">
+        <div className="bg-white border border-dashed border-[#062b42]/22 rounded-[26px] p-10 sm:p-14 text-center space-y-5 shadow-[0_6px_24px_-12px_rgba(6,43,66,0.12)]">
+          <div className="w-14 h-14 rounded-2xl bg-[#f9f0e5] border border-[#062b42]/12 flex items-center justify-center mx-auto text-[#ff4a22]">
             <Layers className="w-6 h-6" />
           </div>
           <div className="space-y-1.5 max-w-lg mx-auto">
-            <h2 className="font-serif-editorial text-2xl text-[#171717]">
+            <h2 className="font-serif-editorial text-2xl text-[#062b42]">
               No Timetable Generated Yet
             </h2>
             {!isAdmin && (
-              <p className="text-xs text-[#77766F]">
-                Not yet published by administration.
+              <p className="text-xs text-[#062b42]/68">
+                A published university schedule has not been released by administration yet.
               </p>
             )}
           </div>
 
           {isAdmin && (
             <>
-              <div className="text-xs font-mono-tabular text-[#57564F]">
+              <div className="text-xs font-mono-tabular text-[#062b42]/74">
                 {store.departments.length} Departments · {store.rooms.length} Rooms ·{' '}
                 {store.courses.length} Courses · {store.instructors.length} Faculty ·{' '}
                 {store.studentGroups.length} Cohorts
               </div>
               <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
                 {onNavigate && (
-                  <button
+                  <Button
                     type="button"
+                    variant="primary"
+                    fillStyle="filled"
+                    size="sm"
                     onClick={() => onNavigate('generate')}
-                    className="btn-secondary h-10 px-4 text-xs font-semibold"
+                    leftIcon={<Sparkles className="w-3.5 h-3.5" />}
                   >
-                    <span>Generate Timetable</span>
-                  </button>
+                    Generate Timetable
+                  </Button>
                 )}
                 {onNavigate && (
-                  <button
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="sm"
                     onClick={() => onNavigate('setup')}
-                    className="btn-secondary h-10 px-4 text-xs font-semibold"
                   >
-                    <span>Manage Data</span>
-                  </button>
+                    Manage Data
+                  </Button>
                 )}
               </div>
             </>
@@ -1323,9 +1343,21 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       {/* =========================================================
           1. COMPACT EDITORIAL HEADER & EXPORT / PRINT / OPTIMIZE
          ========================================================= */}
-      <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-3 border-b border-[#E4E2DA]">
-        <div>
-          <h1 className="font-serif-editorial text-2xl sm:text-3xl text-[#171717] tracking-tight">
+      <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-4 border-b border-[#062b42]/12">
+        <div className="space-y-1.5 min-w-0">
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.09em] text-[#ff4a22]">
+            <FlowerMark className="w-3 h-3" />
+            <span>
+              {isDeptAdmin
+                ? `Department Schedule · ${
+                    store.departments.find(d => d.id === authorizedDeptId)?.code || 'Scoped'
+                  }`
+                : latestScenario?.status === 'published'
+                ? 'Published Timetable Matrix'
+                : 'Timetable Studio & Draft Inspector'}
+            </span>
+          </div>
+          <h1 className="font-serif-editorial text-2xl sm:text-[32px] text-[#062b42] tracking-[-0.025em] leading-[1.12]">
             {isStudent
               ? `My Timetable: ${activeGroupObj?.code || currentUser?.batchCode || 'Student Schedule'}`
               : isBr
@@ -1344,35 +1376,43 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                 }`
               : 'University Master Timetable'}
           </h1>
-          <p className="text-[11px] text-[#77766F] font-mono-tabular mt-0.5">
+          <p className="text-[11.5px] text-[#062b42]/68 font-mono-tabular">
             {computedTiming.operatingHoursLabel} · {computedTiming.fridaySchedule.summaryText}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0 no-print">
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="xs"
             onClick={() => window.print()}
-            className="btn-secondary text-xs h-9 px-3.5"
+            leftIcon={<Printer className="w-3.5 h-3.5" />}
             title="Print landscape timetable"
           >
-            <Printer className="w-3.5 h-3.5" />
-            <span>Print</span>
-          </button>
+            Print
+          </Button>
 
           <div className="relative" ref={exportDropdownRef}>
-            <button
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              loading={isExportingSheets}
+              loadingText="Exporting..."
               onClick={() => setShowExportMenu(!showExportMenu)}
-              disabled={isExportingSheets}
-              className="btn-secondary text-xs h-9 px-3.5 disabled:opacity-60"
+              leftIcon={<Download className="w-3.5 h-3.5" />}
+              rightIcon={
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    showExportMenu ? 'rotate-180' : ''
+                  }`}
+                />
+              }
               title="Export timetable to Excel (.xlsx), PDF, or CSV"
             >
-              <InlineButtonLoader loading={isExportingSheets} loadingText="Exporting...">
-                <Download className="w-3.5 h-3.5" />
-                <span>Export</span>
-                <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${showExportMenu ? 'rotate-180' : ''}`} />
-              </InlineButtonLoader>
-            </button>
+              Export
+            </Button>
 
             <AnimatePresence>
               {showExportMenu && (
@@ -1381,10 +1421,10 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: -4, scale: 0.97 }}
                   transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                  className="absolute right-0 mt-2 w-80 bg-white border border-[#E4E2DA] rounded-2xl shadow-xl z-50 py-2 origin-top-right"
+                  className="absolute right-0 mt-2 w-80 bg-white border border-[#062b42]/14 rounded-2xl shadow-[0_24px_60px_-20px_rgba(6,43,66,0.3)] z-50 py-2 origin-top-right"
                 >
-                  <div className="px-4 py-2 border-b border-[#E4E2DA]">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                  <div className="px-4 py-2 border-b border-[#062b42]/10">
+                    <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/60">
                       Excel Workbook (.xlsx)
                     </div>
                   </div>
@@ -1392,63 +1432,68 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                   <div className="p-2 space-y-1">
                     {isAdmin && (
                       <button
+                        type="button"
                         onClick={() => handleExportGoogleSheets('all')}
-                        className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-[#F7F6EF] transition-colors cursor-pointer text-[#171717]"
+                        className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-[#f9f0e5] transition-colors cursor-pointer text-[#062b42]"
                       >
                         <span className="flex items-center gap-2 font-medium">
-                          <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                          <FileSpreadsheet className="w-3.5 h-3.5 shrink-0 text-[#ff4a22]" />
                           <span>All Classes Workbook (.xlsx)</span>
                         </span>
                       </button>
                     )}
 
                     <button
+                      type="button"
                       onClick={() => handleExportGoogleSheets('filtered')}
-                      className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-[#F7F6EF] transition-colors cursor-pointer text-[#171717]"
+                      className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-[#f9f0e5] transition-colors cursor-pointer text-[#062b42]"
                     >
                       <span className="flex items-center gap-2 font-medium">
-                        <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                        <FileSpreadsheet className="w-3.5 h-3.5 shrink-0 text-[#22595c]" />
                         <span>{isAdmin ? 'Active View (.xlsx)' : 'My Timetable (.xlsx)'}</span>
                       </span>
                     </button>
                   </div>
 
-                  <div className="mx-2 my-1 border-t border-[#E4E2DA]" />
+                  <div className="mx-2 my-1 border-t border-[#062b42]/10" />
 
                   <div className="p-2 space-y-1">
                     {isAdmin && (
                       <button
+                        type="button"
                         onClick={() => handleExportPDF('all')}
-                        className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-[#F7F6EF] transition-colors cursor-pointer text-[#171717]"
+                        className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-[#f9f0e5] transition-colors cursor-pointer text-[#062b42]"
                       >
                         <span className="flex items-center gap-2 font-medium">
-                          <FileText className="w-3.5 h-3.5" />
+                          <FileText className="w-3.5 h-3.5 text-[#5300ff]" />
                           <span>All Sections Pack (.pdf)</span>
                         </span>
-                        <span className="text-[10px] font-mono-tabular text-[#77766F]">Multi-Page</span>
+                        <span className="text-[10px] font-mono-tabular text-[#062b42]/60">Multi-Page</span>
                       </button>
                     )}
 
                     <button
+                      type="button"
                       onClick={() => handleExportPDF('filtered')}
-                      className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-[#F7F6EF] transition-colors cursor-pointer text-[#171717]"
+                      className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-[#f9f0e5] transition-colors cursor-pointer text-[#062b42]"
                     >
                       <span className="flex items-center gap-2 font-medium">
-                        <FileText className="w-3.5 h-3.5" />
+                        <FileText className="w-3.5 h-3.5 text-[#062b42]" />
                         <span>{isAdmin ? 'Export Active View (.pdf)' : 'Export My Timetable (.pdf)'}</span>
                       </span>
-                      <span className="text-[10px] font-mono-tabular text-[#77766F]">Landscape</span>
+                      <span className="text-[10px] font-mono-tabular text-[#062b42]/60">Landscape</span>
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => handleExportCSV('filtered')}
-                      className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-[#F7F6EF] transition-colors cursor-pointer text-[#171717]"
+                      className="w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-[#f9f0e5] transition-colors cursor-pointer text-[#062b42]"
                     >
                       <span className="flex items-center gap-2 font-medium">
-                        <Layers className="w-3.5 h-3.5" />
+                        <Layers className="w-3.5 h-3.5 text-[#062b42]" />
                         <span>{isAdmin ? 'Export Active View (.csv)' : 'Export My Timetable (.csv)'}</span>
                       </span>
-                      <span className="text-[10px] font-mono-tabular text-[#77766F]">CSV</span>
+                      <span className="text-[10px] font-mono-tabular text-[#062b42]/60">CSV</span>
                     </button>
                   </div>
                 </motion.div>
@@ -1457,28 +1502,31 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
           </div>
 
           {isAdmin && onNavigate && (
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="xs"
               onClick={() => onNavigate('validation-reports')}
-              className="btn-secondary text-xs h-9 px-3.5"
+              leftIcon={<FileCheck2 className="w-3.5 h-3.5" />}
               title="Open Timetable Validation & Quality Reports"
             >
-              <FileCheck2 className="w-3.5 h-3.5" />
-              <span>View Report</span>
-            </button>
+              View Report
+            </Button>
           )}
 
           {isAdmin && Boolean(currentUser) && (
-            <button
+            <Button
+              type="button"
+              variant="primary"
+              fillStyle="filled"
+              size="xs"
+              loading={isSweeping}
+              loadingText="Optimizing..."
               onClick={handleRunSweep}
-              disabled={isSweeping}
-              className="btn-primary text-xs h-9 px-3.5 disabled:opacity-60 disabled:cursor-not-allowed"
+              leftIcon={<Sparkles className="w-3.5 h-3.5" />}
             >
-              <InlineButtonLoader loading={isSweeping} loadingText="Optimizing...">
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Re-Optimize</span>
-              </InlineButtonLoader>
-            </button>
+              Re-Optimize
+            </Button>
           )}
         </div>
       </header>
@@ -1491,13 +1539,13 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-            className={`px-4 py-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+            className={`px-4 py-3 rounded-[18px] border text-xs flex flex-wrap items-center justify-between gap-3 ${
               conflicts.length > 0
-                ? 'bg-[#FDE8E8] border-[#F5B5B5] text-[#8B1E1E]'
-                : 'bg-[#FFF6D6] border-[#F0D98C] text-[#171717]'
+                ? 'bg-[#fee2e2]/80 border-[#dc2626]/35 text-[#991b1b]'
+                : 'bg-[#fef3c7]/75 border-[#d97706]/35 text-[#92400e]'
             }`}
           >
-            <div className="flex items-center gap-2 font-medium">
+            <div className="flex items-center gap-2.5 font-medium">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>
                 {conflicts.length > 0
@@ -1511,7 +1559,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                   <button
                     type="button"
                     onClick={() => onNavigate('validation-reports')}
-                    className="px-2.5 py-1 rounded-lg bg-white border border-[#E4E2DA] text-[#171717] text-[11px] font-semibold inline-flex items-center gap-1 hover:bg-[#F7F6EF] transition-colors cursor-pointer"
+                    className="px-3 py-1.5 rounded-full bg-white border border-[#062b42]/18 text-[#062b42] text-[11px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#f9f0e5] transition-colors cursor-pointer"
                   >
                     <FileCheck2 className="w-3 h-3" />
                     <span>View Report</span>
@@ -1559,24 +1607,24 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                         setIsPublishing(false);
                       }
                     }}
-                    className="px-2.5 py-1 rounded-lg bg-[#16A34A] text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.97] transition-transform disabled:opacity-60 disabled:cursor-not-allowed"
+                    className="px-3.5 py-1.5 rounded-full bg-[#16a34a] hover:bg-[#15803d] text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.97] transition-all disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    <InlineButtonLoader loading={isPublishing} loadingText="Publishing..." iconClassName="w-3 h-3">
-                      <span>Publish</span>
-                    </InlineButtonLoader>
+                    {isPublishing && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
+                    <span>{isPublishing ? 'Publishing...' : 'Publish'}</span>
                   </button>
                 )}
                 {conflicts.length > 0 && (
-                  <button
+                  <Button
                     type="button"
+                    variant="secondary"
+                    fillStyle="filled"
+                    size="xs"
+                    loading={isSweeping}
+                    loadingText="Resolving..."
                     onClick={handleRunSweep}
-                    disabled={isSweeping}
-                    className="px-2.5 py-1 rounded-lg bg-[#171717] text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.97] transition-transform disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    <InlineButtonLoader loading={isSweeping} loadingText="Resolving..." iconClassName="w-3 h-3">
-                      <span>Auto-Resolve Conflicts</span>
-                    </InlineButtonLoader>
-                  </button>
+                    Auto-Resolve Conflicts
+                  </Button>
                 )}
               </div>
             )}
@@ -1587,10 +1635,10 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       {/* =========================================================
           2. FIXED-DIMENSION SCOPE & VIEW SELECTOR
          ========================================================= */}
-      <div className="sf-card-white p-3.5 space-y-2.5 no-print">
-        <div className="min-h-[40px] flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+      <div className="bg-white border border-[#062b42]/12 rounded-[22px] p-4 space-y-3 shadow-[0_6px_20px_-10px_rgba(6,43,66,0.1)] no-print">
+        <div className="min-h-[40px] flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           {isAdmin ? (
-            <div className="inline-flex flex-wrap items-center p-1 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] shrink-0">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-2xl bg-[#f3e6d6]/85 border border-[#062b42]/12 shrink-0">
               {[
                 { id: 'cohort' as const, label: 'By Class / Section', icon: Users },
                 { id: 'master' as const, label: 'University Overview', icon: Layers },
@@ -1604,10 +1652,10 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                     key={tab.id}
                     type="button"
                     onClick={() => setPerspective(tab.id)}
-                    className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                    className={`h-8 px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all cursor-pointer ${
                       active
-                        ? 'bg-[#171717] text-white'
-                        : 'text-[#77766F] hover:text-[#171717]'
+                        ? 'bg-[#062b42] text-[#f9f0e5] shadow-[0_4px_12px_-4px_rgba(6,43,66,0.45)]'
+                        : 'text-[#062b42]/70 hover:text-[#062b42]'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -1617,37 +1665,40 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
               })}
             </div>
           ) : (
-            <div className="inline-flex items-center gap-2 px-3 h-10 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] text-xs shrink-0">
+            <div className="inline-flex items-center gap-2 px-3.5 h-10 rounded-xl bg-[#fcf7f1] border border-[#062b42]/12 text-xs shrink-0">
               {isFaculty ? (
-                <User className="w-3.5 h-3.5 text-[#171717] shrink-0" />
+                <User className="w-3.5 h-3.5 text-[#5300ff] shrink-0" />
               ) : (
-                <Users className="w-3.5 h-3.5 text-[#171717] shrink-0" />
+                <Users className="w-3.5 h-3.5 text-[#ff4a22] shrink-0" />
               )}
-              <span className="font-semibold text-[#171717]">
-                {isStudent && (activeGroupObj ? `${activeGroupObj.code} · ${activeGroupObj.name}` : `${currentUser?.batchCode || 'Student'} · ${currentUser?.section || 'Section'}`)}
+              <span className="font-semibold text-[#062b42]">
+                {isStudent &&
+                  (activeGroupObj
+                    ? `${activeGroupObj.code} · ${activeGroupObj.name}`
+                    : `${currentUser?.batchCode || 'Student'} · ${currentUser?.section || 'Section'}`)}
                 {isBr && `${currentUser?.batchCode || activeGroupObj?.code || 'Batch'} · Batch Representative View`}
                 {isFaculty && `${currentInstructorObj?.name || currentUser?.name} · ${currentInstructorObj?.title || 'Faculty Schedule'}`}
               </span>
-              <span className="text-[#77766F] font-mono-tabular">
+              <span className="text-[#062b42]/60 font-mono-tabular">
                 ({activeFilteredSections.length} sessions)
               </span>
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             {effectivePerspective === 'cohort' && (
               <div
-                className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] text-[11px] font-mono-tabular text-[#171717]"
+                className="inline-flex items-center gap-1.5 px-3 h-9 rounded-xl bg-[#fcf7f1] border border-[#062b42]/12 text-[11px] font-mono-tabular text-[#062b42]"
                 title="Student idle time between consecutive sessions excluding short buffers and midday/Jummah breaks"
               >
-                <Clock className="w-3.5 h-3.5 text-[#77766F]" />
+                <Clock className="w-3.5 h-3.5 text-[#ff4a22]" />
                 <span>
                   Gap: <strong>{cohortGapStats.avgDailyIdleMins}m/day</strong> · {cohortGapStats.activeStudyDays}d
                 </span>
               </div>
             )}
 
-            <div className="inline-flex items-center p-1 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] shrink-0">
+            <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-[#f3e6d6]/85 border border-[#062b42]/12 shrink-0">
               {[
                 { id: 'week' as const, label: 'Week' },
                 { id: 'day' as const, label: 'Day' },
@@ -1657,10 +1708,10 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                   key={mode.id}
                   type="button"
                   onClick={() => setCalendarMode(mode.id)}
-                  className={`h-8 w-[68px] rounded-lg text-xs font-semibold inline-flex items-center justify-center transition-colors cursor-pointer ${
+                  className={`h-8 w-[68px] rounded-xl text-xs font-semibold inline-flex items-center justify-center transition-all cursor-pointer ${
                     calendarMode === mode.id
-                      ? 'bg-[#171717] text-white'
-                      : 'text-[#77766F] hover:text-[#171717]'
+                      ? 'bg-[#062b42] text-[#f9f0e5]'
+                      : 'text-[#062b42]/70 hover:text-[#062b42]'
                   }`}
                 >
                   {mode.label}
@@ -1668,78 +1719,80 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
               ))}
             </div>
 
-            <div className="input-group-field h-10 px-3 gap-2 w-[215px] shrink-0">
-              <Search className="w-3.5 h-3.5 text-[#77766F] shrink-0" />
-              <input
-                type="text"
-                placeholder="Filter course, prof, room..."
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                className="text-xs w-full"
-              />
-            </div>
+            <SearchInput
+              size="sm"
+              placeholder="Filter course, prof, room..."
+              value={searchQuery}
+              onValueChange={setSearchQuery}
+              className="w-full sm:w-[225px] shrink-0"
+            />
           </div>
         </div>
 
         {/* ROW 2 */}
-        <div className="min-h-[44px] pt-2.5 border-t border-[#E4E2DA] flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+        <div className="min-h-[44px] pt-3 border-t border-[#062b42]/10 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             {isAdmin && (effectivePerspective === 'cohort' || effectivePerspective === 'master') && (
-              <div className="inline-flex flex-wrap items-center p-1 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedDeptId('all');
-                    if (effectivePerspective === 'cohort') {
-                      const firstMatch = store.studentGroups.find(
-                        g => selectedBatchFilter === 'all' || getGroupBatch(g) === selectedBatchFilter
-                      );
-                      if (firstMatch) handleSelectCohort(firstMatch.id);
-                    }
-                  }}
-                  className={`h-7 px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                    selectedDeptId === 'all'
-                      ? 'bg-white text-[#171717] border border-[#E4E2DA]'
-                      : 'text-[#77766F] hover:text-[#171717] border border-transparent'
-                  }`}
-                >
-                  All Fields
-                </button>
-                {store.departments.map(dept => (
+              <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#fcf7f1] border border-[#062b42]/12 shrink-0">
+                {!(isDeptAdmin && authorizedDeptId) && (
                   <button
-                    key={dept.id}
                     type="button"
                     onClick={() => {
-                      setSelectedDeptId(dept.id);
+                      setSelectedDeptId('all');
                       if (effectivePerspective === 'cohort') {
-                        const firstInDept = store.studentGroups.find(
-                          g =>
-                            groupMatchesDept(g, dept.id) &&
-                            (selectedBatchFilter === 'all' || getGroupBatch(g) === selectedBatchFilter)
+                        const firstMatch = store.studentGroups.find(
+                          g => selectedBatchFilter === 'all' || getGroupBatch(g) === selectedBatchFilter
                         );
-                        const fallbackInDept = store.studentGroups.find(g => groupMatchesDept(g, dept.id));
-                        if (firstInDept) {
-                          handleSelectCohort(firstInDept.id);
-                        } else if (fallbackInDept) {
-                          setSelectedBatchFilter('all');
-                          handleSelectCohort(fallbackInDept.id);
-                        }
+                        if (firstMatch) handleSelectCohort(firstMatch.id);
                       }
                     }}
                     className={`h-7 px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                      selectedDeptId === dept.id
-                        ? 'bg-white text-[#171717] border border-[#E4E2DA]'
-                        : 'text-[#77766F] hover:text-[#171717] border border-transparent'
+                      selectedDeptId === 'all'
+                        ? 'bg-white text-[#062b42] border border-[#062b42]/16 shadow-2xs'
+                        : 'text-[#062b42]/65 hover:text-[#062b42] border border-transparent'
                     }`}
                   >
-                    {dept.code}
+                    All Fields
                   </button>
-                ))}
+                )}
+                {store.departments
+                  .filter(dept => !(isDeptAdmin && authorizedDeptId) || dept.id === authorizedDeptId)
+                  .map(dept => (
+                    <button
+                      key={dept.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedDeptId(dept.id);
+                        if (effectivePerspective === 'cohort') {
+                          const firstInDept = store.studentGroups.find(
+                            g =>
+                              groupMatchesDept(g, dept.id) &&
+                              (selectedBatchFilter === 'all' || getGroupBatch(g) === selectedBatchFilter)
+                          );
+                          const fallbackInDept = store.studentGroups.find(g => groupMatchesDept(g, dept.id));
+                          if (firstInDept) {
+                            handleSelectCohort(firstInDept.id);
+                          } else if (fallbackInDept) {
+                            setSelectedBatchFilter('all');
+                            handleSelectCohort(fallbackInDept.id);
+                          }
+                        }
+                      }}
+                      className={`h-7 px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        selectedDeptId === dept.id
+                          ? 'bg-white text-[#062b42] border border-[#062b42]/16 shadow-2xs'
+                          : 'text-[#062b42]/65 hover:text-[#062b42] border border-transparent'
+                      }`}
+                    >
+                      {dept.code}
+                    </button>
+                  ))}
               </div>
             )}
 
             {isAdmin && effectivePerspective === 'cohort' && availableBatchCodes.length > 0 && (
-              <select
+              <Select
+                size="sm"
                 value={selectedBatchFilter}
                 onChange={e => {
                   const nextBatch = e.target.value;
@@ -1751,7 +1804,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                   );
                   if (firstMatch) handleSelectCohort(firstMatch.id);
                 }}
-                className="input-field h-8 w-[130px] text-xs font-semibold bg-[#F7F6EF] border-[#E4E2DA] text-[#171717] py-1 px-2.5 shrink-0"
+                className="w-[136px] shrink-0"
                 title="Filter by Batch (e.g. 2K24)"
               >
                 <option value="all">All Batches</option>
@@ -1760,7 +1813,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                     Batch {batch}
                   </option>
                 ))}
-              </select>
+              </Select>
             )}
 
             {isAdmin && effectivePerspective === 'cohort' && (
@@ -1768,33 +1821,34 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                 <button
                   type="button"
                   onClick={handlePrevCohort}
-                  className="w-8 h-8 rounded-lg bg-[#F7F6EF] hover:bg-[#EDEAE0] border border-[#E4E2DA] flex items-center justify-center text-[#171717] cursor-pointer shrink-0"
+                  className="w-8 h-8 rounded-lg bg-[#fcf7f1] hover:bg-[#f3e6d6] border border-[#062b42]/14 flex items-center justify-center text-[#062b42] cursor-pointer shrink-0 transition-colors"
                   title="Previous Section"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
-                <select
+                <Select
+                  size="sm"
                   value={effectiveCohortId}
                   onChange={e => handleSelectCohort(e.target.value)}
-                  className="input-field h-8 w-[225px] text-xs font-semibold bg-white border-[#E4E2DA] text-[#171717] py-1 px-2.5 truncate"
+                  className="w-[225px]"
                 >
                   {departmentFilteredGroups.map(g => (
                     <option key={g.id} value={g.id}>
                       {g.code} — Sec {getGroupSection(g)}
                     </option>
                   ))}
-                </select>
+                </Select>
                 <button
                   type="button"
                   onClick={handleNextCohort}
-                  className="w-8 h-8 rounded-lg bg-[#F7F6EF] hover:bg-[#EDEAE0] border border-[#E4E2DA] flex items-center justify-center text-[#171717] cursor-pointer shrink-0"
+                  className="w-8 h-8 rounded-lg bg-[#fcf7f1] hover:bg-[#f3e6d6] border border-[#062b42]/14 flex items-center justify-center text-[#062b42] cursor-pointer shrink-0 transition-colors"
                   title="Next Section"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
 
                 {departmentFilteredGroups.length > 1 && departmentFilteredGroups.length <= 6 && (
-                  <div className="inline-flex items-center p-0.5 rounded-lg bg-[#F7F6EF] border border-[#E4E2DA]">
+                  <div className="inline-flex items-center gap-0.5 p-0.5 rounded-xl bg-[#fcf7f1] border border-[#062b42]/12">
                     {departmentFilteredGroups.map(g => {
                       const isSel = g.id === effectiveCohortId;
                       return (
@@ -1802,10 +1856,10 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                           key={g.id}
                           type="button"
                           onClick={() => handleSelectCohort(g.id)}
-                          className={`h-7 px-2.5 rounded-md text-xs font-mono-tabular font-semibold transition-colors cursor-pointer ${
+                          className={`h-7 px-2.5 rounded-lg text-xs font-mono-tabular font-semibold transition-colors cursor-pointer ${
                             isSel
-                              ? 'bg-[#171717] text-white'
-                              : 'text-[#57564F] hover:text-[#171717]'
+                              ? 'bg-[#062b42] text-[#f9f0e5]'
+                              : 'text-[#062b42]/70 hover:text-[#062b42]'
                           }`}
                           title={`View separate timetable for ${g.code}`}
                         >
@@ -1820,33 +1874,35 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
 
             {isAdmin && effectivePerspective === 'instructor' && (
               <div className="inline-flex flex-wrap items-center gap-2">
-                <select
+                <Select
+                  size="sm"
                   value={effectiveInstructorId}
                   onChange={e => setSelectedInstructorId(e.target.value)}
-                  className="input-field h-8 w-[280px] text-xs font-semibold py-1 px-2.5"
+                  className="w-[280px]"
                 >
                   {store.instructors.map(i => (
                     <option key={i.id} value={i.id}>
                       {i.name} ({i.staffRole === 'lab_engineer' ? 'Lab Engineer' : i.title})
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             )}
 
             {isAdmin && effectivePerspective === 'room' && (
               <div className="inline-flex flex-wrap items-center gap-2">
-                <select
+                <Select
+                  size="sm"
                   value={selectedRoomId}
                   onChange={e => setSelectedRoomId(e.target.value)}
-                  className="input-field h-8 w-[280px] text-xs font-semibold py-1 px-2.5"
+                  className="w-[280px]"
                 >
                   {store.rooms.map(r => (
                     <option key={r.id} value={r.id}>
                       {r.type === 'lab' ? 'Lab' : 'Classroom'}: {r.code} ({r.capacity} seats)
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             )}
 
@@ -1856,35 +1912,36 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                   <button
                     type="button"
                     onClick={handlePrevCohort}
-                    className="w-8 h-8 rounded-lg bg-[#F7F6EF] hover:bg-[#EDEAE0] border border-[#E4E2DA] flex items-center justify-center text-[#171717] cursor-pointer shrink-0"
+                    className="w-8 h-8 rounded-lg bg-[#fcf7f1] hover:bg-[#f3e6d6] border border-[#062b42]/14 flex items-center justify-center text-[#062b42] cursor-pointer shrink-0"
                     title="Previous Section in Batch"
                   >
                     <ChevronLeft className="w-4 h-4" />
                   </button>
-                  <select
+                  <Select
+                    size="sm"
                     value={effectiveCohortId}
                     onChange={e => handleSelectCohort(e.target.value)}
-                    className="input-field h-8 w-[240px] text-xs font-semibold bg-white border-[#E4E2DA] text-[#171717] py-1 px-2.5 truncate"
+                    className="w-[240px]"
                   >
                     {brBatchCohorts.map(g => (
                       <option key={g.id} value={g.id}>
                         {g.code} — {g.name}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                   <button
                     type="button"
                     onClick={handleNextCohort}
-                    className="w-8 h-8 rounded-lg bg-[#F7F6EF] hover:bg-[#EDEAE0] border border-[#E4E2DA] flex items-center justify-center text-[#171717] cursor-pointer shrink-0"
+                    className="w-8 h-8 rounded-lg bg-[#fcf7f1] hover:bg-[#f3e6d6] border border-[#062b42]/14 flex items-center justify-center text-[#062b42] cursor-pointer shrink-0"
                     title="Next Section in Batch"
                   >
                     <ChevronRight className="w-4 h-4" />
                   </button>
                 </div>
               ) : (
-                <div className="text-xs text-[#57564F]">
+                <div className="text-xs text-[#062b42]/70">
                   Assigned Batch Section:{' '}
-                  <strong className="text-[#171717] font-mono-tabular">
+                  <strong className="text-[#062b42] font-mono-tabular">
                     {activeGroupObj ? `${activeGroupObj.code} (${activeGroupObj.homeRoom})` : currentUser?.batchCode}
                   </strong>
                 </div>
@@ -1892,18 +1949,18 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
             )}
 
             {isStudent && (
-              <div className="text-xs text-[#57564F]">
+              <div className="text-xs text-[#062b42]/70">
                 Personal Class Schedule ·{' '}
-                <strong className="text-[#171717] font-mono-tabular">
+                <strong className="text-[#062b42] font-mono-tabular">
                   {activeGroupObj ? `${activeGroupObj.code} · Home Room ${activeGroupObj.homeRoom}` : `${currentUser?.batchCode || ''} ${currentUser?.section || ''}`}
                 </strong>
               </div>
             )}
 
             {isFaculty && (
-              <div className="text-xs text-[#57564F]">
+              <div className="text-xs text-[#062b42]/70">
                 Personal Teaching Load ·{' '}
-                <strong className="text-[#171717]">
+                <strong className="text-[#062b42]">
                   {currentInstructorObj ? `${currentInstructorObj.name} (${currentInstructorObj.email})` : currentUser?.email}
                 </strong>
               </div>
@@ -1912,7 +1969,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
 
           <div className="flex items-center gap-2 shrink-0">
             {calendarMode === 'week' && (
-              <div className="inline-flex items-center p-1 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] h-9">
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#fcf7f1] border border-[#062b42]/12 h-9">
                 {[
                   { span: 7 as const, label: fridayEnabled ? '7-Day (Mon–Sun)' : '6-Day (No Fri)' },
                   {
@@ -1926,8 +1983,8 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                     onClick={() => setWeekColumnSpan(opt.span)}
                     className={`h-7 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                       weekColumnSpan === opt.span
-                        ? 'bg-white text-[#171717] border border-[#E4E2DA]'
-                        : 'text-[#77766F] hover:text-[#171717] border border-transparent'
+                        ? 'bg-white text-[#062b42] border border-[#062b42]/16 shadow-2xs'
+                        : 'text-[#062b42]/65 hover:text-[#062b42] border border-transparent'
                     }`}
                   >
                     {opt.label}
@@ -1937,16 +1994,16 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
             )}
 
             {calendarMode === 'day' && (
-              <div className="inline-flex items-center gap-1 bg-[#F7F6EF] p-1 rounded-xl border border-[#E4E2DA] h-9">
+              <div className="inline-flex items-center gap-1 bg-[#fcf7f1] p-1 rounded-xl border border-[#062b42]/12 h-9">
                 {sevenDayList.map(d => (
                   <button
                     key={d}
                     type="button"
                     onClick={() => setFocusedDay(d)}
-                    className={`h-7 w-10 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center ${
+                    className={`h-7 w-10 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center transition-colors ${
                       activeFocusDay === d
-                        ? 'bg-[#171717] text-white'
-                        : 'text-[#77766F] hover:text-[#171717]'
+                        ? 'bg-[#062b42] text-[#f9f0e5]'
+                        : 'text-[#062b42]/68 hover:text-[#062b42]'
                     }`}
                   >
                     {d}
@@ -1962,20 +2019,20 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
           3. EXACT PROPORTIONAL TIME-AXIS TIMETABLE GRID OR AGENDA
          ========================================================= */}
       {!isAdmin && activeFilteredSections.length === 0 ? (
-        <div className="sf-card-white p-10 text-center space-y-2">
-          <div className="font-serif-editorial text-xl text-[#171717]">
+        <div className="bg-white border border-[#062b42]/12 rounded-[22px] p-10 text-center space-y-2">
+          <div className="font-serif-editorial text-xl text-[#062b42]">
             No Scheduled Sessions Found
           </div>
-          <p className="text-xs text-[#77766F] max-w-md mx-auto">
+          <p className="text-xs text-[#062b42]/68 max-w-md mx-auto">
             {isFaculty
               ? `No teaching sessions are currently assigned to ${currentUser?.name || 'your account'} in this term.`
               : `No timetable sessions are currently assigned to ${currentUser?.batchCode || 'your cohort'} ${currentUser?.section || ''} in this term.`}
           </p>
         </div>
       ) : calendarMode === 'agenda' ? (
-        <div className="sf-card-white p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-serif-editorial text-xl text-[#171717]">
+        <div className="bg-white border border-[#062b42]/12 rounded-[22px] p-5 sm:p-6 space-y-4 shadow-[0_8px_24px_-12px_rgba(6,43,66,0.12)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#062b42]/10">
+            <h2 className="font-serif-editorial text-xl text-[#062b42]">
               Course Agenda —{' '}
               {isFaculty
                 ? currentInstructorObj?.name || currentUser?.name
@@ -1983,7 +2040,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                 ? activeGroupObj.code
                 : 'All Scheduled Sessions'}
             </h2>
-            <span className="text-xs text-[#77766F] font-mono-tabular">
+            <span className="text-xs text-[#062b42]/68 font-mono-tabular">
               {activeFilteredSections.length} scheduled blocks
             </span>
           </div>
@@ -1994,37 +2051,50 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
               );
               return dayItems.map(cls => {
                 const pastel = getCoursePastel(cls.code);
-                const isLab = cls.sessionType === 'Lab' || Boolean(cls.spanSlots && cls.spanSlots > 1) || cls.componentType === 'lab';
+                const isLab =
+                  cls.sessionType === 'Lab' ||
+                  Boolean(cls.spanSlots && cls.spanSlots > 1) ||
+                  cls.componentType === 'lab';
                 const start24 = cls.startTime24 || minutesToTime24(cls.startMinutes ?? 540);
-                const end24 = cls.endTime24 || minutesToTime24((cls.startMinutes ?? 540) + (cls.durationMinutes ?? 50));
+                const end24 =
+                  cls.endTime24 ||
+                  minutesToTime24((cls.startMinutes ?? 540) + (cls.durationMinutes ?? 50));
                 const durMins = cls.durationMinutes || computedTiming.periodLengthMinutes;
                 return (
                   <div
                     key={`${day}-${cls.id}`}
                     onClick={() => handleClassClick(cls)}
-                    style={{ backgroundColor: pastel.bg, borderColor: cls.hasConflict ? '#C62828' : pastel.border }}
-                    className={`p-4 rounded-xl border text-[#171717] cursor-pointer hover:-translate-y-0.5 transition-transform space-y-2 ${
-                      cls.hasConflict ? 'ring-2 ring-[#C62828]/40' : ''
+                    style={{
+                      backgroundColor: pastel.bg,
+                      borderColor: cls.hasConflict ? '#dc2626' : pastel.border
+                    }}
+                    className={`p-4 rounded-2xl border text-[#062b42] cursor-pointer hover:-translate-y-0.5 hover:shadow-[0_12px_28px_-14px_rgba(6,43,66,0.25)] transition-all space-y-2.5 ${
+                      cls.hasConflict ? 'ring-2 ring-[#dc2626]/40' : ''
                     }`}
                   >
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-mono-tabular font-semibold text-[#171717]/80">
-                        {cls.code} · {isLab ? (cls.isSplitLab ? `Split Lab (${durMins}m)` : `Lab (${durMins}m)`) : `Lecture (${durMins}m)`}
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-mono-tabular font-bold text-[#062b42]">
+                        <span>{cls.code}</span>
+                        {isLab && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-[#062b42] text-[#f9f0e5] text-[9.5px] font-semibold">
+                            {cls.isSplitLab ? `SPLIT LAB · ${durMins}m` : `LAB · ${durMins}m`}
+                          </span>
+                        )}
                       </span>
-                      <span className="font-mono-tabular font-medium">
+                      <span className="font-mono-tabular font-semibold text-[#062b42]/80">
                         {day} · {start24}–{end24}
                       </span>
                     </div>
-                    <div className="font-serif-editorial text-base leading-snug">
+                    <div className="font-serif-editorial text-[17px] leading-snug text-[#062b42]">
                       {cls.title}
                     </div>
-                    <div className="text-xs text-[#171717]/80 pt-1.5 border-t border-black/10 space-y-0.5">
-                      <div className="flex items-center justify-between">
+                    <div className="text-xs text-[#062b42]/82 pt-2 border-t border-[#062b42]/10 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
                         <span className="font-mono-tabular font-semibold">{cls.room}</span>
-                        <span>{isFaculty ? cls.cohort : cls.prof}</span>
+                        <span className="truncate">{isFaculty ? cls.cohort : cls.prof}</span>
                       </div>
                       {isLab && cls.labEngineerName && (
-                        <div className="text-[11px] text-[#171717]/75">
+                        <div className="text-[11px] text-[#062b42]/76">
                           Lab Engineer: <strong className="font-semibold">{cls.labEngineerName}</strong>
                         </div>
                       )}
@@ -2036,360 +2106,419 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
           </div>
         </div>
       ) : (
-        <div className="sf-card-white w-full overflow-hidden">
-          {/* Day Header Bar */}
-          <div className="flex border-b border-[#E4E2DA] bg-[#F7F6EF]">
-            <div className="w-[78px] sm:w-[90px] shrink-0 py-2.5 px-2.5 text-[10.5px] font-semibold text-[#77766F] border-r border-[#E4E2DA] flex items-center">
-              Time (24h)
-            </div>
-            <div
-              className="flex-1 grid min-w-0"
-              style={{ gridTemplateColumns: `repeat(${Math.max(1, visibleDays.length)}, minmax(0, 1fr))` }}
-            >
-              {visibleDays.map((day, idx) => {
-                const isWeekend = day === 'Sat' || day === 'Sun';
-                const fri = computedTiming.fridaySchedule;
-                return (
-                  <div
-                    key={day}
-                    className={`py-2 px-2.5 text-xs sm:text-sm font-serif-editorial text-[#171717] overflow-hidden ${
-                      idx > 0 ? 'border-l border-[#E4E2DA]' : ''
-                    } ${isWeekend ? 'bg-[#F7F6EF]/75 text-[#77766F]' : ''}`}
-                  >
-                    <div className="flex items-center justify-between gap-1.5 min-w-0">
-                      <span className="truncate font-semibold">{day}</span>
-                      {day === 'Fri' && fri.mode === 'jummah_break' && (
-                        <span
-                          className="text-[10px] font-sans font-mono-tabular font-normal text-[#77766F] truncate shrink"
-                          title={`Friday Jummah Break: ${fri.jummahBreak.fullRangeLabel}`}
-                        >
-                          {fri.jummahBreak.startTime24}–{fri.jummahBreak.endTime24}
-                        </span>
-                      )}
-                      {day === 'Fri' && fri.mode === 'morning_only' && (
-                        <span
-                          className="text-[10px] font-sans font-mono-tabular font-normal text-[#77766F] truncate shrink"
-                          title={`Friday Half-Day: ${fri.operatingHoursLabel}`}
-                        >
-                          AM · {fri.closingTime24}
-                        </span>
-                      )}
-                      {isWeekend && (
-                        <span className="text-[10px] font-sans font-normal text-[#77766F] truncate">
-                          Off
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Continuous Proportional Time-Axis Body */}
-          <div className="flex relative bg-white" style={{ height: `${timelineHeightPx}px` }}>
-            {/* Left Vertical Clock Gutter */}
-            <div className="w-[78px] sm:w-[90px] shrink-0 relative bg-[#F7F6EF]/45 border-r border-[#E4E2DA] select-none">
-              {hourTicks.map((m, idx) => {
-                const topPx = (m - timelineStartMins) * PX_PER_MIN;
-                const isLast = idx === hourTicks.length - 1;
-                return (
-                  <div
-                    key={m}
-                    style={{ top: `${isLast ? Math.max(0, topPx - 16) : topPx}px` }}
-                    className="absolute inset-x-0 px-2 pt-1 flex flex-col"
-                  >
-                    <span className="font-mono-tabular text-[10.5px] font-bold text-[#171717] leading-none">
-                      {minutesToTime24(m)}
-                    </span>
-                    {!isLast && (
-                      <span className="font-mono-tabular text-[9px] text-[#77766F] mt-0.5 leading-none">
-                        {m >= 720 ? (m === 720 ? '12 PM' : `${(m / 60) - 12} PM`) : `${m / 60} AM`}
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Day Columns Grid */}
-            <div
-              className="flex-1 grid relative min-w-0"
-              style={{ gridTemplateColumns: `repeat(${Math.max(1, visibleDays.length)}, minmax(0, 1fr))` }}
-            >
-              {visibleDays.map((day, dIdx) => {
-                const dayItems = visibleItemsByDay.get(day) || [];
-                const positionedItems = assignOverlapLanes(
-                  dayItems.map(cls => {
-                    const st = cls.startMinutes ?? parseTime24ToMinutes(cls.startTime24 || '09:00', 540);
-                    const dur = cls.durationMinutes || computedTiming.periodLengthMinutes || 50;
-                    const en = cls.endMinutes ?? st + dur;
-                    return {
-                      cls,
-                      startMinutes: st,
-                      endMinutes: en,
-                      durationMinutes: Math.max(20, en - st),
-                      startTime24: cls.startTime24 || minutesToTime24(st),
-                      endTime24: cls.endTime24 || minutesToTime24(en)
-                    };
-                  })
-                );
-
-                const middayApplies =
-                  computedTiming.middayBreak.enabled &&
-                  computedTiming.middayBreak.durationMinutes > 0 &&
-                  (day !== 'Fri' || computedTiming.fridaySchedule.mode === 'standard');
-
-                const fri = computedTiming.fridaySchedule;
-                const showJummahBand =
-                  day === 'Fri' && fri.mode === 'jummah_break' && fri.jummahBreak.durationMinutes > 0;
-                const showFridayClosedBand =
-                  day === 'Fri' && fri.mode === 'morning_only' && timelineEndMins > fri.jummahBreak.startMinutes;
-
-                return (
-                  <div
-                    key={day}
-                    className={`relative h-full overflow-hidden ${
-                      dIdx > 0 ? 'border-l border-[#E4E2DA]' : ''
-                    } ${day === 'Sat' || day === 'Sun' ? 'bg-[#F7F6EF]/35' : ''}`}
-                  >
-                    {/* Hourly Guide Lines */}
-                    {hourTicks.map(m => {
-                      const topPx = (m - timelineStartMins) * PX_PER_MIN;
-                      return (
-                        <div
-                          key={`line-${day}-${m}`}
-                          style={{ top: `${topPx}px` }}
-                          className="absolute inset-x-0 border-t border-[#E4E2DA]/80 pointer-events-none"
-                        />
-                      );
-                    })}
-
-                    {/* Interactive Slot Drop Targets (visible/active during admin drag) */}
-                    {isAdmin &&
-                      draggedClassItem &&
-                      dynamicSlots.map(slotMeta => {
-                        const effSlot = getEffectiveSlotDisplayForDay(day, slotMeta.period, computedTiming);
-                        if (day === 'Fri' && !effSlot.isOpen) return null;
-                        const sStart = effSlot.slot?.startMinutes ?? slotMeta.startMinutes ?? 540;
-                        const sEnd = effSlot.slot?.lectureEndMinutes ?? slotMeta.lectureEndMinutes ?? sStart + 50;
-                        const topPx = (sStart - timelineStartMins) * PX_PER_MIN;
-                        const hPx = Math.max(28, (sEnd - sStart) * PX_PER_MIN);
-                        const cellKey = `${day}__${slotMeta.slotNumber}`;
-                        const isOver = dragOverCellKey === cellKey;
-                        return (
-                          <div
-                            key={`drop-${cellKey}`}
-                            onDragOver={e => {
-                              e.preventDefault();
-                              e.dataTransfer.dropEffect = 'move';
-                              if (dragOverCellKey !== cellKey) setDragOverCellKey(cellKey);
-                            }}
-                            onDragLeave={() => {
-                              if (dragOverCellKey === cellKey) setDragOverCellKey(null);
-                            }}
-                            onDrop={e => {
-                              e.preventDefault();
-                              handleDropOnSlot(day, slotMeta.period);
-                            }}
-                            style={{ top: `${topPx}px`, height: `${hPx}px` }}
-                            className={`absolute inset-x-1 z-30 rounded-lg border-2 border-dashed transition-colors flex items-center justify-center text-[10px] font-mono-tabular font-semibold ${
-                              isOver
-                                ? 'bg-[#B8F2E6]/75 border-[#171717] text-[#171717]'
-                                : 'bg-[#F7F6EF]/45 border-[#CFCBC0] text-[#77766F]'
-                            }`}
-                          >
-                            Drop {day} · {minutesToTime24(sStart)}
-                          </div>
-                        );
-                      })}
-
-                    {/* Protected Midday Break Band */}
-                    {middayApplies && (
+        <div className="bg-white border border-[#062b42]/12 rounded-[22px] w-full overflow-hidden shadow-[0_10px_28px_-14px_rgba(6,43,66,0.12)]">
+          <div className="overflow-x-auto">
+            <div className={visibleDays.length >= 5 ? 'min-w-[780px]' : 'w-full'}>
+              {/* Day Header Bar */}
+              <div className="flex border-b border-[#062b42]/12 bg-[#f9f0e5]/85">
+                <div className="w-[78px] sm:w-[92px] shrink-0 py-3 px-3 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#062b42]/68 border-r border-[#062b42]/12 flex items-center">
+                  Time (24h)
+                </div>
+                <div
+                  className="flex-1 grid min-w-0"
+                  style={{
+                    gridTemplateColumns: `repeat(${Math.max(1, visibleDays.length)}, minmax(0, 1fr))`
+                  }}
+                >
+                  {visibleDays.map((day, idx) => {
+                    const isWeekend = day === 'Sat' || day === 'Sun';
+                    const fri = computedTiming.fridaySchedule;
+                    return (
                       <div
-                        style={{
-                          top: `${(computedTiming.middayBreak.startMinutes - timelineStartMins) * PX_PER_MIN}px`,
-                          height: `${computedTiming.middayBreak.durationMinutes * PX_PER_MIN}px`
-                        }}
-                        className="absolute inset-x-0 z-10 bg-[#EDEAE0]/85 border-y border-[#D4D1C7] flex flex-col items-center justify-center text-center px-2 pointer-events-none"
+                        key={day}
+                        className={`py-2.5 px-3 text-xs sm:text-sm font-serif-editorial text-[#062b42] overflow-hidden ${
+                          idx > 0 ? 'border-l border-[#062b42]/10' : ''
+                        } ${isWeekend ? 'bg-[#f3e6d6]/55 text-[#062b42]/65' : ''}`}
                       >
-                        <div className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#57564F]">
-                          <Coffee className="w-3 h-3 text-[#171717] shrink-0" />
-                          <span className="truncate">Midday Break</span>
+                        <div className="flex items-center justify-between gap-1.5 min-w-0">
+                          <span className="truncate font-semibold">{day}</span>
+                          {day === 'Fri' && fri.mode === 'jummah_break' && (
+                            <span
+                              className="text-[10px] font-sans font-mono-tabular font-normal text-[#062b42]/65 truncate shrink"
+                              title={`Friday Jummah Break: ${fri.jummahBreak.fullRangeLabel}`}
+                            >
+                              {fri.jummahBreak.startTime24}–{fri.jummahBreak.endTime24}
+                            </span>
+                          )}
+                          {day === 'Fri' && fri.mode === 'morning_only' && (
+                            <span
+                              className="text-[10px] font-sans font-mono-tabular font-normal text-[#062b42]/65 truncate shrink"
+                              title={`Friday Half-Day: ${fri.operatingHoursLabel}`}
+                            >
+                              AM · {fri.closingTime24}
+                            </span>
+                          )}
+                          {isWeekend && (
+                            <span className="text-[10px] font-sans font-normal text-[#062b42]/60 truncate">
+                              Off
+                            </span>
+                          )}
                         </div>
-                        <span className="text-[9.5px] font-mono-tabular text-[#77766F] truncate">
-                          {computedTiming.middayBreak.startTime24}–{computedTiming.middayBreak.endTime24}
-                        </span>
                       </div>
-                    )}
+                    );
+                  })}
+                </div>
+              </div>
 
-                    {/* Friday Jummah Break Band */}
-                    {showJummahBand && (
+              {/* Continuous Proportional Time-Axis Body */}
+              <div className="flex relative bg-white" style={{ height: `${timelineHeightPx}px` }}>
+                {/* Left Vertical Clock Gutter */}
+                <div className="w-[78px] sm:w-[92px] shrink-0 relative bg-[#fcf7f1] border-r border-[#062b42]/12 select-none">
+                  {hourTicks.map((m, idx) => {
+                    const topPx = (m - timelineStartMins) * PX_PER_MIN;
+                    const isLast = idx === hourTicks.length - 1;
+                    return (
                       <div
-                        style={{
-                          top: `${(fri.jummahBreak.startMinutes - timelineStartMins) * PX_PER_MIN}px`,
-                          height: `${fri.jummahBreak.durationMinutes * PX_PER_MIN}px`
-                        }}
-                        className="absolute inset-x-0 z-10 bg-[#E8D36B]/20 border-y border-[#D4BC4C] flex flex-col items-center justify-center text-center px-2 pointer-events-none overflow-hidden"
+                        key={m}
+                        style={{ top: `${isLast ? Math.max(0, topPx - 16) : topPx}px` }}
+                        className="absolute inset-x-0 px-2.5 pt-1 flex flex-col"
                       >
-                        <div className="w-full inline-flex items-center justify-center gap-1 text-[10.5px] font-semibold text-[#57564F]">
-                          <Coffee className="w-3 h-3 text-[#171717] shrink-0" />
-                          <span className="truncate">Jummah Break</span>
-                        </div>
-                        <span className="w-full text-[9.5px] font-mono-tabular text-[#77766F] truncate">
-                          {fri.jummahBreak.startTime24}–{fri.jummahBreak.endTime24}
+                        <span className="font-mono-tabular text-[10.5px] font-bold text-[#062b42] leading-none">
+                          {minutesToTime24(m)}
                         </span>
+                        {!isLast && (
+                          <span className="font-mono-tabular text-[9px] text-[#062b42]/55 mt-0.5 leading-none">
+                            {m >= 720 ? (m === 720 ? '12 PM' : `${m / 60 - 12} PM`) : `${m / 60} AM`}
+                          </span>
+                        )}
                       </div>
-                    )}
+                    );
+                  })}
+                </div>
 
-                    {/* Friday Half-Day Closed Band */}
-                    {showFridayClosedBand && (
+                {/* Day Columns Grid */}
+                <div
+                  className="flex-1 grid relative min-w-0"
+                  style={{
+                    gridTemplateColumns: `repeat(${Math.max(1, visibleDays.length)}, minmax(0, 1fr))`
+                  }}
+                >
+                  {visibleDays.map((day, dIdx) => {
+                    const dayItems = visibleItemsByDay.get(day) || [];
+                    const positionedItems = assignOverlapLanes(
+                      dayItems.map(cls => {
+                        const st =
+                          cls.startMinutes ?? parseTime24ToMinutes(cls.startTime24 || '09:00', 540);
+                        const dur = cls.durationMinutes || computedTiming.periodLengthMinutes || 50;
+                        const en = cls.endMinutes ?? st + dur;
+                        return {
+                          cls,
+                          startMinutes: st,
+                          endMinutes: en,
+                          durationMinutes: Math.max(20, en - st),
+                          startTime24: cls.startTime24 || minutesToTime24(st),
+                          endTime24: cls.endTime24 || minutesToTime24(en)
+                        };
+                      })
+                    );
+
+                    const middayApplies =
+                      computedTiming.middayBreak.enabled &&
+                      computedTiming.middayBreak.durationMinutes > 0 &&
+                      (day !== 'Fri' || computedTiming.fridaySchedule.mode === 'standard');
+
+                    const fri = computedTiming.fridaySchedule;
+                    const showJummahBand =
+                      day === 'Fri' &&
+                      fri.mode === 'jummah_break' &&
+                      fri.jummahBreak.durationMinutes > 0;
+                    const showFridayClosedBand =
+                      day === 'Fri' &&
+                      fri.mode === 'morning_only' &&
+                      timelineEndMins > fri.jummahBreak.startMinutes;
+
+                    return (
                       <div
-                        style={{
-                          top: `${(fri.jummahBreak.startMinutes - timelineStartMins) * PX_PER_MIN}px`,
-                          height: `${(timelineEndMins - fri.jummahBreak.startMinutes) * PX_PER_MIN}px`
-                        }}
-                        className="absolute inset-x-0 z-10 bg-[#F7F6EF]/90 border-t border-dashed border-[#D4D1C7] flex flex-col items-center justify-center text-center px-2 pointer-events-none overflow-hidden"
+                        key={day}
+                        className={`relative h-full overflow-hidden ${
+                          dIdx > 0 ? 'border-l border-[#062b42]/10' : ''
+                        } ${day === 'Sat' || day === 'Sun' ? 'bg-[#fcf7f1]/70' : ''}`}
                       >
-                        <span className="w-full text-[10.5px] font-semibold text-[#77766F] truncate">
-                          Closed (Jummah)
-                        </span>
-                        <span className="w-full text-[9.5px] font-mono-tabular text-[#9E9D96] truncate">
-                          From {fri.closingTime24}
-                        </span>
-                      </div>
-                    )}
-
-                    {/* Instructor Unavailable Overlays */}
-                    {effectivePerspective === 'instructor' &&
-                      currentInstructorObj?.unavailableSlots
-                        .filter(u => u.day === day)
-                        .map((u, uIdx) => {
-                          const matchedSlot = dynamicSlots.find(s => s.period === u.timeSlot);
-                          const uStart = matchedSlot?.startMinutes ?? 540;
-                          const uEnd = matchedSlot?.lectureEndMinutes ?? uStart + 50;
+                        {/* Hourly Guide Lines */}
+                        {hourTicks.map(m => {
+                          const topPx = (m - timelineStartMins) * PX_PER_MIN;
                           return (
                             <div
-                              key={`unavail-${day}-${uIdx}`}
-                              style={{
-                                top: `${(uStart - timelineStartMins) * PX_PER_MIN}px`,
-                                height: `${Math.max(24, (uEnd - uStart) * PX_PER_MIN)}px`
-                              }}
-                              className="absolute inset-x-1 z-10 rounded-lg bg-[#F7F6EF] border border-dashed border-[#CFCBC0] flex items-center justify-center text-[9.5px] text-[#77766F] pointer-events-none"
-                            >
-                              Unavailable
-                            </div>
+                              key={`line-${day}-${m}`}
+                              style={{ top: `${topPx}px` }}
+                              className="absolute inset-x-0 border-t border-[#062b42]/8 pointer-events-none"
+                            />
                           );
                         })}
 
-                    {/* Exact Time-Scaled Session Cards with Side-by-Side Overlap Lanes */}
-                    {positionedItems.map(item => {
-                      const { cls, laneIndex, laneCount, startMinutes, endMinutes, durationMinutes, startTime24, endTime24 } = item;
-                      const pastel = getCoursePastel(cls.code);
-                      const isLab = cls.sessionType === 'Lab' || Boolean(cls.spanSlots && cls.spanSlots > 1) || cls.componentType === 'lab';
-                      const topPx = (startMinutes - timelineStartMins) * PX_PER_MIN + 1;
-                      const heightPx = Math.max(46, (endMinutes - startMinutes) * PX_PER_MIN - 2);
-                      const isTallBlock = heightPx >= 120;
-                      const isNarrowLane = laneCount >= 2 || visibleDays.length >= 7;
-
-                      return (
-                        <div
-                          key={cls.id}
-                          draggable={isAdmin}
-                          onDragStart={
-                            isAdmin
-                              ? e => {
-                                  e.dataTransfer.setData('text/plain', cls.id);
-                                  setDraggedClassItem(cls);
-                                }
-                              : undefined
-                          }
-                          onDragEnd={
-                            isAdmin
-                              ? () => {
-                                  setDraggedClassItem(null);
-                                  setDragOverCellKey(null);
-                                }
-                              : undefined
-                          }
-                          onClick={() => handleClassClick(cls)}
-                          style={{
-                            top: `${topPx}px`,
-                            height: `${heightPx}px`,
-                            left: `calc(${(laneIndex / laneCount) * 100}% + 3px)`,
-                            width: `calc(${100 / laneCount}% - 6px)`,
-                            backgroundColor: pastel.bg,
-                            borderColor: cls.hasConflict ? '#C62828' : pastel.border
-                          }}
-                          className={`absolute z-20 rounded-xl border text-[#171717] flex flex-col justify-between transition-[transform,box-shadow,filter] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:z-30 hover:-translate-y-0.5 hover:shadow-md active:scale-[0.98] overflow-hidden ${
-                            isNarrowLane ? 'px-1.5 py-1' : 'px-2.5 py-1.5'
-                          } ${cls.hasConflict ? 'ring-2 ring-[#C62828]' : ''} ${
-                            isAdmin ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
-                          }`}
-                          title={`${cls.code} — ${cls.title} (${startTime24}–${endTime24}, ${durationMinutes}m)\nInstructor: ${cls.prof}${
-                            isLab && cls.labEngineerName ? `\nLab Engineer: ${cls.labEngineerName}` : ''
-                          }\nRoom: ${cls.room} · ${cls.cohort}`}
-                        >
-                          {/* Header Meta */}
-                          <div className="flex items-center justify-between gap-1 text-[9.5px] font-mono-tabular font-bold text-[#171717]/85 min-w-0">
-                            <span className="inline-flex items-center gap-0.5 truncate">
-                              {isAdmin && !isNarrowLane && (
-                                <GripVertical className="w-2.5 h-2.5 text-[#77766F] shrink-0" />
-                              )}
-                              <span className="truncate">{cls.code}</span>
-                              {!isNarrowLane && (
-                                <span className="shrink-0">
-                                  · {isLab ? (cls.isSplitLab ? `LAB ${durationMinutes}m` : `LAB`) : `${durationMinutes}m`}
-                                </span>
-                              )}
-                            </span>
-                            <span className="inline-flex items-center gap-0.5 shrink-0">
-                              {cls.hasConflict && (
-                                <AlertCircle className="w-2.5 h-2.5 text-[#C62828] shrink-0" />
-                              )}
-                              {cls.isLocked && <Lock className="w-2.5 h-2.5 shrink-0" />}
-                            </span>
-                          </div>
-
-                          {/* Course Title */}
-                          <div
-                            className={`${
-                              isTallBlock
-                                ? 'font-serif-editorial text-xs sm:text-[13px] font-semibold line-clamp-3 my-auto py-1'
-                                : 'font-semibold text-[10.5px] leading-tight line-clamp-2'
-                            } text-[#171717] break-words`}
-                          >
-                            {cls.title}
-                          </div>
-
-                          {/* Footer: Staff (Instructor + Lab Engineer) + Room + Exact Time */}
-                          <div className="pt-1 border-t border-black/10 text-[9px] text-[#171717]/85 leading-tight space-y-0.5 min-w-0">
-                            <div className="truncate font-medium">
-                              {effectivePerspective === 'instructor' ? cls.cohort : cls.prof}
-                            </div>
-                            {isLab && cls.labEngineerName && (isTallBlock || heightPx >= 72) && (
-                              <div className="truncate text-[#171717]/80">
-                                Eng: <strong className="font-semibold">{cls.labEngineerName}</strong>
+                        {/* Interactive Slot Drop Targets */}
+                        {isAdmin &&
+                          draggedClassItem &&
+                          dynamicSlots.map(slotMeta => {
+                            const effSlot = getEffectiveSlotDisplayForDay(
+                              day,
+                              slotMeta.period,
+                              computedTiming
+                            );
+                            if (day === 'Fri' && !effSlot.isOpen) return null;
+                            const sStart =
+                              effSlot.slot?.startMinutes ?? slotMeta.startMinutes ?? 540;
+                            const sEnd =
+                              effSlot.slot?.lectureEndMinutes ??
+                              slotMeta.lectureEndMinutes ??
+                              sStart + 50;
+                            const topPx = (sStart - timelineStartMins) * PX_PER_MIN;
+                            const hPx = Math.max(28, (sEnd - sStart) * PX_PER_MIN);
+                            const cellKey = `${day}__${slotMeta.slotNumber}`;
+                            const isOver = dragOverCellKey === cellKey;
+                            return (
+                              <div
+                                key={`drop-${cellKey}`}
+                                onDragOver={e => {
+                                  e.preventDefault();
+                                  e.dataTransfer.dropEffect = 'move';
+                                  if (dragOverCellKey !== cellKey) setDragOverCellKey(cellKey);
+                                }}
+                                onDragLeave={() => {
+                                  if (dragOverCellKey === cellKey) setDragOverCellKey(null);
+                                }}
+                                onDrop={e => {
+                                  e.preventDefault();
+                                  handleDropOnSlot(day, slotMeta.period);
+                                }}
+                                style={{ top: `${topPx}px`, height: `${hPx}px` }}
+                                className={`absolute inset-x-1 z-30 rounded-xl border-2 border-dashed transition-colors flex items-center justify-center text-[10px] font-mono-tabular font-semibold ${
+                                  isOver
+                                    ? 'bg-[#c9fcff]/85 border-[#ff4a22] text-[#062b42]'
+                                    : 'bg-[#f9f0e5]/65 border-[#062b42]/25 text-[#062b42]/70'
+                                }`}
+                              >
+                                Drop {day} · {minutesToTime24(sStart)}
                               </div>
-                            )}
-                            <div className="flex items-center justify-between gap-1 font-mono-tabular font-semibold text-[#171717] min-w-0">
-                              <span className="truncate">
-                                {cls.room}
-                                {effectivePerspective === 'master' ? ` · ${cls.cohort}` : ''}
-                              </span>
-                              {!isNarrowLane && (
-                                <span className="shrink-0 text-[8.5px] text-[#171717]/75">
-                                  {startTime24}–{endTime24}
-                                </span>
-                              )}
+                            );
+                          })}
+
+                        {/* Protected Midday Break Band */}
+                        {middayApplies && (
+                          <div
+                            style={{
+                              top: `${
+                                (computedTiming.middayBreak.startMinutes - timelineStartMins) *
+                                PX_PER_MIN
+                              }px`,
+                              height: `${computedTiming.middayBreak.durationMinutes * PX_PER_MIN}px`
+                            }}
+                            className="absolute inset-x-0 z-10 bg-[#f9f0e5]/90 border-y border-[#062b42]/12 flex flex-col items-center justify-center text-center px-2 pointer-events-none"
+                          >
+                            <div className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#062b42]/80">
+                              <Coffee className="w-3 h-3 text-[#ff4a22] shrink-0" />
+                              <span className="truncate">Midday Break</span>
                             </div>
+                            <span className="text-[9.5px] font-mono-tabular text-[#062b42]/60 truncate">
+                              {computedTiming.middayBreak.startTime24}–
+                              {computedTiming.middayBreak.endTime24}
+                            </span>
                           </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })}
+                        )}
+
+                        {/* Friday Jummah Break Band */}
+                        {showJummahBand && (
+                          <div
+                            style={{
+                              top: `${
+                                (fri.jummahBreak.startMinutes - timelineStartMins) * PX_PER_MIN
+                              }px`,
+                              height: `${fri.jummahBreak.durationMinutes * PX_PER_MIN}px`
+                            }}
+                            className="absolute inset-x-0 z-10 bg-[#fef3c7]/65 border-y border-[#d97706]/35 flex flex-col items-center justify-center text-center px-2 pointer-events-none overflow-hidden"
+                          >
+                            <div className="w-full inline-flex items-center justify-center gap-1 text-[10.5px] font-semibold text-[#92400e]">
+                              <Coffee className="w-3 h-3 text-[#d97706] shrink-0" />
+                              <span className="truncate">Jummah Break</span>
+                            </div>
+                            <span className="w-full text-[9.5px] font-mono-tabular text-[#92400e]/80 truncate">
+                              {fri.jummahBreak.startTime24}–{fri.jummahBreak.endTime24}
+                            </span>
+                          </div>
+                        )}
+
+                        {/* Friday Half-Day Closed Band */}
+                        {showFridayClosedBand && (
+                          <div
+                            style={{
+                              top: `${
+                                (fri.jummahBreak.startMinutes - timelineStartMins) * PX_PER_MIN
+                              }px`,
+                              height: `${
+                                (timelineEndMins - fri.jummahBreak.startMinutes) * PX_PER_MIN
+                              }px`
+                            }}
+                            className="absolute inset-x-0 z-10 bg-[#fcf7f1]/92 border-t border-dashed border-[#062b42]/18 flex flex-col items-center justify-center text-center px-2 pointer-events-none overflow-hidden"
+                          >
+                            <span className="w-full text-[10.5px] font-semibold text-[#062b42]/68 truncate">
+                              Closed (Jummah)
+                            </span>
+                            <span className="w-full text-[9.5px] font-mono-tabular text-[#062b42]/50 truncate">
+                              From {fri.closingTime24}
+                            </span>
+                          </div>
+                        )}
+
+                        {/* Instructor Unavailable Overlays */}
+                        {effectivePerspective === 'instructor' &&
+                          currentInstructorObj?.unavailableSlots
+                            .filter(u => u.day === day)
+                            .map((u, uIdx) => {
+                              const matchedSlot = dynamicSlots.find(s => s.period === u.timeSlot);
+                              const uStart = matchedSlot?.startMinutes ?? 540;
+                              const uEnd = matchedSlot?.lectureEndMinutes ?? uStart + 50;
+                              return (
+                                <div
+                                  key={`unavail-${day}-${uIdx}`}
+                                  style={{
+                                    top: `${(uStart - timelineStartMins) * PX_PER_MIN}px`,
+                                    height: `${Math.max(24, (uEnd - uStart) * PX_PER_MIN)}px`
+                                  }}
+                                  className="absolute inset-x-1 z-10 rounded-xl bg-[#f3e6d6]/70 border border-dashed border-[#062b42]/22 flex items-center justify-center text-[9.5px] font-medium text-[#062b42]/65 pointer-events-none"
+                                >
+                                  Unavailable
+                                </div>
+                              );
+                            })}
+
+                        {/* Exact Time-Scaled Session Cards with Side-by-Side Overlap Lanes */}
+                        {positionedItems.map(item => {
+                          const {
+                            cls,
+                            laneIndex,
+                            laneCount,
+                            startMinutes,
+                            endMinutes,
+                            durationMinutes,
+                            startTime24,
+                            endTime24
+                          } = item;
+                          const pastel = getCoursePastel(cls.code);
+                          const isLab =
+                            cls.sessionType === 'Lab' ||
+                            Boolean(cls.spanSlots && cls.spanSlots > 1) ||
+                            cls.componentType === 'lab';
+                          const topPx = (startMinutes - timelineStartMins) * PX_PER_MIN + 1;
+                          const heightPx = Math.max(
+                            46,
+                            (endMinutes - startMinutes) * PX_PER_MIN - 2
+                          );
+                          const isTallBlock = heightPx >= 120;
+                          const isNarrowLane = laneCount >= 2 || visibleDays.length >= 7;
+
+                          return (
+                            <div
+                              key={cls.id}
+                              draggable={isAdmin}
+                              onDragStart={
+                                isAdmin
+                                  ? e => {
+                                      e.dataTransfer.setData('text/plain', cls.id);
+                                      setDraggedClassItem(cls);
+                                    }
+                                  : undefined
+                              }
+                              onDragEnd={
+                                isAdmin
+                                  ? () => {
+                                      setDraggedClassItem(null);
+                                      setDragOverCellKey(null);
+                                    }
+                                  : undefined
+                              }
+                              onClick={() => handleClassClick(cls)}
+                              style={{
+                                top: `${topPx}px`,
+                                height: `${heightPx}px`,
+                                left: `calc(${(laneIndex / laneCount) * 100}% + 3px)`,
+                                width: `calc(${100 / laneCount}% - 6px)`,
+                                backgroundColor: pastel.bg,
+                                borderColor: cls.hasConflict ? '#dc2626' : pastel.border
+                              }}
+                              className={`absolute z-20 rounded-xl border text-[#062b42] flex flex-col justify-between transition-[transform,box-shadow,filter] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:z-30 hover:-translate-y-0.5 hover:shadow-[0_10px_24px_-12px_rgba(6,43,66,0.3)] active:scale-[0.98] overflow-hidden ${
+                                isNarrowLane ? 'px-1.5 py-1' : 'px-2.5 py-1.5'
+                              } ${cls.hasConflict ? 'ring-2 ring-[#dc2626]' : ''} ${
+                                isLab ? 'shadow-[inset_0_3px_0_0_#062b42]' : ''
+                              } ${isAdmin ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'}`}
+                              title={`${cls.code} — ${cls.title} (${startTime24}–${endTime24}, ${durationMinutes}m)\nInstructor: ${cls.prof}${
+                                isLab && cls.labEngineerName
+                                  ? `\nLab Engineer: ${cls.labEngineerName}`
+                                  : ''
+                              }\nRoom: ${cls.room} · ${cls.cohort}`}
+                            >
+                              {/* Header Meta */}
+                              <div className="flex items-center justify-between gap-1 text-[9.5px] font-mono-tabular font-bold text-[#062b42] min-w-0">
+                                <span className="inline-flex items-center gap-1 truncate">
+                                  {isAdmin && !isNarrowLane && (
+                                    <GripVertical className="w-2.5 h-2.5 text-[#062b42]/45 shrink-0" />
+                                  )}
+                                  <span className="truncate">{cls.code}</span>
+                                  {!isNarrowLane && (
+                                    <span
+                                      className={`shrink-0 ${
+                                        isLab
+                                          ? 'px-1.5 py-0.2 rounded-full bg-[#062b42] text-[#f9f0e5] text-[8.5px]'
+                                          : 'text-[#062b42]/72 font-medium'
+                                      }`}
+                                    >
+                                      {isLab
+                                        ? cls.isSplitLab
+                                          ? `LAB ${durationMinutes}m`
+                                          : 'LAB'
+                                        : `${durationMinutes}m`}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="inline-flex items-center gap-0.5 shrink-0">
+                                  {cls.hasConflict && (
+                                    <AlertCircle className="w-2.5 h-2.5 text-[#dc2626] shrink-0" />
+                                  )}
+                                  {cls.isLocked && <Lock className="w-2.5 h-2.5 text-[#062b42] shrink-0" />}
+                                </span>
+                              </div>
+
+                              {/* Course Title */}
+                              <div
+                                className={`${
+                                  isTallBlock
+                                    ? 'font-serif-editorial text-xs sm:text-[13px] font-semibold line-clamp-3 my-auto py-1'
+                                    : 'font-semibold text-[10.5px] leading-tight line-clamp-2'
+                                } text-[#062b42] break-words`}
+                              >
+                                {cls.title}
+                              </div>
+
+                              {/* Footer: Staff + Room + Exact Time */}
+                              <div className="pt-1 border-t border-[#062b42]/12 text-[9px] text-[#062b42]/84 leading-tight space-y-0.5 min-w-0">
+                                <div className="truncate font-medium">
+                                  {effectivePerspective === 'instructor' ? cls.cohort : cls.prof}
+                                </div>
+                                {isLab && cls.labEngineerName && (isTallBlock || heightPx >= 72) && (
+                                  <div className="truncate text-[#062b42]/76">
+                                    Eng:{' '}
+                                    <strong className="font-semibold">{cls.labEngineerName}</strong>
+                                  </div>
+                                )}
+                                <div className="flex items-center justify-between gap-1 font-mono-tabular font-semibold text-[#062b42] min-w-0">
+                                  <span className="truncate">
+                                    {cls.room}
+                                    {effectivePerspective === 'master' ? ` · ${cls.cohort}` : ''}
+                                  </span>
+                                  {!isNarrowLane && (
+                                    <span className="shrink-0 text-[8.5px] text-[#062b42]/72">
+                                      {startTime24}–{endTime24}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -2403,221 +2532,206 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       />
 
       {/* Conflict Inspector & Resolution Modal */}
-      <AnimatePresence>
+      <Modal
+        open={Boolean(conflictDialogData)}
+        onClose={() => {
+          if (!isMutatingSlot) setConflictDialogData(null);
+        }}
+        size="lg"
+        title="Timetable Conflict Inspector"
+        subtitle="Review detected resource collisions before swapping or overriding"
+        footer={
+          conflictDialogData && (
+            <>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={isMutatingSlot}
+                onClick={() => setConflictDialogData(null)}
+              >
+                Cancel
+              </Button>
+              {conflictDialogData.conflictingItem && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  fillStyle="filled"
+                  size="sm"
+                  loading={isMutatingSlot}
+                  loadingText="Swapping..."
+                  onClick={handleSwapConflictingClass}
+                  leftIcon={<ArrowRightLeft className="w-3.5 h-3.5" />}
+                >
+                  Swap With Existing
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="destructive"
+                fillStyle="filled"
+                size="sm"
+                loading={isMutatingSlot}
+                loadingText="Moving..."
+                onClick={handleConfirmOverrideMove}
+              >
+                Override &amp; Move
+              </Button>
+            </>
+          )
+        }
+      >
         {conflictDialogData && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs no-print"
-          >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 8 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 6 }}
-              transition={{ type: 'spring', stiffness: 380, damping: 32, mass: 0.85 }}
-              className="bg-white border border-[#E4E2DA] rounded-2xl shadow-xl max-w-lg w-full overflow-hidden p-6 space-y-4"
-            >
-              <div className="flex items-start justify-between border-b border-[#E4E2DA] pb-3">
-                <div className="flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 text-[#8B6B00] shrink-0" />
-                  <h3 className="font-serif-editorial text-xl text-[#171717]">
-                    Timetable Conflict Inspector
-                  </h3>
-                </div>
-                <button
-                  onClick={() => setConflictDialogData(null)}
-                  className="text-[#77766F] hover:text-[#171717] p-1.5 rounded-lg hover:bg-[#F7F6EF] transition-colors cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+          <div className="space-y-4">
+            <div className="border border-[#062b42]/12 rounded-2xl divide-y divide-[#062b42]/10 bg-[#fcf7f1] text-xs">
+              <div className="px-4 py-3 flex items-center justify-between gap-2">
+                <span className="text-[#062b42]/65 font-medium">Dragged Session</span>
+                <span className="font-mono-tabular font-semibold text-[#062b42] text-right">
+                  {conflictDialogData.sourceItem.code} · {conflictDialogData.sourceItem.title}
+                </span>
               </div>
-
-              <div className="border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] text-xs">
-                <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-                  <span className="text-[#77766F]">Dragged Session</span>
-                  <span className="font-mono-tabular font-semibold text-[#171717] text-right">
-                    {conflictDialogData.sourceItem.code} · {conflictDialogData.sourceItem.title}
-                  </span>
-                </div>
-                <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-                  <span className="text-[#77766F]">Target Slot</span>
-                  <span className="font-mono-tabular font-semibold text-[#171717]">
-                    {conflictDialogData.targetDay} · {conflictDialogData.targetPeriod}
-                  </span>
-                </div>
+              <div className="px-4 py-3 flex items-center justify-between gap-2">
+                <span className="text-[#062b42]/65 font-medium">Target Slot</span>
+                <span className="font-mono-tabular font-semibold text-[#062b42]">
+                  {conflictDialogData.targetDay} · {conflictDialogData.targetPeriod}
+                </span>
               </div>
+            </div>
 
-              <div className="space-y-2">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                  Constraints &amp; Collisions ({conflictDialogData.conflicts.length})
-                </div>
-                <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                  {conflictDialogData.conflicts.map((c, idx) => (
-                    <div
-                      key={idx}
-                      className={`p-2.5 rounded-xl text-xs flex items-start gap-2 border ${
-                        c.severity === 'hard'
-                          ? 'bg-[#FDE8E8] border-[#F5B5B5] text-[#8B1E1E]'
-                          : 'bg-[#FFF6D6] border-[#F0D98C] text-[#171717]'
-                      }`}
-                    >
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                      <div className="leading-snug">
-                        <span className="font-semibold uppercase text-[10px]">[{c.type}]</span> {c.message}
-                      </div>
-                    </div>
-                  ))}
-                  {conflictDialogData.conflictingItem && (
-                    <div className="p-2.5 rounded-xl text-xs flex items-start gap-2 border border-[#E4E2DA] bg-[#F7F6EF] text-[#171717]">
-                      <ArrowRightLeft className="w-4 h-4 shrink-0 mt-0.5 text-[#77766F]" />
-                      <div className="leading-snug">
-                        Occupied by <strong>{conflictDialogData.conflictingItem.code} · {conflictDialogData.conflictingItem.title}</strong> ({conflictDialogData.conflictingItem.prof}).
-                      </div>
-                    </div>
-                  )}
-                </div>
+            <div className="space-y-2">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/62">
+                Constraints &amp; Collisions ({conflictDialogData.conflicts.length})
               </div>
-
-              <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#E4E2DA]">
-                <button
-                  type="button"
-                  disabled={isMutatingSlot}
-                  onClick={() => setConflictDialogData(null)}
-                  className="btn-secondary h-9 text-xs disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                {conflictDialogData.conflictingItem && (
-                  <button
-                    type="button"
-                    disabled={isMutatingSlot}
-                    onClick={handleSwapConflictingClass}
-                    className="btn-primary h-9 text-xs bg-[#171717] disabled:opacity-60 disabled:cursor-not-allowed"
+              <div className="space-y-2 max-h-48 overflow-y-auto">
+                {conflictDialogData.conflicts.map((c, idx) => (
+                  <div
+                    key={idx}
+                    className={`p-3 rounded-xl text-xs flex items-start gap-2.5 border ${
+                      c.severity === 'hard'
+                        ? 'bg-[#fee2e2]/85 border-[#dc2626]/32 text-[#991b1b]'
+                        : 'bg-[#fef3c7]/80 border-[#d97706]/35 text-[#92400e]'
+                    }`}
                   >
-                    <InlineButtonLoader loading={isMutatingSlot} loadingText="Swapping...">
-                      <ArrowRightLeft className="w-3.5 h-3.5" />
-                      <span>Swap With Existing</span>
-                    </InlineButtonLoader>
-                  </button>
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div className="leading-snug">
+                      <Badge tone={c.severity === 'hard' ? 'error' : 'warning'} className="mr-1.5">
+                        {c.type}
+                      </Badge>
+                      {c.message}
+                    </div>
+                  </div>
+                ))}
+                {conflictDialogData.conflictingItem && (
+                  <div className="p-3 rounded-xl text-xs flex items-start gap-2.5 border border-[#062b42]/14 bg-[#f9f0e5] text-[#062b42]">
+                    <ArrowRightLeft className="w-4 h-4 shrink-0 mt-0.5 text-[#ff4a22]" />
+                    <div className="leading-snug">
+                      Occupied by{' '}
+                      <strong>
+                        {conflictDialogData.conflictingItem.code} ·{' '}
+                        {conflictDialogData.conflictingItem.title}
+                      </strong>{' '}
+                      ({conflictDialogData.conflictingItem.prof}).
+                    </div>
+                  </div>
                 )}
-                <button
-                  type="button"
-                  disabled={isMutatingSlot}
-                  onClick={handleConfirmOverrideMove}
-                  className="px-3 py-2 rounded-xl text-xs font-semibold bg-[#8B1E1E] text-white hover:bg-[#6D1717] transition-colors active:scale-[0.97] cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed"
-                >
-                  <InlineButtonLoader loading={isMutatingSlot} loadingText="Moving...">
-                    <span>Override &amp; Move</span>
-                  </InlineButtonLoader>
-                </button>
               </div>
-            </motion.div>
-          </motion.div>
+            </div>
+          </div>
         )}
-      </AnimatePresence>
+      </Modal>
 
       {/* Swap Confirmation Modal */}
-      <AnimatePresence>
+      <Modal
+        open={Boolean(swapDialogData)}
+        onClose={() => {
+          if (!isMutatingSlot) setSwapDialogData(null);
+        }}
+        size="lg"
+        title="Confirm Position Swap"
+        subtitle="Review slot exchange and constraint validation before committing to Supabase"
+        footer={
+          swapDialogData && (
+            <>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={isMutatingSlot}
+                onClick={() => setSwapDialogData(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                fillStyle="filled"
+                size="sm"
+                loading={isMutatingSlot}
+                loadingText="Swapping..."
+                onClick={handleConfirmSwap}
+                leftIcon={<ArrowRightLeft className="w-3.5 h-3.5" />}
+              >
+                Confirm Swap
+              </Button>
+            </>
+          )
+        }
+      >
         {swapDialogData && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs no-print"
-          >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 8 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 6 }}
-              transition={{ type: 'spring', stiffness: 380, damping: 32, mass: 0.85 }}
-              className="bg-white border border-[#E4E2DA] rounded-2xl shadow-xl max-w-lg w-full overflow-hidden p-6 space-y-4"
-            >
-              <div className="flex items-start justify-between border-b border-[#E4E2DA] pb-3">
-                <div className="flex items-center gap-2">
-                  <ArrowRightLeft className="w-4 h-4 text-[#171717] shrink-0" />
-                  <h3 className="font-serif-editorial text-xl text-[#171717]">
-                    Confirm Position Swap
-                  </h3>
+          <div className="space-y-4">
+            <div className="border border-[#062b42]/12 rounded-2xl bg-[#fcf7f1] grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#062b42]/10 text-xs overflow-hidden">
+              <div className="p-4 space-y-1">
+                <div className="text-[10.5px] uppercase font-semibold tracking-[0.07em] text-[#062b42]/58">
+                  Session A
                 </div>
-                <button
-                  onClick={() => setSwapDialogData(null)}
-                  className="text-[#77766F] hover:text-[#171717] p-1.5 rounded-lg hover:bg-[#F7F6EF] transition-colors cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="border border-[#E4E2DA] rounded-xl grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA] text-xs">
-                <div className="p-3.5 space-y-1">
-                  <div className="text-[10px] uppercase font-semibold text-[#77766F]">Session A</div>
-                  <div className="font-mono-tabular font-bold text-[#171717]">{swapDialogData.itemA.code}</div>
-                  <div className="font-medium text-[#171717]">{swapDialogData.itemA.title}</div>
-                  <div className="text-[11px] text-[#77766F]">
-                    From: {swapDialogData.itemA.day} · {swapDialogData.itemA.time}
-                  </div>
-                  <div className="text-[11px] font-semibold text-[#171717]">
-                    To: {swapDialogData.itemB.day} · {swapDialogData.itemB.time}
-                  </div>
+                <div className="font-mono-tabular font-bold text-[#062b42]">
+                  {swapDialogData.itemA.code}
                 </div>
-
-                <div className="p-3.5 space-y-1">
-                  <div className="text-[10px] uppercase font-semibold text-[#77766F]">Session B</div>
-                  <div className="font-mono-tabular font-bold text-[#171717]">{swapDialogData.itemB.code}</div>
-                  <div className="font-medium text-[#171717]">{swapDialogData.itemB.title}</div>
-                  <div className="text-[11px] text-[#77766F]">
-                    From: {swapDialogData.itemB.day} · {swapDialogData.itemB.time}
-                  </div>
-                  <div className="text-[11px] font-semibold text-[#171717]">
-                    To: {swapDialogData.itemA.day} · {swapDialogData.itemA.time}
-                  </div>
+                <div className="font-medium text-[#062b42]">{swapDialogData.itemA.title}</div>
+                <div className="text-[11px] text-[#062b42]/68 font-mono-tabular pt-1">
+                  From: {swapDialogData.itemA.day} · {swapDialogData.itemA.time}
+                </div>
+                <div className="text-[11px] font-semibold text-[#ff4a22] font-mono-tabular">
+                  To: {swapDialogData.itemB.day} · {swapDialogData.itemB.time}
                 </div>
               </div>
 
-              {(swapDialogData.conflictsA.length > 0 || swapDialogData.conflictsB.length > 0) && (
-                <div className="p-3 rounded-xl bg-[#FFF6D6] border border-[#F0D98C] text-xs text-[#171717] space-y-1">
-                  <div className="font-semibold flex items-center gap-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5 text-[#171717]" />
-                    <span>Validation Warnings</span>
-                  </div>
-                  <ul className="list-disc list-inside text-[11px] text-[#57564F] space-y-0.5">
-                    {swapDialogData.conflictsA.map((c, i) => (
-                      <li key={`a-${i}`}>[Session A] {c.message}</li>
-                    ))}
-                    {swapDialogData.conflictsB.map((c, i) => (
-                      <li key={`b-${i}`}>[Session B] {c.message}</li>
-                    ))}
-                  </ul>
+              <div className="p-4 space-y-1">
+                <div className="text-[10.5px] uppercase font-semibold tracking-[0.07em] text-[#062b42]/58">
+                  Session B
                 </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E4E2DA]">
-                <button
-                  type="button"
-                  disabled={isMutatingSlot}
-                  onClick={() => setSwapDialogData(null)}
-                  className="btn-secondary h-9 text-xs disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={isMutatingSlot}
-                  onClick={handleConfirmSwap}
-                  className="btn-primary h-9 text-xs disabled:opacity-60 disabled:cursor-not-allowed"
-                >
-                  <InlineButtonLoader loading={isMutatingSlot} loadingText="Swapping...">
-                    <ArrowRightLeft className="w-3.5 h-3.5" />
-                    <span>Confirm Swap</span>
-                  </InlineButtonLoader>
-                </button>
+                <div className="font-mono-tabular font-bold text-[#062b42]">
+                  {swapDialogData.itemB.code}
+                </div>
+                <div className="font-medium text-[#062b42]">{swapDialogData.itemB.title}</div>
+                <div className="text-[11px] text-[#062b42]/68 font-mono-tabular pt-1">
+                  From: {swapDialogData.itemB.day} · {swapDialogData.itemB.time}
+                </div>
+                <div className="text-[11px] font-semibold text-[#ff4a22] font-mono-tabular">
+                  To: {swapDialogData.itemA.day} · {swapDialogData.itemA.time}
+                </div>
               </div>
-            </motion.div>
-          </motion.div>
+            </div>
+
+            {(swapDialogData.conflictsA.length > 0 || swapDialogData.conflictsB.length > 0) && (
+              <div className="p-3.5 rounded-2xl bg-[#fef3c7]/80 border border-[#d97706]/35 text-xs text-[#92400e] space-y-1.5">
+                <div className="font-semibold flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-[#d97706]" />
+                  <span>Validation Warnings</span>
+                </div>
+                <ul className="list-disc list-inside text-[11px] space-y-0.5">
+                  {swapDialogData.conflictsA.map((c, i) => (
+                    <li key={`a-${i}`}>[Session A] {c.message}</li>
+                  ))}
+                  {swapDialogData.conflictsB.map((c, i) => (
+                    <li key={`b-${i}`}>[Session B] {c.message}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
         )}
-      </AnimatePresence>
+      </Modal>
     </div>
   );
 };

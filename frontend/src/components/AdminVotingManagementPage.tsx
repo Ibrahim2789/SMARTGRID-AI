@@ -57,7 +57,26 @@ import {
   deletePollAdmin
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
-import { DashboardSkeleton, TableSkeleton, InlineButtonLoader } from './loading';
+import { DashboardSkeleton, TableSkeleton } from './loading';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Checkbox,
+  EmptyState,
+  FormField,
+  IconButton,
+  Input,
+  MetricCard,
+  Modal,
+  PageHeader,
+  ProgressBar,
+  SegmentedTabs,
+  Select,
+  Textarea,
+  type BadgeTone
+} from './ui';
 
 interface AdminVotingManagementPageProps {
   currentUser: AuthenticatedVotingUser;
@@ -479,8 +498,8 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
   });
 
   const brGenderPieData = [
-    { name: 'Male BR Submissions', value: maleBrQuestionsCount, color: '#171717' },
-    { name: 'Female BR Submissions', value: femaleBrQuestionsCount, color: '#84CC16' }
+    { name: 'Male BR Submissions', value: maleBrQuestionsCount, color: '#062b42' },
+    { name: 'Female BR Submissions', value: femaleBrQuestionsCount, color: '#ff4a22' }
   ];
 
   const pollStatusChartData = [
@@ -507,111 +526,73 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
     return true;
   });
 
-  const statusTextStyle = (status: PollDTO['status']) => {
+  const statusBadgeTone = (status: PollDTO['status']): BadgeTone => {
     switch (status) {
       case 'Pending':
-        return { text: 'text-[#8B5E00]', dot: 'bg-[#8B5E00]' };
+        return 'warning';
       case 'Approved':
-        return { text: 'text-[#0D47A1]', dot: 'bg-[#0D47A1]' };
+        return 'cyan';
       case 'Published':
-        return { text: 'text-[#1B5E20]', dot: 'bg-[#1B5E20]' };
+        return 'success';
       case 'Rejected':
-        return { text: 'text-[#8B1E1E]', dot: 'bg-[#8B1E1E]' };
+        return 'error';
       case 'Closed':
-        return { text: 'text-[#57564F]', dot: 'bg-[#77766F]' };
+      default:
+        return 'neutral';
     }
   };
 
   return (
     <div className="space-y-6 pb-16">
-      {/* Top Admin Header & 3-Tab Sub-View Switcher */}
-      <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-[#E4E2DA]">
-        <div className="space-y-1">
-          <h1 className="font-serif-editorial text-3xl sm:text-4xl text-[#171717] tracking-tight">
-            {subView === 'voting'
-              ? 'Voting Moderation Queue'
-              : subView === 'analytics'
-              ? 'Voting Analytics'
-              : 'Batch & BR Management'}
-          </h1>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div
-            className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#EDEAE0]/70 border border-[#E4E2DA]"
-            role="tablist"
-            aria-label="Voting administration tabs"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subView === 'voting'}
-              onClick={() => setSubView('voting')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
-                subView === 'voting'
-                  ? 'bg-[#171717] text-white'
-                  : 'text-[#57564F] hover:text-[#171717]'
-              }`}
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>Moderation</span>
-              {pendingApprovalCount > 0 && (
-                <span
-                  className={`text-[11px] font-mono-tabular ${
-                    subView === 'voting' ? 'text-[#B7F77C]' : 'text-[#8B5E00]'
-                  }`}
-                >
-                  ({pendingApprovalCount})
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subView === 'analytics'}
-              onClick={() => setSubView('analytics')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
-                subView === 'analytics'
-                  ? 'bg-[#171717] text-white'
-                  : 'text-[#57564F] hover:text-[#171717]'
-              }`}
-            >
-              <BarChart3 className="w-3.5 h-3.5" />
-              <span>Analytics</span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subView === 'br-management'}
-              onClick={() => setSubView('br-management')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
-                subView === 'br-management'
-                  ? 'bg-[#171717] text-white'
-                  : 'text-[#57564F] hover:text-[#171717]'
-              }`}
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span>BR Directory</span>
-            </button>
-          </div>
-
-          <button
-            type="button"
-            disabled={loading || refreshing}
-            onClick={loadAdminOverview}
-            className="btn-secondary h-9 px-3 text-xs disabled:opacity-60 disabled:cursor-not-allowed"
-            title="Refresh data"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading || refreshing ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-      </header>
+      <PageHeader
+        kicker="Campus Governance"
+        title={
+          subView === 'voting'
+            ? 'Voting Moderation Queue'
+            : subView === 'analytics'
+            ? 'Voting Analytics'
+            : 'Batch & BR Management'
+        }
+        subtitle={
+          subView === 'voting'
+            ? 'Review Batch Representative proposals, publish live ballots, and approve closed poll signals for the timetable optimizer.'
+            : subView === 'analytics'
+            ? 'Track cohort turnout, representative parity, and optimizer preference signal health across batches.'
+            : 'Organize student batch cohorts and issue authenticated Batch Representative accounts.'
+        }
+        actions={
+          <>
+            <SegmentedTabs
+              value={subView}
+              onChange={setSubView}
+              layoutId="admin-voting-subview"
+              ariaLabel="Voting administration tabs"
+              items={[
+                {
+                  id: 'voting',
+                  label: 'Moderation',
+                  badge: pendingApprovalCount > 0 ? pendingApprovalCount : undefined
+                },
+                { id: 'analytics', label: 'Analytics' },
+                { id: 'br-management', label: 'BR Directory' }
+              ]}
+            />
+            <IconButton
+              aria-label="Refresh voting administration data"
+              variant="outline"
+              size="md"
+              loading={loading || refreshing}
+              onClick={loadAdminOverview}
+              icon={<RefreshCw className="w-4 h-4" />}
+              title="Refresh data"
+            />
+          </>
+        }
+      />
 
       {loading && polls.length === 0 && batches.length === 0 ? (
         subView === 'analytics' ? (
-          <DashboardSkeleton showHero={false} metricCount={3} cardCount={2} />
+          <DashboardSkeleton showHero={false} metricCount={4} cardCount={2} />
         ) : (
           <TableSkeleton showHeader={true} rows={6} columns={4} />
         )
@@ -621,708 +602,753 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
               SUB-VIEW: VOTING ANALYTICS TAB (Recharts Visualizations)
              ========================================================= */}
           {subView === 'analytics' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Chart 1 (8 cols): Participation Rate & Votes Cast Across Batches */}
-            <div className="lg:col-span-8 bg-white border border-[#E4E2DA] rounded-2xl p-5 sm:p-6 space-y-4">
-              <div className="flex items-center gap-2 border-b border-[#E4E2DA] pb-3.5">
-                <TrendingUp className="w-4 h-4 text-[#171717]" />
-                <h2 className="font-serif-editorial text-xl text-[#171717]">
-                  Student Participation &amp; Engagement Across Batches
-                </h2>
-              </div>
-
-              <div className="h-[320px] w-full pt-2">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={batchParticipationChartData}
-                    margin={{ top: 12, right: 20, left: 0, bottom: 8 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E4E2DA" vertical={false} />
-                    <XAxis
-                      dataKey="batchCode"
-                      tick={{ fill: '#171717', fontSize: 12, fontWeight: 600 }}
-                      axisLine={{ stroke: '#E4E2DA' }}
-                    />
-                    <YAxis
-                      tick={{ fill: '#57564F', fontSize: 11 }}
-                      axisLine={{ stroke: '#E4E2DA' }}
-                    />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: '#171717',
-                        borderColor: '#383838',
-                        borderRadius: '12px',
-                        color: '#FFFFFF',
-                        fontSize: '12px'
-                      }}
-                    />
-                    <Legend wrapperStyle={{ fontSize: '12px' }} />
-                    <Bar
-                      dataKey="participationRate"
-                      name="Engagement Index (%)"
-                      fill="#171717"
-                      radius={[6, 6, 0, 0]}
-                    />
-                    <Bar
-                      dataKey="votesCast"
-                      name="Total Votes Cast"
-                      fill="#84CC16"
-                      radius={[6, 6, 0, 0]}
-                    />
-                    <Bar
-                      dataKey="totalQuestions"
-                      name="BR Questions Submitted"
-                      fill="#38BDF8"
-                      radius={[6, 6, 0, 0]}
-                    />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-
-            {/* Chart 2 (4 cols): Male vs Female BR Submissions & Status Breakdown */}
-            <div className="lg:col-span-4 bg-white border border-[#E4E2DA] rounded-2xl p-5 sm:p-6 flex flex-col justify-between space-y-4">
-              <div className="flex items-center gap-2 border-b border-[#E4E2DA] pb-3.5">
-                <PieChartIcon className="w-4 h-4 text-[#171717]" />
-                <h2 className="font-serif-editorial text-xl text-[#171717]">
-                  Representative Parity
-                </h2>
-              </div>
-
-              <div className="h-[200px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={brGenderPieData}
-                      dataKey="value"
-                      nameKey="name"
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={48}
-                      outerRadius={78}
-                      paddingAngle={4}
-                    >
-                      {brGenderPieData.map((entry, index) => (
-                        <Cell key={`cell-${index}`} fill={entry.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: '#171717',
-                        borderColor: '#383838',
-                        borderRadius: '12px',
-                        color: '#FFFFFF',
-                        fontSize: '12px'
-                      }}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-
-              <div className="border-t border-[#E4E2DA] divide-y divide-[#E4E2DA] text-xs">
-                <div className="flex items-center justify-between py-2.5">
-                  <span className="font-medium text-[#57564F]">Male BR Questions</span>
-                  <span className="font-mono-tabular font-bold text-[#171717]">
-                    {maleBrQuestionsCount} (
-                    {polls.length > 0
-                      ? Math.round((maleBrQuestionsCount / polls.length) * 100)
-                      : 0}
-                    %)
-                  </span>
-                </div>
-                <div className="flex items-center justify-between pt-2.5">
-                  <span className="font-medium text-[#57564F]">Female BR Questions</span>
-                  <span className="font-mono-tabular font-bold text-[#171717]">
-                    {femaleBrQuestionsCount} (
-                    {polls.length > 0
-                      ? Math.round((femaleBrQuestionsCount / polls.length) * 100)
-                      : 0}
-                    %)
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Detailed Batch Engagement Table & Question Status Distribution */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-8 bg-white border border-[#E4E2DA] rounded-2xl p-5 sm:p-6 space-y-4">
-              <h3 className="font-serif-editorial text-xl text-[#171717]">
-                Cohort-by-Cohort Participation
-              </h3>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-[#E4E2DA] text-[#77766F]">
-                      <th className="py-2.5 pr-4 font-semibold">Batch Cohort</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Enrolled</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Unique Voters</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Total Ballots</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">BR Submissions (M / F)</th>
-                      <th className="py-2.5 pl-3 font-semibold text-right">Engagement</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E4E2DA]">
-                    {batchParticipationChartData.map(row => (
-                      <tr key={row.batchCode} className="hover:bg-[#F7F6EF]/70">
-                        <td className="py-3 pr-4">
-                          <div className="font-bold text-[#171717]">{row.batchCode}</div>
-                          <div className="text-[11px] text-[#77766F]">{row.batchName}</div>
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono-tabular">
-                          {row.studentCount}
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono-tabular font-semibold">
-                          {row.uniqueVoters}
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono-tabular font-bold text-[#171717]">
-                          {row.votesCast}
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono-tabular">
-                          {row.maleBrQuestions}M · {row.femaleBrQuestions}F
-                        </td>
-                        <td className="py-3 pl-3 text-right font-mono-tabular font-bold text-[#171717]">
-                          {row.participationRate}%
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div className="lg:col-span-4 bg-white border border-[#E4E2DA] rounded-2xl p-5 sm:p-6 space-y-4">
-              <h3 className="font-serif-editorial text-xl text-[#171717]">
-                Poll Lifecycle Pipeline
-              </h3>
-              <div className="h-[220px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={pollStatusChartData}
-                    layout="vertical"
-                    margin={{ top: 5, right: 20, left: 20, bottom: 5 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E4E2DA" horizontal={false} />
-                    <XAxis type="number" tick={{ fill: '#57564F', fontSize: 11 }} />
-                    <YAxis
-                      type="category"
-                      dataKey="status"
-                      tick={{ fill: '#171717', fontSize: 11, fontWeight: 600 }}
-                      width={75}
-                    />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: '#171717',
-                        borderColor: '#383838',
-                        borderRadius: '12px',
-                        color: '#FFFFFF',
-                        fontSize: '12px'
-                      }}
-                    />
-                    <Bar dataKey="count" name="Questions" fill="#171717" radius={[0, 6, 6, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          </div>
-
-          {/* Optimizer Preference Signals, Conflicts & Turnout Alerts */}
-          <div className="bg-white border border-[#E4E2DA] rounded-2xl p-5 sm:p-6 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E2DA] pb-3.5">
-              <div>
-                <h3 className="font-serif-editorial text-xl text-[#171717]">
-                  Optimizer Preference Signals &amp; Conflict Inspector
-                </h3>
-                <p className="text-xs text-[#77766F] mt-0.5">
-                  Only approved closed polls with structured scheduling categories influence optimization ({Math.round(optConfig.votingPreferenceInfluence * 100)}% max influence · {optConfig.lowParticipationThreshold}% low-turnout threshold).
-                </p>
-              </div>
-              <span
-                className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
-                  optConfig.useVotingPreferences
-                    ? 'bg-[#E8F8E0] text-[#1B5E20]'
-                    : 'bg-[#EDEAE0] text-[#57564F]'
-                }`}
-              >
-                {optConfig.useVotingPreferences ? 'Optimizer Integration Enabled' : 'Paused'}
-              </span>
-            </div>
-
-            {activePrefsReport.conflicts.length > 0 && (
-              <div className="p-4 rounded-xl bg-[#FDE8E8]/60 border border-[#F5B5B5] space-y-2">
-                <div className="flex items-center gap-2 text-xs font-bold text-[#8B1E1E]">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>Conflicting or Tied Poll Signals ({activePrefsReport.conflicts.length})</span>
-                </div>
-                <div className="space-y-1 text-xs text-[#8B1E1E]">
-                  {activePrefsReport.conflicts.map((c, idx) => (
-                    <div key={idx}>
-                      · <strong>{String(c.batchCode || c.batchId || 'Batch')}</strong>: {String(c.message || c.type || 'Preference conflict')}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {activePrefsReport.lowParticipationAlerts.length > 0 && (
-              <div className="p-4 rounded-xl bg-[#FFF8E1] border border-[#FFE082] space-y-1.5 text-xs text-[#6E5100]">
-                <div className="font-bold">Low-Participation Polls Scaled Down ({activePrefsReport.lowParticipationAlerts.length})</div>
-                {activePrefsReport.lowParticipationAlerts.map((a, idx) => (
-                  <div key={idx}>
-                    · <strong>{String(a.batchCode || '')}</strong> — {String(a.pollTitle || '')} ({String(a.participationRate ?? 0)}% turnout vs {optConfig.lowParticipationThreshold}% threshold)
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-              <div className="space-y-2">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                  Active Traceable Decisions ({activePrefsReport.traceability.length})
-                </div>
-                {activePrefsReport.traceability.length === 0 ? (
-                  <div className="p-4 rounded-xl border border-[#E4E2DA] text-xs text-[#77766F]">
-                    No closed &amp; optimizer-approved scheduling polls are currently active.
-                  </div>
-                ) : (
-                  <div className="border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] text-xs">
-                    {activePrefsReport.traceability.map((item, idx) => (
-                      <div key={idx} className="p-3 space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-[#171717]">
-                            {String(item.batchCode || '')} · {String(item.pollTitle || '')}
-                          </span>
-                          <span className="font-mono-tabular text-[11px] text-[#1B5E20] font-semibold">
-                            {String(item.participationRate ?? 0)}% turnout
-                          </span>
-                        </div>
-                        <div className="text-[#57564F]">
-                          Winner: <strong className="text-[#171717]">{String(item.winningOption || '')}</strong> · Weight {String(item.effectiveWeight ?? '')}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="space-y-2">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                  Excluded &amp; Advisory Polls ({activePrefsReport.excluded.length + activePrefsReport.advisorySuggestions.length})
-                </div>
-                {activePrefsReport.excluded.length === 0 && activePrefsReport.advisorySuggestions.length === 0 ? (
-                  <div className="p-4 rounded-xl border border-[#E4E2DA] text-xs text-[#77766F]">
-                    No excluded or advisory-only polls recorded.
-                  </div>
-                ) : (
-                  <div className="border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] text-xs max-h-64 overflow-y-auto">
-                    {activePrefsReport.advisorySuggestions.map((adv, idx) => (
-                      <div key={`adv-${idx}`} className="p-3 flex items-center justify-between gap-2">
-                        <span className="font-medium text-[#171717]">{String(adv.pollTitle || adv.title || '')}</span>
-                        <span className="text-[11px] text-[#57564F] shrink-0">Advisory Only</span>
-                      </div>
-                    ))}
-                    {activePrefsReport.excluded.map((ex, idx) => (
-                      <div key={`ex-${idx}`} className="p-3 flex items-center justify-between gap-2">
-                        <span className="font-medium text-[#171717]">{String(ex.pollTitle || '')}</span>
-                        <span className="text-[11px] text-[#77766F] shrink-0">{String(ex.reason || 'Excluded')}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* =========================================================
-          SUB-VIEW 1: VOTING MODERATION QUEUE (Section 4)
-         ========================================================= */}
-      {subView === 'voting' && (
-        <div className="space-y-6">
-          {/* Multi-Dimensional Filter Bar */}
-          <div className="bg-white border border-[#E4E2DA] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-xs font-bold text-[#171717]">
-              <Filter className="w-4 h-4 text-[#77766F]" />
-              <span>Filter Questions:</span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <select
-                value={filterBatch}
-                onChange={e => setFilterBatch(e.target.value)}
-                className="h-9 px-3 rounded-xl border border-[#E4E2DA] bg-[#F7F6EF] text-xs font-semibold text-[#171717]"
-              >
-                <option value="ALL">All Batches</option>
-                {batches.map(b => (
-                  <option key={b.id} value={b.id}>
-                    {b.code} — {b.name}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={filterGender}
-                onChange={e => setFilterGender(e.target.value as 'ALL' | 'male' | 'female')}
-                className="h-9 px-3 rounded-xl border border-[#E4E2DA] bg-[#F7F6EF] text-xs font-semibold text-[#171717]"
-              >
-                <option value="ALL">All Representatives (Male & Female BR)</option>
-                <option value="male">Male Representative Only</option>
-                <option value="female">Female Representative Only</option>
-              </select>
-
-              <select
-                value={filterStatus}
-                onChange={e => setFilterStatus(e.target.value)}
-                className="h-9 px-3 rounded-xl border border-[#E4E2DA] bg-[#F7F6EF] text-xs font-semibold text-[#171717]"
-              >
-                <option value="ALL">All Statuses</option>
-                <option value="Pending">Pending Review</option>
-                <option value="Approved">Approved (Ready to Publish)</option>
-                <option value="Published">Published (Live Voting)</option>
-                <option value="Closed">Closed</option>
-                <option value="Rejected">Rejected</option>
-              </select>
-
-              <select
-                value={filterDateRange}
-                onChange={e => setFilterDateRange(e.target.value as 'ALL' | '24h' | '7d')}
-                className="h-9 px-3 rounded-xl border border-[#E4E2DA] bg-[#F7F6EF] text-xs font-semibold text-[#171717]"
-              >
-                <option value="ALL">Any Submission Date</option>
-                <option value="24h">Submitted in Last 24 Hours</option>
-                <option value="7d">Submitted in Last 7 Days</option>
-              </select>
-            </div>
-          </div>
-
-          {/* Optimizer Voting Integration Controls */}
-          <div className="bg-white border border-[#E4E2DA] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
-            <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#171717] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={optConfig.useVotingPreferences}
-                onChange={e =>
-                  setOptConfig(prev => ({ ...prev, useVotingPreferences: e.target.checked }))
-                }
-                className="rounded border-[#E4E2DA]"
-              />
-              <span>Feed Approved Closed Polls into Timetable Optimizer</span>
-            </label>
-
-            <div className="flex flex-wrap items-center gap-3 text-xs">
-              <label className="inline-flex items-center gap-1.5 text-[#57564F]">
-                <span>Influence Weight:</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={optConfig.votingPreferenceInfluence}
-                  onChange={e =>
-                    setOptConfig(prev => ({
-                      ...prev,
-                      votingPreferenceInfluence: Number(e.target.value)
-                    }))
-                  }
-                  className="w-16 h-8 px-2 rounded-lg border border-[#E4E2DA] bg-[#F7F6EF] font-mono-tabular text-[#171717]"
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <MetricCard
+                  label="Total Proposals"
+                  value={polls.length}
+                  sublabel={`${pendingApprovalCount} awaiting review`}
+                  icon={<ShieldCheck className="w-4 h-4" />}
+                  accentTone="navy"
                 />
-              </label>
-
-              <label className="inline-flex items-center gap-1.5 text-[#57564F]">
-                <span>Low-Turnout Threshold (%):</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={100}
-                  step={1}
-                  value={optConfig.lowParticipationThreshold}
-                  onChange={e =>
-                    setOptConfig(prev => ({
-                      ...prev,
-                      lowParticipationThreshold: Number(e.target.value)
-                    }))
-                  }
-                  className="w-16 h-8 px-2 rounded-lg border border-[#E4E2DA] bg-[#F7F6EF] font-mono-tabular text-[#171717]"
+                <MetricCard
+                  label="Live Voting"
+                  value={activeQuestionsCount}
+                  sublabel="Currently open to students"
+                  icon={<Globe className="w-4 h-4" />}
+                  accentTone="orange"
                 />
-              </label>
+                <MetricCard
+                  label="Closed Polls"
+                  value={closedQuestionsCount}
+                  sublabel={`${activePrefsReport.traceability.length} optimizer-approved`}
+                  icon={<TrendingUp className="w-4 h-4" />}
+                  accentTone="violet"
+                />
+                <MetricCard
+                  label="Tracked Cohorts"
+                  value={batches.length}
+                  sublabel={`${brAccounts.filter(a => a.isActive).length} active BRs`}
+                  icon={<Users className="w-4 h-4" />}
+                  accentTone="cyan"
+                />
+              </div>
 
-              <button
-                type="button"
-                disabled={savingOptConfig}
-                onClick={handleSaveOptimizerConfig}
-                className="btn-primary py-1.5 px-3.5 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
-              >
-                <InlineButtonLoader loading={savingOptConfig} loadingText="Saving...">
-                  <span>Save Changes</span>
-                </InlineButtonLoader>
-              </button>
-            </div>
-          </div>
-
-          {/* Questions Moderation Cards */}
-          <div className="space-y-5">
-            {filteredPolls.map(poll => {
-              const st = statusTextStyle(poll.status);
-              return (
-              <div
-                key={poll.id}
-                className="bg-white border border-[#E4E2DA] rounded-2xl p-5 sm:p-6 shadow-xs space-y-5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-[#E4E2DA]">
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className={`inline-flex items-center gap-1.5 font-bold ${st.text}`}>
-                      <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
-                      {poll.status}
-                    </span>
-                    <span className="text-[#E4E2DA]">·</span>
-                    <span className="font-bold text-[#171717]">{poll.batchCode}</span>
-                    {poll.termId && (
-                      <>
-                        <span className="text-[#E4E2DA]">·</span>
-                        <span className="text-[#171717] font-semibold">
-                          {store.terms.find(t => t.id === poll.termId)?.code || poll.termId}
-                        </span>
-                      </>
-                    )}
-                    <span className="text-[#E4E2DA]">·</span>
-                    <span className="font-medium text-[#57564F]">
-                      {poll.brGenderRole === 'female' ? 'Female BR' : 'Male BR'}
-                    </span>
-                    <span className="text-[#E4E2DA]">·</span>
-                    <span className="text-[#57564F]">
-                      {poll.submittedByName}
-                    </span>
-                    {poll.pollCategory && (
-                      <>
-                        <span className="text-[#E4E2DA]">·</span>
-                        <span className="px-2 py-0.5 rounded bg-[#F7F6EF] border border-[#E4E2DA] text-[11px] font-semibold text-[#57564F]">
-                          {poll.pollCategory.replace(/_/g, ' ')}
-                        </span>
-                      </>
-                    )}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                {/* Chart 1 (8 cols): Participation Rate & Votes Cast Across Batches */}
+                <Card
+                  className="lg:col-span-8"
+                  title="Student Participation & Engagement Across Batches"
+                  subtitle="Engagement index, total ballots cast, and BR submissions per cohort"
+                  action={<TrendingUp className="w-4 h-4 text-[#062b42]/60" />}
+                >
+                  <div className="h-[320px] w-full pt-1">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={batchParticipationChartData}
+                        margin={{ top: 12, right: 20, left: 0, bottom: 8 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke="rgba(6,43,66,0.12)" vertical={false} />
+                        <XAxis
+                          dataKey="batchCode"
+                          tick={{ fill: '#062b42', fontSize: 12, fontWeight: 600 }}
+                          axisLine={{ stroke: 'rgba(6,43,66,0.18)' }}
+                        />
+                        <YAxis
+                          tick={{ fill: 'rgba(6,43,66,0.68)', fontSize: 11 }}
+                          axisLine={{ stroke: 'rgba(6,43,66,0.18)' }}
+                        />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: '#062b42',
+                            borderColor: 'rgba(255,255,255,0.16)',
+                            borderRadius: '14px',
+                            color: '#f9f0e5',
+                            fontSize: '12px'
+                          }}
+                        />
+                        <Legend wrapperStyle={{ fontSize: '12px' }} />
+                        <Bar
+                          dataKey="participationRate"
+                          name="Engagement Index (%)"
+                          fill="#062b42"
+                          radius={[6, 6, 0, 0]}
+                        />
+                        <Bar
+                          dataKey="votesCast"
+                          name="Total Votes Cast"
+                          fill="#ff4a22"
+                          radius={[6, 6, 0, 0]}
+                        />
+                        <Bar
+                          dataKey="totalQuestions"
+                          name="BR Questions Submitted"
+                          fill="#5300ff"
+                          radius={[6, 6, 0, 0]}
+                        />
+                      </BarChart>
+                    </ResponsiveContainer>
                   </div>
+                </Card>
 
-                  <div className="flex flex-wrap items-center gap-3 text-xs text-[#77766F]">
-                    <span className="inline-flex items-center gap-1">
-                      <Calendar className="w-3.5 h-3.5" />
-                      <span>{new Date(poll.createdAt).toLocaleDateString()}</span>
-                    </span>
-                    <span className="font-mono-tabular font-bold text-[#171717]">
-                      {poll.totalVotes} Votes
-                    </span>
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <h2 className="font-serif-editorial text-2xl text-[#171717]">{poll.title}</h2>
-                  <p className="text-xs sm:text-sm text-[#57564F] leading-relaxed">
-                    {poll.description}
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                  <div className={`${poll.batchBreakdown.length > 0 ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-2`}>
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                      Answer Options
-                    </div>
-                    <div className="border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] overflow-hidden">
-                      {poll.options.map(opt => {
-                        const pct = opt.percentage ?? 0;
-                        return (
-                          <div
-                            key={opt.id}
-                            className="relative overflow-hidden bg-white px-3.5 py-2.5"
+                {/* Chart 2 (4 cols): Male vs Female BR Submissions */}
+                <Card
+                  className="lg:col-span-4 flex flex-col justify-between"
+                  title="Representative Parity"
+                  subtitle="Question share by BR seat"
+                  action={<PieChartIcon className="w-4 h-4 text-[#062b42]/60" />}
+                >
+                  <div className="space-y-4">
+                    <div className="h-[200px] w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie
+                            data={brGenderPieData}
+                            dataKey="value"
+                            nameKey="name"
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={48}
+                            outerRadius={78}
+                            paddingAngle={4}
                           >
-                            <div
-                              className="absolute inset-y-0 left-0 bg-[#B8EEEE]/35 pointer-events-none"
-                              style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
-                            />
-                            <div className="relative z-10 flex items-center justify-between gap-3 text-xs">
-                              <span className="font-medium text-[#171717]">{opt.label}</span>
-                              <span className="font-mono-tabular font-semibold text-[#171717] shrink-0">
-                                {opt.percentage ?? 0}% ({opt.votes ?? 0})
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })}
+                            {brGenderPieData.map((entry, index) => (
+                              <Cell key={`cell-${index}`} fill={entry.color} />
+                            ))}
+                          </Pie>
+                          <Tooltip
+                            contentStyle={{
+                              backgroundColor: '#062b42',
+                              borderColor: 'rgba(255,255,255,0.16)',
+                              borderRadius: '14px',
+                              color: '#f9f0e5',
+                              fontSize: '12px'
+                            }}
+                          />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </div>
+
+                    <div className="border-t border-[#062b42]/10 divide-y divide-[#062b42]/10 text-xs">
+                      <div className="flex items-center justify-between py-2.5">
+                        <span className="inline-flex items-center gap-2 font-medium text-[#062b42]/75">
+                          <span className="w-2.5 h-2.5 rounded-full bg-[#062b42]" />
+                          Male BR Questions
+                        </span>
+                        <span className="font-mono-tabular font-bold text-[#062b42]">
+                          {maleBrQuestionsCount} (
+                          {polls.length > 0
+                            ? Math.round((maleBrQuestionsCount / polls.length) * 100)
+                            : 0}
+                          %)
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between pt-2.5">
+                        <span className="inline-flex items-center gap-2 font-medium text-[#062b42]/75">
+                          <span className="w-2.5 h-2.5 rounded-full bg-[#ff4a22]" />
+                          Female BR Questions
+                        </span>
+                        <span className="font-mono-tabular font-bold text-[#062b42]">
+                          {femaleBrQuestionsCount} (
+                          {polls.length > 0
+                            ? Math.round((femaleBrQuestionsCount / polls.length) * 100)
+                            : 0}
+                          %)
+                        </span>
+                      </div>
                     </div>
                   </div>
+                </Card>
+              </div>
 
-                  {poll.batchBreakdown.length > 0 && (
-                    <div className="lg:col-span-5 space-y-2">
-                      <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                        Turnout by Batch
-                      </div>
-                      <div className="border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] overflow-hidden">
-                        {poll.batchBreakdown.map(b => (
-                          <div key={b.batchId} className="px-3.5 py-2.5 space-y-1.5">
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="font-semibold text-[#171717]">{b.batchCode}</span>
-                              <span className="font-mono-tabular text-[#57564F]">
-                                {b.votesCast}/{b.studentCount} ({b.participationRate}%)
-                              </span>
-                            </div>
-                            <div className="w-full h-1 rounded-full bg-[#EDEAE0] overflow-hidden">
-                              <div
-                                className="h-full bg-[#171717]"
-                                style={{ width: `${Math.min(100, b.participationRate)}%` }}
-                              />
-                            </div>
+              {/* Detailed Batch Engagement Table & Question Status Distribution */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <Card
+                  className="lg:col-span-8"
+                  title="Cohort-by-Cohort Participation"
+                  padding="none"
+                >
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#062b42]/72">
+                          <th className="py-3 px-4">Batch Cohort</th>
+                          <th className="py-3 px-3 text-right">Enrolled</th>
+                          <th className="py-3 px-3 text-right">Unique Voters</th>
+                          <th className="py-3 px-3 text-right">Total Ballots</th>
+                          <th className="py-3 px-3 text-right">BR Submissions (M / F)</th>
+                          <th className="py-3 px-4 text-right">Engagement</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#062b42]/8">
+                        {batchParticipationChartData.map(row => (
+                          <tr key={row.batchCode} className="hover:bg-[#fcf7f1] transition-colors">
+                            <td className="py-3 px-4">
+                              <div className="font-bold text-[#062b42] font-mono-tabular">{row.batchCode}</div>
+                              <div className="text-[11px] text-[#062b42]/65">{row.batchName}</div>
+                            </td>
+                            <td className="py-3 px-3 text-right font-mono-tabular text-[#062b42]/80">
+                              {row.studentCount}
+                            </td>
+                            <td className="py-3 px-3 text-right font-mono-tabular font-semibold text-[#062b42]">
+                              {row.uniqueVoters}
+                            </td>
+                            <td className="py-3 px-3 text-right font-mono-tabular font-bold text-[#062b42]">
+                              {row.votesCast}
+                            </td>
+                            <td className="py-3 px-3 text-right font-mono-tabular text-[#062b42]/80">
+                              {row.maleBrQuestions}M · {row.femaleBrQuestions}F
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono-tabular font-bold text-[#062b42]">
+                              {row.participationRate}%
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </Card>
+
+                <Card
+                  className="lg:col-span-4"
+                  title="Poll Lifecycle Pipeline"
+                >
+                  <div className="h-[220px] w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={pollStatusChartData}
+                        layout="vertical"
+                        margin={{ top: 5, right: 20, left: 20, bottom: 5 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke="rgba(6,43,66,0.12)" horizontal={false} />
+                        <XAxis type="number" tick={{ fill: 'rgba(6,43,66,0.68)', fontSize: 11 }} />
+                        <YAxis
+                          type="category"
+                          dataKey="status"
+                          tick={{ fill: '#062b42', fontSize: 11, fontWeight: 600 }}
+                          width={75}
+                        />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: '#062b42',
+                            borderColor: 'rgba(255,255,255,0.16)',
+                            borderRadius: '14px',
+                            color: '#f9f0e5',
+                            fontSize: '12px'
+                          }}
+                        />
+                        <Bar dataKey="count" name="Questions" fill="#5300ff" radius={[0, 6, 6, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </Card>
+              </div>
+
+              {/* Optimizer Preference Signals, Conflicts & Turnout Alerts */}
+              <Card
+                title="Optimizer Preference Signals & Conflict Inspector"
+                subtitle={`Only approved closed polls with structured scheduling categories influence optimization (${Math.round(
+                  optConfig.votingPreferenceInfluence * 100
+                )}% max influence · ${optConfig.lowParticipationThreshold}% low-turnout threshold).`}
+                action={
+                  <Badge tone={optConfig.useVotingPreferences ? 'success' : 'neutral'} dot>
+                    {optConfig.useVotingPreferences ? 'Optimizer Integration Enabled' : 'Paused'}
+                  </Badge>
+                }
+              >
+                <div className="space-y-5">
+                  {activePrefsReport.conflicts.length > 0 && (
+                    <Alert
+                      variant="error"
+                      title={`Conflicting or Tied Poll Signals (${activePrefsReport.conflicts.length})`}
+                    >
+                      <div className="space-y-1">
+                        {activePrefsReport.conflicts.map((c, idx) => (
+                          <div key={idx}>
+                            · <strong>{String(c.batchCode || c.batchId || 'Batch')}</strong>:{' '}
+                            {String(c.message || c.type || 'Preference conflict')}
                           </div>
                         ))}
                       </div>
-                    </div>
+                    </Alert>
                   )}
+
+                  {activePrefsReport.lowParticipationAlerts.length > 0 && (
+                    <Alert
+                      variant="warning"
+                      title={`Low-Participation Polls Scaled Down (${activePrefsReport.lowParticipationAlerts.length})`}
+                    >
+                      <div className="space-y-1">
+                        {activePrefsReport.lowParticipationAlerts.map((a, idx) => (
+                          <div key={idx}>
+                            · <strong>{String(a.batchCode || '')}</strong> — {String(a.pollTitle || '')} (
+                            {String(a.participationRate ?? 0)}% turnout vs {optConfig.lowParticipationThreshold}% threshold)
+                          </div>
+                        ))}
+                      </div>
+                    </Alert>
+                  )}
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/65">
+                        Active Traceable Decisions ({activePrefsReport.traceability.length})
+                      </div>
+                      {activePrefsReport.traceability.length === 0 ? (
+                        <div className="p-4 rounded-2xl border border-[#062b42]/12 bg-[#fcf7f1] text-xs text-[#062b42]/68">
+                          No closed &amp; optimizer-approved scheduling polls are currently active.
+                        </div>
+                      ) : (
+                        <div className="border border-[#062b42]/12 rounded-2xl divide-y divide-[#062b42]/10 text-xs overflow-hidden">
+                          {activePrefsReport.traceability.map((item, idx) => (
+                            <div key={idx} className="p-3.5 bg-white space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-[#062b42]">
+                                  {String(item.batchCode || '')} · {String(item.pollTitle || '')}
+                                </span>
+                                <Badge tone="success" className="font-mono-tabular">
+                                  {String(item.participationRate ?? 0)}% turnout
+                                </Badge>
+                              </div>
+                              <div className="text-[#062b42]/72">
+                                Winner: <strong className="text-[#062b42]">{String(item.winningOption || '')}</strong> · Weight{' '}
+                                <span className="font-mono-tabular">{String(item.effectiveWeight ?? '')}</span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/65">
+                        Excluded &amp; Advisory Polls (
+                        {activePrefsReport.excluded.length + activePrefsReport.advisorySuggestions.length})
+                      </div>
+                      {activePrefsReport.excluded.length === 0 && activePrefsReport.advisorySuggestions.length === 0 ? (
+                        <div className="p-4 rounded-2xl border border-[#062b42]/12 bg-[#fcf7f1] text-xs text-[#062b42]/68">
+                          No excluded or advisory-only polls recorded.
+                        </div>
+                      ) : (
+                        <div className="border border-[#062b42]/12 rounded-2xl divide-y divide-[#062b42]/10 text-xs max-h-64 overflow-y-auto bg-white">
+                          {activePrefsReport.advisorySuggestions.map((adv, idx) => (
+                            <div key={`adv-${idx}`} className="p-3.5 flex items-center justify-between gap-2">
+                              <span className="font-medium text-[#062b42]">
+                                {String(adv.pollTitle || adv.title || '')}
+                              </span>
+                              <Badge tone="cyan" className="shrink-0">Advisory Only</Badge>
+                            </div>
+                          ))}
+                          {activePrefsReport.excluded.map((ex, idx) => (
+                            <div key={`ex-${idx}`} className="p-3.5 flex items-center justify-between gap-2">
+                              <span className="font-medium text-[#062b42]">
+                                {String(ex.pollTitle || '')}
+                              </span>
+                              <Badge tone="neutral" className="shrink-0">
+                                {String(ex.reason || 'Excluded')}
+                              </Badge>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </Card>
+            </div>
+          )}
+
+          {/* =========================================================
+              SUB-VIEW 1: VOTING MODERATION QUEUE (Section 4)
+             ========================================================= */}
+          {subView === 'voting' && (
+            <div className="space-y-6">
+              {/* Multi-Dimensional Filter Bar */}
+              <div className="rounded-[20px] bg-white border border-[#062b42]/12 p-4 flex flex-wrap items-center justify-between gap-3 shadow-[0_4px_16px_-8px_rgba(6,43,66,0.08)]">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#062b42]">
+                  <Filter className="w-4 h-4 text-[#ff4a22]" />
+                  <span>Filter Questions:</span>
                 </div>
 
-                {poll.status === 'Rejected' && poll.rejectionReason && (
-                  <div className="p-3.5 rounded-2xl bg-[#FDE8E8] border border-[#F5B5B5] text-xs text-[#8B1E1E]">
-                    <strong>Rejection Feedback Sent to BR:</strong> {poll.rejectionReason}
-                  </div>
-                )}
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <Select
+                    size="sm"
+                    value={filterBatch}
+                    onChange={e => setFilterBatch(e.target.value)}
+                    className="w-48"
+                  >
+                    <option value="ALL">All Batches</option>
+                    {batches.map(b => (
+                      <option key={b.id} value={b.id}>
+                        {b.code} — {b.name}
+                      </option>
+                    ))}
+                  </Select>
 
-                <div className="pt-4 border-t border-[#E4E2DA] flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#57564F]">
-                    <span>
-                      Result Visibility:{' '}
-                      <strong className="text-[#171717]">
-                        {poll.resultVisibility === 'always'
-                          ? 'Always Live'
-                          : poll.resultVisibility === 'after_vote'
-                          ? 'After Student Votes'
-                          : 'After Voting Closes'}
-                      </strong>
-                    </span>
-                    {poll.endAt && (
-                      <span>
-                        · Closes{' '}
-                        <strong className="text-[#171717]">
-                          {new Date(poll.endAt).toLocaleDateString()}
-                        </strong>
-                      </span>
-                    )}
-                  </div>
+                  <Select
+                    size="sm"
+                    value={filterGender}
+                    onChange={e => setFilterGender(e.target.value as 'ALL' | 'male' | 'female')}
+                    className="w-56"
+                  >
+                    <option value="ALL">All Representatives (Male &amp; Female BR)</option>
+                    <option value="male">Male Representative Only</option>
+                    <option value="female">Female Representative Only</option>
+                  </Select>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={busyPollId === poll.id}
-                      onClick={() => openPublishPreviewModal(poll)}
-                      className="btn-secondary py-2 px-3.5 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>Configure</span>
-                    </button>
+                  <Select
+                    size="sm"
+                    value={filterStatus}
+                    onChange={e => setFilterStatus(e.target.value)}
+                    className="w-48"
+                  >
+                    <option value="ALL">All Statuses</option>
+                    <option value="Pending">Pending Review</option>
+                    <option value="Approved">Approved (Ready to Publish)</option>
+                    <option value="Published">Published (Live Voting)</option>
+                    <option value="Closed">Closed</option>
+                    <option value="Rejected">Rejected</option>
+                  </Select>
 
-                    {poll.status === 'Pending' && (
-                      <button
-                        type="button"
-                        disabled={busyPollId === poll.id}
-                        onClick={() => handleQuickStatusChange(poll.id, 'Approved')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#E3F2FD] hover:bg-[#BBDEFB] text-[#0D47A1] text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-                      >
-                        <InlineButtonLoader loading={busyPollId === poll.id} loadingText="Approving...">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Approve</span>
-                        </InlineButtonLoader>
-                      </button>
-                    )}
-
-                    {(poll.status === 'Pending' || poll.status === 'Approved') && (
-                      <button
-                        type="button"
-                        disabled={busyPollId === poll.id}
-                        onClick={() => openPublishPreviewModal(poll)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#B7F77C] hover:bg-[#a6ec68] text-[#171717] text-xs font-bold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-                      >
-                        <Globe className="w-3.5 h-3.5" />
-                        <span>Publish</span>
-                      </button>
-                    )}
-
-                    {poll.status !== 'Rejected' && poll.status !== 'Closed' && (
-                      <button
-                        type="button"
-                        disabled={busyPollId === poll.id}
-                        onClick={() => {
-                          setRejectingPoll(poll);
-                          setRejectionReasonInput(poll.rejectionReason || '');
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FDE8E8] hover:bg-[#FAC5C5] text-[#8B1E1E] text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        <span>Reject</span>
-                      </button>
-                    )}
-
-                    {poll.status === 'Published' && (
-                      <button
-                        type="button"
-                        disabled={busyPollId === poll.id}
-                        onClick={() => handleQuickStatusChange(poll.id, 'Closed')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#EDEAE0] hover:bg-[#E4E2DA] text-[#171717] text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-                      >
-                        <InlineButtonLoader loading={busyPollId === poll.id} loadingText="Closing...">
-                          <Lock className="w-3.5 h-3.5" />
-                          <span>Close Voting</span>
-                        </InlineButtonLoader>
-                      </button>
-                    )}
-
-                    {poll.status === 'Closed' && (
-                      <>
-                        {poll.optimizerApprovalStatus !== 'approved_for_optimizer' ? (
-                          <button
-                            type="button"
-                            disabled={busyPollId === poll.id}
-                            onClick={() =>
-                              handleOptimizerApproval(poll.id, 'approved_for_optimizer')
-                            }
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#B7F77C] hover:bg-[#a6ec68] text-[#171717] text-xs font-bold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-                          >
-                            <InlineButtonLoader loading={busyPollId === poll.id} loadingText="Updating...">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Approve for Optimizer</span>
-                            </InlineButtonLoader>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={busyPollId === poll.id}
-                            onClick={() =>
-                              handleOptimizerApproval(poll.id, 'rejected_from_optimizer')
-                            }
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#EDEAE0] hover:bg-[#E4E2DA] text-[#171717] text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-                          >
-                            <InlineButtonLoader loading={busyPollId === poll.id} loadingText="Updating...">
-                              <XCircle className="w-3.5 h-3.5" />
-                              <span>Optimizer Approved (Exclude)</span>
-                            </InlineButtonLoader>
-                          </button>
-                        )}
-                      </>
-                    )}
-
-                    <button
-                      type="button"
-                      disabled={busyPollId === poll.id}
-                      onClick={() => handleDeletePoll(poll.id)}
-                      className="p-2 rounded-xl text-[#77766F] hover:text-[#8B1E1E] hover:bg-[#FDE8E8] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                      title="Delete question permanently"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
+                  <Select
+                    size="sm"
+                    value={filterDateRange}
+                    onChange={e => setFilterDateRange(e.target.value as 'ALL' | '24h' | '7d')}
+                    className="w-44"
+                  >
+                    <option value="ALL">Any Submission Date</option>
+                    <option value="24h">Submitted in Last 24 Hours</option>
+                    <option value="7d">Submitted in Last 7 Days</option>
+                  </Select>
                 </div>
               </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+
+              {/* Optimizer Voting Integration Controls */}
+              <div className="rounded-[20px] bg-white border border-[#062b42]/12 p-4 flex flex-wrap items-center justify-between gap-4 shadow-[0_4px_16px_-8px_rgba(6,43,66,0.08)]">
+                <Checkbox
+                  checked={optConfig.useVotingPreferences}
+                  onChange={checked =>
+                    setOptConfig(prev => ({ ...prev, useVotingPreferences: checked }))
+                  }
+                  label="Feed Approved Closed Polls into Timetable Optimizer"
+                />
+
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  <label className="inline-flex items-center gap-2 text-[#062b42]/75 font-medium">
+                    <span>Influence Weight:</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={optConfig.votingPreferenceInfluence}
+                      onChange={e =>
+                        setOptConfig(prev => ({
+                          ...prev,
+                          votingPreferenceInfluence: Number(e.target.value)
+                        }))
+                      }
+                      className="w-20 h-9 px-3 rounded-xl border border-[#062b42]/16 bg-[#fcf7f1] font-mono-tabular text-[#062b42] focus:outline-none focus:ring-2 focus:ring-[#062b42]/20"
+                    />
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 text-[#062b42]/75 font-medium">
+                    <span>Low-Turnout Threshold (%):</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      step={1}
+                      value={optConfig.lowParticipationThreshold}
+                      onChange={e =>
+                        setOptConfig(prev => ({
+                          ...prev,
+                          lowParticipationThreshold: Number(e.target.value)
+                        }))
+                      }
+                      className="w-20 h-9 px-3 rounded-xl border border-[#062b42]/16 bg-[#fcf7f1] font-mono-tabular text-[#062b42] focus:outline-none focus:ring-2 focus:ring-[#062b42]/20"
+                    />
+                  </label>
+
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    fillStyle="filled"
+                    loading={savingOptConfig}
+                    loadingText="Saving..."
+                    onClick={handleSaveOptimizerConfig}
+                  >
+                    Save Changes
+                  </Button>
+                </div>
+              </div>
+
+              {/* Questions Moderation Cards */}
+              {filteredPolls.length === 0 ? (
+                <EmptyState
+                  icon={<ShieldCheck className="w-5 h-5" />}
+                  title="No matching voting proposals"
+                  description="Adjust your batch, representative, status, or date filters to inspect other submissions."
+                />
+              ) : (
+                <div className="space-y-5">
+                  {filteredPolls.map(poll => (
+                    <Card key={poll.id}>
+                      <div className="space-y-5">
+                        <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-[#062b42]/10">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <Badge tone={statusBadgeTone(poll.status)} dot>
+                              {poll.status}
+                            </Badge>
+                            <span className="font-mono-tabular font-bold text-[#062b42]">
+                              {poll.batchCode}
+                            </span>
+                            {poll.termId && (
+                              <>
+                                <span className="text-[#062b42]/25">·</span>
+                                <span className="text-[#062b42] font-semibold font-mono-tabular">
+                                  {store.terms.find(t => t.id === poll.termId)?.code || poll.termId}
+                                </span>
+                              </>
+                            )}
+                            <span className="text-[#062b42]/25">·</span>
+                            <span className="font-medium text-[#062b42]/75">
+                              {poll.brGenderRole === 'female' ? 'Female BR' : 'Male BR'}
+                            </span>
+                            <span className="text-[#062b42]/25">·</span>
+                            <span className="text-[#062b42]/70">{poll.submittedByName}</span>
+                            {poll.pollCategory && (
+                              <Badge tone="neutral">
+                                {poll.pollCategory.replace(/_/g, ' ')}
+                              </Badge>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-3 text-xs text-[#062b42]/68">
+                            <span className="inline-flex items-center gap-1">
+                              <Calendar className="w-3.5 h-3.5" />
+                              <span>{new Date(poll.createdAt).toLocaleDateString()}</span>
+                            </span>
+                            <span className="font-mono-tabular font-bold text-[#062b42]">
+                              {poll.totalVotes} Votes
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <h2 className="font-serif-editorial text-2xl text-[#062b42] tracking-[-0.015em]">
+                            {poll.title}
+                          </h2>
+                          <p className="text-xs sm:text-sm text-[#062b42]/72 leading-relaxed">
+                            {poll.description}
+                          </p>
+                        </div>
+
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                          <div
+                            className={`${
+                              poll.batchBreakdown.length > 0 ? 'lg:col-span-7' : 'lg:col-span-12'
+                            } space-y-2`}
+                          >
+                            <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/65">
+                              Answer Options
+                            </div>
+                            <div className="border border-[#062b42]/12 rounded-2xl divide-y divide-[#062b42]/10 overflow-hidden">
+                              {poll.options.map(opt => {
+                                const pct = opt.percentage ?? 0;
+                                return (
+                                  <div
+                                    key={opt.id}
+                                    className="relative overflow-hidden bg-white px-3.5 py-2.5"
+                                  >
+                                    <div
+                                      className="absolute inset-y-0 left-0 bg-[#c9fcff]/45 pointer-events-none"
+                                      style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+                                    />
+                                    <div className="relative z-10 flex items-center justify-between gap-3 text-xs">
+                                      <span className="font-medium text-[#062b42]">{opt.label}</span>
+                                      <span className="font-mono-tabular font-semibold text-[#062b42] shrink-0">
+                                        {opt.percentage ?? 0}% ({opt.votes ?? 0})
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {poll.batchBreakdown.length > 0 && (
+                            <div className="lg:col-span-5 space-y-2">
+                              <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/65">
+                                Turnout by Batch
+                              </div>
+                              <div className="border border-[#062b42]/12 rounded-2xl divide-y divide-[#062b42]/10 overflow-hidden bg-white">
+                                {poll.batchBreakdown.map(b => (
+                                  <div key={b.batchId} className="px-3.5 py-2.5 space-y-1.5">
+                                    <div className="flex items-center justify-between text-xs">
+                                      <span className="font-semibold text-[#062b42] font-mono-tabular">
+                                        {b.batchCode}
+                                      </span>
+                                      <span className="font-mono-tabular text-[#062b42]/72">
+                                        {b.votesCast}/{b.studentCount} ({b.participationRate}%)
+                                      </span>
+                                    </div>
+                                    <ProgressBar
+                                      value={b.participationRate}
+                                      size="sm"
+                                      tone="navy"
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {poll.status === 'Rejected' && poll.rejectionReason && (
+                          <Alert variant="error" title="Rejection Feedback Sent to BR">
+                            {poll.rejectionReason}
+                          </Alert>
+                        )}
+
+                        <div className="pt-4 border-t border-[#062b42]/10 flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-[#062b42]/72">
+                            <span>
+                              Result Visibility:{' '}
+                              <strong className="text-[#062b42]">
+                                {poll.resultVisibility === 'always'
+                                  ? 'Always Live'
+                                  : poll.resultVisibility === 'after_vote'
+                                  ? 'After Student Votes'
+                                  : 'After Voting Closes'}
+                              </strong>
+                            </span>
+                            {poll.endAt && (
+                              <span>
+                                · Closes{' '}
+                                <strong className="text-[#062b42]">
+                                  {new Date(poll.endAt).toLocaleDateString()}
+                                </strong>
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              variant="secondary"
+                              size="xs"
+                              disabled={busyPollId === poll.id}
+                              onClick={() => openPublishPreviewModal(poll)}
+                              leftIcon={<Eye className="w-3.5 h-3.5" />}
+                            >
+                              Configure
+                            </Button>
+
+                            {poll.status === 'Pending' && (
+                              <Button
+                                variant="violet"
+                                size="xs"
+                                loading={busyPollId === poll.id}
+                                loadingText="Approving..."
+                                onClick={() => handleQuickStatusChange(poll.id, 'Approved')}
+                                leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                              >
+                                Approve
+                              </Button>
+                            )}
+
+                            {(poll.status === 'Pending' || poll.status === 'Approved') && (
+                              <Button
+                                variant="primary"
+                                size="xs"
+                                fillStyle="filled"
+                                disabled={busyPollId === poll.id}
+                                onClick={() => openPublishPreviewModal(poll)}
+                                leftIcon={<Globe className="w-3.5 h-3.5" />}
+                              >
+                                Publish
+                              </Button>
+                            )}
+
+                            {poll.status !== 'Rejected' && poll.status !== 'Closed' && (
+                              <Button
+                                variant="destructive"
+                                size="xs"
+                                disabled={busyPollId === poll.id}
+                                onClick={() => {
+                                  setRejectingPoll(poll);
+                                  setRejectionReasonInput(poll.rejectionReason || '');
+                                }}
+                                leftIcon={<XCircle className="w-3.5 h-3.5" />}
+                              >
+                                Reject
+                              </Button>
+                            )}
+
+                            {poll.status === 'Published' && (
+                              <Button
+                                variant="tertiary"
+                                size="xs"
+                                loading={busyPollId === poll.id}
+                                loadingText="Closing..."
+                                onClick={() => handleQuickStatusChange(poll.id, 'Closed')}
+                                leftIcon={<Lock className="w-3.5 h-3.5" />}
+                              >
+                                Close Voting
+                              </Button>
+                            )}
+
+                            {poll.status === 'Closed' && (
+                              <>
+                                {poll.optimizerApprovalStatus !== 'approved_for_optimizer' ? (
+                                  <Button
+                                    variant="primary"
+                                    size="xs"
+                                    fillStyle="filled"
+                                    loading={busyPollId === poll.id}
+                                    loadingText="Updating..."
+                                    onClick={() =>
+                                      handleOptimizerApproval(poll.id, 'approved_for_optimizer')
+                                    }
+                                    leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                                  >
+                                    Approve for Optimizer
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    variant="tertiary"
+                                    size="xs"
+                                    loading={busyPollId === poll.id}
+                                    loadingText="Updating..."
+                                    onClick={() =>
+                                      handleOptimizerApproval(poll.id, 'rejected_from_optimizer')
+                                    }
+                                    leftIcon={<XCircle className="w-3.5 h-3.5" />}
+                                  >
+                                    Optimizer Approved (Exclude)
+                                  </Button>
+                                )}
+                              </>
+                            )}
+
+                            <IconButton
+                              aria-label="Delete question permanently"
+                              variant="destructive"
+                              size="sm"
+                              disabled={busyPollId === poll.id}
+                              onClick={() => handleDeletePoll(poll.id)}
+                              icon={<Trash2 className="w-3.5 h-3.5" />}
+                              title="Delete question permanently"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </Card>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
       {/* =========================================================
           SUB-VIEW 2: BATCH & BR MANAGEMENT (Section 1A & 1B)
@@ -1330,17 +1356,17 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
       {subView === 'br-management' && (
         <div className="space-y-6">
           {issuedCredsCard && (
-            <div className="bg-[#171717] text-white rounded-2xl p-5 border border-[#383838] space-y-4">
+            <div className="bg-[#062b42] text-[#f9f0e5] rounded-[24px] p-5 sm:p-6 border border-white/12 shadow-[0_20px_50px_-22px_rgba(6,43,66,0.45)] space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-[#B7F77C] text-[#171717] flex items-center justify-center font-bold">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-[#ff4a22] text-[#f9f0e5] flex items-center justify-center shrink-0">
                     <KeyRound className="w-5 h-5" />
                   </div>
                   <div>
-                    <div className="text-xs font-bold text-[#B7F77C]">
+                    <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#c9fcff]">
                       Batch Representative Invite &amp; Setup Link Ready
                     </div>
-                    <div className="text-sm font-semibold text-white">
+                    <div className="text-base font-serif-editorial text-[#f9f0e5]">
                       {issuedCredsCard.name}
                     </div>
                   </div>
@@ -1358,11 +1384,11 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                         setCopiedCreds(true);
                         setTimeout(() => setCopiedCreds(false), 2000);
                       }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/12 hover:bg-white/22 text-xs font-semibold text-[#f9f0e5] cursor-pointer transition-colors"
                     >
                       {copiedCreds ? (
                         <>
-                          <Check className="w-3.5 h-3.5 text-[#B7F77C]" />
+                          <Check className="w-3.5 h-3.5 text-[#c9fcff]" />
                           <span>Copied Setup Link</span>
                         </>
                       ) : (
@@ -1376,29 +1402,29 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                   <button
                     type="button"
                     onClick={() => setIssuedCredsCard(null)}
-                    className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/15 text-xs text-white/80 cursor-pointer"
+                    className="px-3.5 py-2 rounded-full bg-white/8 hover:bg-white/16 text-xs text-[#f9f0e5]/85 cursor-pointer transition-colors"
                   >
                     Dismiss
                   </button>
                 </div>
               </div>
 
-              <div className="border border-white/10 rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-white/10 text-xs font-mono-tabular">
-                <div className="p-3">
-                  <div className="text-[10px] text-white/60">Login Email</div>
-                  <div className="text-white font-semibold mt-0.5 break-all">{issuedCredsCard.email}</div>
+              <div className="border border-white/12 rounded-2xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-white/12 text-xs font-mono-tabular bg-white/5">
+                <div className="p-3.5">
+                  <div className="text-[10px] uppercase tracking-wider text-[#f9f0e5]/60">Login Email</div>
+                  <div className="text-[#f9f0e5] font-semibold mt-0.5 break-all">{issuedCredsCard.email}</div>
                 </div>
-                <div className="p-3">
-                  <div className="text-[10px] text-white/60">Single-Use Password Setup Link</div>
-                  <div className="text-[#B7F77C] font-semibold mt-0.5 break-all">
+                <div className="p-3.5">
+                  <div className="text-[10px] uppercase tracking-wider text-[#f9f0e5]/60">Single-Use Password Setup Link</div>
+                  <div className="text-[#c9fcff] font-semibold mt-0.5 break-all">
                     {issuedCredsCard.resetSetup?.token
                       ? `#reset-token=${issuedCredsCard.resetSetup.token}`
                       : 'Password configured'}
                   </div>
                 </div>
-                <div className="p-3">
-                  <div className="text-[10px] text-white/60">Assigned Batch &amp; Role</div>
-                  <div className="text-white font-semibold mt-0.5 capitalize">
+                <div className="p-3.5">
+                  <div className="text-[10px] uppercase tracking-wider text-[#f9f0e5]/60">Assigned Batch &amp; Role</div>
+                  <div className="text-[#f9f0e5] font-semibold mt-0.5 capitalize">
                     {issuedCredsCard.batchCode || 'Assigned Batch'} ·{' '}
                     {issuedCredsCard.genderRole || 'Representative'} BR
                   </div>
@@ -1408,62 +1434,70 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
           )}
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            <div className="lg:col-span-7 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="font-serif-editorial text-2xl text-[#171717]">
-                  Batches &amp; Representatives
-                </h2>
-
-                <button
-                  type="button"
+            <Card
+              className="lg:col-span-7"
+              title="Batches & Representatives"
+              subtitle="Assign male and female Batch Representatives to each cohort."
+              padding="none"
+              action={
+                <Button
+                  variant="primary"
+                  size="sm"
+                  fillStyle="filled"
+                  leftIcon={<Plus className="w-3.5 h-3.5" />}
                   onClick={() => setShowCreateBatchModal(true)}
-                  className="btn-primary py-2 px-4 text-xs font-semibold"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Create Batch</span>
-                </button>
-              </div>
-
-              <div className="bg-white border border-[#E4E2DA] rounded-2xl overflow-hidden shadow-xs">
+                  Create Batch
+                </Button>
+              }
+            >
+              {batches.length === 0 ? (
+                <div className="p-6">
+                  <EmptyState
+                    title="No batches created yet"
+                    description="Create a university cohort batch to assign male and female Batch Representatives."
+                  />
+                </div>
+              ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                      <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#062b42]/72">
                         <th className="py-3 px-4">Batch &amp; Department</th>
                         <th className="py-3 px-3">Sem / Size</th>
                         <th className="py-3 px-4">Male Representative</th>
                         <th className="py-3 px-4">Female Representative</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#E4E2DA] text-xs">
+                    <tbody className="divide-y divide-[#062b42]/8 text-xs">
                       {batches.map(batch => (
-                        <tr key={batch.id} className="hover:bg-[#F7F6EF]/60 transition-colors align-top">
+                        <tr key={batch.id} className="hover:bg-[#fcf7f1] transition-colors align-top">
                           <td className="py-3.5 px-4">
-                            <div className="font-mono-tabular font-bold text-[#171717]">{batch.code}</div>
-                            <div className="text-[11px] text-[#57564F] mt-0.5">{batch.name}</div>
-                            <div className="text-[10.5px] text-[#77766F] mt-0.5">
+                            <div className="font-mono-tabular font-bold text-[#062b42]">{batch.code}</div>
+                            <div className="text-[11px] text-[#062b42]/75 mt-0.5">{batch.name}</div>
+                            <div className="text-[10.5px] text-[#062b42]/58 mt-0.5">
                               Dept: {batch.departmentCode} · Year {batch.year}
                             </div>
                           </td>
-                          <td className="py-3.5 px-3 font-mono-tabular text-[11px] text-[#57564F] whitespace-nowrap">
+                          <td className="py-3.5 px-3 font-mono-tabular text-[11px] text-[#062b42]/75 whitespace-nowrap">
                             <div>Sem {batch.semester}</div>
-                            <div className="text-[#77766F]">{batch.studentCount} students</div>
+                            <div className="text-[#062b42]/58">{batch.studentCount} students</div>
                           </td>
                           <td className="py-3.5 px-4">
                             {batch.maleRepresentative ? (
                               <div className="space-y-0.5">
-                                <div className="font-semibold text-[#171717]">
+                                <div className="font-semibold text-[#062b42]">
                                   {batch.maleRepresentative.name}
                                 </div>
                                 {batch.maleRepresentative.email && (
-                                  <div className="text-[11px] text-[#57564F] font-mono-tabular truncate max-w-[180px]">
+                                  <div className="text-[11px] text-[#062b42]/68 font-mono-tabular truncate max-w-[180px]">
                                     {batch.maleRepresentative.email}
                                   </div>
                                 )}
                               </div>
                             ) : (
                               <div className="space-y-1">
-                                <div className="text-[11px] text-[#77766F]">Vacant</div>
+                                <div className="text-[11px] text-[#062b42]/55">Vacant</div>
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -1473,7 +1507,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                                       `br.male.${batch.code.toLowerCase().replace(/[^a-z0-9]/g, '')}@${currentUser?.email?.split('@')[1] || 'university.edu'}`
                                     );
                                   }}
-                                  className="text-[11px] font-bold text-[#171717] underline cursor-pointer"
+                                  className="text-[11px] font-semibold text-[#ff4a22] hover:text-[#062b42] underline cursor-pointer transition-colors"
                                 >
                                   + Assign Male BR
                                 </button>
@@ -1483,16 +1517,16 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                           <td className="py-3.5 px-4">
                             {batch.femaleRepresentative ? (
                               <div className="space-y-0.5">
-                                <div className="font-semibold text-[#171717]">
+                                <div className="font-semibold text-[#062b42]">
                                   {batch.femaleRepresentative.name}
                                 </div>
-                                <div className="text-[11px] text-[#57564F] font-mono-tabular truncate max-w-[180px]">
+                                <div className="text-[11px] text-[#062b42]/68 font-mono-tabular truncate max-w-[180px]">
                                   {batch.femaleRepresentative.email}
                                 </div>
                               </div>
                             ) : (
                               <div className="space-y-1">
-                                <div className="text-[11px] text-[#77766F]">Vacant</div>
+                                <div className="text-[11px] text-[#062b42]/55">Vacant</div>
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -1502,7 +1536,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                                       `br.female.${batch.code.toLowerCase().replace(/[^a-z0-9]/g, '')}@${currentUser?.email?.split('@')[1] || 'university.edu'}`
                                     );
                                   }}
-                                  className="text-[11px] font-bold text-[#171717] underline cursor-pointer"
+                                  className="text-[11px] font-semibold text-[#ff4a22] hover:text-[#062b42] underline cursor-pointer transition-colors"
                                 >
                                   + Assign Female BR
                                 </button>
@@ -1514,47 +1548,38 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                     </tbody>
                   </table>
                 </div>
-              </div>
-            </div>
+              )}
+            </Card>
 
             <div className="lg:col-span-5 space-y-6">
-              <div className="bg-white border border-[#E4E2DA] rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
-                <div className="border-b border-[#E4E2DA] pb-3">
-                  <h3 className="font-serif-editorial text-xl text-[#171717]">
-                    Create BR Account &amp; Assign Slot
-                  </h3>
-                </div>
-
+              <Card title="Create BR Account & Assign Slot">
                 <form onSubmit={handleCreateBrAccount} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1">
-                      Target Batch *
-                    </label>
-                    <select
+                  <FormField label="Target Batch" required>
+                    <Select
+                      size="sm"
                       value={brFormBatchId}
                       onChange={e => setBrFormBatchId(e.target.value)}
-                      className="input-field h-10 text-xs"
                     >
                       {batches.map(b => (
                         <option key={b.id} value={b.id}>
                           {b.code} — {b.name}
                         </option>
                       ))}
-                    </select>
-                  </div>
+                    </Select>
+                  </FormField>
 
                   <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1">
+                    <label className="block text-[12px] font-semibold text-[#062b42] mb-1.5">
                       Representative Gender Role *
                     </label>
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
                         onClick={() => setBrFormGender('male')}
-                        className={`py-2.5 px-3 rounded-xl border text-xs font-semibold cursor-pointer ${
+                        className={`py-2.5 px-3 rounded-2xl border text-xs font-semibold cursor-pointer transition-colors ${
                           brFormGender === 'male'
-                            ? 'border-[#171717] bg-[#B8EEEE]/40 text-[#171717]'
-                            : 'border-[#E4E2DA] bg-white text-[#57564F]'
+                            ? 'border-[#062b42] bg-[#c9fcff]/60 text-[#062b42]'
+                            : 'border-[#062b42]/14 bg-[#fcf7f1] text-[#062b42]/70 hover:text-[#062b42]'
                         }`}
                       >
                         Male Representative
@@ -1562,10 +1587,10 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                       <button
                         type="button"
                         onClick={() => setBrFormGender('female')}
-                        className={`py-2.5 px-3 rounded-xl border text-xs font-semibold cursor-pointer ${
+                        className={`py-2.5 px-3 rounded-2xl border text-xs font-semibold cursor-pointer transition-colors ${
                           brFormGender === 'female'
-                            ? 'border-[#171717] bg-[#F2D8FA]/50 text-[#171717]'
-                            : 'border-[#E4E2DA] bg-white text-[#57564F]'
+                            ? 'border-[#5300ff] bg-[#dddcff]/70 text-[#062b42]'
+                            : 'border-[#062b42]/14 bg-[#fcf7f1] text-[#062b42]/70 hover:text-[#062b42]'
                         }`}
                       >
                         Female Representative
@@ -1573,149 +1598,124 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1">
-                      Student Representative Full Name *
-                    </label>
-                    <input
+                  <FormField label="Student Representative Full Name" required>
+                    <Input
+                      size="sm"
                       type="text"
                       required
                       placeholder="e.g., Mariam Tariq"
                       value={brFormName}
                       onChange={e => setBrFormName(e.target.value)}
-                      className="input-field h-10 text-xs"
                     />
-                  </div>
+                  </FormField>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1">
-                      Issued Institutional Login Email *
-                    </label>
-                    <input
+                  <FormField label="Issued Institutional Login Email" required>
+                    <Input
+                      size="sm"
                       type="email"
                       required
                       placeholder={`br.female.cohort@${currentUser?.email?.split('@')[1] || 'university.edu'}`}
                       value={brFormEmail}
                       onChange={e => setBrFormEmail(e.target.value)}
-                      className="input-field h-10 text-xs font-mono-tabular"
+                      className="font-mono-tabular"
                     />
-                  </div>
+                  </FormField>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1">
-                      Initial Password (Optional)
-                    </label>
-                    <input
+                  <FormField label="Initial Password (Optional)">
+                    <Input
+                      size="sm"
                       type="password"
                       value={brFormPassword}
                       placeholder="Leave blank to issue a one-time setup link"
                       onChange={e => setBrFormPassword(e.target.value)}
-                      className="input-field h-10 text-xs font-mono-tabular"
+                      className="font-mono-tabular"
                     />
-                  </div>
+                  </FormField>
 
-                  <label className="flex items-center gap-2 text-xs text-[#57564F] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={brFormReplaceExisting}
-                      onChange={e => setBrFormReplaceExisting(e.target.checked)}
-                      className="rounded border-[#E4E2DA]"
-                    />
-                    <span>
-                      Replace existing active {brFormGender} representative for this batch if slot is occupied
-                    </span>
-                  </label>
+                  <Checkbox
+                    checked={brFormReplaceExisting}
+                    onChange={setBrFormReplaceExisting}
+                    label={`Replace existing active ${brFormGender} representative for this batch if slot is occupied`}
+                  />
 
-                  <button
+                  <Button
                     type="submit"
-                    disabled={isCreatingBr}
-                    className="w-full btn-primary py-2.5 text-xs font-semibold justify-center disabled:opacity-60 disabled:cursor-not-allowed"
+                    variant="primary"
+                    size="md"
+                    fillStyle="filled"
+                    fullWidth
+                    loading={isCreatingBr}
+                    loadingText="Creating Account..."
+                    leftIcon={<KeyRound className="w-4 h-4" />}
                   >
-                    <InlineButtonLoader loading={isCreatingBr} loadingText="Creating Account...">
-                      <KeyRound className="w-4 h-4" />
-                      <span>Create Account</span>
-                    </InlineButtonLoader>
-                  </button>
+                    Create Account
+                  </Button>
                 </form>
-              </div>
+              </Card>
 
-              <div className="bg-white border border-[#E4E2DA] rounded-2xl overflow-hidden shadow-xs">
-                <div className="p-4 border-b border-[#E4E2DA] flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-[#171717]">
-                    Issued BR Accounts Directory ({brAccounts.length})
-                  </h3>
-                </div>
-
+              <Card
+                title={`Issued BR Accounts Directory (${brAccounts.length})`}
+                padding="none"
+              >
                 <div className="overflow-x-auto max-h-[420px]">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[10.5px] font-semibold uppercase tracking-wider text-[#77766F]">
+                      <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#062b42]/72">
                         <th className="py-2.5 px-3.5">Representative</th>
                         <th className="py-2.5 px-3">Batch</th>
                         <th className="py-2.5 px-3">Status</th>
                         <th className="py-2.5 px-3.5 text-right">Actions</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#E4E2DA] text-xs">
+                    <tbody className="divide-y divide-[#062b42]/8 text-xs">
                       {brAccounts.map(acc => (
-                        <tr key={acc.id} className="hover:bg-[#F7F6EF]/60 transition-colors">
+                        <tr key={acc.id} className="hover:bg-[#fcf7f1] transition-colors">
                           <td className="py-2.5 px-3.5">
-                            <div className="font-semibold text-[#171717]">{acc.name}</div>
-                            <div className="text-[10.5px] font-mono-tabular text-[#57564F] truncate max-w-[160px]">
+                            <div className="font-semibold text-[#062b42]">{acc.name}</div>
+                            <div className="text-[10.5px] font-mono-tabular text-[#062b42]/65 truncate max-w-[160px]">
                               {acc.email}
                             </div>
                           </td>
-                          <td className="py-2.5 px-3 font-mono-tabular text-[11px] text-[#57564F]">
+                          <td className="py-2.5 px-3 font-mono-tabular text-[11px] text-[#062b42]/75">
                             {acc.batchCode || '—'}
                           </td>
                           <td className="py-2.5 px-3">
-                            <span
-                              className={`inline-flex items-center gap-1.5 text-[11px] font-semibold ${
-                                acc.isActive ? 'text-[#1B5E20]' : 'text-[#8B1E1E]'
-                              }`}
-                            >
-                              <span
-                                className={`w-1.5 h-1.5 rounded-full ${
-                                  acc.isActive ? 'bg-[#1B5E20]' : 'bg-[#8B1E1E]'
-                                }`}
-                              />
+                            <Badge tone={acc.isActive ? 'success' : 'error'} dot>
                               {acc.isActive ? 'Active' : 'Inactive'}
-                            </span>
+                            </Badge>
                           </td>
                           <td className="py-2.5 px-3.5 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
+                              <Button
+                                variant="secondary"
+                                size="xs"
                                 onClick={() => {
                                   setResettingBr(acc);
                                   setResetPasswordInput('');
                                 }}
-                                className="px-2 py-1 rounded bg-[#F7F6EF] border border-[#E4E2DA] text-[10px] font-semibold text-[#171717] hover:bg-[#EDEAE0] cursor-pointer"
                               >
                                 Reset Pass
-                              </button>
+                              </Button>
                               {acc.isActive ? (
-                                <button
-                                  type="button"
-                                  disabled={busyBrActionId === acc.id}
+                                <Button
+                                  variant="destructive"
+                                  size="xs"
+                                  loading={busyBrActionId === acc.id}
+                                  loadingText="Updating..."
                                   onClick={() => handleBrAccountAction(acc.id, 'deactivate')}
-                                  className="px-2 py-1 rounded bg-[#FDE8E8] text-[10px] font-semibold text-[#8B1E1E] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                                 >
-                                  <InlineButtonLoader loading={busyBrActionId === acc.id} loadingText="Updating...">
-                                    <span>Deactivate</span>
-                                  </InlineButtonLoader>
-                                </button>
+                                  Deactivate
+                                </Button>
                               ) : (
-                                <button
-                                  type="button"
-                                  disabled={busyBrActionId === acc.id}
+                                <Button
+                                  variant="primary"
+                                  size="xs"
+                                  loading={busyBrActionId === acc.id}
+                                  loadingText="Updating..."
                                   onClick={() => handleBrAccountAction(acc.id, 'activate')}
-                                  className="px-2 py-1 rounded bg-[#E8F8E0] text-[10px] font-semibold text-[#1B5E20] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                                 >
-                                  <InlineButtonLoader loading={busyBrActionId === acc.id} loadingText="Updating...">
-                                    <span>Activate</span>
-                                  </InlineButtonLoader>
-                                </button>
+                                  Activate
+                                </Button>
                               )}
                             </div>
                           </td>
@@ -1724,7 +1724,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                     </tbody>
                   </table>
                 </div>
-              </div>
+              </Card>
             </div>
           </div>
         </div>
@@ -1733,112 +1733,34 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
       )}
 
       {/* PREVIEW & PUBLISH MODAL */}
-      {previewPoll && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          onClick={() => setPreviewPoll(null)}
-        >
-          <div
-            onClick={e => e.stopPropagation()}
-            className="bg-white border border-[#E4E2DA] rounded-2xl max-w-xl w-full p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto"
-          >
-            <div className="flex items-center justify-between border-b border-[#E4E2DA] pb-3">
-              <h3 className="font-serif-editorial text-2xl text-[#171717]">
-                Preview & Publish Question
-              </h3>
-              <span className="text-xs font-bold text-[#171717]">{previewPoll.batchCode}</span>
-            </div>
-
-            <div className="p-4 rounded-2xl bg-[#F7F6EF] border border-[#E4E2DA] space-y-2">
-              <div className="text-[11px] font-semibold text-[#77766F]">
-                Submitted by {previewPoll.submittedByName} ({previewPoll.brGenderRole} BR)
-              </div>
-              <div className="text-base font-bold text-[#171717]">{previewPoll.title}</div>
-              <p className="text-xs text-[#57564F] leading-relaxed">{previewPoll.description}</p>
-              <div className="space-y-1.5 pt-2">
-                {previewPoll.options.map((opt, idx) => (
-                  <div
-                    key={opt.id}
-                    className="px-3 py-2 rounded-xl bg-white border border-[#E4E2DA] text-xs font-medium text-[#171717]"
-                  >
-                    {idx + 1}. {opt.label}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">
-                  Voting Start Date
-                </label>
-                <input
-                  type="date"
-                  value={publishStartAt}
-                  onChange={e => setPublishStartAt(e.target.value)}
-                  className="input-field h-10 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">
-                  Voting End Date / Deadline
-                </label>
-                <input
-                  type="date"
-                  value={publishEndAt}
-                  onChange={e => setPublishEndAt(e.target.value)}
-                  className="input-field h-10 text-xs"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">
-                  Result Visibility Condition
-                </label>
-                <select
-                  value={publishVisibility}
-                  onChange={e => setPublishVisibility(e.target.value as ResultVisibility)}
-                  className="input-field h-10 text-xs"
-                >
-                  <option value="after_vote">Show results immediately after voting</option>
-                  <option value="always">Always show live results to students</option>
-                  <option value="after_close">Reveal results only after voting closes</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">
-                  Eligible Student Voters
-                </label>
-                <select
-                  value={publishScope}
-                  onChange={e =>
-                    setPublishScope(e.target.value as 'all_batches' | 'submitting_batch')
-                  }
-                  className="input-field h-10 text-xs"
-                >
-                  <option value="all_batches">All University Batches</option>
-                  <option value="submitting_batch">
-                    Only {previewPoll.batchCode} Students
-                  </option>
-                </select>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#E4E2DA]">
-              <button
-                type="button"
+      <Modal
+        open={Boolean(previewPoll)}
+        onClose={() => setPreviewPoll(null)}
+        title="Preview & Publish Question"
+        subtitle={
+          previewPoll
+            ? `${previewPoll.batchCode} · Submitted by ${previewPoll.submittedByName} (${previewPoll.brGenderRole} BR)`
+            : undefined
+        }
+        size="lg"
+        footer={
+          previewPoll ? (
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
                 disabled={busyPollId === previewPoll.id}
                 onClick={() => setPreviewPoll(null)}
-                className="btn-secondary py-2 px-4 text-xs disabled:opacity-60"
               >
                 Cancel
-              </button>
-              <button
-                type="button"
-                disabled={busyPollId === previewPoll.id}
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                fillStyle="filled"
+                loading={busyPollId === previewPoll.id}
+                loadingText="Publishing..."
+                leftIcon={<Globe className="w-4 h-4" />}
                 onClick={() =>
                   handleQuickStatusChange(previewPoll.id, 'Published', {
                     startAt: publishStartAt ? new Date(`${publishStartAt}T00:00:00`).toISOString() : null,
@@ -1847,233 +1769,281 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                     targetScope: publishScope
                   })
                 }
-                className="btn-primary py-2.5 px-5 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <InlineButtonLoader loading={busyPollId === previewPoll.id} loadingText="Publishing...">
-                  <Globe className="w-4 h-4" />
-                  <span>Publish</span>
-                </InlineButtonLoader>
-              </button>
+                Publish
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
+        {previewPoll && (
+          <div className="space-y-5">
+            <div className="p-4 rounded-2xl bg-[#fcf7f1] border border-[#062b42]/12 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#062b42]/65">
+                  Submitted by {previewPoll.submittedByName} ({previewPoll.brGenderRole} BR)
+                </span>
+                <Badge tone="navy">{previewPoll.batchCode}</Badge>
+              </div>
+              <div className="text-base font-bold text-[#062b42]">{previewPoll.title}</div>
+              <p className="text-xs text-[#062b42]/74 leading-relaxed">{previewPoll.description}</p>
+              <div className="space-y-1.5 pt-2">
+                {previewPoll.options.map((opt, idx) => (
+                  <div
+                    key={opt.id}
+                    className="px-3.5 py-2 rounded-xl bg-white border border-[#062b42]/12 text-xs font-medium text-[#062b42]"
+                  >
+                    {idx + 1}. {opt.label}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <FormField label="Voting Start Date">
+                <Input
+                  size="sm"
+                  type="date"
+                  value={publishStartAt}
+                  onChange={e => setPublishStartAt(e.target.value)}
+                />
+              </FormField>
+              <FormField label="Voting End Date / Deadline">
+                <Input
+                  size="sm"
+                  type="date"
+                  value={publishEndAt}
+                  onChange={e => setPublishEndAt(e.target.value)}
+                />
+              </FormField>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <FormField label="Result Visibility Condition">
+                <Select
+                  size="sm"
+                  value={publishVisibility}
+                  onChange={e => setPublishVisibility(e.target.value as ResultVisibility)}
+                >
+                  <option value="after_vote">Show results immediately after voting</option>
+                  <option value="always">Always show live results to students</option>
+                  <option value="after_close">Reveal results only after voting closes</option>
+                </Select>
+              </FormField>
+
+              <FormField label="Eligible Student Voters">
+                <Select
+                  size="sm"
+                  value={publishScope}
+                  onChange={e =>
+                    setPublishScope(e.target.value as 'all_batches' | 'submitting_batch')
+                  }
+                >
+                  <option value="all_batches">All University Batches</option>
+                  <option value="submitting_batch">
+                    Only {previewPoll.batchCode} Students
+                  </option>
+                </Select>
+              </FormField>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* REJECT QUESTION MODAL */}
-      {rejectingPoll && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          onClick={() => setRejectingPoll(null)}
-        >
-          <div
-            onClick={e => e.stopPropagation()}
-            className="bg-white border border-[#E4E2DA] rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl space-y-4"
-          >
-            <h3 className="font-serif-editorial text-2xl text-[#171717]">
-              Reject Question & Send Feedback to BR
-            </h3>
-            <p className="text-xs text-[#57564F]">
-              Provide a clear reason why <strong>“{rejectingPoll.title}”</strong> cannot be published.
-            </p>
-            <textarea
-              rows={3}
-              required
-              placeholder="Explain why this question was rejected or what revisions are required..."
-              value={rejectionReasonInput}
-              onChange={e => setRejectionReasonInput(e.target.value)}
-              className="input-field py-2.5 text-xs"
-            />
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
+      <Modal
+        open={Boolean(rejectingPoll)}
+        onClose={() => setRejectingPoll(null)}
+        title="Reject Question & Send Feedback to BR"
+        subtitle={
+          rejectingPoll
+            ? `Provide a clear reason why “${rejectingPoll.title}” cannot be published.`
+            : undefined
+        }
+        size="md"
+        footer={
+          rejectingPoll ? (
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
                 disabled={busyPollId === rejectingPoll.id}
                 onClick={() => setRejectingPoll(null)}
-                className="btn-secondary py-2 px-4 text-xs disabled:opacity-60"
               >
                 Cancel
-              </button>
-              <button
-                type="button"
-                disabled={busyPollId === rejectingPoll.id || !rejectionReasonInput.trim()}
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                fillStyle="filled"
+                disabled={!rejectionReasonInput.trim()}
+                loading={busyPollId === rejectingPoll.id}
+                loadingText="Rejecting..."
                 onClick={() =>
                   handleQuickStatusChange(rejectingPoll.id, 'Rejected', {
                     rejectionReason: rejectionReasonInput
                   })
                 }
-                className="px-4 py-2 rounded-xl bg-[#8B1E1E] text-white text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <InlineButtonLoader loading={busyPollId === rejectingPoll.id} loadingText="Rejecting...">
-                  <span>Confirm Rejection</span>
-                </InlineButtonLoader>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+                Confirm Rejection
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
+        <FormField label="Rejection Reason" required>
+          <Textarea
+            rows={3}
+            required
+            placeholder="Explain why this question was rejected or what revisions are required..."
+            value={rejectionReasonInput}
+            onChange={e => setRejectionReasonInput(e.target.value)}
+          />
+        </FormField>
+      </Modal>
 
       {/* CREATE BATCH MODAL */}
-      {showCreateBatchModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          onClick={() => setShowCreateBatchModal(false)}
-        >
-          <form
-            onClick={e => e.stopPropagation()}
-            onSubmit={handleCreateBatch}
-            className="bg-white border border-[#E4E2DA] rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl space-y-4"
-          >
-            <h3 className="font-serif-editorial text-2xl text-[#171717]">
-              Create New University Batch
-            </h3>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">
-                  Batch Code *
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g., 2K26-BESE"
-                  value={newBatchCode}
-                  onChange={e => setNewBatchCode(e.target.value)}
-                  className="input-field h-10 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">
-                  Department Code *
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="BESE"
-                  value={newBatchDept}
-                  onChange={e => setNewBatchDept(e.target.value)}
-                  className="input-field h-10 text-xs"
-                />
-              </div>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#171717] mb-1">
-                Full Batch Name *
-              </label>
-              <input
+      <Modal
+        open={showCreateBatchModal}
+        onClose={() => setShowCreateBatchModal(false)}
+        title="Create New University Batch"
+        size="md"
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={isCreatingBatch}
+              onClick={() => setShowCreateBatchModal(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="create-batch-modal-form"
+              variant="primary"
+              size="sm"
+              fillStyle="filled"
+              loading={isCreatingBatch}
+              loadingText="Creating Batch..."
+            >
+              Create Batch
+            </Button>
+          </>
+        }
+      >
+        <form id="create-batch-modal-form" onSubmit={handleCreateBatch} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <FormField label="Batch Code" required>
+              <Input
+                size="sm"
                 type="text"
                 required
-                placeholder="BE Software Engineering — Batch 2K26"
-                value={newBatchName}
-                onChange={e => setNewBatchName(e.target.value)}
-                className="input-field h-10 text-xs"
+                placeholder="e.g., 2K26-BESE"
+                value={newBatchCode}
+                onChange={e => setNewBatchCode(e.target.value)}
               />
-            </div>
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">Year</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={5}
-                  value={newBatchYear}
-                  onChange={e => setNewBatchYear(Number(e.target.value))}
-                  className="input-field h-10 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">Semester</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={newBatchSemester}
-                  onChange={e => setNewBatchSemester(Number(e.target.value))}
-                  className="input-field h-10 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">Students</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={500}
-                  value={newBatchStudents}
-                  onChange={e => setNewBatchStudents(Number(e.target.value))}
-                  className="input-field h-10 text-xs"
-                />
-              </div>
-            </div>
-            <div className="flex items-center justify-end gap-2 pt-3">
-              <button
-                type="button"
-                disabled={isCreatingBatch}
-                onClick={() => setShowCreateBatchModal(false)}
-                className="btn-secondary py-2 px-4 text-xs disabled:opacity-60"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={isCreatingBatch}
-                className="btn-primary py-2 px-5 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
-              >
-                <InlineButtonLoader loading={isCreatingBatch} loadingText="Creating Batch...">
-                  <span>Create Batch</span>
-                </InlineButtonLoader>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+            </FormField>
+            <FormField label="Department Code" required>
+              <Input
+                size="sm"
+                type="text"
+                required
+                placeholder="BESE"
+                value={newBatchDept}
+                onChange={e => setNewBatchDept(e.target.value)}
+              />
+            </FormField>
+          </div>
+          <FormField label="Full Batch Name" required>
+            <Input
+              size="sm"
+              type="text"
+              required
+              placeholder="BE Software Engineering — Batch 2K26"
+              value={newBatchName}
+              onChange={e => setNewBatchName(e.target.value)}
+            />
+          </FormField>
+          <div className="grid grid-cols-3 gap-3">
+            <FormField label="Year">
+              <Input
+                size="sm"
+                type="number"
+                min={1}
+                max={5}
+                value={newBatchYear}
+                onChange={e => setNewBatchYear(Number(e.target.value))}
+              />
+            </FormField>
+            <FormField label="Semester">
+              <Input
+                size="sm"
+                type="number"
+                min={1}
+                max={10}
+                value={newBatchSemester}
+                onChange={e => setNewBatchSemester(Number(e.target.value))}
+              />
+            </FormField>
+            <FormField label="Students">
+              <Input
+                size="sm"
+                type="number"
+                min={1}
+                max={500}
+                value={newBatchStudents}
+                onChange={e => setNewBatchStudents(Number(e.target.value))}
+              />
+            </FormField>
+          </div>
+        </form>
+      </Modal>
 
       {/* RESET BR PASSWORD MODAL */}
-      {resettingBr && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          onClick={() => setResettingBr(null)}
-        >
-          <div
-            onClick={e => e.stopPropagation()}
-            className="bg-white border border-[#E4E2DA] rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4"
-          >
-            <h3 className="font-serif-editorial text-xl text-[#171717]">
-              Reset Password for {resettingBr.name}
-            </h3>
-            <div>
-              <label className="block text-xs font-semibold text-[#171717] mb-1">
-                New Password (Optional)
-              </label>
-              <input
-                type="password"
-                value={resetPasswordInput}
-                placeholder="Leave blank to issue a one-time reset link"
-                onChange={e => setResetPasswordInput(e.target.value)}
-                className="input-field h-10 text-xs font-mono-tabular"
-              />
-            </div>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
+      <Modal
+        open={Boolean(resettingBr)}
+        onClose={() => setResettingBr(null)}
+        title={resettingBr ? `Reset Password for ${resettingBr.name}` : 'Reset Password'}
+        size="sm"
+        footer={
+          resettingBr ? (
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
                 disabled={busyBrActionId === resettingBr.id}
                 onClick={() => setResettingBr(null)}
-                className="btn-secondary py-2 px-4 text-xs disabled:opacity-60"
               >
                 Cancel
-              </button>
-              <button
-                type="button"
-                disabled={busyBrActionId === resettingBr.id}
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                fillStyle="filled"
+                loading={busyBrActionId === resettingBr.id}
+                loadingText="Issuing..."
                 onClick={() =>
                   handleBrAccountAction(resettingBr.id, 'reset_password', resetPasswordInput)
                 }
-                className="btn-primary py-2 px-4 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <InlineButtonLoader loading={busyBrActionId === resettingBr.id} loadingText="Issuing...">
-                  <span>{resetPasswordInput.trim() ? 'Save Password & Issue Link' : 'Issue Reset Link'}</span>
-                </InlineButtonLoader>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+                {resetPasswordInput.trim() ? 'Save Password & Issue Link' : 'Issue Reset Link'}
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
+        <FormField label="New Password (Optional)">
+          <Input
+            size="sm"
+            type="password"
+            value={resetPasswordInput}
+            placeholder="Leave blank to issue a one-time reset link"
+            onChange={e => setResetPasswordInput(e.target.value)}
+            className="font-mono-tabular"
+          />
+        </FormField>
+      </Modal>
     </div>
   );
 };

@@ -1,18 +1,14 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
 import { jsPDF } from 'jspdf';
 import {
   CheckCircle2,
   AlertTriangle,
   XCircle,
   Clock,
-  Search,
-  Filter,
   RefreshCw,
   FileSpreadsheet,
   FileText,
   Eye,
-  X,
   AlertCircle,
   ShieldCheck,
   Check,
@@ -23,7 +19,8 @@ import {
   UserCheck,
   ArrowRight,
   History,
-  BarChart3
+  BarChart3,
+  FileCheck2
 } from 'lucide-react';
 import { RouteType } from './SmartGridNav';
 import { useInstitutionalData, institutionalStore } from '../data/store';
@@ -44,9 +41,22 @@ import {
 } from '../services/votingApi';
 import { isDepartmentAdminRole, getAuthorizedDepartmentId } from '../utils/userTimetableScope';
 import { showAppPopup } from './ToastPopupHost';
-import { PageSkeleton, TableSkeleton, InlineButtonLoader } from './loading';
-
-const APPLE_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
+import { PageSkeleton, TableSkeleton } from './loading';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  FilterBar,
+  MetricCard,
+  Modal,
+  PageHeader,
+  ProgressBar,
+  SectionContainer,
+  SegmentedTabs,
+  StatusCard
+} from './ui';
 
 interface ValidationReportsPageProps {
   currentUser: AuthenticatedVotingUser;
@@ -265,18 +275,18 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({
     const staffUnassigned = Number(report.staff_assignment_integrity?.unassignedSessions ?? 0);
     const readyLabel = isPublicationReady(report) ? 'Publication Ready' : 'Action Required Before Publish';
 
-    doc.setFillColor(23, 23, 23);
+    doc.setFillColor(6, 43, 66);
     doc.rect(margin, 12, contentW, 2, 'F');
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(16);
-    doc.setTextColor(23, 23, 23);
+    doc.setTextColor(6, 43, 66);
     doc.text('SmartGrid AI — Timetable Validation & Readiness Report', margin, y + 4);
     y += 11;
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9.5);
-    doc.setTextColor(87, 86, 79);
+    doc.setTextColor(75, 92, 107);
     doc.text(
       `Version: ${report.versionName || report.timetable_version_id} (${String(report.versionStatus || 'draft').toUpperCase()})   |   Report ID: ${report.id}`,
       margin,
@@ -291,8 +301,8 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({
     y += 10;
 
     // Summary Box
-    doc.setDrawColor(228, 226, 218);
-    doc.setFillColor(247, 246, 239);
+    doc.setDrawColor(214, 210, 202);
+    doc.setFillColor(249, 240, 229);
     doc.roundedRect(margin, y, contentW, 26, 2, 2, 'FD');
 
     const metrics = [
@@ -307,11 +317,11 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({
       const mx = margin + idx * colW + 4;
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.5);
-      doc.setTextColor(119, 118, 111);
+      doc.setTextColor(92, 108, 122);
       doc.text(label.toUpperCase(), mx, y + 8);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(13.5);
-      doc.setTextColor(23, 23, 23);
+      doc.setTextColor(6, 43, 66);
       doc.text(val, mx, y + 18);
     });
     y += 33;
@@ -319,12 +329,12 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({
     // Conflict Categories
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
-    doc.setTextColor(23, 23, 23);
+    doc.setTextColor(6, 43, 66);
     doc.text('Conflict & Integrity Breakdown', margin, y);
     y += 6;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
-    doc.setTextColor(55, 55, 50);
+    doc.setTextColor(45, 65, 82);
     doc.text(
       `Section: ${report.section_conflict_count}   |   Instructor: ${report.instructor_conflict_count}   |   Lab Engineer: ${report.lab_engineer_conflict_count}   |   Room/Lab: ${report.room_conflict_count}   |   Lab Duration: ${report.invalid_duration_count}`,
       margin,
@@ -341,7 +351,7 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({
     // Violations List
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
-    doc.setTextColor(23, 23, 23);
+    doc.setTextColor(6, 43, 66);
     doc.text('Constraint Violations & Warnings Log', margin, y);
     y += 7;
 
@@ -367,7 +377,7 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({
         doc.text(`${idx + 1}. [${String(v.severity || 'hard').toUpperCase()}] ${v.type}`, margin, y);
         y += 4.5;
         doc.setFont('helvetica', 'normal');
-        doc.setTextColor(65, 65, 60);
+        doc.setTextColor(55, 65, 81);
         const lines = doc.splitTextToSize(v.message || '', contentW - 4);
         lines.forEach((ln: string) => {
           if (y > 276) {
@@ -395,13 +405,11 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({
     });
   }, [reports, selectedStatusFilter, searchQuery]);
 
-  // Latest draft (or most recent report) drives publication readiness banner
   const primaryReport = useMemo(() => {
     const latestDraft = reports.find(r => r.versionStatus === 'draft');
     return latestDraft || reports[0] || null;
   }, [reports]);
 
-  // Live missing assignments (API summary + store fallback)
   const missingAssignmentMetrics = useMemo(() => {
     if (assignmentSummary) {
       return {
@@ -437,7 +445,6 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({
     };
   }, [assignmentSummary, store.sections]);
 
-  // Hard constraint audit rules (combining live schedule check + latest validation report)
   const hardConstraintAudit = useMemo(() => {
     const totalLabs = store.sections.filter(
       s => s.sessionType === 'Lab' || (s.spanSlots && s.spanSlots > 1)
@@ -525,44 +532,53 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({
         explanation: hc.description
       }))
     ];
-  }, [primaryReport, conflicts, store.instructors, store.rooms.length, store.studentGroups.length, store.sections, store.constraints, computedTiming]);
+  }, [
+    primaryReport,
+    conflicts,
+    store.instructors,
+    store.rooms.length,
+    store.studentGroups.length,
+    store.sections,
+    store.constraints,
+    computedTiming
+  ]);
 
-  const getStatusBadge = (status: string) => {
+  const renderStatusBadge = (status: string) => {
     switch (status) {
       case 'VALID':
         return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-[#DCFCE7] text-[#166534]">
-            <CheckCircle2 className="w-3.5 h-3.5" />
+          <Badge tone="success">
+            <CheckCircle2 className="w-3 h-3" />
             <span>Valid</span>
-          </span>
+          </Badge>
         );
       case 'VALID WITH WARNINGS':
         return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-[#FEF9C3] text-[#854D0E]">
-            <AlertTriangle className="w-3.5 h-3.5" />
-            <span>Valid with Warnings</span>
-          </span>
+          <Badge tone="warning">
+            <AlertTriangle className="w-3 h-3" />
+            <span>Warnings</span>
+          </Badge>
         );
       case 'INVALID':
         return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-[#FEE2E2] text-[#991B1B]">
-            <XCircle className="w-3.5 h-3.5" />
-            <span>Invalid (Conflicts)</span>
-          </span>
+          <Badge tone="error">
+            <XCircle className="w-3 h-3" />
+            <span>Invalid</span>
+          </Badge>
         );
       case 'INCOMPLETE':
         return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-[#F3E8FF] text-[#6B21A8]">
-            <Clock className="w-3.5 h-3.5" />
+          <Badge tone="violet">
+            <Clock className="w-3 h-3" />
             <span>Incomplete</span>
-          </span>
+          </Badge>
         );
       default:
         return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-[#EDEAE0] text-[#525252]">
-            <AlertCircle className="w-3.5 h-3.5" />
+          <Badge tone="neutral">
+            <AlertCircle className="w-3 h-3" />
             <span>{status}</span>
-          </span>
+          </Badge>
         );
     }
   };
@@ -588,251 +604,281 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({
       store.sections.filter(s => !s.instructorId).length
   );
 
+  const statusTabItems = [
+    { id: 'ALL', label: 'All Versions', badge: reports.length },
+    { id: 'VALID', label: 'Valid', badge: summary.fullyValid },
+    { id: 'VALID WITH WARNINGS', label: 'Warnings', badge: summary.withIssues },
+    { id: 'INVALID', label: 'Invalid' },
+    { id: 'INCOMPLETE', label: 'Incomplete', badge: summary.incomplete }
+  ];
+
   return (
-    <div className="max-w-[1440px] mx-auto space-y-6">
+    <SectionContainer className="max-w-[1440px] mx-auto">
       {/* Page Header */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[#E4E2DA] pb-5">
-        <div>
-          <h1 className="font-serif-editorial text-2xl sm:text-3xl text-[#171717] tracking-tight">
-            Validation &amp; Reports
-          </h1>
-          <p className="text-xs text-[#77766F] mt-1">
-            Hard-constraint verification, conflict audit, credit-hour fulfillment, staff integrity, and publication readiness.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          {onNavigate && (
-            <>
-              <button
-                type="button"
-                onClick={() => openInsightView('analytics')}
-                className="btn-secondary h-9 px-3 text-xs"
-              >
-                <BarChart3 className="w-3.5 h-3.5" />
-                <span>Schedule Analytics</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => openInsightView('history')}
-                className="btn-secondary h-9 px-3 text-xs"
-              >
-                <History className="w-3.5 h-3.5" />
-                <span>Schedule History</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('timetables')}
-                className="btn-secondary h-9 px-3 text-xs"
-              >
-                <Calendar className="w-3.5 h-3.5" />
-                <span>Timetable Matrix</span>
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={loadReports}
-            disabled={loading}
-            className="btn-primary h-9 px-4 text-xs disabled:opacity-60 disabled:cursor-not-allowed"
-          >
-            <InlineButtonLoader loading={loading} loadingText="Refreshing...">
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Refresh Audits</span>
-            </InlineButtonLoader>
-          </button>
-        </div>
-      </div>
-
-      {/* Publication Readiness Banner */}
-      <section
-        className={`sf-card-white p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
-          primaryReport && !primaryReady
-            ? 'border-[#8B1E1E]/35 bg-[#FEE2E2]/20'
-            : 'border-[#166534]/25 bg-[#F7F6EF]/70'
-        }`}
-      >
-        <div className="flex items-start gap-3.5">
-          {primaryReport ? (
-            primaryReady ? (
-              <CheckCircle2 className="w-5 h-5 text-[#166534] shrink-0 mt-0.5" />
-            ) : (
-              <AlertTriangle className="w-5 h-5 text-[#991B1B] shrink-0 mt-0.5" />
-            )
-          ) : (
-            <ShieldCheck className="w-5 h-5 text-[#171717] shrink-0 mt-0.5" />
-          )}
-
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm font-bold text-[#171717]">
-                {primaryReport
-                  ? primaryReady
-                    ? `Publication Readiness Verified — ${primaryReport.versionName || 'Latest Timetable'}`
-                    : `Publication Blocked — ${primaryReport.versionName || 'Latest Timetable'}`
-                  : 'No Persisted Validation Audit Yet'}
-              </span>
-              {primaryReport && getStatusBadge(primaryReport.validation_status)}
-              {primaryReport?.versionStatus && (
-                <span className="px-2 py-0.5 rounded bg-white border border-[#E4E2DA] text-[10px] font-mono-tabular font-semibold uppercase text-[#57564F]">
-                  {primaryReport.versionStatus}
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-[#57564F]">
-              {primaryReport
-                ? `${primaryReport.total_scheduled_sessions}/${primaryReport.total_required_sessions} required sessions placed (${primaryCreditPct}% credit fulfillment) · ${primaryReport.total_hard_violations} hard violations · ${primaryReport.total_unscheduled_sessions} unscheduled · ${missingAssignmentMetrics.totalMissing} assignment gaps.`
-                : 'Generate or validate a timetable draft to record conflict audits, credit-hour verification, and publication readiness.'}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {missingAssignmentMetrics.totalMissing > 0 && onNavigate && (
-            <button
-              type="button"
-              onClick={() => onNavigate('assignments')}
-              className="btn-secondary h-8 px-3 text-xs"
-            >
-              <UserCheck className="w-3.5 h-3.5" />
-              <span>Fix Missing Assignments ({missingAssignmentMetrics.totalMissing})</span>
-            </button>
-          )}
-          {primaryReport &&
-            primaryReport.versionStatus !== 'published' &&
-            primaryReady && (
-              <button
-                type="button"
-                disabled={publishingId !== null}
-                onClick={() =>
-                  handlePublishVersion(primaryReport.timetable_version_id, primaryReport.versionName)
-                }
-                className="btn-primary h-8 px-3.5 text-xs disabled:opacity-50"
-              >
-                <InlineButtonLoader
-                  loading={publishingId === primaryReport.timetable_version_id}
-                  loadingText="Publishing..."
+      <PageHeader
+        kicker={isDeptAdmin ? 'Department Constraint Audit' : 'Quality Assurance & Governance'}
+        title="Validation & Reports"
+        subtitle="Hard-constraint verification, conflict audit, credit-hour fulfillment, staff integrity, and publication readiness."
+        actions={
+          <>
+            {onNavigate && (
+              <>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => openInsightView('analytics')}
+                  leftIcon={<BarChart3 className="w-3.5 h-3.5" />}
                 >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>Publish Draft</span>
-                </InlineButtonLoader>
+                  Schedule Analytics
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => openInsightView('history')}
+                  leftIcon={<History className="w-3.5 h-3.5" />}
+                >
+                  Schedule History
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => onNavigate('timetables')}
+                  leftIcon={<Calendar className="w-3.5 h-3.5" />}
+                >
+                  Timetable Matrix
+                </Button>
+              </>
+            )}
+            <Button
+              variant="primary"
+              size="sm"
+              loading={loading}
+              loadingText="Refreshing..."
+              onClick={loadReports}
+              leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+            >
+              Refresh Audits
+            </Button>
+          </>
+        }
+      />
+
+      {/* Publication Readiness Banner + Dark Navy Telemetry Readout */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+        <div className="xl:col-span-8 flex flex-col">
+          <StatusCard
+            className="h-full"
+            status={
+              primaryReport
+                ? primaryReady
+                  ? 'success'
+                  : 'error'
+                : 'neutral'
+            }
+            title={
+              primaryReport
+                ? primaryReady
+                  ? `Publication Readiness Verified — ${primaryReport.versionName || 'Latest Timetable'}`
+                  : `Publication Blocked — ${primaryReport.versionName || 'Latest Timetable'}`
+                : 'No Persisted Validation Audit Yet'
+            }
+            description={
+              <div className="space-y-1.5">
+                {primaryReport && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11.5px] font-mono-tabular opacity-90">
+                    <span>{primaryReport.validation_status}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="uppercase">{primaryReport.versionStatus || 'draft'}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>Audited {new Date(primaryReport.validation_timestamp).toLocaleDateString()}</span>
+                  </div>
+                )}
+                <p>
+                  {primaryReport
+                    ? `${primaryReport.total_scheduled_sessions}/${primaryReport.total_required_sessions} required sessions placed (${primaryCreditPct}% credit fulfillment) · ${primaryReport.total_hard_violations} hard violations · ${primaryReport.total_unscheduled_sessions} unscheduled · ${missingAssignmentMetrics.totalMissing} assignment gaps.`
+                    : 'Generate or validate a timetable draft to record conflict audits, credit-hour verification, and publication readiness.'}
+                </p>
+              </div>
+            }
+            action={
+              <div className="flex flex-wrap items-center gap-2">
+                {missingAssignmentMetrics.totalMissing > 0 && onNavigate && (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => onNavigate('assignments')}
+                    leftIcon={<UserCheck className="w-3.5 h-3.5" />}
+                  >
+                    Fix Gaps ({missingAssignmentMetrics.totalMissing})
+                  </Button>
+                )}
+                {primaryReport &&
+                  primaryReport.versionStatus !== 'published' &&
+                  primaryReady && (
+                    <Button
+                      variant="primary"
+                      fillStyle="filled"
+                      size="xs"
+                      loading={publishingId === primaryReport.timetable_version_id}
+                      loadingText="Publishing..."
+                      disabled={publishingId !== null}
+                      onClick={() =>
+                        handlePublishVersion(primaryReport.timetable_version_id, primaryReport.versionName)
+                      }
+                      leftIcon={<Send className="w-3.5 h-3.5" />}
+                    >
+                      Publish Draft
+                    </Button>
+                  )}
+                {onNavigate && (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => onNavigate('generate')}
+                    rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
+                  >
+                    Run Generator
+                  </Button>
+                )}
+              </div>
+            }
+          />
+        </div>
+
+        {/* Right: Deep Navy Latest Audit Summary Anchor */}
+        <section className="xl:col-span-4 rounded-[22px] bg-[#062b42] text-[#f9f0e5] border border-white/10 p-5 flex flex-col justify-between gap-3 shadow-[0_18px_48px_-24px_rgba(6,43,66,0.45)]">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#c9fcff]">
+                Rule Integrity Score
+              </div>
+              <div className="font-serif-editorial text-[28px] font-light leading-none mt-1.5 font-mono-tabular">
+                {hardConstraintAudit.filter(c => c.passed).length}/{hardConstraintAudit.length} Passed
+              </div>
+            </div>
+            <div className="text-right font-mono-tabular">
+              <div className="text-[11px] uppercase tracking-[0.06em] text-[#f9f0e5]/65">
+                Credit Fulfilled
+              </div>
+              <div className="text-[20px] font-semibold text-[#c9fcff] mt-0.5">
+                {primaryCreditPct}%
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-2.5 border-t border-white/12 flex items-center justify-between gap-2 text-[11.5px] font-mono-tabular text-[#f9f0e5]/75">
+            <span>Staffed: {assignedStaffSessions}</span>
+            <span>Unstaffed: {unassignedStaffSessions}</span>
+            {primaryReport && (
+              <button
+                type="button"
+                onClick={() => exportReportPDF(primaryReport)}
+                className="text-[#ff4a22] hover:text-[#c9fcff] font-sans font-semibold transition-colors cursor-pointer"
+              >
+                Download PDF →
               </button>
             )}
-          {onNavigate && (
-            <button
-              type="button"
-              onClick={() => onNavigate('generate')}
-              className="btn-secondary h-8 px-3 text-xs"
-            >
-              <span>Run Generator</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      </section>
+          </div>
+        </section>
+      </div>
 
-      {/* Overview KPI Cards */}
+      {/* Overview KPI Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
-        <div className="sf-card-white p-4 sm:p-5">
-          <div className="text-[11px] font-medium text-[#77766F] uppercase tracking-wider">Audited Versions</div>
-          <div className="font-serif-editorial font-mono-tabular text-3xl text-[#171717] mt-1.5">
-            {summary.totalGenerated}
-          </div>
-        </div>
-
-        <div className="sf-card-white p-4 sm:p-5">
-          <div className="text-[11px] font-medium text-[#166534] uppercase tracking-wider">Fully Valid</div>
-          <div className="font-serif-editorial font-mono-tabular text-3xl text-[#166534] mt-1.5">
-            {summary.fullyValid}
-          </div>
-        </div>
-
-        <div className="sf-card-white p-4 sm:p-5">
-          <div className="text-[11px] font-medium text-[#854D0E] uppercase tracking-wider">With Issues</div>
-          <div className="font-serif-editorial font-mono-tabular text-3xl text-[#854D0E] mt-1.5">
-            {summary.withIssues}
-          </div>
-        </div>
-
-        <div className="sf-card-white p-4 sm:p-5">
-          <div className="text-[11px] font-medium text-[#6B21A8] uppercase tracking-wider">Incomplete</div>
-          <div className="font-serif-editorial font-mono-tabular text-3xl text-[#6B21A8] mt-1.5">
-            {summary.incomplete}
-          </div>
-        </div>
-
-        <div className="sf-card-white p-4 sm:p-5">
-          <div className="text-[11px] font-medium text-[#77766F] uppercase tracking-wider">Missing Assignments</div>
-          <div
-            className={`font-serif-editorial font-mono-tabular text-3xl mt-1.5 ${
-              missingAssignmentMetrics.totalMissing > 0 ? 'text-[#991B1B]' : 'text-[#166534]'
-            }`}
-          >
-            {missingAssignmentMetrics.totalMissing}
-          </div>
-        </div>
+        <MetricCard
+          label="Audited Versions"
+          value={summary.totalGenerated}
+          sublabel="Recorded audits"
+          icon={<FileCheck2 className="w-4 h-4" />}
+          accentTone="navy"
+        />
+        <MetricCard
+          label="Fully Valid"
+          value={summary.fullyValid}
+          sublabel="Zero hard conflicts"
+          icon={<CheckCircle2 className="w-4 h-4" />}
+          accentTone="cyan"
+        />
+        <MetricCard
+          label="With Issues"
+          value={summary.withIssues}
+          sublabel="Soft warnings"
+          icon={<AlertTriangle className="w-4 h-4" />}
+          accentTone="orange"
+        />
+        <MetricCard
+          label="Incomplete"
+          value={summary.incomplete}
+          sublabel="Unplaced sessions"
+          icon={<Clock className="w-4 h-4" />}
+          accentTone="violet"
+        />
+        <MetricCard
+          label="Missing Assignments"
+          value={missingAssignmentMetrics.totalMissing}
+          sublabel={missingAssignmentMetrics.totalMissing > 0 ? 'Needs staffing' : '100% staffed'}
+          icon={<UserCheck className="w-4 h-4" />}
+          accentTone={missingAssignmentMetrics.totalMissing > 0 ? 'orange' : 'cyan'}
+        />
       </div>
 
       {/* Hard Constraint Verification & Credit-Hour / Staff Integrity */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left: Hard Constraint Audit Checklist (7 cols) */}
-        <section className="lg:col-span-7 sf-card-white overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E4E2DA] flex items-center justify-between gap-3">
-            <h2 className="font-serif-editorial text-xl text-[#171717]">
-              Hard Constraint Verification
-            </h2>
-            <span
-              className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
-                hardConstraintAudit.every(c => c.passed) ? 'text-[#166534]' : 'text-[#991B1B]'
-              }`}
-            >
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  hardConstraintAudit.every(c => c.passed) ? 'bg-[#166534]' : 'bg-[#991B1B]'
-                }`}
-              />
+        <Card
+          className="lg:col-span-7"
+          padding="none"
+          title="Hard Constraint Verification"
+          subtitle="Real-time rule enforcement across faculty, engineers, rooms, and section exclusivity."
+          action={
+            <Badge tone={hardConstraintAudit.every(c => c.passed) ? 'success' : 'error'}>
               {hardConstraintAudit.filter(c => c.passed).length}/{hardConstraintAudit.length} Passed
-            </span>
-          </div>
-
+            </Badge>
+          }
+        >
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                <tr className="bg-[#f9f0e5]/80 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/70">
                   <th className="py-3 px-5">Constraint Rule</th>
                   <th className="py-3 px-4">Scope</th>
                   <th className="py-3 px-4">Result</th>
-                  <th className="py-3 px-4 text-right">Info</th>
+                  <th className="py-3 px-5 text-right">Details</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E4E2DA] text-xs">
+              <tbody className="divide-y divide-[#062b42]/8 text-[12.5px]">
                 {hardConstraintAudit.map(hc => {
                   const isExpanded = expandedConstraintId === hc.id;
                   return (
                     <React.Fragment key={hc.id}>
-                      <tr className="hover:bg-[#F7F6EF]/60 transition-colors">
+                      <tr className="hover:bg-[#fcf7f1] transition-colors">
                         <td className="py-3 px-5">
                           <div className="flex items-center gap-2">
-                            <ShieldCheck className="w-4 h-4 text-[#171717] shrink-0" />
-                            <span className="font-semibold text-[#171717]">{hc.name}</span>
+                            <ShieldCheck className="w-4 h-4 text-[#062b42] shrink-0" />
+                            <span className="font-semibold text-[#062b42]">{hc.name}</span>
                           </div>
                         </td>
-                        <td className="py-3 px-4 font-mono-tabular text-[#57564F]">{hc.scope}</td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 font-mono-tabular text-[#062b42]/70 whitespace-nowrap">
+                          {hc.scope}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
                           <span
                             className={`inline-flex items-center gap-1 font-mono-tabular text-xs font-semibold ${
-                              hc.passed ? 'text-[#166534]' : 'text-[#991B1B]'
+                              hc.passed ? 'text-[#14532d]' : 'text-[#991b1b]'
                             }`}
                           >
-                            {hc.passed ? <Check className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
+                            {hc.passed ? (
+                              <Check className="w-3.5 h-3.5 text-[#16a34a]" />
+                            ) : (
+                              <XCircle className="w-3.5 h-3.5 text-[#dc2626]" />
+                            )}
                             <span>{hc.metricLabel}</span>
                           </span>
                         </td>
-                        <td className="py-3 px-4 text-right">
+                        <td className="py-3 px-5 text-right whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() => setExpandedConstraintId(isExpanded ? null : hc.id)}
-                            className="text-[#77766F] hover:text-[#171717] cursor-pointer inline-flex items-center gap-1 text-[11px] font-semibold"
+                            className="text-[#062b42]/70 hover:text-[#ff4a22] cursor-pointer inline-flex items-center gap-1 text-[11.5px] font-semibold transition-colors"
                           >
                             <span>{isExpanded ? 'Hide' : 'Rule'}</span>
                             {isExpanded ? (
@@ -844,8 +890,11 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({
                         </td>
                       </tr>
                       {isExpanded && (
-                        <tr className="bg-[#F7F6EF]/60">
-                          <td colSpan={4} className="py-3 px-5 text-xs text-[#57564F] border-t border-[#E4E2DA]">
+                        <tr className="bg-[#fcf7f1]">
+                          <td
+                            colSpan={4}
+                            className="py-3 px-5 text-[12px] text-[#062b42]/78 leading-relaxed border-t border-[#062b42]/8"
+                          >
                             {hc.explanation}
                           </td>
                         </tr>
@@ -856,546 +905,529 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({
               </tbody>
             </table>
           </div>
-        </section>
+        </Card>
 
         {/* Right: Credit-Hour Fulfillment & Staff / Assignment Integrity (5 cols) */}
-        <section className="lg:col-span-5 sf-card-white overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E4E2DA] flex items-center justify-between gap-3">
-            <h2 className="font-serif-editorial text-xl text-[#171717]">
-              Credit &amp; Assignment Integrity
-            </h2>
-            <span className="font-mono-tabular text-xs font-bold text-[#171717]">
+        <Card
+          className="lg:col-span-5"
+          title="Credit & Assignment Integrity"
+          subtitle="Scheduled coverage, credit-hour fulfillment, and staffing prerequisites."
+          action={
+            <span className="font-mono-tabular text-xs font-bold text-[#062b42]">
               {primaryCreditPct}% Fulfilled
             </span>
-          </div>
-
-          <div className="p-5 space-y-4 text-xs">
+          }
+        >
+          <div className="space-y-5 text-xs">
             {/* Credit-Hour Fulfillment */}
-            <div className="p-3.5 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-[#171717]">Credit-Hour Fulfillment</span>
-                <span className="font-mono-tabular font-bold text-[#171717]">
+            <div className="p-4 rounded-[18px] bg-[#fcf7f1] border border-[#062b42]/10 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#062b42]">Credit-Hour Fulfillment</span>
+                <span className="font-mono-tabular font-bold text-[#062b42]">
                   {primaryReport
                     ? `${primaryReport.total_scheduled_sessions} / ${primaryReport.total_required_sessions} sessions`
                     : `${store.sections.filter(s => Boolean(s.assignedSlot)).length} / ${store.sections.length} sessions`}
                 </span>
               </div>
-              <div className="h-2 rounded-full bg-white border border-[#E4E2DA] overflow-hidden">
-                <div
-                  className="h-full bg-[#171717] rounded-full"
-                  style={{ width: `${Math.min(100, Math.max(0, primaryCreditPct))}%` }}
-                />
-              </div>
-              <div className="flex items-center justify-between text-[11px] text-[#77766F] font-mono-tabular">
+              <ProgressBar
+                value={primaryCreditPct}
+                tone={primaryCreditPct >= 100 ? 'success' : 'orange'}
+              />
+              <div className="flex items-center justify-between text-[11px] text-[#062b42]/68 font-mono-tabular">
                 <span>
-                  Courses Audited: {Number(primaryReport?.credit_hour_fulfillment?.totalCourses ?? store.courses.length)}
+                  Courses Audited:{' '}
+                  {Number(primaryReport?.credit_hour_fulfillment?.totalCourses ?? store.courses.length)}
                 </span>
                 <span>
-                  Unscheduled: {primaryReport?.total_unscheduled_sessions ?? store.sections.filter(s => !s.assignedSlot).length}
+                  Unscheduled:{' '}
+                  {primaryReport?.total_unscheduled_sessions ??
+                    store.sections.filter(s => !s.assignedSlot).length}
                 </span>
               </div>
             </div>
 
-            {/* Staff Assignment Integrity */}
-            <div className="grid grid-cols-2 gap-3">
-              <div className="p-3 rounded-xl border border-[#E4E2DA] bg-white">
-                <div className="text-[11px] text-[#77766F]">Staffed Sessions</div>
-                <div className="font-mono-tabular text-lg font-bold text-[#166534] mt-0.5">
+            {/* Staff Assignment Integrity (clean hairline 2-col panel) */}
+            <div className="grid grid-cols-2 rounded-[18px] border border-[#062b42]/12 divide-x divide-[#062b42]/10 bg-white overflow-hidden">
+              <div className="p-3.5 space-y-1">
+                <div className="text-[11px] font-medium text-[#062b42]/65">Staffed Sessions</div>
+                <div className="font-mono-tabular text-xl font-bold text-[#14532d]">
                   {assignedStaffSessions}
                 </div>
-                <div className="text-[10px] text-[#77766F] mt-0.5">
+                <div className="text-[11px] text-[#062b42]/62 font-mono-tabular">
                   Lec: {Number(primaryStaffIntegrity.assignedLectureSessions ?? 0)} · Lab:{' '}
                   {Number(primaryStaffIntegrity.assignedLabSessions ?? 0)}
                 </div>
               </div>
 
-              <div className="p-3 rounded-xl border border-[#E4E2DA] bg-white">
-                <div className="text-[11px] text-[#77766F]">Unstaffed Sessions</div>
+              <div className="p-3.5 space-y-1">
+                <div className="text-[11px] font-medium text-[#062b42]/65">Unstaffed Sessions</div>
                 <div
-                  className={`font-mono-tabular text-lg font-bold mt-0.5 ${
-                    unassignedStaffSessions > 0 ? 'text-[#991B1B]' : 'text-[#166534]'
+                  className={`font-mono-tabular text-xl font-bold ${
+                    unassignedStaffSessions > 0 ? 'text-[#991b1b]' : 'text-[#14532d]'
                   }`}
                 >
                   {unassignedStaffSessions}
                 </div>
-                <div className="text-[10px] text-[#77766F] mt-0.5">
-                  Across {Number(primaryStaffIntegrity.totalInstructors ?? store.instructors.length)} faculty/staff
+                <div className="text-[11px] text-[#062b42]/62 font-mono-tabular">
+                  Across {Number(primaryStaffIntegrity.totalInstructors ?? store.instructors.length)} staff
                 </div>
               </div>
             </div>
 
             {/* Missing Assignments Checklist */}
-            <div className="border-t border-[#E4E2DA] pt-3 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-[#171717]">Missing Assignments Check</span>
+            <div className="border-t border-[#062b42]/10 pt-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#062b42]">Missing Assignments Check</span>
                 {onNavigate && (
                   <button
                     type="button"
                     onClick={() => onNavigate('assignments')}
-                    className="text-[11px] font-semibold text-[#171717] underline cursor-pointer"
+                    className="text-[11.5px] font-semibold text-[#ff4a22] hover:text-[#062b42] underline cursor-pointer transition-colors"
                   >
-                    Open Assignments
+                    Open Assignments →
                   </button>
                 )}
               </div>
-              <div className="grid grid-cols-2 gap-2 text-[11px] font-mono-tabular">
-                <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#F7F6EF]">
-                  <span className="text-[#57564F]">Missing Instructors</span>
-                  <strong className={missingAssignmentMetrics.missingInstructor > 0 ? 'text-[#991B1B]' : 'text-[#166534]'}>
+              <div className="grid grid-cols-2 gap-2 text-[11.5px] font-mono-tabular">
+                <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#fcf7f1] border border-[#062b42]/8">
+                  <span className="text-[#062b42]/75 font-sans">Missing Instructors</span>
+                  <strong className={missingAssignmentMetrics.missingInstructor > 0 ? 'text-[#991b1b]' : 'text-[#14532d]'}>
                     {missingAssignmentMetrics.missingInstructor}
                   </strong>
                 </div>
-                <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#F7F6EF]">
-                  <span className="text-[#57564F]">Missing Lab Eng.</span>
-                  <strong className={missingAssignmentMetrics.missingLabEngineer > 0 ? 'text-[#991B1B]' : 'text-[#166534]'}>
+                <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#fcf7f1] border border-[#062b42]/8">
+                  <span className="text-[#062b42]/75 font-sans">Missing Lab Eng.</span>
+                  <strong className={missingAssignmentMetrics.missingLabEngineer > 0 ? 'text-[#991b1b]' : 'text-[#14532d]'}>
                     {missingAssignmentMetrics.missingLabEngineer}
                   </strong>
                 </div>
-                <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#F7F6EF]">
-                  <span className="text-[#57564F]">Missing Lab Rooms</span>
-                  <strong className={missingAssignmentMetrics.missingLabRoom > 0 ? 'text-[#991B1B]' : 'text-[#166534]'}>
+                <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#fcf7f1] border border-[#062b42]/8">
+                  <span className="text-[#062b42]/75 font-sans">Missing Lab Rooms</span>
+                  <strong className={missingAssignmentMetrics.missingLabRoom > 0 ? 'text-[#991b1b]' : 'text-[#14532d]'}>
                     {missingAssignmentMetrics.missingLabRoom}
                   </strong>
                 </div>
-                <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#F7F6EF]">
-                  <span className="text-[#57564F]">Invalid Offerings</span>
-                  <strong className={missingAssignmentMetrics.invalidCount > 0 ? 'text-[#991B1B]' : 'text-[#166534]'}>
+                <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#fcf7f1] border border-[#062b42]/8">
+                  <span className="text-[#062b42]/75 font-sans">Invalid Offerings</span>
+                  <strong className={missingAssignmentMetrics.invalidCount > 0 ? 'text-[#991b1b]' : 'text-[#14532d]'}>
                     {missingAssignmentMetrics.invalidCount}
                   </strong>
                 </div>
               </div>
             </div>
           </div>
-        </section>
+        </Card>
       </div>
 
       {/* Filter & Search Toolbar */}
-      <div className="bg-white border border-[#E4E2DA] rounded-2xl p-4 flex flex-col md:flex-row items-center justify-between gap-4">
-        <div className="flex items-center gap-2 w-full md:w-auto">
-          <div className="relative flex-1 md:w-80">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#77766F]" />
-            <input
-              type="text"
-              placeholder="Search by version name or ID..."
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              className="w-full pl-10 pr-4 py-2 bg-[#F7F6EF] border border-[#E4E2DA] rounded-xl text-xs font-medium text-[#171717] focus:outline-none focus:border-[#171717]"
-            />
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 overflow-x-auto w-full md:w-auto pb-2 md:pb-0">
-          <span className="text-xs font-semibold text-[#77766F] flex items-center gap-1 shrink-0">
-            <Filter className="w-3.5 h-3.5" /> Status:
-          </span>
-          {['ALL', 'VALID', 'VALID WITH WARNINGS', 'INVALID', 'INCOMPLETE'].map(st => (
-            <button
-              key={st}
-              onClick={() => setSelectedStatusFilter(st)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
-                selectedStatusFilter === st
-                  ? 'bg-[#171717] text-white'
-                  : 'bg-[#F7F6EF] text-[#77766F] hover:bg-[#EDEAE0] hover:text-[#171717]'
-              }`}
-            >
-              {st === 'ALL' ? 'All Statuses' : st}
-            </button>
-          ))}
-        </div>
-      </div>
+      <FilterBar
+        searchValue={searchQuery}
+        onSearchChange={setSearchQuery}
+        searchPlaceholder="Search by version name or ID..."
+        actions={
+          <SegmentedTabs
+            layoutId="sg-validation-status-filter"
+            ariaLabel="Filter reports by validation status"
+            value={selectedStatusFilter}
+            onChange={setSelectedStatusFilter}
+            items={statusTabItems}
+          />
+        }
+      />
 
       {/* Reports History Table */}
-      <div className="bg-white border border-[#E4E2DA] rounded-2xl shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-bold uppercase tracking-wider text-[#77766F]">
-                <th className="py-3.5 px-5">Timetable Version</th>
-                <th className="py-3.5 px-4">Validation Status</th>
-                <th className="py-3.5 px-4 text-center">Credit Fulfillment</th>
-                <th className="py-3.5 px-4 text-center">Conflict Breakdown</th>
-                <th className="py-3.5 px-4 text-center">Readiness</th>
-                <th className="py-3.5 px-4">Timestamp</th>
-                <th className="py-3.5 px-5 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E4E2DA] text-xs">
-              {loading && reports.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="p-0">
-                    <TableSkeleton rows={5} columns={7} showToolbar={false} />
-                  </td>
+      <Card
+        padding="none"
+        title={`Validation Audit History (${filteredReports.length})`}
+        subtitle="Recorded constraint verification runs, credit checks, and publish readiness gates."
+      >
+        {loading && reports.length === 0 ? (
+          <TableSkeleton rows={5} columns={7} showToolbar={false} />
+        ) : filteredReports.length === 0 ? (
+          <div className="p-6">
+            <EmptyState
+              title="No validation reports match your filters"
+              description="Adjust your search query or status filter, or run a fresh timetable generation audit."
+              action={
+                searchQuery || selectedStatusFilter !== 'ALL' ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSelectedStatusFilter('ALL');
+                    }}
+                  >
+                    Clear Filters
+                  </Button>
+                ) : onNavigate ? (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => onNavigate('generate')}
+                    rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
+                  >
+                    Generate Timetable
+                  </Button>
+                ) : undefined
+              }
+            />
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/70">
+                  <th className="py-3.5 px-5">Timetable Version</th>
+                  <th className="py-3.5 px-4">Validation Status</th>
+                  <th className="py-3.5 px-4 text-center">Credit Fulfillment</th>
+                  <th className="py-3.5 px-4 text-center">Conflict Breakdown</th>
+                  <th className="py-3.5 px-4 text-center">Readiness</th>
+                  <th className="py-3.5 px-4">Audited At</th>
+                  <th className="py-3.5 px-5 text-right">Actions</th>
                 </tr>
-              ) : filteredReports.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-12 text-center text-[#77766F]">
-                    No timetable validation reports match your criteria.
-                  </td>
-                </tr>
-              ) : (
-                filteredReports.map(rep => {
+              </thead>
+              <tbody className="divide-y divide-[#062b42]/8 text-[12.5px]">
+                {filteredReports.map(rep => {
                   const creditPct = getCreditPct(rep);
                   const ready = isPublicationReady(rep);
                   return (
-                    <tr key={rep.id} className="hover:bg-[#F7F6EF]/50 transition-colors">
+                    <tr key={rep.id} className="hover:bg-[#fcf7f1] transition-colors">
                       <td className="py-4 px-5">
                         <div className="flex items-center gap-2">
-                          <span className="font-semibold text-[#171717] text-sm">
+                          <span className="font-semibold text-[#062b42] text-[13.5px]">
                             {rep.versionName || 'Timetable Version'}
                           </span>
                           {rep.versionStatus && (
-                            <span className="px-1.5 py-0.5 rounded bg-[#F7F6EF] border border-[#E4E2DA] text-[10px] font-mono-tabular uppercase text-[#57564F]">
-                              {rep.versionStatus}
+                            <span className="text-[11px] font-mono-tabular uppercase text-[#062b42]/60">
+                              · {rep.versionStatus}
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-[#77766F] font-mono mt-0.5">
+                        <div className="text-[11px] text-[#062b42]/58 font-mono-tabular mt-0.5">
                           ID: {rep.timetable_version_id}
                         </div>
                       </td>
-                      <td className="py-4 px-4">{getStatusBadge(rep.validation_status)}</td>
+                      <td className="py-4 px-4">{renderStatusBadge(rep.validation_status)}</td>
                       <td className="py-4 px-4 text-center font-mono-tabular">
-                        <div className="font-bold text-[#171717]">{creditPct}%</div>
-                        <div className="text-[11px] text-[#77766F]">
+                        <div className="font-bold text-[#062b42]">{creditPct}%</div>
+                        <div className="text-[11px] text-[#062b42]/62">
                           {rep.total_scheduled_sessions}/{rep.total_required_sessions} placed
                         </div>
                       </td>
                       <td className="py-4 px-4 text-center font-mono-tabular">
-                        <div className={`font-bold ${rep.total_hard_violations > 0 ? 'text-[#991B1B]' : 'text-[#166534]'}`}>
+                        <div
+                          className={`font-bold ${
+                            rep.total_hard_violations > 0 ? 'text-[#991b1b]' : 'text-[#14532d]'
+                          }`}
+                        >
                           {rep.total_hard_violations} Hard · {rep.total_warnings} Warn
                         </div>
-                        <div className="text-[10px] text-[#77766F] mt-0.5">
-                          Sec:{rep.section_conflict_count} Inst:{rep.instructor_conflict_count} LE:{rep.lab_engineer_conflict_count} Rm:{rep.room_conflict_count} Dur:{rep.invalid_duration_count}
+                        <div className="text-[10.5px] text-[#062b42]/62 mt-0.5">
+                          Sec:{rep.section_conflict_count} · Inst:{rep.instructor_conflict_count} · LE:
+                          {rep.lab_engineer_conflict_count} · Rm:{rep.room_conflict_count} · Dur:
+                          {rep.invalid_duration_count}
                         </div>
                       </td>
                       <td className="py-4 px-4 text-center">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold ${
-                            ready
-                              ? 'bg-[#DCFCE7] text-[#166534]'
-                              : 'bg-[#FEE2E2] text-[#991B1B]'
-                          }`}
-                        >
+                        <Badge tone={ready ? 'success' : 'error'}>
                           {ready ? 'Publish Ready' : 'Blocked'}
-                        </span>
+                        </Badge>
                       </td>
-                      <td className="py-4 px-4 text-[#77766F] font-mono-tabular">
+                      <td className="py-4 px-4 text-[#062b42]/70 font-mono-tabular whitespace-nowrap">
                         {new Date(rep.validation_timestamp).toLocaleString()}
                       </td>
-                      <td className="py-4 px-5 text-right whitespace-nowrap space-x-1.5">
-                        <button
-                          onClick={() => setSelectedReport(rep)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#EDEAE0] hover:bg-[#E4E2DA] text-[#171717] font-semibold rounded-lg transition-colors cursor-pointer"
-                          title="View Report"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>Report</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRevalidate(rep.timetable_version_id)}
-                          disabled={validatingId !== null}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white border border-[#E4E2DA] hover:border-[#171717] text-[#171717] font-semibold rounded-lg transition-colors cursor-pointer disabled:opacity-50"
-                          title="Re-validate Timetable"
-                        >
-                          <InlineButtonLoader
+                      <td className="py-4 px-5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <Button
+                            variant="tertiary"
+                            size="xs"
+                            onClick={() => setSelectedReport(rep)}
+                            leftIcon={<Eye className="w-3.5 h-3.5" />}
+                          >
+                            Report
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="xs"
                             loading={validatingId === rep.timetable_version_id}
                             loadingText="Auditing..."
+                            disabled={validatingId !== null}
+                            onClick={() => handleRevalidate(rep.timetable_version_id)}
+                            leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
                           >
-                            <RefreshCw className="w-3.5 h-3.5" />
-                            <span>Audit</span>
-                          </InlineButtonLoader>
-                        </button>
-                        {ready && rep.versionStatus !== 'published' && (
-                          <button
-                            type="button"
-                            disabled={publishingId !== null}
-                            onClick={() => handlePublishVersion(rep.timetable_version_id, rep.versionName)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#171717] hover:bg-[#333333] text-white font-semibold rounded-lg transition-colors cursor-pointer disabled:opacity-50"
-                            title="Publish Valid Draft"
-                          >
-                            <InlineButtonLoader
+                            Audit
+                          </Button>
+                          {ready && rep.versionStatus !== 'published' && (
+                            <Button
+                              variant="primary"
+                              fillStyle="filled"
+                              size="xs"
                               loading={publishingId === rep.timetable_version_id}
                               loadingText="Publishing..."
+                              disabled={publishingId !== null}
+                              onClick={() =>
+                                handlePublishVersion(rep.timetable_version_id, rep.versionName)
+                              }
+                              leftIcon={<Send className="w-3.5 h-3.5" />}
                             >
-                              <Send className="w-3.5 h-3.5" />
-                              <span>Publish</span>
-                            </InlineButtonLoader>
-                          </button>
-                        )}
+                              Publish
+                            </Button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
 
       {/* Detailed Report Modal */}
-      <AnimatePresence>
-        {selectedReport && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.22, ease: APPLE_EASE }}
-            onClick={() => setSelectedReport(null)}
-            className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
-          >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 12 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 10 }}
-              transition={{ type: 'spring', stiffness: 380, damping: 32, mass: 0.85 }}
-              onClick={e => e.stopPropagation()}
-              className="bg-white border border-[#E4E2DA] rounded-3xl max-w-4xl w-full max-h-[90vh] overflow-y-auto shadow-2xl p-6 sm:p-8 space-y-6"
-            >
-              <div className="flex items-start justify-between border-b border-[#E4E2DA] pb-4">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2 mb-1">
-                    {getStatusBadge(selectedReport.validation_status)}
-                    {selectedReport.versionStatus && (
-                      <span className="px-2 py-0.5 rounded bg-[#F7F6EF] border border-[#E4E2DA] text-[10px] font-mono-tabular uppercase font-semibold text-[#57564F]">
-                        {selectedReport.versionStatus}
-                      </span>
-                    )}
-                    <span className="text-xs font-mono-tabular text-[#77766F]">
-                      Report ID: {selectedReport.id}
-                    </span>
-                  </div>
-                  <h2 className="font-serif-editorial text-xl sm:text-2xl text-[#171717]">
-                    Validation Report: {selectedReport.versionName || selectedReport.timetable_version_id}
-                  </h2>
-                </div>
-                <button
-                  onClick={() => setSelectedReport(null)}
-                  className="p-2 rounded-xl text-[#77766F] hover:bg-[#EDEAE0] hover:text-[#171717] transition-colors cursor-pointer"
-                  aria-label="Close report details"
+      <Modal
+        open={Boolean(selectedReport)}
+        onClose={() => setSelectedReport(null)}
+        size="xl"
+        title={
+          selectedReport
+            ? `Validation Report: ${selectedReport.versionName || selectedReport.timetable_version_id}`
+            : ''
+        }
+        subtitle={
+          selectedReport ? (
+            <span className="inline-flex flex-wrap items-center gap-2 font-mono-tabular text-[11.5px]">
+              <span>{selectedReport.validation_status}</span>
+              <span aria-hidden="true">·</span>
+              <span className="uppercase">{selectedReport.versionStatus || 'draft'}</span>
+              <span aria-hidden="true">·</span>
+              <span>Report ID: {selectedReport.id}</span>
+            </span>
+          ) : undefined
+        }
+        footer={
+          selectedReport ? (
+            <div className="w-full flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => exportReportCSV(selectedReport)}
+                  leftIcon={<FileSpreadsheet className="w-3.5 h-3.5 text-[#16a34a]" />}
                 >
-                  <X className="w-4 h-4" />
-                </button>
+                  Export CSV
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => exportReportPDF(selectedReport)}
+                  leftIcon={<FileText className="w-3.5 h-3.5" />}
+                >
+                  Export PDF
+                </Button>
               </div>
-
-              {/* Quick Metrics Grid */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                <div className="bg-[#F7F6EF] p-4 rounded-2xl border border-[#E4E2DA]">
-                  <div className="text-xs text-[#77766F]">Required</div>
-                  <div className="font-serif-editorial font-mono-tabular text-2xl text-[#171717] mt-1">
-                    {selectedReport.total_required_sessions}
-                  </div>
-                </div>
-                <div className="bg-[#F7F6EF] p-4 rounded-2xl border border-[#E4E2DA]">
-                  <div className="text-xs text-[#77766F]">Scheduled</div>
-                  <div className="font-serif-editorial font-mono-tabular text-2xl text-[#171717] mt-1">
-                    {selectedReport.total_scheduled_sessions}
-                  </div>
-                </div>
-                <div className="bg-[#F7F6EF] p-4 rounded-2xl border border-[#E4E2DA]">
-                  <div className="text-xs text-[#77766F]">Credit Fulfilled</div>
-                  <div className="font-serif-editorial font-mono-tabular text-2xl text-[#171717] mt-1">
-                    {getCreditPct(selectedReport)}%
-                  </div>
-                </div>
-                <div className="bg-[#F7F6EF] p-4 rounded-2xl border border-[#E4E2DA]">
-                  <div className="text-xs text-[#77766F]">Hard Violations</div>
-                  <div
-                    className={`font-serif-editorial font-mono-tabular text-2xl mt-1 ${
-                      selectedReport.total_hard_violations > 0 ? 'text-[#991B1B]' : 'text-[#166534]'
-                    }`}
+              <div className="flex flex-wrap items-center gap-2">
+                {isPublicationReady(selectedReport) && selectedReport.versionStatus !== 'published' && (
+                  <Button
+                    variant="primary"
+                    fillStyle="filled"
+                    size="sm"
+                    loading={publishingId === selectedReport.timetable_version_id}
+                    loadingText="Publishing..."
+                    disabled={publishingId !== null}
+                    onClick={() =>
+                      handlePublishVersion(
+                        selectedReport.timetable_version_id,
+                        selectedReport.versionName
+                      )
+                    }
+                    leftIcon={<Send className="w-3.5 h-3.5" />}
                   >
-                    {selectedReport.total_hard_violations}
-                  </div>
-                </div>
-                <div className="bg-[#F7F6EF] p-4 rounded-2xl border border-[#E4E2DA]">
-                  <div className="text-xs text-[#77766F]">Unscheduled</div>
-                  <div className="font-serif-editorial font-mono-tabular text-2xl text-[#6B21A8] mt-1">
-                    {selectedReport.total_unscheduled_sessions}
-                  </div>
+                    Publish Timetable
+                  </Button>
+                )}
+                <Button variant="secondary" size="sm" onClick={() => setSelectedReport(null)}>
+                  Close Report
+                </Button>
+              </div>
+            </div>
+          ) : undefined
+        }
+      >
+        {selectedReport && (
+          <div className="space-y-6">
+            {/* Quick Metrics Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 rounded-[18px] bg-[#fcf7f1] border border-[#062b42]/12 divide-y sm:divide-y-0 sm:divide-x divide-[#062b42]/10 overflow-hidden">
+              <div className="p-3.5">
+                <div className="text-[11px] font-medium text-[#062b42]/65">Required</div>
+                <div className="font-serif-editorial font-mono-tabular text-2xl text-[#062b42] mt-0.5">
+                  {selectedReport.total_required_sessions}
                 </div>
               </div>
-
-              {/* Conflict Categories Breakdown */}
-              <div className="space-y-3">
-                <h3 className="text-sm font-bold text-[#171717] flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 text-[#171717]" />
-                  <span>Conflict Category Breakdown</span>
-                </h3>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                  <div className="bg-white border border-[#E4E2DA] p-3 rounded-xl text-center">
-                    <div className="text-[11px] text-[#77766F]">Section Conflicts</div>
-                    <div className="font-mono-tabular text-lg font-bold text-[#171717] mt-1">
-                      {selectedReport.section_conflict_count}
-                    </div>
-                  </div>
-                  <div className="bg-white border border-[#E4E2DA] p-3 rounded-xl text-center">
-                    <div className="text-[11px] text-[#77766F]">Instructor Conflicts</div>
-                    <div className="font-mono-tabular text-lg font-bold text-[#171717] mt-1">
-                      {selectedReport.instructor_conflict_count}
-                    </div>
-                  </div>
-                  <div className="bg-white border border-[#E4E2DA] p-3 rounded-xl text-center">
-                    <div className="text-[11px] text-[#77766F]">Lab Engineer Conflicts</div>
-                    <div className="font-mono-tabular text-lg font-bold text-[#171717] mt-1">
-                      {selectedReport.lab_engineer_conflict_count}
-                    </div>
-                  </div>
-                  <div className="bg-white border border-[#E4E2DA] p-3 rounded-xl text-center">
-                    <div className="text-[11px] text-[#77766F]">Room &amp; Lab Conflicts</div>
-                    <div className="font-mono-tabular text-lg font-bold text-[#171717] mt-1">
-                      {selectedReport.room_conflict_count}
-                    </div>
-                  </div>
-                  <div className="bg-white border border-[#E4E2DA] p-3 rounded-xl text-center">
-                    <div className="text-[11px] text-[#77766F]">Lab Duration Issues</div>
-                    <div className="font-mono-tabular text-lg font-bold text-[#171717] mt-1">
-                      {selectedReport.invalid_duration_count}
-                    </div>
-                  </div>
+              <div className="p-3.5">
+                <div className="text-[11px] font-medium text-[#062b42]/65">Scheduled</div>
+                <div className="font-serif-editorial font-mono-tabular text-2xl text-[#062b42] mt-0.5">
+                  {selectedReport.total_scheduled_sessions}
                 </div>
               </div>
-
-              {/* Staff Assignment Integrity & Credit Summary */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="p-4 rounded-2xl border border-[#E4E2DA] bg-[#F7F6EF]/60 space-y-1.5 text-xs">
-                  <div className="font-bold text-[#171717]">Staff Assignment Integrity</div>
-                  <div className="flex justify-between text-[#57564F]">
-                    <span>Staffed Sessions (Lec / Lab):</span>
-                    <strong className="font-mono-tabular text-[#171717]">
-                      {Number(selectedReport.staff_assignment_integrity?.assignedSessions ?? 0)} (
-                      {Number(selectedReport.staff_assignment_integrity?.assignedLectureSessions ?? 0)}L /{' '}
-                      {Number(selectedReport.staff_assignment_integrity?.assignedLabSessions ?? 0)}Lab)
-                    </strong>
-                  </div>
-                  <div className="flex justify-between text-[#57564F]">
-                    <span>Missing Staff Assignments:</span>
-                    <strong className="font-mono-tabular text-[#171717]">
-                      {Number(selectedReport.staff_assignment_integrity?.unassignedSessions ?? 0)}
-                    </strong>
-                  </div>
+              <div className="p-3.5">
+                <div className="text-[11px] font-medium text-[#062b42]/65">Credit Fulfilled</div>
+                <div className="font-serif-editorial font-mono-tabular text-2xl text-[#062b42] mt-0.5">
+                  {getCreditPct(selectedReport)}%
                 </div>
+              </div>
+              <div className="p-3.5">
+                <div className="text-[11px] font-medium text-[#062b42]/65">Hard Violations</div>
+                <div
+                  className={`font-serif-editorial font-mono-tabular text-2xl mt-0.5 ${
+                    selectedReport.total_hard_violations > 0 ? 'text-[#991b1b]' : 'text-[#14532d]'
+                  }`}
+                >
+                  {selectedReport.total_hard_violations}
+                </div>
+              </div>
+              <div className="p-3.5">
+                <div className="text-[11px] font-medium text-[#062b42]/65">Unscheduled</div>
+                <div className="font-serif-editorial font-mono-tabular text-2xl text-[#5300ff] mt-0.5">
+                  {selectedReport.total_unscheduled_sessions}
+                </div>
+              </div>
+            </div>
 
-                <div className="p-4 rounded-2xl border border-[#E4E2DA] bg-[#F7F6EF]/60 space-y-1.5 text-xs">
-                  <div className="font-bold text-[#171717]">Publication Readiness Gate</div>
-                  <div className="flex justify-between text-[#57564F]">
-                    <span>Status:</span>
-                    <strong
-                      className={
-                        isPublicationReady(selectedReport) ? 'text-[#166534]' : 'text-[#991B1B]'
-                      }
+            {/* Conflict Categories Breakdown */}
+            <div className="space-y-3">
+              <h4 className="text-[13px] font-semibold text-[#062b42] flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-[#ff4a22]" />
+                <span>Conflict Category Breakdown</span>
+              </h4>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                {[
+                  { label: 'Section Conflicts', value: selectedReport.section_conflict_count },
+                  { label: 'Instructor Conflicts', value: selectedReport.instructor_conflict_count },
+                  { label: 'Lab Engineer Conflicts', value: selectedReport.lab_engineer_conflict_count },
+                  { label: 'Room & Lab Conflicts', value: selectedReport.room_conflict_count },
+                  { label: 'Lab Duration Issues', value: selectedReport.invalid_duration_count }
+                ].map(item => (
+                  <div
+                    key={item.label}
+                    className="bg-white border border-[#062b42]/12 p-3 rounded-2xl text-center"
+                  >
+                    <div className="text-[11px] text-[#062b42]/65">{item.label}</div>
+                    <div
+                      className={`font-mono-tabular text-lg font-bold mt-1 ${
+                        item.value > 0 ? 'text-[#991b1b]' : 'text-[#062b42]'
+                      }`}
                     >
-                      {isPublicationReady(selectedReport) ? 'Ready to Publish' : 'Blocked by Issues'}
-                    </strong>
+                      {item.value}
+                    </div>
                   </div>
-                  <div className="flex justify-between text-[#57564F]">
-                    <span>Courses Covered:</span>
-                    <strong className="font-mono-tabular text-[#171717]">
-                      {Number(selectedReport.credit_hour_fulfillment?.totalCourses ?? 0)} courses
-                    </strong>
-                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Staff Assignment Integrity & Credit Summary */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="p-4 rounded-[18px] border border-[#062b42]/12 bg-[#fcf7f1] space-y-2 text-xs">
+                <div className="font-semibold text-[#062b42]">Staff Assignment Integrity</div>
+                <div className="flex justify-between text-[#062b42]/75">
+                  <span>Staffed Sessions (Lec / Lab)</span>
+                  <strong className="font-mono-tabular text-[#062b42]">
+                    {Number(selectedReport.staff_assignment_integrity?.assignedSessions ?? 0)} (
+                    {Number(selectedReport.staff_assignment_integrity?.assignedLectureSessions ?? 0)}L /{' '}
+                    {Number(selectedReport.staff_assignment_integrity?.assignedLabSessions ?? 0)}Lab)
+                  </strong>
+                </div>
+                <div className="flex justify-between text-[#062b42]/75">
+                  <span>Missing Staff Assignments</span>
+                  <strong className="font-mono-tabular text-[#062b42]">
+                    {Number(selectedReport.staff_assignment_integrity?.unassignedSessions ?? 0)}
+                  </strong>
                 </div>
               </div>
 
-              {/* Detailed Violation Log */}
-              <div className="space-y-3">
-                <h3 className="text-sm font-bold text-[#171717]">Constraint Violations &amp; Warnings Log</h3>
-                {!selectedReport.report_data?.violations || selectedReport.report_data.violations.length === 0 ? (
-                  <div className="p-6 bg-[#DCFCE7]/40 border border-[#DCFCE7] rounded-2xl text-center text-[#166534] text-xs font-semibold">
-                    No constraint violations or warnings detected. This schedule is 100% conflict-free.
-                  </div>
-                ) : (
-                  <div className="space-y-2 max-h-60 overflow-y-auto pr-2">
-                    {selectedReport.report_data.violations.map((v, idx) => (
-                      <div key={idx} className="p-3 bg-[#FEE2E2]/30 border border-[#FEE2E2] rounded-xl flex items-start gap-3">
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-[#991B1B] text-white shrink-0 mt-0.5">
-                          {v.severity}
-                        </span>
-                        <div className="flex-1 text-xs">
-                          <div className="font-bold text-[#171717]">{v.type}</div>
-                          <div className="text-[#525252] mt-0.5">{v.message}</div>
+              <div className="p-4 rounded-[18px] border border-[#062b42]/12 bg-[#fcf7f1] space-y-2 text-xs">
+                <div className="font-semibold text-[#062b42]">Publication Readiness Gate</div>
+                <div className="flex justify-between text-[#062b42]/75">
+                  <span>Status</span>
+                  <strong
+                    className={
+                      isPublicationReady(selectedReport) ? 'text-[#14532d]' : 'text-[#991b1b]'
+                    }
+                  >
+                    {isPublicationReady(selectedReport) ? 'Ready to Publish' : 'Blocked by Issues'}
+                  </strong>
+                </div>
+                <div className="flex justify-between text-[#062b42]/75">
+                  <span>Courses Covered</span>
+                  <strong className="font-mono-tabular text-[#062b42]">
+                    {Number(selectedReport.credit_hour_fulfillment?.totalCourses ?? 0)} courses
+                  </strong>
+                </div>
+              </div>
+            </div>
+
+            {/* Detailed Violation Log */}
+            <div className="space-y-3">
+              <h4 className="text-[13px] font-semibold text-[#062b42]">
+                Constraint Violations &amp; Warnings Log
+              </h4>
+              {!selectedReport.report_data?.violations ||
+              selectedReport.report_data.violations.length === 0 ? (
+                <Alert variant="success" title="Zero Constraint Violations">
+                  No constraint violations or warnings detected. This schedule is 100% conflict-free.
+                </Alert>
+              ) : (
+                <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                  {selectedReport.report_data.violations.map((v, idx) => (
+                    <div
+                      key={idx}
+                      className="p-3 bg-[#fee2e2]/45 border border-[#dc2626]/25 rounded-2xl flex items-start gap-3"
+                    >
+                      <Badge tone="error" className="uppercase mt-0.5">
+                        {v.severity}
+                      </Badge>
+                      <div className="flex-1 text-xs">
+                        <div className="font-semibold text-[#062b42]">{v.type}</div>
+                        <div className="text-[#062b42]/78 mt-0.5 leading-relaxed">{v.message}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {selectedReport.report_data?.unplacedDiagnostics &&
+              selectedReport.report_data.unplacedDiagnostics.length > 0 && (
+                <div className="space-y-3">
+                  <h4 className="text-[13px] font-semibold text-[#062b42]">
+                    Unplaced Session Diagnostics ({selectedReport.report_data.unplacedDiagnostics.length})
+                  </h4>
+                  <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                    {selectedReport.report_data.unplacedDiagnostics.map((d, idx) => (
+                      <div
+                        key={idx}
+                        className="p-3 bg-[#fef3c7]/65 border border-[#d97706]/30 rounded-2xl text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[#062b42]">
+                            {d.courseCode || 'Course'} ({d.batchCode || d.sectionCode || 'Batch'})
+                          </span>
+                          {d.reasonCode && (
+                            <Badge tone="warning" className="font-mono-tabular uppercase">
+                              {d.reasonCode}
+                            </Badge>
+                          )}
                         </div>
+                        {d.message && <div className="text-[#062b42]/75 mt-1">{d.message}</div>}
                       </div>
                     ))}
                   </div>
-                )}
-              </div>
-
-              {selectedReport.report_data?.unplacedDiagnostics &&
-                selectedReport.report_data.unplacedDiagnostics.length > 0 && (
-                  <div className="space-y-3">
-                    <h3 className="text-sm font-bold text-[#171717]">
-                      Unplaced Session Diagnostics ({selectedReport.report_data.unplacedDiagnostics.length})
-                    </h3>
-                    <div className="space-y-2 max-h-48 overflow-y-auto pr-2">
-                      {selectedReport.report_data.unplacedDiagnostics.map((d, idx) => (
-                        <div key={idx} className="p-3 bg-[#FEF3C7]/45 border border-[#FDE68A] rounded-xl text-xs">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-[#171717]">
-                              {d.courseCode || 'Course'} ({d.batchCode || d.sectionCode || 'Batch'})
-                            </span>
-                            {d.reasonCode && (
-                              <span className="px-2 py-0.5 rounded bg-[#92400E] text-white text-[10px] font-mono-tabular uppercase">
-                                {d.reasonCode}
-                              </span>
-                            )}
-                          </div>
-                          {d.message && <div className="text-[#525252] mt-1">{d.message}</div>}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-              {/* Modal Footer Actions */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-[#E4E2DA]">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    onClick={() => exportReportCSV(selectedReport)}
-                    className="btn-secondary h-9 px-4 text-xs"
-                  >
-                    <FileSpreadsheet className="w-4 h-4 text-[#166534]" />
-                    <span>Export CSV</span>
-                  </button>
-                  <button
-                    onClick={() => exportReportPDF(selectedReport)}
-                    className="btn-secondary h-9 px-4 text-xs"
-                  >
-                    <FileText className="w-4 h-4 text-[#171717]" />
-                    <span>Export PDF</span>
-                  </button>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {isPublicationReady(selectedReport) && selectedReport.versionStatus !== 'published' && (
-                    <button
-                      type="button"
-                      disabled={publishingId !== null}
-                      onClick={() =>
-                        handlePublishVersion(selectedReport.timetable_version_id, selectedReport.versionName)
-                      }
-                      className="btn-primary h-9 px-4 text-xs disabled:opacity-50"
-                    >
-                      <InlineButtonLoader
-                        loading={publishingId === selectedReport.timetable_version_id}
-                        loadingText="Publishing..."
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>Publish Timetable</span>
-                      </InlineButtonLoader>
-                    </button>
-                  )}
-                  <button
-                    onClick={() => setSelectedReport(null)}
-                    className="btn-secondary h-9 px-5 text-xs"
-                  >
-                    Close Report
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          </motion.div>
+              )}
+          </div>
         )}
-      </AnimatePresence>
-    </div>
+      </Modal>
+    </SectionContainer>
   );
 };

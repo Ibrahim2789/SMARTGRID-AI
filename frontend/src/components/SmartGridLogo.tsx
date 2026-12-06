@@ -7,8 +7,8 @@ export interface SmartGridLogoProps {
    */
   variant?: 'primary' | 'icon';
   /**
-   * 'light' is designed for light/ivory surfaces (#F7F6EF / #FFFFFF).
-   * 'dark' is designed for dark charcoal surfaces (#171717 / #292929).
+   * 'light' is designed for light/cream surfaces (#f9f0e5 / #FFFFFF).
+   * 'dark' is designed for dark navy surfaces (#062b42 / #09334d).
    * 'mono-light' and 'mono-dark' render single-ink monochrome versions.
    */
   theme?: 'light' | 'dark' | 'mono-light' | 'mono-dark';

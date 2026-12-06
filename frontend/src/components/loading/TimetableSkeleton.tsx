@@ -26,7 +26,7 @@ export const TimetableSkeleton: React.FC = () => {
       </div>
 
       {/* Filter Toolbar */}
-      <div className="sf-card-white p-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-white border border-[#062b42]/12 rounded-[22px] shadow-[0_6px_22px_-12px_rgba(6,43,66,0.10)] p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <SkeletonBlock className="h-8 w-24 rounded-full" />
           <SkeletonBlock className="h-8 w-24 rounded-full" />
@@ -39,7 +39,7 @@ export const TimetableSkeleton: React.FC = () => {
       </div>
 
       {/* Matrix Grid */}
-      <div className="sf-card-white overflow-hidden">
+      <div className="bg-white border border-[#062b42]/12 rounded-[22px] shadow-[0_6px_22px_-12px_rgba(6,43,66,0.10)] overflow-hidden">
         <div className="overflow-x-auto">
           <div className="min-w-[720px]">
             {/* Column Headers */}

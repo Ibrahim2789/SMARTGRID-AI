@@ -20,7 +20,6 @@ import {
   FlaskConical,
   Calendar,
   BookOpen,
-  AlertCircle,
   Lock,
   Sparkles,
   Sliders,
@@ -32,7 +31,18 @@ import {
 import { DataImportWizard } from './DataImportWizard';
 import { UniversityOnboardingModal } from './UniversityOnboardingModal';
 import { showAppPopup } from './ToastPopupHost';
-import { PageSkeleton, InlineButtonLoader } from './loading';
+import { PageSkeleton } from './loading';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Checkbox,
+  IconButton,
+  PageHeader,
+  SegmentedTabs,
+  Switch
+} from './ui';
 import {
   AuthenticatedVotingUser,
   getStoredUser,
@@ -591,50 +601,48 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
   if (!isAdmin) {
     return (
       <div className="space-y-8">
-        <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-[#E4E2DA]">
-          <div className="space-y-2">
-            <h1 className="font-serif-editorial text-3xl sm:text-4xl text-[#171717] tracking-tight">
-              Academic Configuration
-            </h1>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('timetables')}
-            className="btn-secondary text-xs h-10 px-4 shrink-0"
-          >
-            <Calendar className="w-3.5 h-3.5" />
-            <span>Back to My Timetable</span>
-          </button>
-        </header>
-
-        <div className="sf-card-white p-8 max-w-2xl space-y-5">
-          <div className="w-11 h-11 rounded-2xl bg-[#F2D8FA] border border-[#DFB9EC] flex items-center justify-center text-[#171717]">
-            <Lock className="w-5 h-5" />
-          </div>
-          <div className="space-y-2">
-            <h2 className="font-serif-editorial text-2xl text-[#171717]">
-              Administrator Access Required
-            </h2>
-            <p className="text-xs sm:text-sm text-[#77766F] leading-relaxed">
-              You are currently signed in as <strong className="text-[#171717]">{currentUser?.name}</strong> ({currentUser?.role}). Only authorized university administrators (<strong className="text-[#171717]">Registrar</strong> or <strong className="text-[#171717]">Admin</strong>) can access and modify the university’s Academic Configuration.
-            </p>
-          </div>
-
-          <div className="p-4 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] space-y-1.5 text-xs">
-            <div className="font-semibold text-[#171717]">Current Saved Academic Structure:</div>
-            <div className="font-mono-tabular text-[#77766F]">{livePreview.summaryText}</div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3 pt-2">
-            <button
-              type="button"
-              onClick={() => onNavigate('home')}
-              className="btn-secondary text-xs h-10 px-4"
+        <PageHeader
+          kicker={institutionName}
+          title="Academic Configuration"
+          subtitle="Institutional operating hours, slot timings, academic calendar, and scheduling policy."
+          actions={
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => onNavigate('timetables')}
+              leftIcon={<Calendar className="w-3.5 h-3.5" />}
             >
-              <span>Return to Dashboard</span>
-            </button>
+              Back to My Timetable
+            </Button>
+          }
+        />
+
+        <Card className="max-w-2xl" padding="lg">
+          <div className="space-y-5">
+            <div className="w-11 h-11 rounded-2xl bg-[#dddcff] border border-[#5300ff]/20 flex items-center justify-center text-[#062b42]">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div className="space-y-2">
+              <h2 className="font-serif-editorial text-2xl text-[#062b42]">
+                Administrator Access Required
+              </h2>
+              <p className="text-xs sm:text-sm text-[#062b42]/70 leading-relaxed">
+                You are currently signed in as <strong className="text-[#062b42]">{currentUser?.name}</strong> ({currentUser?.role}). Only authorized university administrators (<strong className="text-[#062b42]">Registrar</strong> or <strong className="text-[#062b42]">Admin</strong>) can access and modify the university’s Academic Configuration.
+              </p>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-[#fcf7f1] border border-[#062b42]/12 space-y-1.5 text-xs">
+              <div className="font-semibold text-[#062b42]">Current Saved Academic Structure:</div>
+              <div className="font-mono-tabular text-[#062b42]/68">{livePreview.summaryText}</div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <Button variant="secondary" size="sm" onClick={() => onNavigate('home')}>
+                Return to Dashboard
+              </Button>
+            </div>
           </div>
-        </div>
+        </Card>
       </div>
     );
   }
@@ -646,100 +654,74 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
   return (
     <div className="space-y-6 pb-8">
       {/* 1. CLEAN PAGE HEADER */}
-      <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-[#E4E2DA]">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2 text-xs text-[#77766F]">
-            <span>{institutionName}</span>
-            <span>·</span>
-            <span className="font-mono-tabular">{livePreview.operatingHoursLabel}</span>
-            <span>·</span>
-            <span className="font-mono-tabular">{livePreview.slots.length} daily slots</span>
+      <PageHeader
+        kicker={`${institutionName} · ${livePreview.operatingHoursLabel} · ${livePreview.slots.length} daily slots`}
+        title="Academic Configuration"
+        subtitle="Configure university operating windows, lecture and lab durations, Friday Jummah rules, semesters, and scheduling policy."
+        actions={
+          <div className="flex items-center gap-2.5 shrink-0">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={isResettingConfig || isSavingConfig}
+              loading={isResettingConfig}
+              loadingText="Resetting..."
+              onClick={handleResetToDefaults}
+              leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
+            >
+              Reset Defaults
+            </Button>
+
+            <Button
+              variant="primary"
+              fillStyle="filled"
+              size="sm"
+              disabled={!liveValidation.valid || isSavingConfig || isResettingConfig}
+              loading={isSavingConfig}
+              loadingText="Saving..."
+              onClick={() => handleSaveConfiguration()}
+              leftIcon={<Sparkles className="w-3.5 h-3.5" />}
+            >
+              Save Changes
+            </Button>
           </div>
-          <h1 className="font-serif-editorial text-3xl sm:text-4xl text-[#171717] tracking-tight">
-            Academic Configuration
-          </h1>
-        </div>
-
-        <div className="flex items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            disabled={isResettingConfig || isSavingConfig}
-            onClick={handleResetToDefaults}
-            className="btn-secondary text-xs h-9 px-3.5 whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <InlineButtonLoader loading={isResettingConfig} loadingText="Resetting...">
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset Defaults</span>
-            </InlineButtonLoader>
-          </button>
-
-          <button
-            type="button"
-            disabled={!liveValidation.valid || isSavingConfig || isResettingConfig}
-            onClick={() => handleSaveConfiguration()}
-            className="btn-primary text-xs h-9 px-4 whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <InlineButtonLoader loading={isSavingConfig} loadingText="Saving...">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Save Changes</span>
-            </InlineButtonLoader>
-          </button>
-        </div>
-      </header>
+        }
+      />
 
       {/* Validation Error Banner */}
       {(timingValidationErrors.length > 0 || !liveValidation.valid) && (
-        <div className="p-4 rounded-2xl bg-[#FDE8E8] border border-[#F5B7B7] space-y-1.5">
-          <div className="flex items-center gap-2 text-xs font-bold text-[#8A1C1C]">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>Configuration Conflict</span>
-          </div>
-          <ul className="list-disc list-inside text-xs text-[#8A1C1C] space-y-0.5">
+        <Alert variant="error" title="Configuration Conflict">
+          <ul className="list-disc list-inside space-y-0.5 mt-1">
             {(timingValidationErrors.length > 0 ? timingValidationErrors : liveValidation.errors).map(
               (err, i) => (
                 <li key={i}>{err}</li>
               )
             )}
           </ul>
-        </div>
+        </Alert>
       )}
 
       {/* 2. SECTION NAVIGATION TABS */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="inline-flex items-center p-1 rounded-xl bg-[#EDEAE0] border border-[#E4E2DA] self-start">
-          {[
-            { id: 'timings' as const, label: 'Timings & Breaks', icon: Clock },
-            {
-              id: 'calendar' as const,
-              label: `Academic Calendar (${store.terms.length})`,
-              icon: Calendar
-            },
-            { id: 'policy' as const, label: 'Policy & Tools', icon: Building2 }
-          ].map(tab => {
-            const Icon = tab.icon;
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`h-8 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  isActive
-                    ? 'bg-[#171717] text-white'
-                    : 'text-[#57564F] hover:text-[#171717]'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        <SegmentedTabs
+          value={activeTab}
+          onChange={id => setActiveTab(id as ConfigTab)}
+          layoutId="academic-config-tabs"
+          items={[
+            { id: 'timings', label: 'Timings & Breaks' },
+            { id: 'calendar', label: 'Academic Calendar', badge: store.terms.length },
+            { id: 'policy', label: 'Policy & Tools' }
+          ]}
+        />
 
-        <div className="text-xs text-[#77766F] font-mono-tabular">
-          Active Policy: <strong className="text-[#171717]">{currentPolicy === 'whole_university' ? 'Whole-University' : 'Department-Wise'}</strong>
-          {' · '}
-          {activeTermsList.length} active {activeTermsList.length === 1 ? 'term' : 'terms'}
+        <div className="flex items-center gap-2 text-xs text-[#062b42]/70 font-mono-tabular">
+          <Badge tone="navy">
+            {currentPolicy === 'whole_university' ? 'Whole-University' : 'Department-Wise'}
+          </Badge>
+          <span>·</span>
+          <span>
+            {activeTermsList.length} active {activeTermsList.length === 1 ? 'term' : 'terms'}
+          </span>
         </div>
       </div>
 
@@ -749,350 +731,321 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
       {activeTab === 'timings' && (
         <div className="space-y-6">
           {/* Quick Presets Bar */}
-          <div className="sf-card-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-            <span className="text-xs font-semibold text-[#171717]">Quick Schedule Presets</span>
-            <div className="flex flex-wrap items-center gap-2">
-              {TIMING_PRESETS.map(preset => (
-                <button
-                  key={preset.label}
-                  type="button"
-                  onClick={() => applyTimingPreset(preset)}
-                  className="px-3 py-1.5 rounded-lg bg-[#F7F6EF] hover:bg-[#EDEAE0] border border-[#E4E2DA] text-xs font-medium text-[#171717] transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  {preset.label}
-                </button>
-              ))}
+          <Card padding="sm">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs font-semibold text-[#062b42]">Quick Schedule Presets</span>
+              <div className="flex flex-wrap items-center gap-2">
+                {TIMING_PRESETS.map(preset => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => applyTimingPreset(preset)}
+                    className="px-3 py-1.5 rounded-xl bg-[#fcf7f1] hover:bg-[#f3e6d6] border border-[#062b42]/14 text-xs font-medium text-[#062b42] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          </Card>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             {/* LEFT 7 COLUMNS: UNIFIED TIMING CONTROLS (IN LOGICAL ORDER) */}
             <div className="lg:col-span-7 space-y-6">
               {/* SECTION 1: OPERATING HOURS & WORKING DAYS */}
-              <section className="sf-card-white p-6 space-y-5">
-                <div className="flex items-center justify-between gap-3 border-b border-[#E4E2DA] pb-3.5">
-                  <div className="flex items-center gap-2">
-                    <Clock className="w-4 h-4 text-[#171717]" />
-                    <h2 className="font-serif-editorial text-xl text-[#171717]">
-                      Operating Hours &amp; Days
-                    </h2>
-                  </div>
-                  <span className="font-mono-tabular text-xs font-semibold text-[#57564F]">
+              <Card
+                title={
+                  <span className="inline-flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-[#ff4a22]" />
+                    <span>Operating Hours &amp; Days</span>
+                  </span>
+                }
+                action={
+                  <span className="font-mono-tabular text-xs font-semibold text-[#062b42]/68">
                     {livePreview.operatingHoursLabel}
                   </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                      Opening Time
-                    </label>
-                    <input
-                      type="time"
-                      value={dayStartTime}
-                      onChange={e => {
-                        setTimingValidationErrors([]);
-                        setDayStartTime(e.target.value);
-                      }}
-                      className="input-field h-10 text-xs font-mono-tabular"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                      Closing Time
-                    </label>
-                    <input
-                      type="time"
-                      value={dayEndTime}
-                      onChange={e => {
-                        setTimingValidationErrors([]);
-                        setDayEndTime(e.target.value);
-                      }}
-                      className="input-field h-10 text-xs font-mono-tabular"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-[#171717]">Working Days</span>
-                    <span className="font-mono-tabular text-[#77766F]">
-                      {workingDays.length} days selected
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
-                    {ALL_WEEK_DAYS.map(day => {
-                      const active = workingDays.includes(day.code);
-                      return (
-                        <button
-                          key={day.code}
-                          type="button"
-                          onClick={() => handleToggleWorkingDay(day.code)}
-                          className={`h-9 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                            active
-                              ? 'bg-[#171717] text-white border-[#171717]'
-                              : 'bg-white text-[#77766F] border-[#E4E2DA] hover:text-[#171717]'
-                          }`}
-                        >
-                          {day.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </section>
-
-              {/* SECTION 2: LECTURES, BREAKS & LABS IN ONE CLEAN HAIRLINE SHEET */}
-              <section className="sf-card-white divide-y divide-[#E4E2DA] overflow-hidden">
-                {/* 1. Lecture Duration */}
-                <div className="p-6 space-y-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                      <BookOpen className="w-4 h-4 text-[#171717]" />
-                      <h2 className="font-serif-editorial text-xl text-[#171717]">
-                        Lecture Duration
-                      </h2>
-                    </div>
-                    <span className="font-mono-tabular text-xs font-semibold text-[#57564F]">
-                      {periodLengthMinutes} min / slot
-                    </span>
-                  </div>
-
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                    <div className="input-group-field h-10 px-3 gap-2 sm:w-44 shrink-0">
+                }
+              >
+                <div className="space-y-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                        Opening Time
+                      </label>
                       <input
-                        type="number"
-                        min={20}
-                        max={240}
-                        step={5}
-                        value={periodLengthMinutes}
+                        type="time"
+                        value={dayStartTime}
                         onChange={e => {
                           setTimingValidationErrors([]);
-                          setPeriodLengthMinutes(Math.max(1, parseInt(e.target.value, 10) || 50));
+                          setDayStartTime(e.target.value);
                         }}
-                        className="text-xs font-mono-tabular font-semibold"
+                        className="input-field h-10 text-xs font-mono-tabular"
                       />
-                      <span className="text-[11px] font-mono-tabular text-[#77766F] shrink-0">
-                        min
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                        Closing Time
+                      </label>
+                      <input
+                        type="time"
+                        value={dayEndTime}
+                        onChange={e => {
+                          setTimingValidationErrors([]);
+                          setDayEndTime(e.target.value);
+                        }}
+                        className="input-field h-10 text-xs font-mono-tabular"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-[#062b42]">Working Days</span>
+                      <span className="font-mono-tabular text-[#062b42]/65">
+                        {workingDays.length} days selected
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
+                      {ALL_WEEK_DAYS.map(day => {
+                        const active = workingDays.includes(day.code);
+                        return (
+                          <button
+                            key={day.code}
+                            type="button"
+                            onClick={() => handleToggleWorkingDay(day.code)}
+                            className={`h-9 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42]'
+                                : 'bg-[#fcf7f1] text-[#062b42]/68 border-[#062b42]/14 hover:border-[#062b42]/35 hover:text-[#062b42]'
+                            }`}
+                          >
+                            {day.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </Card>
+
+              {/* SECTION 2: LECTURES, BREAKS & LABS IN ONE CLEAN HAIRLINE SHEET */}
+              <Card padding="none">
+                <div className="divide-y divide-[#062b42]/10">
+                  {/* 1. Lecture Duration */}
+                  <div className="p-6 space-y-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <BookOpen className="w-4 h-4 text-[#ff4a22]" />
+                        <h2 className="font-serif-editorial text-xl text-[#062b42]">
+                          Lecture Duration
+                        </h2>
+                      </div>
+                      <span className="font-mono-tabular text-xs font-semibold text-[#062b42]/70">
+                        {periodLengthMinutes} min / slot
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap gap-1.5">
-                      {[45, 50, 60, 75, 90].map(mins => (
-                        <button
-                          key={mins}
-                          type="button"
-                          onClick={() => {
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                      <div className="flex items-center h-10 px-3.5 gap-2 sm:w-44 shrink-0 rounded-2xl border border-[#062b42]/18 bg-[#fcf7f1] focus-within:bg-white focus-within:border-[#ff4a22]">
+                        <input
+                          type="number"
+                          min={20}
+                          max={240}
+                          step={5}
+                          value={periodLengthMinutes}
+                          onChange={e => {
                             setTimingValidationErrors([]);
-                            setPeriodLengthMinutes(mins);
+                            setPeriodLengthMinutes(Math.max(1, parseInt(e.target.value, 10) || 50));
                           }}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-mono-tabular transition-colors cursor-pointer ${
-                            periodLengthMinutes === mins
-                              ? 'bg-[#171717] text-white font-semibold'
-                              : 'bg-[#F7F6EF] hover:bg-[#EDEAE0] text-[#171717] border border-[#E4E2DA]'
-                          }`}
-                        >
-                          {mins}m
-                        </button>
-                      ))}
+                          className="w-full bg-transparent text-xs font-mono-tabular font-semibold text-[#062b42] focus:outline-none"
+                        />
+                        <span className="text-[11px] font-mono-tabular text-[#062b42]/55 shrink-0">
+                          min
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {[45, 50, 60, 75, 90].map(mins => (
+                          <button
+                            key={mins}
+                            type="button"
+                            onClick={() => {
+                              setTimingValidationErrors([]);
+                              setPeriodLengthMinutes(mins);
+                            }}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-mono-tabular transition-colors cursor-pointer border ${
+                              periodLengthMinutes === mins
+                                ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42] font-semibold'
+                                : 'bg-[#fcf7f1] hover:bg-[#f3e6d6] text-[#062b42] border-[#062b42]/14'
+                            }`}
+                          >
+                            {mins}m
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                {/* 2. Inter-Class Break */}
-                <div className="p-6 space-y-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <h2 className="font-serif-editorial text-xl text-[#171717]">
+                  {/* 2. Inter-Class Break */}
+                  <div className="p-6 space-y-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <h2 className="font-serif-editorial text-xl text-[#062b42]">
                         Inter-Class Break
                       </h2>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTimingValidationErrors([]);
-                        setShortBreakEnabled(!shortBreakEnabled);
-                      }}
-                      className={`w-10 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer shrink-0 ${
-                        shortBreakEnabled ? 'bg-[#171717]' : 'bg-[#D6D3C9]'
-                      }`}
-                      aria-label="Toggle inter-class break"
-                    >
-                      <div
-                        className={`bg-white w-4 h-4 rounded-full transition-transform ${
-                          shortBreakEnabled ? 'translate-x-4' : 'translate-x-0'
-                        }`}
+                      <Switch
+                        checked={shortBreakEnabled}
+                        onChange={next => {
+                          setTimingValidationErrors([]);
+                          setShortBreakEnabled(next);
+                        }}
                       />
-                    </button>
-                  </div>
-
-                  {shortBreakEnabled && (
-                    <div className="space-y-4">
-                      <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                        <div className="input-group-field h-10 px-3 gap-2 sm:w-44 shrink-0">
-                          <input
-                            type="number"
-                            min={0}
-                            max={60}
-                            step={5}
-                            value={shortBreakMinutes}
-                            onChange={e => {
-                              setTimingValidationErrors([]);
-                              setShortBreakMinutes(Math.max(0, parseInt(e.target.value, 10) || 0));
-                            }}
-                            className="text-xs font-mono-tabular font-semibold"
-                          />
-                          <span className="text-[11px] font-mono-tabular text-[#77766F] shrink-0">
-                            min
-                          </span>
-                        </div>
-
-                        <div className="flex flex-wrap gap-1.5">
-                          {[5, 10, 15, 20].map(mins => (
-                            <button
-                              key={mins}
-                              type="button"
-                              onClick={() => {
-                                setTimingValidationErrors([]);
-                                setShortBreakMinutes(mins);
-                              }}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-mono-tabular transition-colors cursor-pointer ${
-                                shortBreakMinutes === mins
-                                  ? 'bg-[#171717] text-white font-semibold'
-                                  : 'bg-[#F7F6EF] hover:bg-[#EDEAE0] text-[#171717] border border-[#E4E2DA]'
-                              }`}
-                            >
-                              {mins}m
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-3 pt-1">
-                        <span className="text-xs text-[#57564F]">
-                          Include break after final slot ({periodLengthMinutes + shortBreakMinutes}m cycle)
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setIncludeBreakAfterLastSlot(!includeBreakAfterLastSlot)}
-                          className={`w-10 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer shrink-0 ${
-                            includeBreakAfterLastSlot ? 'bg-[#171717]' : 'bg-[#D6D3C9]'
-                          }`}
-                          aria-label="Toggle break after final slot"
-                        >
-                          <div
-                            className={`bg-white w-4 h-4 rounded-full transition-transform ${
-                              includeBreakAfterLastSlot ? 'translate-x-4' : 'translate-x-0'
-                            }`}
-                          />
-                        </button>
-                      </div>
                     </div>
-                  )}
-                </div>
 
-                {/* 3. Midday / Lunch Break */}
-                <div className="p-6 space-y-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                      <Coffee className="w-4 h-4 text-[#171717]" />
-                      <div>
-                        <h2 className="font-serif-editorial text-xl text-[#171717]">
-                          Midday / Lunch Break
-                        </h2>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTimingValidationErrors([]);
-                        setMiddayBreakEnabled(!middayBreakEnabled);
-                      }}
-                      className={`w-10 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer shrink-0 ${
-                        middayBreakEnabled ? 'bg-[#171717]' : 'bg-[#D6D3C9]'
-                      }`}
-                      aria-label="Toggle midday break"
-                    >
-                      <div
-                        className={`bg-white w-4 h-4 rounded-full transition-transform ${
-                          middayBreakEnabled ? 'translate-x-4' : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  {middayBreakEnabled ? (
-                    <div className="space-y-4">
-                      <div className="inline-flex items-center p-1 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA]">
-                        <button
-                          type="button"
-                          onClick={() => setMiddayBreakMode('fixed')}
-                          className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                            middayBreakMode === 'fixed'
-                              ? 'bg-[#171717] text-white'
-                              : 'text-[#57564F] hover:text-[#171717]'
-                          }`}
-                        >
-                          Fixed Start Time
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setMiddayBreakMode('auto')}
-                          className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                            middayBreakMode === 'auto'
-                              ? 'bg-[#171717] text-white'
-                              : 'text-[#57564F] hover:text-[#171717]'
-                          }`}
-                        >
-                          Auto ({livePreview.middayBreak.startTime24})
-                        </button>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
-                        <div>
-                          <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                            Start Time ({livePreview.middayBreak.timeRangeLabel})
-                          </label>
-                          <input
-                            type="time"
-                            disabled={middayBreakMode === 'auto'}
-                            value={
-                              middayBreakMode === 'auto'
-                                ? livePreview.middayBreak.startTime24
-                                : middayBreakStartTime
-                            }
-                            onChange={e => {
-                              setTimingValidationErrors([]);
-                              setMiddayBreakStartTime(e.target.value);
-                            }}
-                            className="input-field h-10 text-xs font-mono-tabular disabled:opacity-60"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                            Break Duration
-                          </label>
-                          <div className="input-group-field h-10 px-3 gap-2">
+                    {shortBreakEnabled && (
+                      <div className="space-y-4">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                          <div className="flex items-center h-10 px-3.5 gap-2 sm:w-44 shrink-0 rounded-2xl border border-[#062b42]/18 bg-[#fcf7f1] focus-within:bg-white focus-within:border-[#ff4a22]">
                             <input
                               type="number"
-                              min={15}
-                              max={180}
-                              step={15}
-                              value={middayBreakDurationMinutes}
+                              min={0}
+                              max={60}
+                              step={5}
+                              value={shortBreakMinutes}
                               onChange={e => {
                                 setTimingValidationErrors([]);
-                                setMiddayBreakDurationMinutes(
-                                  Math.max(15, parseInt(e.target.value, 10) || 60)
-                                );
+                                setShortBreakMinutes(Math.max(0, parseInt(e.target.value, 10) || 0));
                               }}
-                              className="text-xs font-mono-tabular font-semibold"
+                              className="w-full bg-transparent text-xs font-mono-tabular font-semibold text-[#062b42] focus:outline-none"
                             />
-                            <span className="text-[11px] font-mono-tabular text-[#77766F] shrink-0">
+                            <span className="text-[11px] font-mono-tabular text-[#062b42]/55 shrink-0">
                               min
                             </span>
                           </div>
+
+                          <div className="flex flex-wrap gap-1.5">
+                            {[5, 10, 15, 20].map(mins => (
+                              <button
+                                key={mins}
+                                type="button"
+                                onClick={() => {
+                                  setTimingValidationErrors([]);
+                                  setShortBreakMinutes(mins);
+                                }}
+                                className={`px-3 py-1.5 rounded-xl text-xs font-mono-tabular transition-colors cursor-pointer border ${
+                                  shortBreakMinutes === mins
+                                    ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42] font-semibold'
+                                    : 'bg-[#fcf7f1] hover:bg-[#f3e6d6] text-[#062b42] border-[#062b42]/14'
+                                }`}
+                              >
+                                {mins}m
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-3 pt-1">
+                          <span className="text-xs text-[#062b42]/70">
+                            Include break after final slot ({periodLengthMinutes + shortBreakMinutes}m cycle)
+                          </span>
+                          <Switch
+                            checked={includeBreakAfterLastSlot}
+                            onChange={setIncludeBreakAfterLastSlot}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 3. Midday / Lunch Break */}
+                  <div className="p-6 space-y-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <Coffee className="w-4 h-4 text-[#ff4a22]" />
+                        <h2 className="font-serif-editorial text-xl text-[#062b42]">
+                          Midday / Lunch Break
+                        </h2>
+                      </div>
+                      <Switch
+                        checked={middayBreakEnabled}
+                        onChange={next => {
+                          setTimingValidationErrors([]);
+                          setMiddayBreakEnabled(next);
+                        }}
+                      />
+                    </div>
+
+                    {middayBreakEnabled ? (
+                      <div className="space-y-4">
+                        <div className="inline-flex items-center p-1 rounded-2xl bg-[#f3e6d6] border border-[#062b42]/12">
+                          <button
+                            type="button"
+                            onClick={() => setMiddayBreakMode('fixed')}
+                            className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                              middayBreakMode === 'fixed'
+                                ? 'bg-[#062b42] text-[#f9f0e5]'
+                                : 'text-[#062b42]/70 hover:text-[#062b42]'
+                            }`}
+                          >
+                            Fixed Start Time
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMiddayBreakMode('auto')}
+                            className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                              middayBreakMode === 'auto'
+                                ? 'bg-[#062b42] text-[#f9f0e5]'
+                                : 'text-[#062b42]/70 hover:text-[#062b42]'
+                            }`}
+                          >
+                            Auto ({livePreview.middayBreak.startTime24})
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+                          <div>
+                            <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                              Start Time ({livePreview.middayBreak.timeRangeLabel})
+                            </label>
+                            <input
+                              type="time"
+                              disabled={middayBreakMode === 'auto'}
+                              value={
+                                middayBreakMode === 'auto'
+                                  ? livePreview.middayBreak.startTime24
+                                  : middayBreakStartTime
+                              }
+                              onChange={e => {
+                                setTimingValidationErrors([]);
+                                setMiddayBreakStartTime(e.target.value);
+                              }}
+                              className="input-field h-10 text-xs font-mono-tabular disabled:opacity-60"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                              Break Duration
+                            </label>
+                            <div className="flex items-center h-10 px-3.5 gap-2 rounded-2xl border border-[#062b42]/18 bg-[#fcf7f1] focus-within:bg-white focus-within:border-[#ff4a22]">
+                              <input
+                                type="number"
+                                min={15}
+                                max={180}
+                                step={15}
+                                value={middayBreakDurationMinutes}
+                                onChange={e => {
+                                  setTimingValidationErrors([]);
+                                  setMiddayBreakDurationMinutes(
+                                    Math.max(15, parseInt(e.target.value, 10) || 60)
+                                  );
+                                }}
+                                className="w-full bg-transparent text-xs font-mono-tabular font-semibold text-[#062b42] focus:outline-none"
+                              />
+                              <span className="text-[11px] font-mono-tabular text-[#062b42]/55 shrink-0">
+                                min
+                              </span>
+                            </div>
                           <div className="flex flex-wrap gap-1.5 mt-2">
                             {[30, 45, 60, 90].map(mins => (
                               <button
@@ -1102,10 +1055,10 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                                   setTimingValidationErrors([]);
                                   setMiddayBreakDurationMinutes(mins);
                                 }}
-                                className={`px-2.5 py-1 rounded-md text-[11px] font-mono-tabular cursor-pointer ${
+                                className={`px-2.5 py-1 rounded-xl text-[11px] font-mono-tabular cursor-pointer border transition-colors ${
                                   middayBreakDurationMinutes === mins
-                                    ? 'bg-[#171717] text-white font-semibold'
-                                    : 'bg-[#F7F6EF] text-[#171717] border border-[#E4E2DA]'
+                                    ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42] font-semibold'
+                                    : 'bg-[#fcf7f1] text-[#062b42] border-[#062b42]/14 hover:bg-[#f3e6d6]'
                                 }`}
                               >
                                 {mins}m
@@ -1116,7 +1069,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                       </div>
                     </div>
                   ) : (
-                    <p className="text-xs text-[#77766F]">
+                    <p className="text-xs text-[#062b42]/65">
                       Disabled — continuous slots from {dayStartTime} to {dayEndTime}.
                     </p>
                   )}
@@ -1126,18 +1079,18 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                 <div className="p-6 space-y-4">
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
-                      <FlaskConical className="w-4 h-4 text-[#171717]" />
-                      <h2 className="font-serif-editorial text-xl text-[#171717]">
+                      <FlaskConical className="w-4 h-4 text-[#ff4a22]" />
+                      <h2 className="font-serif-editorial text-xl text-[#062b42]">
                         Laboratory Duration
                       </h2>
                     </div>
-                    <span className="font-mono-tabular text-xs font-semibold text-[#57564F]">
+                    <span className="font-mono-tabular text-xs font-semibold text-[#062b42]/70">
                       {labDurationMinutes}m ({labHoursEquivalent}h · {livePreview.labSpanSlots} merged slots)
                     </span>
                   </div>
 
                   <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                    <div className="input-group-field h-10 px-3 gap-2 sm:w-44 shrink-0">
+                    <div className="flex items-center h-10 px-3.5 gap-2 sm:w-44 shrink-0 rounded-2xl border border-[#062b42]/18 bg-[#fcf7f1] focus-within:bg-white focus-within:border-[#ff4a22]">
                       <input
                         type="number"
                         min={periodLengthMinutes}
@@ -1150,9 +1103,9 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                             Math.max(periodLengthMinutes, parseInt(e.target.value, 10) || 180)
                           );
                         }}
-                        className="text-xs font-mono-tabular font-semibold"
+                        className="w-full bg-transparent text-xs font-mono-tabular font-semibold text-[#062b42] focus:outline-none"
                       />
-                      <span className="text-[11px] font-mono-tabular text-[#77766F] shrink-0">
+                      <span className="text-[11px] font-mono-tabular text-[#062b42]/55 shrink-0">
                         min
                       </span>
                     </div>
@@ -1170,10 +1123,10 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                             setTimingValidationErrors([]);
                             setLabDurationMinutes(opt.mins);
                           }}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-mono-tabular transition-colors cursor-pointer ${
+                          className={`px-3 py-1.5 rounded-xl text-xs font-mono-tabular transition-colors cursor-pointer border ${
                             labDurationMinutes === opt.mins
-                              ? 'bg-[#171717] text-white font-semibold'
-                              : 'bg-[#F7F6EF] hover:bg-[#EDEAE0] text-[#171717] border border-[#E4E2DA]'
+                              ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42] font-semibold'
+                              : 'bg-[#fcf7f1] hover:bg-[#f3e6d6] text-[#062b42] border-[#062b42]/14'
                           }`}
                         >
                           {opt.label}
@@ -1183,646 +1136,631 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                   </div>
 
                   {livePreview.continuousLabBlocks.length > 0 && (
-                    <div className="text-xs text-[#57564F] font-mono-tabular pt-1">
+                    <div className="text-xs text-[#062b42]/70 font-mono-tabular pt-1">
                       Continuous Lab Windows:{' '}
                       {livePreview.continuousLabBlocks.map((block, idx) => (
                         <span key={block.startPeriod}>
-                          <strong className="text-[#171717]">{block.session}</strong> {block.continuousLabel}
+                          <strong className="text-[#062b42]">{block.session}</strong> {block.continuousLabel}
                           {idx < livePreview.continuousLabBlocks.length - 1 ? ' · ' : ''}
                         </span>
                       ))}
                     </div>
                   )}
 
-                  <div className="pt-3 border-t border-[#E4E2DA] flex items-center justify-between gap-3">
+                  <div className="pt-3 border-t border-[#062b42]/10 flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-xs font-semibold text-[#171717]">
+                      <div className="text-xs font-semibold text-[#062b42]">
                         Allow Split Laboratory Sessions (e.g. 1.5h + 1.5h)
                       </div>
-                      <p className="text-[11px] text-[#77766F] mt-0.5">
+                      <p className="text-[11px] text-[#062b42]/65 mt-0.5">
                         {labSplitAllowed
                           ? 'Splits labs when allowed by course'
                           : 'Single continuous lab block'}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
+                    <Switch
+                      checked={labSplitAllowed}
+                      onChange={next => {
                         setTimingValidationErrors([]);
-                        setLabSplitAllowed(!labSplitAllowed);
+                        setLabSplitAllowed(next);
                       }}
-                      className={`w-10 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer shrink-0 ${
-                        labSplitAllowed ? 'bg-[#171717]' : 'bg-[#D6D3C9]'
-                      }`}
-                      aria-label="Toggle split laboratory sessions"
-                    >
-                      <div
-                        className={`bg-white w-4 h-4 rounded-full transition-transform ${
-                          labSplitAllowed ? 'translate-x-4' : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
+                    />
                   </div>
                 </div>
-              </section>
+                </div>
+              </Card>
 
               {/* SECTION 3: FRIDAY & JUMMAH PRAYER CONFIGURATION (COMPACT & ALIGNED) */}
-              <section className="sf-card-white divide-y divide-[#E4E2DA] overflow-hidden">
-                {/* Header */}
-                <div className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#F7F6EF]/40">
-                  <div className="flex items-center gap-2.5">
-                    <h2 className="font-serif-editorial text-xl text-[#171717]">
+              <Card padding="none">
+                <div className="divide-y divide-[#062b42]/10">
+                  {/* Header */}
+                  <div className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#fcf7f1]/75">
+                    <h2 className="font-serif-editorial text-xl text-[#062b42]">
                       Friday &amp; Jummah Break
                     </h2>
-                  </div>
-                  <div className="flex items-center gap-3 shrink-0">
-                    <span className="font-mono-tabular text-xs font-semibold text-[#57564F]">
-                      {fridayEnabled ? livePreview.fridaySchedule.operatingHoursLabel : 'Friday Disabled'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTimingValidationErrors([]);
-                        const next = !fridayEnabled;
-                        setFridayEnabled(next);
-                        setWorkingDays(prev =>
-                          next
-                            ? orderWorkingDaysFridayRightmost([...prev, 'Fri'], true)
-                            : orderWorkingDaysFridayRightmost(prev.filter(d => d !== 'Fri'), false)
-                        );
-                        if (!next) setPreviewDayTab('mon_thu');
-                      }}
-                      className={`w-10 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer shrink-0 ${
-                        fridayEnabled ? 'bg-[#171717]' : 'bg-[#D6D3C9]'
-                      }`}
-                      aria-label="Enable Friday scheduling"
-                    >
-                      <div
-                        className={`bg-white w-4 h-4 rounded-full transition-transform ${
-                          fridayEnabled ? 'translate-x-4' : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
-                  </div>
-                </div>
-
-                {!fridayEnabled ? (
-                  <div className="px-6 py-4 text-xs text-[#77766F]">
-                    Friday classes disabled.
-                  </div>
-                ) : (
-                  <div className="p-6 space-y-5">
-                    {/* Row 1: Policy Segmented Bar + Summary */}
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div className="inline-flex flex-wrap items-center p-1 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] w-fit">
-                        {[
-                          { mode: 'jummah_break' as const, label: 'Jummah Break' },
-                          { mode: 'morning_only' as const, label: 'Morning Only' },
-                          { mode: 'standard' as const, label: 'Same as Mon–Thu' }
-                        ].map(opt => {
-                          const selected = fridayMode === opt.mode;
-                          return (
-                            <button
-                              key={opt.mode}
-                              type="button"
-                              onClick={() => {
-                                setTimingValidationErrors([]);
-                                setFridayMode(opt.mode);
-                                if (
-                                  opt.mode === 'morning_only' &&
-                                  (fridayCompressionScope === 'after_jummah' ||
-                                    fridayCompressionScope === 'all_day')
-                                ) {
-                                  setFridayCompressionScope(
-                                    fridayCompressionScope === 'all_day' ? 'before_jummah' : 'none'
-                                  );
-                                }
-                                setPreviewDayTab('friday');
-                              }}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                                selected
-                                  ? 'bg-[#171717] text-white'
-                                  : 'text-[#57564F] hover:text-[#171717]'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      <span className="text-[11px] font-mono-tabular text-[#57564F]">
-                        {fridayMode === 'jummah_break'
-                          ? `Break ${livePreview.fridaySchedule.jummahBreak.timeRangeLabel}`
-                          : fridayMode === 'morning_only'
-                          ? `Closes ${livePreview.fridaySchedule.closingTime24}`
-                          : 'Follows Mon–Thu timings'}
+                    <div className="flex items-center gap-3 shrink-0">
+                      <span className="font-mono-tabular text-xs font-semibold text-[#062b42]/70">
+                        {fridayEnabled ? livePreview.fridaySchedule.operatingHoursLabel : 'Friday Disabled'}
                       </span>
+                      <Switch
+                        checked={fridayEnabled}
+                        onChange={next => {
+                          setTimingValidationErrors([]);
+                          setFridayEnabled(next);
+                          setWorkingDays(prev =>
+                            next
+                              ? orderWorkingDaysFridayRightmost([...prev, 'Fri'], true)
+                              : orderWorkingDaysFridayRightmost(prev.filter(d => d !== 'Fri'), false)
+                          );
+                          if (!next) setPreviewDayTab('mon_thu');
+                        }}
+                      />
                     </div>
+                  </div>
 
-                    {/* Row 2: Aligned Time Grid */}
-                    <div
-                      className={`grid grid-cols-1 sm:grid-cols-2 ${
-                        fridayMode === 'jummah_break' ? 'lg:grid-cols-4' : fridayMode === 'morning_only' ? 'lg:grid-cols-3' : 'lg:grid-cols-2'
-                      } gap-3 items-end`}
-                    >
-                      <div>
-                        <label className="block text-[11px] font-medium text-[#57564F] mb-1">
-                          Friday Opens
-                        </label>
-                        <input
-                          type="time"
-                          value={fridayStartTime}
-                          onChange={e => {
-                            setTimingValidationErrors([]);
-                            setFridayStartTime(e.target.value);
-                            setPreviewDayTab('friday');
-                          }}
-                          className="input-field h-9 text-xs font-mono-tabular"
-                        />
-                      </div>
-
-                      {fridayMode === 'jummah_break' && (
-                        <>
-                          <div>
-                            <label className="block text-[11px] font-medium text-[#57564F] mb-1">
-                              Jummah Starts
-                            </label>
-                            <input
-                              type="time"
-                              value={fridayBreakStartTime}
-                              onChange={e => {
-                                setTimingValidationErrors([]);
-                                setFridayBreakStartTime(e.target.value);
-                                setPreviewDayTab('friday');
-                              }}
-                              className="input-field h-9 text-xs font-mono-tabular"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[11px] font-medium text-[#57564F] mb-1">
-                              Afternoon Resumes
-                            </label>
-                            <input
-                              type="time"
-                              value={fridayBreakEndTime}
-                              onChange={e => {
-                                setTimingValidationErrors([]);
-                                setFridayBreakEndTime(e.target.value);
-                                setPreviewDayTab('friday');
-                              }}
-                              className="input-field h-9 text-xs font-mono-tabular"
-                            />
-                          </div>
-                        </>
-                      )}
-
-                      {fridayMode === 'morning_only' && (
-                        <div>
-                          <label className="block text-[11px] font-medium text-[#57564F] mb-1">
-                            Closing Time
-                          </label>
-                          <input
-                            type="time"
-                            value={fridayClosingTime}
-                            onChange={e => {
-                              setTimingValidationErrors([]);
-                              setFridayClosingTime(e.target.value);
-                              setPreviewDayTab('friday');
-                            }}
-                            className="input-field h-9 text-xs font-mono-tabular"
-                          />
-                        </div>
-                      )}
-
-                      {fridayMode !== 'morning_only' && (
-                        <div>
-                          <label className="block text-[11px] font-medium text-[#57564F] mb-1">
-                            Friday Closes
-                          </label>
-                          <input
-                            type="time"
-                            value={fridayEndTime}
-                            onChange={e => {
-                              setTimingValidationErrors([]);
-                              setFridayEndTime(e.target.value);
-                              setPreviewDayTab('friday');
-                            }}
-                            className="input-field h-9 text-xs font-mono-tabular"
-                          />
-                        </div>
-                      )}
+                  {!fridayEnabled ? (
+                    <div className="px-6 py-4 text-xs text-[#062b42]/65">
+                      Friday classes disabled.
                     </div>
-
-                    {/* Row 3: Quick Presets & Compression Scope */}
-                    {fridayMode !== 'standard' && (
-                      <div className="pt-4 border-t border-[#E4E2DA] space-y-3">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                          <span className="text-xs font-semibold text-[#171717]">
-                            Friday Period Duration Scope
-                          </span>
-                          <div className="flex flex-wrap gap-1.5">
-                            {[
-                              { id: 'none' as const, label: 'Standard Length' },
-                              { id: 'before_jummah' as const, label: 'Before Jummah' },
-                              ...(fridayMode === 'jummah_break'
-                                ? [
-                                    { id: 'after_jummah' as const, label: 'After Jummah' },
-                                    { id: 'all_day' as const, label: 'All Friday' }
-                                  ]
-                                : [])
-                            ].map(scopeOpt => (
+                  ) : (
+                    <div className="p-6 space-y-5">
+                      {/* Row 1: Policy Segmented Bar + Summary */}
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="inline-flex flex-wrap items-center p-1 rounded-2xl bg-[#f3e6d6] border border-[#062b42]/12 w-fit">
+                          {[
+                            { mode: 'jummah_break' as const, label: 'Jummah Break' },
+                            { mode: 'morning_only' as const, label: 'Morning Only' },
+                            { mode: 'standard' as const, label: 'Same as Mon–Thu' }
+                          ].map(opt => {
+                            const selected = fridayMode === opt.mode;
+                            return (
                               <button
-                                key={scopeOpt.id}
+                                key={opt.mode}
                                 type="button"
                                 onClick={() => {
                                   setTimingValidationErrors([]);
-                                  setFridayCompressionScope(scopeOpt.id);
+                                  setFridayMode(opt.mode);
+                                  if (
+                                    opt.mode === 'morning_only' &&
+                                    (fridayCompressionScope === 'after_jummah' ||
+                                      fridayCompressionScope === 'all_day')
+                                  ) {
+                                    setFridayCompressionScope(
+                                      fridayCompressionScope === 'all_day' ? 'before_jummah' : 'none'
+                                    );
+                                  }
                                   setPreviewDayTab('friday');
                                 }}
-                                className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
-                                  fridayCompressionScope === scopeOpt.id
-                                    ? 'bg-[#171717] text-white border-[#171717]'
-                                    : 'bg-white text-[#57564F] border-[#E4E2DA] hover:text-[#171717]'
+                                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                                  selected
+                                    ? 'bg-[#062b42] text-[#f9f0e5]'
+                                    : 'text-[#062b42]/70 hover:text-[#062b42]'
                                 }`}
                               >
-                                {scopeOpt.label}
+                                {opt.label}
                               </button>
-                            ))}
-                          </div>
+                            );
+                          })}
                         </div>
 
-                        {fridayCompressionScope !== 'none' && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        <span className="text-[11px] font-mono-tabular text-[#062b42]/70">
+                          {fridayMode === 'jummah_break'
+                            ? `Break ${livePreview.fridaySchedule.jummahBreak.timeRangeLabel}`
+                            : fridayMode === 'morning_only'
+                            ? `Closes ${livePreview.fridaySchedule.closingTime24}`
+                            : 'Follows Mon–Thu timings'}
+                        </span>
+                      </div>
+
+                      {/* Row 2: Aligned Time Grid */}
+                      <div
+                        className={`grid grid-cols-1 sm:grid-cols-2 ${
+                          fridayMode === 'jummah_break'
+                            ? 'lg:grid-cols-4'
+                            : fridayMode === 'morning_only'
+                            ? 'lg:grid-cols-3'
+                            : 'lg:grid-cols-2'
+                        } gap-3 items-end`}
+                      >
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#062b42]/72 mb-1">
+                            Friday Opens
+                          </label>
+                          <input
+                            type="time"
+                            value={fridayStartTime}
+                            onChange={e => {
+                              setTimingValidationErrors([]);
+                              setFridayStartTime(e.target.value);
+                              setPreviewDayTab('friday');
+                            }}
+                            className="input-field h-9 text-xs font-mono-tabular"
+                          />
+                        </div>
+
+                        {fridayMode === 'jummah_break' && (
+                          <>
                             <div>
-                              <label className="block text-[11px] font-medium text-[#57564F] mb-1">
-                                Friday Lecture Duration
+                              <label className="block text-[11px] font-semibold text-[#062b42]/72 mb-1">
+                                Jummah Starts
                               </label>
-                              <div className="input-group-field h-9 px-3 gap-2">
-                                <input
-                                  type="number"
-                                  min={20}
-                                  max={periodLengthMinutes}
-                                  step={5}
-                                  value={fridayPeriodLengthMinutes}
-                                  onChange={e => {
+                              <input
+                                type="time"
+                                value={fridayBreakStartTime}
+                                onChange={e => {
+                                  setTimingValidationErrors([]);
+                                  setFridayBreakStartTime(e.target.value);
+                                  setPreviewDayTab('friday');
+                                }}
+                                className="input-field h-9 text-xs font-mono-tabular"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-[#062b42]/72 mb-1">
+                                Afternoon Resumes
+                              </label>
+                              <input
+                                type="time"
+                                value={fridayBreakEndTime}
+                                onChange={e => {
+                                  setTimingValidationErrors([]);
+                                  setFridayBreakEndTime(e.target.value);
+                                  setPreviewDayTab('friday');
+                                }}
+                                className="input-field h-9 text-xs font-mono-tabular"
+                              />
+                            </div>
+                          </>
+                        )}
+
+                        {fridayMode === 'morning_only' && (
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[#062b42]/72 mb-1">
+                              Closing Time
+                            </label>
+                            <input
+                              type="time"
+                              value={fridayClosingTime}
+                              onChange={e => {
+                                setTimingValidationErrors([]);
+                                setFridayClosingTime(e.target.value);
+                                setPreviewDayTab('friday');
+                              }}
+                              className="input-field h-9 text-xs font-mono-tabular"
+                            />
+                          </div>
+                        )}
+
+                        {fridayMode !== 'morning_only' && (
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[#062b42]/72 mb-1">
+                              Friday Closes
+                            </label>
+                            <input
+                              type="time"
+                              value={fridayEndTime}
+                              onChange={e => {
+                                setTimingValidationErrors([]);
+                                setFridayEndTime(e.target.value);
+                                setPreviewDayTab('friday');
+                              }}
+                              className="input-field h-9 text-xs font-mono-tabular"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Row 3: Quick Presets & Compression Scope */}
+                      {fridayMode !== 'standard' && (
+                        <div className="pt-4 border-t border-[#062b42]/10 space-y-3">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                            <span className="text-xs font-semibold text-[#062b42]">
+                              Friday Period Duration Scope
+                            </span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {[
+                                { id: 'none' as const, label: 'Standard Length' },
+                                { id: 'before_jummah' as const, label: 'Before Jummah' },
+                                ...(fridayMode === 'jummah_break'
+                                  ? [
+                                      { id: 'after_jummah' as const, label: 'After Jummah' },
+                                      { id: 'all_day' as const, label: 'All Friday' }
+                                    ]
+                                  : [])
+                              ].map(scopeOpt => (
+                                <button
+                                  key={scopeOpt.id}
+                                  type="button"
+                                  onClick={() => {
                                     setTimingValidationErrors([]);
-                                    setFridayPeriodLengthMinutes(
-                                      Math.max(15, parseInt(e.target.value, 10) || 40)
-                                    );
+                                    setFridayCompressionScope(scopeOpt.id);
                                     setPreviewDayTab('friday');
                                   }}
-                                  className="text-xs font-mono-tabular font-semibold"
-                                />
-                                <span className="text-[11px] font-mono-tabular text-[#77766F] shrink-0">
-                                  min
-                                </span>
-                              </div>
+                                  className={`h-8 px-2.5 rounded-xl text-[11px] font-semibold border transition-colors cursor-pointer ${
+                                    fridayCompressionScope === scopeOpt.id
+                                      ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42]'
+                                      : 'bg-[#fcf7f1] text-[#062b42]/70 border-[#062b42]/14 hover:text-[#062b42]'
+                                  }`}
+                                >
+                                  {scopeOpt.label}
+                                </button>
+                              ))}
                             </div>
+                          </div>
 
-                            {shortBreakEnabled && (
+                          {fridayCompressionScope !== 'none' && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                               <div>
-                                <label className="block text-[11px] font-medium text-[#57564F] mb-1">
-                                  Friday Inter-Class Break
+                                <label className="block text-[11px] font-semibold text-[#062b42]/72 mb-1">
+                                  Friday Lecture Duration
                                 </label>
-                                <div className="input-group-field h-9 px-3 gap-2">
+                                <div className="flex items-center h-9 px-3 gap-2 rounded-2xl border border-[#062b42]/18 bg-[#fcf7f1] focus-within:bg-white focus-within:border-[#ff4a22]">
                                   <input
                                     type="number"
-                                    min={0}
-                                    max={30}
+                                    min={20}
+                                    max={periodLengthMinutes}
                                     step={5}
-                                    value={fridayShortBreakMinutes}
+                                    value={fridayPeriodLengthMinutes}
                                     onChange={e => {
                                       setTimingValidationErrors([]);
-                                      setFridayShortBreakMinutes(
-                                        Math.max(0, parseInt(e.target.value, 10) || 0)
+                                      setFridayPeriodLengthMinutes(
+                                        Math.max(15, parseInt(e.target.value, 10) || 40)
                                       );
                                       setPreviewDayTab('friday');
                                     }}
-                                    className="text-xs font-mono-tabular font-semibold"
+                                    className="w-full bg-transparent text-xs font-mono-tabular font-semibold text-[#062b42] focus:outline-none"
                                   />
-                                  <span className="text-[11px] font-mono-tabular text-[#77766F] shrink-0">
+                                  <span className="text-[11px] font-mono-tabular text-[#062b42]/55 shrink-0">
                                     min
                                   </span>
                                 </div>
                               </div>
-                            )}
-                          </div>
-                        )}
 
-                        {livePreview.fridaySchedule.continuousLabBlocks.length > 0 && (
-                          <div className="text-[11px] text-[#57564F] font-mono-tabular">
-                            Friday Labs:{' '}
-                            {livePreview.fridaySchedule.continuousLabBlocks.map((block, idx) => (
-                              <span key={`${block.session}-${block.startPeriod}`}>
-                                <strong className="text-[#171717]">{block.session}</strong>{' '}
-                                {block.continuousLabel}
-                                {idx < livePreview.fridaySchedule.continuousLabBlocks.length - 1
-                                  ? ' · '
-                                  : ''}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Row 4: Compact Department & Batch Eligibility */}
-                    {(store.departments.length > 0 || store.studentGroups.length > 0) && (
-                      <div className="pt-4 border-t border-[#E4E2DA] grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {store.departments.length > 0 && (
-                          <div className="space-y-1.5">
-                            <div className="flex items-center justify-between text-[11px]">
-                              <span className="font-medium text-[#57564F]">
-                                Friday Departments (all if empty)
-                              </span>
-                              {fridayAllowedDepartments.length > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setFridayAllowedDepartments([])}
-                                  className="text-[#171717] underline cursor-pointer"
-                                >
-                                  Allow All
-                                </button>
+                              {shortBreakEnabled && (
+                                <div>
+                                  <label className="block text-[11px] font-semibold text-[#062b42]/72 mb-1">
+                                    Friday Inter-Class Break
+                                  </label>
+                                  <div className="flex items-center h-9 px-3 gap-2 rounded-2xl border border-[#062b42]/18 bg-[#fcf7f1] focus-within:bg-white focus-within:border-[#ff4a22]">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={30}
+                                      step={5}
+                                      value={fridayShortBreakMinutes}
+                                      onChange={e => {
+                                        setTimingValidationErrors([]);
+                                        setFridayShortBreakMinutes(
+                                          Math.max(0, parseInt(e.target.value, 10) || 0)
+                                        );
+                                        setPreviewDayTab('friday');
+                                      }}
+                                      className="w-full bg-transparent text-xs font-mono-tabular font-semibold text-[#062b42] focus:outline-none"
+                                    />
+                                    <span className="text-[11px] font-mono-tabular text-[#062b42]/55 shrink-0">
+                                      min
+                                    </span>
+                                  </div>
+                                </div>
                               )}
                             </div>
-                            <div className="flex flex-wrap gap-1.5">
-                              {store.departments.map(dept => {
-                                const selected =
-                                  fridayAllowedDepartments.includes(dept.code) ||
-                                  fridayAllowedDepartments.includes(dept.id);
-                                return (
-                                  <button
-                                    key={dept.id}
-                                    type="button"
-                                    onClick={() => {
-                                      setFridayAllowedDepartments(prev =>
-                                        prev.includes(dept.code)
-                                          ? prev.filter(x => x !== dept.code && x !== dept.id)
-                                          : [...prev, dept.code]
-                                      );
-                                    }}
-                                    className={`px-2 py-0.5 rounded-md text-[11px] font-mono-tabular border cursor-pointer transition-colors ${
-                                      selected
-                                        ? 'bg-[#171717] text-white border-[#171717]'
-                                        : 'bg-[#F7F6EF] text-[#57564F] border-[#E4E2DA] hover:text-[#171717]'
-                                    }`}
-                                  >
-                                    {dept.code}
-                                  </button>
-                                );
-                              })}
+                          )}
+
+                          {livePreview.fridaySchedule.continuousLabBlocks.length > 0 && (
+                            <div className="text-[11px] text-[#062b42]/70 font-mono-tabular">
+                              Friday Labs:{' '}
+                              {livePreview.fridaySchedule.continuousLabBlocks.map((block, idx) => (
+                                <span key={`${block.session}-${block.startPeriod}`}>
+                                  <strong className="text-[#062b42]">{block.session}</strong>{' '}
+                                  {block.continuousLabel}
+                                  {idx < livePreview.fridaySchedule.continuousLabBlocks.length - 1
+                                    ? ' · '
+                                    : ''}
+                                </span>
+                              ))}
                             </div>
-                          </div>
-                        )}
-
-                        {store.studentGroups.length > 0 && (
-                          <div className="space-y-1.5">
-                            <div className="flex items-center justify-between text-[11px]">
-                              <span className="font-medium text-[#57564F]">
-                                Friday Batches (all if empty)
-                              </span>
-                              {fridayAllowedBatches.length > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setFridayAllowedBatches([])}
-                                  className="text-[#171717] underline cursor-pointer"
-                                >
-                                  Allow All
-                                </button>
-                              )}
-                            </div>
-                            <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
-                              {store.studentGroups.map(grp => {
-                                const selected =
-                                  fridayAllowedBatches.includes(grp.code) ||
-                                  fridayAllowedBatches.includes(grp.id);
-                                return (
-                                  <button
-                                    key={grp.id}
-                                    type="button"
-                                    onClick={() => {
-                                      setFridayAllowedBatches(prev =>
-                                        prev.includes(grp.code)
-                                          ? prev.filter(x => x !== grp.code && x !== grp.id)
-                                          : [...prev, grp.code]
-                                      );
-                                    }}
-                                    className={`px-2 py-0.5 rounded-md text-[11px] font-mono-tabular border cursor-pointer transition-colors ${
-                                      selected
-                                        ? 'bg-[#171717] text-white border-[#171717]'
-                                        : 'bg-[#F7F6EF] text-[#57564F] border-[#E4E2DA] hover:text-[#171717]'
-                                    }`}
-                                  >
-                                    {grp.code}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </section>
-
-              {/* BOTTOM ACTION BAR AT END OF TIMINGS FLOW */}
-              <div className="sf-card-white px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="text-xs text-[#57564F]">
-                  <span className="font-semibold text-[#171717]">Ready to apply?</span>{' '}
-                  <span className="font-mono-tabular">
-                    {livePreview.slots.length} Mon–Thu slots
-                    {workingDays.includes('Fri')
-                      ? ` · ${livePreview.fridaySchedule.slots.length} Friday slots`
-                      : ''}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2.5 shrink-0">
-                  <button
-                    type="button"
-                    disabled={isResettingConfig || isSavingConfig}
-                    onClick={handleResetToDefaults}
-                    className="btn-secondary text-xs h-9 px-3.5 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    <InlineButtonLoader loading={isResettingConfig} loadingText="Resetting...">
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Reset Defaults</span>
-                    </InlineButtonLoader>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!liveValidation.valid || isSavingConfig || isResettingConfig}
-                    onClick={() => handleSaveConfiguration()}
-                    className="btn-primary text-xs h-9 px-4 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    <InlineButtonLoader loading={isSavingConfig} loadingText="Saving...">
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>Save Changes</span>
-                    </InlineButtonLoader>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* RIGHT 5 COLUMNS: LIVE DAILY SLOT BREAKDOWN TIMELINE */}
-            <aside className="lg:col-span-5 lg:sticky lg:top-6 sf-card-white overflow-hidden">
-              <div className="px-5 py-4 border-b border-[#E4E2DA] bg-[#F7F6EF]/60 flex items-center justify-between gap-3">
-                <div>
-                  <h2 className="font-serif-editorial text-xl text-[#171717]">
-                    Daily Slot Breakdown
-                  </h2>
-                  <p className="text-xs text-[#77766F] mt-0.5 font-mono-tabular">
-                    {previewDayTab === 'friday'
-                      ? `${livePreview.fridaySchedule.slots.length} Friday slots · ${livePreview.fridaySchedule.operatingHoursLabel}`
-                      : `${livePreview.slots.length} Mon–Thu slots (${periodLengthMinutes}m lecture)`}
-                  </p>
-                </div>
-
-                {workingDays.includes('Fri') && (
-                  <div className="inline-flex items-center p-0.5 rounded-lg bg-[#EDEAE0] border border-[#E4E2DA] shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setPreviewDayTab('mon_thu')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
-                        previewDayTab === 'mon_thu'
-                          ? 'bg-white text-[#171717] shadow-2xs'
-                          : 'text-[#77766F] hover:text-[#171717]'
-                      }`}
-                    >
-                      Mon–Thu
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewDayTab('friday')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
-                        previewDayTab === 'friday'
-                          ? 'bg-white text-[#171717] shadow-2xs'
-                          : 'text-[#77766F] hover:text-[#171717]'
-                      }`}
-                    >
-                      Friday
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {previewDayTab === 'mon_thu' ? (
-                <div className="divide-y divide-[#E4E2DA]">
-                  {livePreview.slots.map(slot => {
-                    const showLunchBefore =
-                      livePreview.middayBreak.enabled &&
-                      slot.slotNumber === livePreview.firstAfternoonSlotNumber;
-
-                    return (
-                      <React.Fragment key={slot.slotNumber}>
-                        {showLunchBefore && (
-                          <div className="px-5 py-3 bg-[#E8D36B]/25 flex items-center justify-between gap-3">
-                            <div className="flex items-center gap-2 text-xs font-semibold text-[#171717]">
-                              <Coffee className="w-3.5 h-3.5 shrink-0" />
-                              <span>Midday / Lunch Break</span>
-                            </div>
-                            <div className="text-xs font-mono-tabular font-semibold text-[#171717]">
-                              {livePreview.middayBreak.timeRangeLabel} ({livePreview.middayBreak.durationMinutes}m)
-                            </div>
-                          </div>
-                        )}
-
-                        <div className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-[#F7F6EF]/40 transition-colors">
-                          <div className="flex items-center gap-3 min-w-0">
-                            <span className="text-xs font-mono-tabular font-bold text-[#171717] w-12 shrink-0">
-                              Slot {slot.slotNumber}
-                            </span>
-                            <span className="text-xs font-mono-tabular font-medium text-[#171717] truncate">
-                              {slot.period}
-                            </span>
-                          </div>
-                          <div className="text-[11px] font-mono-tabular text-[#77766F] shrink-0">
-                            {slot.session}
-                            {livePreview.shortBreakEnabled && livePreview.shortBreakMinutes > 0
-                              ? ` · +${livePreview.shortBreakMinutes}m break`
-                              : ''}
-                          </div>
+                          )}
                         </div>
-                      </React.Fragment>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="divide-y divide-[#E4E2DA]">
-                  {livePreview.fridaySchedule.slots.map(slot => {
-                    const fri = livePreview.fridaySchedule;
-                    const showJummahBefore =
-                      fri.mode !== 'morning_only' &&
-                      fri.jummahBreak.enabled &&
-                      slot.slotNumber === fri.firstAfternoonSlotNumber;
-                    const slotLen =
-                      slot.session === 'Afternoon'
-                        ? fri.afternoonPeriodLengthMinutes
-                        : fri.morningPeriodLengthMinutes;
-                    const slotBreak =
-                      slot.session === 'Afternoon'
-                        ? fri.afternoonShortBreakMinutes
-                        : fri.morningShortBreakMinutes;
+                      )}
 
-                    return (
-                      <React.Fragment key={`fri-${slot.slotNumber}`}>
-                        {showJummahBefore && (
-                          <div className="px-5 py-3 bg-[#E8D36B]/30 flex items-center justify-between gap-3">
-                            <div className="flex items-center gap-2 text-xs font-semibold text-[#171717]">
-                              <Coffee className="w-3.5 h-3.5 shrink-0" />
-                              <span>
-                                {fri.mode === 'jummah_break' ? 'Jummah Prayer Break' : 'Midday Break'}
-                              </span>
+                      {/* Row 4: Compact Department & Batch Eligibility */}
+                      {(store.departments.length > 0 || store.studentGroups.length > 0) && (
+                        <div className="pt-4 border-t border-[#062b42]/10 grid grid-cols-1 md:grid-cols-2 gap-4">
+                          {store.departments.length > 0 && (
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="font-semibold text-[#062b42]/72">
+                                  Friday Departments (all if empty)
+                                </span>
+                                {fridayAllowedDepartments.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setFridayAllowedDepartments([])}
+                                    className="text-[#ff4a22] font-semibold hover:underline cursor-pointer"
+                                  >
+                                    Allow All
+                                  </button>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {store.departments.map(dept => {
+                                  const selected =
+                                    fridayAllowedDepartments.includes(dept.code) ||
+                                    fridayAllowedDepartments.includes(dept.id);
+                                  return (
+                                    <button
+                                      key={dept.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setFridayAllowedDepartments(prev =>
+                                          prev.includes(dept.code)
+                                            ? prev.filter(x => x !== dept.code && x !== dept.id)
+                                            : [...prev, dept.code]
+                                        );
+                                      }}
+                                      className={`px-2 py-0.5 rounded-lg text-[11px] font-mono-tabular border cursor-pointer transition-colors ${
+                                        selected
+                                          ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42]'
+                                          : 'bg-[#fcf7f1] text-[#062b42]/70 border-[#062b42]/14 hover:text-[#062b42]'
+                                      }`}
+                                    >
+                                      {dept.code}
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             </div>
-                            <div className="text-xs font-mono-tabular font-semibold text-[#171717]">
-                              {fri.jummahBreak.timeRangeLabel} ({fri.jummahBreak.durationMinutes}m)
-                            </div>
-                          </div>
-                        )}
+                          )}
 
-                        <div className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-[#F7F6EF]/40 transition-colors">
-                          <div className="flex items-center gap-3 min-w-0">
-                            <span className="text-xs font-mono-tabular font-bold text-[#171717] w-12 shrink-0">
-                              Slot {slot.slotNumber}
-                            </span>
-                            <span className="text-xs font-mono-tabular font-medium text-[#171717] truncate">
-                              {slot.period}
-                            </span>
-                          </div>
-                          <div className="text-[11px] font-mono-tabular text-[#77766F] shrink-0">
-                            {slotLen}m
-                            {livePreview.shortBreakEnabled && slotBreak > 0
-                              ? ` · +${slotBreak}m`
-                              : ''}
-                          </div>
+                          {store.studentGroups.length > 0 && (
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="font-semibold text-[#062b42]/72">
+                                  Friday Batches (all if empty)
+                                </span>
+                                {fridayAllowedBatches.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setFridayAllowedBatches([])}
+                                    className="text-[#ff4a22] font-semibold hover:underline cursor-pointer"
+                                  >
+                                    Allow All
+                                  </button>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
+                                {store.studentGroups.map(grp => {
+                                  const selected =
+                                    fridayAllowedBatches.includes(grp.code) ||
+                                    fridayAllowedBatches.includes(grp.id);
+                                  return (
+                                    <button
+                                      key={grp.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setFridayAllowedBatches(prev =>
+                                          prev.includes(grp.code)
+                                            ? prev.filter(x => x !== grp.code && x !== grp.id)
+                                            : [...prev, grp.code]
+                                        );
+                                      }}
+                                      className={`px-2 py-0.5 rounded-lg text-[11px] font-mono-tabular border cursor-pointer transition-colors ${
+                                        selected
+                                          ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42]'
+                                          : 'bg-[#fcf7f1] text-[#062b42]/70 border-[#062b42]/14 hover:text-[#062b42]'
+                                      }`}
+                                    >
+                                      {grp.code}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
                         </div>
-                      </React.Fragment>
-                    );
-                  })}
-
-                  {livePreview.fridaySchedule.mode === 'morning_only' && (
-                    <div className="px-5 py-3.5 bg-[#E8D36B]/25 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-[#171717]">
-                        <Coffee className="w-3.5 h-3.5 shrink-0" />
-                        <span>Closed for Jummah Prayer</span>
-                      </div>
-                      <div className="text-xs font-mono-tabular font-semibold text-[#171717]">
-                        {livePreview.fridaySchedule.closingTime24} Onward
-                      </div>
+                      )}
                     </div>
                   )}
                 </div>
-              )}
+              </Card>
 
-              <div className="px-5 py-3.5 border-t border-[#E4E2DA] bg-[#F7F6EF]/50 flex items-center justify-between text-[11px] font-mono-tabular text-[#77766F]">
-                <span>
-                  {previewDayTab === 'friday'
-                    ? `${livePreview.fridaySchedule.continuousLabBlocks.length} Friday lab windows`
-                    : `Lab span: ${livePreview.labSpanSlots} consecutive slots`}
-                </span>
-                <span>{workingDays.join(' · ')}</span>
-              </div>
+              {/* BOTTOM ACTION BAR AT END OF TIMINGS FLOW */}
+              <Card padding="sm">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="text-xs text-[#062b42]/70">
+                    <span className="font-semibold text-[#062b42]">Ready to apply?</span>{' '}
+                    <span className="font-mono-tabular">
+                      {livePreview.slots.length} Mon–Thu slots
+                      {workingDays.includes('Fri')
+                        ? ` · ${livePreview.fridaySchedule.slots.length} Friday slots`
+                        : ''}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={isResettingConfig || isSavingConfig}
+                      loading={isResettingConfig}
+                      loadingText="Resetting..."
+                      onClick={handleResetToDefaults}
+                      leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
+                    >
+                      Reset Defaults
+                    </Button>
+                    <Button
+                      variant="primary"
+                      fillStyle="filled"
+                      size="sm"
+                      disabled={!liveValidation.valid || isSavingConfig || isResettingConfig}
+                      loading={isSavingConfig}
+                      loadingText="Saving..."
+                      onClick={() => handleSaveConfiguration()}
+                      leftIcon={<Sparkles className="w-3.5 h-3.5" />}
+                    >
+                      Save Changes
+                    </Button>
+                  </div>
+                </div>
+              </Card>
+            </div>
+
+            {/* RIGHT 5 COLUMNS: LIVE DAILY SLOT BREAKDOWN TIMELINE */}
+            <aside className="lg:col-span-5 lg:sticky lg:top-6">
+              <Card
+                title="Daily Slot Breakdown"
+                subtitle={
+                  previewDayTab === 'friday'
+                    ? `${livePreview.fridaySchedule.slots.length} Friday slots · ${livePreview.fridaySchedule.operatingHoursLabel}`
+                    : `${livePreview.slots.length} Mon–Thu slots (${periodLengthMinutes}m lecture)`
+                }
+                padding="none"
+                action={
+                  workingDays.includes('Fri') ? (
+                    <div className="inline-flex items-center p-0.5 rounded-xl bg-[#f3e6d6] border border-[#062b42]/12 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewDayTab('mon_thu')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
+                          previewDayTab === 'mon_thu'
+                            ? 'bg-[#062b42] text-[#f9f0e5]'
+                            : 'text-[#062b42]/70 hover:text-[#062b42]'
+                        }`}
+                      >
+                        Mon–Thu
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewDayTab('friday')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
+                          previewDayTab === 'friday'
+                            ? 'bg-[#062b42] text-[#f9f0e5]'
+                            : 'text-[#062b42]/70 hover:text-[#062b42]'
+                        }`}
+                      >
+                        Friday
+                      </button>
+                    </div>
+                  ) : undefined
+                }
+              >
+                {previewDayTab === 'mon_thu' ? (
+                  <div className="divide-y divide-[#062b42]/10">
+                    {livePreview.slots.map(slot => {
+                      const showLunchBefore =
+                        livePreview.middayBreak.enabled &&
+                        slot.slotNumber === livePreview.firstAfternoonSlotNumber;
+
+                      return (
+                        <React.Fragment key={slot.slotNumber}>
+                          {showLunchBefore && (
+                            <div className="px-5 py-3 bg-[#fef3c7]/75 flex items-center justify-between gap-3">
+                              <div className="flex items-center gap-2 text-xs font-semibold text-[#92400e]">
+                                <Coffee className="w-3.5 h-3.5 shrink-0" />
+                                <span>Midday / Lunch Break</span>
+                              </div>
+                              <div className="text-xs font-mono-tabular font-semibold text-[#92400e]">
+                                {livePreview.middayBreak.timeRangeLabel} ({livePreview.middayBreak.durationMinutes}m)
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-[#fcf7f1] transition-colors">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <span className="text-xs font-mono-tabular font-bold text-[#062b42] w-12 shrink-0">
+                                Slot {slot.slotNumber}
+                              </span>
+                              <span className="text-xs font-mono-tabular font-medium text-[#062b42] truncate">
+                                {slot.period}
+                              </span>
+                            </div>
+                            <div className="text-[11px] font-mono-tabular text-[#062b42]/65 shrink-0">
+                              {slot.session}
+                              {livePreview.shortBreakEnabled && livePreview.shortBreakMinutes > 0
+                                ? ` · +${livePreview.shortBreakMinutes}m break`
+                                : ''}
+                            </div>
+                          </div>
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#062b42]/10">
+                    {livePreview.fridaySchedule.slots.map(slot => {
+                      const fri = livePreview.fridaySchedule;
+                      const showJummahBefore =
+                        fri.mode !== 'morning_only' &&
+                        fri.jummahBreak.enabled &&
+                        slot.slotNumber === fri.firstAfternoonSlotNumber;
+                      const slotLen =
+                        slot.session === 'Afternoon'
+                          ? fri.afternoonPeriodLengthMinutes
+                          : fri.morningPeriodLengthMinutes;
+                      const slotBreak =
+                        slot.session === 'Afternoon'
+                          ? fri.afternoonShortBreakMinutes
+                          : fri.morningShortBreakMinutes;
+
+                      return (
+                        <React.Fragment key={`fri-${slot.slotNumber}`}>
+                          {showJummahBefore && (
+                            <div className="px-5 py-3 bg-[#fef3c7]/75 flex items-center justify-between gap-3">
+                              <div className="flex items-center gap-2 text-xs font-semibold text-[#92400e]">
+                                <Coffee className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  {fri.mode === 'jummah_break' ? 'Jummah Prayer Break' : 'Midday Break'}
+                                </span>
+                              </div>
+                              <div className="text-xs font-mono-tabular font-semibold text-[#92400e]">
+                                {fri.jummahBreak.timeRangeLabel} ({fri.jummahBreak.durationMinutes}m)
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-[#fcf7f1] transition-colors">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <span className="text-xs font-mono-tabular font-bold text-[#062b42] w-12 shrink-0">
+                                Slot {slot.slotNumber}
+                              </span>
+                              <span className="text-xs font-mono-tabular font-medium text-[#062b42] truncate">
+                                {slot.period}
+                              </span>
+                            </div>
+                            <div className="text-[11px] font-mono-tabular text-[#062b42]/65 shrink-0">
+                              {slotLen}m
+                              {livePreview.shortBreakEnabled && slotBreak > 0
+                                ? ` · +${slotBreak}m`
+                                : ''}
+                            </div>
+                          </div>
+                        </React.Fragment>
+                      );
+                    })}
+
+                    {livePreview.fridaySchedule.mode === 'morning_only' && (
+                      <div className="px-5 py-3.5 bg-[#fef3c7]/75 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-[#92400e]">
+                          <Coffee className="w-3.5 h-3.5 shrink-0" />
+                          <span>Closed for Jummah Prayer</span>
+                        </div>
+                        <div className="text-xs font-mono-tabular font-semibold text-[#92400e]">
+                          {livePreview.fridaySchedule.closingTime24} Onward
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="px-5 py-3.5 border-t border-[#062b42]/10 bg-[#fcf7f1] flex items-center justify-between text-[11px] font-mono-tabular text-[#062b42]/68">
+                  <span>
+                    {previewDayTab === 'friday'
+                      ? `${livePreview.fridaySchedule.continuousLabBlocks.length} Friday lab windows`
+                      : `Lab span: ${livePreview.labSpanSlots} consecutive slots`}
+                  </span>
+                  <span>{workingDays.join(' · ')}</span>
+                </div>
+              </Card>
             </aside>
           </div>
         </div>
@@ -1834,247 +1772,242 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
       {activeTab === 'calendar' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* LEFT 7 COLUMNS: REGISTERED SEMESTERS */}
-          <section className="lg:col-span-7 sf-card-white overflow-hidden">
-            <div className="px-6 py-4 border-b border-[#E4E2DA] flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Calendar className="w-4 h-4 text-[#171717]" />
-                <h2 className="font-serif-editorial text-xl text-[#171717]">
-                  Semesters &amp; Terms
-                </h2>
-              </div>
-              <span className="text-xs font-mono-tabular font-semibold text-[#77766F]">
-                {activeTermsList.length} active · {store.terms.length} total
-              </span>
-            </div>
-
-            <div className="divide-y divide-[#E4E2DA]">
-              {store.terms.map(term => {
-                const isActive = term.status === 'active';
-                return (
-                  <div
-                    key={term.id}
-                    className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F7F6EF]/50 transition-colors"
-                  >
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="text-xs font-semibold text-[#171717] flex items-center gap-2 flex-wrap">
-                        <span className="font-mono-tabular font-bold">{term.code}</span>
-                        <span>·</span>
-                        <span>{term.name}</span>
-                        {isActive && (
-                          <span className="text-[11px] font-medium text-[#1B5E20]">· Active</span>
-                        )}
+          <div className="lg:col-span-7">
+            <Card
+              title={
+                <span className="inline-flex items-center gap-2">
+                  <Calendar className="w-4 h-4 text-[#ff4a22]" />
+                  <span>Semesters &amp; Terms</span>
+                </span>
+              }
+              padding="none"
+              action={
+                <span className="text-xs font-mono-tabular font-semibold text-[#062b42]/65">
+                  {activeTermsList.length} active · {store.terms.length} total
+                </span>
+              }
+            >
+              <div className="divide-y divide-[#062b42]/10">
+                {store.terms.map(term => {
+                  const isActive = term.status === 'active';
+                  return (
+                    <div
+                      key={term.id}
+                      className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#fcf7f1] transition-colors"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="text-xs font-semibold text-[#062b42] flex items-center gap-2 flex-wrap">
+                          <span className="font-mono-tabular font-bold">{term.code}</span>
+                          <span>·</span>
+                          <span>{term.name}</span>
+                          {isActive ? (
+                            <Badge tone="success" dot>
+                              Active
+                            </Badge>
+                          ) : (
+                            <Badge tone="neutral">Draft</Badge>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-[#062b42]/65 font-mono-tabular">
+                          {term.academicYear} · {term.startDate} to {term.endDate} · {term.weeksCount} weeks
+                        </div>
                       </div>
-                      <div className="text-[11px] text-[#77766F] font-mono-tabular">
-                        {term.academicYear} · {term.startDate} to {term.endDate} · {term.weeksCount} weeks
-                      </div>
-                    </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={busyTermAction !== null}
-                        onClick={async () => {
-                          if (busyTermAction !== null) return;
-                          const authUser = resolveAuthUser();
-                          if (!authUser?.token) {
-                            showAppPopup({
-                              title: 'Authentication Required',
-                              message: 'Please sign in to update semester status in Supabase.',
-                              variant: 'error'
-                            });
-                            return;
-                          }
-                          const nextStatus = isActive ? 'draft' : 'active';
-                          setBusyTermAction({ id: term.id, type: 'toggle' });
-                          try {
-                            await updateSemesterBackend(authUser, term.id, {
-                              status: nextStatus,
-                              isActive: nextStatus === 'active'
-                            });
-                            institutionalStore.toggleTermActiveStatus(term.id);
-                            showToast(`Updated status for "${term.name}" in Supabase.`);
-                          } catch (err: any) {
-                            showAppPopup({
-                              title: 'Update Failed',
-                              message: err?.message || 'Unable to update semester status in Supabase.',
-                              variant: 'error'
-                            });
-                          } finally {
-                            setBusyTermAction(null);
-                          }
-                        }}
-                        className={`h-8 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed ${
-                          isActive
-                            ? 'bg-white text-[#171717] border-[#E4E2DA] hover:bg-[#F7F6EF]'
-                            : 'bg-[#171717] text-white border-[#171717]'
-                        }`}
-                      >
-                        <InlineButtonLoader
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Button
+                          variant={isActive ? 'secondary' : 'primary'}
+                          fillStyle={isActive ? undefined : 'filled'}
+                          size="xs"
+                          disabled={busyTermAction !== null}
                           loading={busyTermAction?.id === term.id && busyTermAction.type === 'toggle'}
                           loadingText="Updating..."
-                        >
-                          <span>{isActive ? 'Deactivate' : 'Activate'}</span>
-                        </InlineButtonLoader>
-                      </button>
-                      {store.terms.length > 1 && (
-                        <button
-                          type="button"
-                          disabled={busyTermAction !== null}
                           onClick={async () => {
                             if (busyTermAction !== null) return;
                             const authUser = resolveAuthUser();
                             if (!authUser?.token) {
                               showAppPopup({
                                 title: 'Authentication Required',
-                                message: 'Please sign in to delete semesters in Supabase.',
+                                message: 'Please sign in to update semester status in Supabase.',
                                 variant: 'error'
                               });
                               return;
                             }
-                            setBusyTermAction({ id: term.id, type: 'delete' });
+                            const nextStatus = isActive ? 'draft' : 'active';
+                            setBusyTermAction({ id: term.id, type: 'toggle' });
                             try {
-                              await deleteSemesterBackend(authUser, term.id);
-                              institutionalStore.deleteTerm(term.id);
-                              showToast(`Removed "${term.name}" from Supabase.`);
+                              await updateSemesterBackend(authUser, term.id, {
+                                status: nextStatus,
+                                isActive: nextStatus === 'active'
+                              });
+                              institutionalStore.toggleTermActiveStatus(term.id);
+                              showToast(`Updated status for "${term.name}" in Supabase.`);
                             } catch (err: any) {
                               showAppPopup({
-                                title: 'Delete Failed',
-                                message: err?.message || 'Unable to delete semester from Supabase.',
+                                title: 'Update Failed',
+                                message: err?.message || 'Unable to update semester status in Supabase.',
                                 variant: 'error'
                               });
                             } finally {
                               setBusyTermAction(null);
                             }
                           }}
-                          className="h-8 w-8 rounded-lg border border-[#E4E2DA] bg-white hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                          title="Delete semester"
                         >
-                          <InlineButtonLoader
+                          {isActive ? 'Deactivate' : 'Activate'}
+                        </Button>
+                        {store.terms.length > 1 && (
+                          <IconButton
+                            variant="destructive"
+                            size="sm"
+                            aria-label="Delete semester"
+                            title="Delete semester"
+                            disabled={busyTermAction !== null}
                             loading={busyTermAction?.id === term.id && busyTermAction.type === 'delete'}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </InlineButtonLoader>
-                        </button>
-                      )}
+                            icon={<Trash2 className="w-3.5 h-3.5" />}
+                            onClick={async () => {
+                              if (busyTermAction !== null) return;
+                              const authUser = resolveAuthUser();
+                              if (!authUser?.token) {
+                                showAppPopup({
+                                  title: 'Authentication Required',
+                                  message: 'Please sign in to delete semesters in Supabase.',
+                                  variant: 'error'
+                                });
+                                return;
+                              }
+                              setBusyTermAction({ id: term.id, type: 'delete' });
+                              try {
+                                await deleteSemesterBackend(authUser, term.id);
+                                institutionalStore.deleteTerm(term.id);
+                                showToast(`Removed "${term.name}" from Supabase.`);
+                              } catch (err: any) {
+                                showAppPopup({
+                                  title: 'Delete Failed',
+                                  message: err?.message || 'Unable to delete semester from Supabase.',
+                                  variant: 'error'
+                                });
+                              } finally {
+                                setBusyTermAction(null);
+                              }
+                            }}
+                          />
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
+                  );
+                })}
+              </div>
+            </Card>
+          </div>
 
           {/* RIGHT 5 COLUMNS: CLEAN ADD SEMESTER FORM */}
-          <section className="lg:col-span-5 sf-card-white p-6 space-y-5">
-            <div className="border-b border-[#E4E2DA] pb-3.5">
-              <h2 className="font-serif-editorial text-xl text-[#171717]">
-                Add Semester
-              </h2>
-            </div>
-
-            <form onSubmit={handleAddSemester} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                  Semester Name
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Spring 2027"
-                  value={newSemName}
-                  onChange={e => setNewSemName(e.target.value)}
-                  className="input-field h-10 text-xs"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="lg:col-span-5">
+            <Card title="Add Semester">
+              <form onSubmit={handleAddSemester} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                    Semester Code
+                  <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                    Semester Name
                   </label>
                   <input
                     type="text"
-                    placeholder="SPR-27"
-                    value={newSemCode}
-                    onChange={e => setNewSemCode(e.target.value.toUpperCase())}
-                    className="input-field h-10 text-xs font-mono-tabular uppercase"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                    Academic Year
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="2026–2027"
-                    value={newSemYear}
-                    onChange={e => setNewSemYear(e.target.value)}
-                    className="input-field h-10 text-xs font-mono-tabular"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                    Start Date
-                  </label>
-                  <input
-                    type="date"
-                    value={newSemStart}
-                    onChange={e => setNewSemStart(e.target.value)}
-                    className="input-field h-10 text-xs font-mono-tabular"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                    End Date
-                  </label>
-                  <input
-                    type="date"
-                    value={newSemEnd}
-                    onChange={e => setNewSemEnd(e.target.value)}
-                    className="input-field h-10 text-xs font-mono-tabular"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
-                <div>
-                  <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                    Duration (Weeks)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={52}
-                    value={newSemWeeks}
-                    onChange={e => setNewSemWeeks(Math.max(1, parseInt(e.target.value, 10) || 16))}
-                    className="input-field h-10 text-xs font-mono-tabular"
+                    placeholder="e.g. Spring 2027"
+                    value={newSemName}
+                    onChange={e => setNewSemName(e.target.value)}
+                    className="input-field h-10 text-xs"
                   />
                 </div>
 
-                <label className="h-10 px-3 rounded-xl border border-[#E4E2DA] bg-[#F7F6EF]/60 flex items-center justify-between gap-2 text-xs text-[#171717] cursor-pointer">
-                  <span className="font-medium">Active immediately</span>
-                  <input
-                    type="checkbox"
-                    checked={newSemActive}
-                    onChange={e => setNewSemActive(e.target.checked)}
-                    className="w-4 h-4 accent-[#171717]"
-                  />
-                </label>
-              </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                      Semester Code
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="SPR-27"
+                      value={newSemCode}
+                      onChange={e => setNewSemCode(e.target.value.toUpperCase())}
+                      className="input-field h-10 text-xs font-mono-tabular uppercase"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                      Academic Year
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="2026–2027"
+                      value={newSemYear}
+                      onChange={e => setNewSemYear(e.target.value)}
+                      className="input-field h-10 text-xs font-mono-tabular"
+                    />
+                  </div>
+                </div>
 
-              <button
-                type="submit"
-                disabled={isAddingSemester || !newSemName.trim() || !newSemCode.trim()}
-                className="w-full btn-primary h-10 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <InlineButtonLoader loading={isAddingSemester} loadingText="Adding Semester...">
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Semester</span>
-                </InlineButtonLoader>
-              </button>
-            </form>
-          </section>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                      Start Date
+                    </label>
+                    <input
+                      type="date"
+                      value={newSemStart}
+                      onChange={e => setNewSemStart(e.target.value)}
+                      className="input-field h-10 text-xs font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                      End Date
+                    </label>
+                    <input
+                      type="date"
+                      value={newSemEnd}
+                      onChange={e => setNewSemEnd(e.target.value)}
+                      className="input-field h-10 text-xs font-mono-tabular"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                      Duration (Weeks)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={52}
+                      value={newSemWeeks}
+                      onChange={e => setNewSemWeeks(Math.max(1, parseInt(e.target.value, 10) || 16))}
+                      className="input-field h-10 text-xs font-mono-tabular"
+                    />
+                  </div>
+
+                  <div className="pt-4">
+                    <Checkbox
+                      checked={newSemActive}
+                      onChange={setNewSemActive}
+                      label="Active immediately"
+                    />
+                  </div>
+                </div>
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  fillStyle="filled"
+                  size="md"
+                  fullWidth
+                  disabled={isAddingSemester || !newSemName.trim() || !newSemCode.trim()}
+                  loading={isAddingSemester}
+                  loadingText="Adding Semester..."
+                  leftIcon={<Plus className="w-3.5 h-3.5" />}
+                >
+                  Add Semester
+                </Button>
+              </form>
+            </Card>
+          </div>
         </div>
       )}
 
@@ -2084,183 +2017,179 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
       {activeTab === 'policy' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* LEFT 7 COLUMNS: SCHEDULING POLICY */}
-          <section className="lg:col-span-7 sf-card-white p-6 space-y-5">
-            <div className="flex items-center justify-between gap-3 border-b border-[#E4E2DA] pb-3.5">
-              <div className="flex items-center gap-2">
-                <Building2 className="w-4 h-4 text-[#171717]" />
-                <h2 className="font-serif-editorial text-xl text-[#171717]">
-                  Timetable Scheduling Policy
-                </h2>
+          <div className="lg:col-span-7">
+            <Card
+              title={
+                <span className="inline-flex items-center gap-2">
+                  <Building2 className="w-4 h-4 text-[#ff4a22]" />
+                  <span>Timetable Scheduling Policy</span>
+                </span>
+              }
+              action={
+                <Badge tone="navy">
+                  {currentPolicy === 'whole_university' ? 'Whole-University' : 'Department-Wise'}
+                </Badge>
+              }
+            >
+              <div className="space-y-5">
+                <div className="space-y-3">
+                  <button
+                    type="button"
+                    disabled={updatingPolicy !== null}
+                    onClick={async () => {
+                      if (updatingPolicy !== null) return;
+                      const authUser = resolveAuthUser();
+                      const targetInstId =
+                        store.institutionProfile?.id ||
+                        authUser?.institutionId ||
+                        institutionalStore.getCurrentInstitutionId();
+                      if (!authUser?.token) {
+                        showAppPopup({
+                          title: 'Authentication Required',
+                          message: 'Please sign in to update scheduling policy in Supabase.',
+                          variant: 'error'
+                        });
+                        return;
+                      }
+                      setUpdatingPolicy('whole_university');
+                      try {
+                        await updateUniversitySettingsBackend(authUser, targetInstId, {
+                          timetableManagementPolicy: 'whole_university'
+                        });
+                        institutionalStore.setTimetableManagementPolicy('whole_university');
+                        showToast('Activated Whole-University Timetable Policy in Supabase.');
+                      } catch (err: any) {
+                        showAppPopup({
+                          title: 'Policy Update Failed',
+                          message: err?.message || 'Unable to update policy in Supabase.',
+                          variant: 'error'
+                        });
+                      } finally {
+                        setUpdatingPolicy(null);
+                      }
+                    }}
+                    className={`w-full p-4 rounded-2xl border text-left transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                      currentPolicy === 'whole_university'
+                        ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42]'
+                        : 'bg-[#fcf7f1] text-[#062b42] border-[#062b42]/14 hover:bg-[#f9f0e5]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold">
+                        {updatingPolicy === 'whole_university'
+                          ? 'Updating Policy...'
+                          : 'Whole-University Integrated'}
+                      </span>
+                      {currentPolicy === 'whole_university' && updatingPolicy !== 'whole_university' && (
+                        <Check className="w-4 h-4 text-[#c9fcff]" />
+                      )}
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={updatingPolicy !== null}
+                    onClick={async () => {
+                      if (updatingPolicy !== null) return;
+                      const authUser = resolveAuthUser();
+                      const targetInstId =
+                        store.institutionProfile?.id ||
+                        authUser?.institutionId ||
+                        institutionalStore.getCurrentInstitutionId();
+                      if (!authUser?.token) {
+                        showAppPopup({
+                          title: 'Authentication Required',
+                          message: 'Please sign in to update scheduling policy in Supabase.',
+                          variant: 'error'
+                        });
+                        return;
+                      }
+                      setUpdatingPolicy('department_wise');
+                      try {
+                        await updateUniversitySettingsBackend(authUser, targetInstId, {
+                          timetableManagementPolicy: 'department_wise'
+                        });
+                        institutionalStore.setTimetableManagementPolicy('department_wise');
+                        showToast('Activated Department-Wise Timetable Policy in Supabase.');
+                      } catch (err: any) {
+                        showAppPopup({
+                          title: 'Policy Update Failed',
+                          message: err?.message || 'Unable to update policy in Supabase.',
+                          variant: 'error'
+                        });
+                      } finally {
+                        setUpdatingPolicy(null);
+                      }
+                    }}
+                    className={`w-full p-4 rounded-2xl border text-left transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                      currentPolicy === 'department_wise'
+                        ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42]'
+                        : 'bg-[#fcf7f1] text-[#062b42] border-[#062b42]/14 hover:bg-[#f9f0e5]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold">
+                        {updatingPolicy === 'department_wise'
+                          ? 'Updating Policy...'
+                          : 'Department-Wise Isolation'}
+                      </span>
+                      {currentPolicy === 'department_wise' && updatingPolicy !== 'department_wise' && (
+                        <Check className="w-4 h-4 text-[#c9fcff]" />
+                      )}
+                    </div>
+                  </button>
+                </div>
+
+                <div className="pt-4 border-t border-[#062b42]/10 flex items-center justify-between gap-3 text-xs">
+                  <span className="text-[#062b42]/70 font-mono-tabular">
+                    {store.departments.length} Depts · {store.programs.length} Programs · {store.studentGroups.length} Sections
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('generate')}
+                    className="text-xs font-semibold text-[#ff4a22] hover:underline cursor-pointer shrink-0"
+                  >
+                    Open Generator →
+                  </button>
+                </div>
               </div>
-              <span className="text-xs font-mono-tabular text-[#77766F]">
-                {currentPolicy === 'whole_university' ? 'Whole-University' : 'Department-Wise'}
-              </span>
-            </div>
-
-            <div className="space-y-3">
-              <button
-                type="button"
-                disabled={updatingPolicy !== null}
-                onClick={async () => {
-                  if (updatingPolicy !== null) return;
-                  const authUser = resolveAuthUser();
-                  const targetInstId =
-                    store.institutionProfile?.id ||
-                    authUser?.institutionId ||
-                    institutionalStore.getCurrentInstitutionId();
-                  if (!authUser?.token) {
-                    showAppPopup({
-                      title: 'Authentication Required',
-                      message: 'Please sign in to update scheduling policy in Supabase.',
-                      variant: 'error'
-                    });
-                    return;
-                  }
-                  setUpdatingPolicy('whole_university');
-                  try {
-                    await updateUniversitySettingsBackend(authUser, targetInstId, {
-                      timetableManagementPolicy: 'whole_university'
-                    });
-                    institutionalStore.setTimetableManagementPolicy('whole_university');
-                    showToast('Activated Whole-University Timetable Policy in Supabase.');
-                  } catch (err: any) {
-                    showAppPopup({
-                      title: 'Policy Update Failed',
-                      message: err?.message || 'Unable to update policy in Supabase.',
-                      variant: 'error'
-                    });
-                  } finally {
-                    setUpdatingPolicy(null);
-                  }
-                }}
-                className={`w-full p-4 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
-                  currentPolicy === 'whole_university'
-                    ? 'bg-[#171717] text-white border-[#171717]'
-                    : 'bg-white text-[#171717] border-[#E4E2DA] hover:bg-[#F7F6EF]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 text-xs font-semibold">
-                    <InlineButtonLoader
-                      loading={updatingPolicy === 'whole_university'}
-                      loadingText="Updating Policy..."
-                    >
-                      <span>Whole-University Integrated</span>
-                    </InlineButtonLoader>
-                  </span>
-                  {currentPolicy === 'whole_university' && updatingPolicy !== 'whole_university' && (
-                    <Check className="w-4 h-4 text-[#B7F77C]" />
-                  )}
-                </div>
-              </button>
-
-              <button
-                type="button"
-                disabled={updatingPolicy !== null}
-                onClick={async () => {
-                  if (updatingPolicy !== null) return;
-                  const authUser = resolveAuthUser();
-                  const targetInstId =
-                    store.institutionProfile?.id ||
-                    authUser?.institutionId ||
-                    institutionalStore.getCurrentInstitutionId();
-                  if (!authUser?.token) {
-                    showAppPopup({
-                      title: 'Authentication Required',
-                      message: 'Please sign in to update scheduling policy in Supabase.',
-                      variant: 'error'
-                    });
-                    return;
-                  }
-                  setUpdatingPolicy('department_wise');
-                  try {
-                    await updateUniversitySettingsBackend(authUser, targetInstId, {
-                      timetableManagementPolicy: 'department_wise'
-                    });
-                    institutionalStore.setTimetableManagementPolicy('department_wise');
-                    showToast('Activated Department-Wise Timetable Policy in Supabase.');
-                  } catch (err: any) {
-                    showAppPopup({
-                      title: 'Policy Update Failed',
-                      message: err?.message || 'Unable to update policy in Supabase.',
-                      variant: 'error'
-                    });
-                  } finally {
-                    setUpdatingPolicy(null);
-                  }
-                }}
-                className={`w-full p-4 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
-                  currentPolicy === 'department_wise'
-                    ? 'bg-[#171717] text-white border-[#171717]'
-                    : 'bg-white text-[#171717] border-[#E4E2DA] hover:bg-[#F7F6EF]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 text-xs font-semibold">
-                    <InlineButtonLoader
-                      loading={updatingPolicy === 'department_wise'}
-                      loadingText="Updating Policy..."
-                    >
-                      <span>Department-Wise Isolation</span>
-                    </InlineButtonLoader>
-                  </span>
-                  {currentPolicy === 'department_wise' && updatingPolicy !== 'department_wise' && (
-                    <Check className="w-4 h-4 text-[#B7F77C]" />
-                  )}
-                </div>
-              </button>
-            </div>
-
-            <div className="pt-4 border-t border-[#E4E2DA] flex items-center justify-between gap-3 text-xs">
-              <span className="text-[#57564F] font-mono-tabular">
-                {store.departments.length} Depts · {store.programs.length} Programs · {store.studentGroups.length} Sections
-              </span>
-              <button
-                type="button"
-                onClick={() => onNavigate('generate')}
-                className="text-xs font-semibold text-[#171717] underline hover:opacity-80 cursor-pointer shrink-0"
-              >
-                Open Generator →
-              </button>
-            </div>
-          </section>
+            </Card>
+          </div>
 
           {/* RIGHT 5 COLUMNS: SETUP WIZARD & CSV IMPORT */}
-          <section className="lg:col-span-5 sf-card-white divide-y divide-[#E4E2DA] overflow-hidden">
-            <div className="px-6 py-4">
-              <h2 className="font-serif-editorial text-xl text-[#171717]">
-                Institutional Setup &amp; Data
-              </h2>
-            </div>
+          <div className="lg:col-span-5">
+            <Card title="Institutional Setup & Data" padding="none">
+              <div className="divide-y divide-[#062b42]/10">
+                <div className="p-6 flex items-center justify-between gap-3">
+                  <div className="text-xs font-semibold text-[#062b42]">
+                    University Setup Wizard
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setShowOnboardingModal(true)}
+                    leftIcon={<Sliders className="w-3.5 h-3.5" />}
+                  >
+                    Configure
+                  </Button>
+                </div>
 
-            <div className="p-6 flex items-center justify-between gap-3">
-              <div className="text-xs font-semibold text-[#171717]">
-                University Setup Wizard
+                <div className="p-6 flex items-center justify-between gap-3">
+                  <div className="text-xs font-semibold text-[#062b42]">
+                    Bulk CSV Data Import
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setShowImportWizard(true)}
+                    leftIcon={<Upload className="w-3.5 h-3.5" />}
+                  >
+                    Import Data
+                  </Button>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowOnboardingModal(true)}
-                className="btn-secondary text-xs h-9 px-4 shrink-0"
-              >
-                <Sliders className="w-3.5 h-3.5" />
-                <span>Configure</span>
-              </button>
-            </div>
-
-            <div className="p-6 flex items-center justify-between gap-3">
-              <div className="text-xs font-semibold text-[#171717]">
-                Bulk CSV Data Import
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowImportWizard(true)}
-                className="btn-secondary text-xs h-9 px-4 shrink-0"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Import Data</span>
-              </button>
-            </div>
-          </section>
+            </Card>
+          </div>
         </div>
       )}
 

@@ -44,7 +44,7 @@ export const PageSkeleton: React.FC<PageSkeletonProps> = ({
             key={idx}
             className={`${
               columns === 2 ? 'lg:col-span-6' : ''
-            } sf-card-white p-5 sm:p-6 space-y-4`}
+            } bg-white border border-[#062b42]/12 rounded-[22px] shadow-[0_6px_22px_-12px_rgba(6,43,66,0.10)] p-5 sm:p-6 space-y-4`}
           >
             <div className="flex items-center justify-between pb-3 border-b border-[#062b42]/10">
               <SkeletonBlock className="h-5 w-40 rounded-md" />

@@ -3,7 +3,6 @@ import {
   Building2,
   Plus,
   RefreshCw,
-  Search,
   ShieldCheck,
   Users,
   CheckCircle2,
@@ -31,7 +30,22 @@ import {
   updateUniversitySuperAdminApi
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
-import { InlineButtonLoader, TableSkeleton } from './loading';
+import { TableSkeleton } from './loading';
+import {
+  Alert,
+  Badge,
+  Button,
+  EmptyState,
+  IconButton,
+  Input,
+  MetricCard,
+  Modal,
+  PageHeader,
+  ProgressBar,
+  SearchInput,
+  SegmentedTabs,
+  Select
+} from './ui';
 
 interface SuperAdminDashboardPageProps {
   currentUser: AuthenticatedVotingUser;
@@ -317,71 +331,74 @@ export const SuperAdminDashboardPage: React.FC<SuperAdminDashboardPageProps> = (
 
   return (
     <div className="space-y-6 pb-16">
-      <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-[#E4E2DA]">
-        <div className="space-y-1">
-          <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-[#77766F]">
-            Multi-University Platform Governance
+      <PageHeader
+        kicker="Multi-University Platform Governance"
+        title="Super Admin Console"
+        subtitle="Provision independent universities, monitor 10-stage institutional onboarding, and manage administrator access."
+        actions={
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={refreshing}
+              leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />}
+              onClick={() => void loadOverview()}
+            >
+              Refresh
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              fillStyle="filled"
+              size="sm"
+              leftIcon={<Plus className="w-3.5 h-3.5" />}
+              onClick={() => setShowCreateModal(true)}
+            >
+              Onboard New University
+            </Button>
           </div>
-          <h1 className="font-serif-editorial text-3xl sm:text-4xl text-[#171717] tracking-tight">
-            Super Admin Console
-          </h1>
-          <p className="text-xs sm:text-sm text-[#57564F]">
-            Provision independent universities, monitor 10-stage institutional onboarding, and manage administrator access.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            disabled={refreshing}
-            onClick={() => void loadOverview()}
-            className="btn-secondary h-9 px-3.5 text-xs"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowCreateModal(true)}
-            className="btn-primary h-9 px-4 text-xs font-semibold"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Onboard New University</span>
-          </button>
-        </div>
-      </header>
+        }
+      />
 
       {issuedSetupBanner && (
-        <div className="bg-[#171717] text-white rounded-2xl p-5 border border-[#383838] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="text-xs font-semibold text-[#B7F77C]">
+        <div className="bg-[#062b42] text-[#f9f0e5] rounded-[22px] p-5 border border-white/12 shadow-[0_20px_50px_-24px_rgba(6,43,66,0.5)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1 min-w-0">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#c9fcff]">
               One-Time Account Activation Link Issued
             </div>
-            <div className="text-sm font-semibold">
+            <div className="text-sm font-semibold text-white">
               {issuedSetupBanner.name} ({issuedSetupBanner.email}) · {issuedSetupBanner.universityName}
             </div>
-            <div className="text-[11px] font-mono-tabular text-white/75 break-all">
+            <div className="text-[11px] font-mono-tabular text-[#f9f0e5]/75 break-all">
               {buildResetUrl(issuedSetupBanner.setup.token)}
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="xs"
+              leftIcon={
+                copiedInvite ? (
+                  <Check className="w-3.5 h-3.5 text-[#16a34a]" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )
+              }
               onClick={() => {
                 navigator.clipboard?.writeText(buildResetUrl(issuedSetupBanner.setup.token));
                 setCopiedInvite(true);
                 setTimeout(() => setCopiedInvite(false), 2000);
               }}
-              className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
-              {copiedInvite ? <Check className="w-3.5 h-3.5 text-[#B7F77C]" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedInvite ? 'Copied Link' : 'Copy Setup Link'}</span>
-            </button>
+              {copiedInvite ? 'Copied Link' : 'Copy Setup Link'}
+            </Button>
             <button
               type="button"
               onClick={() => setIssuedSetupBanner(null)}
               aria-label="Dismiss setup link"
-              className="p-2 rounded-lg text-white/70 hover:text-white cursor-pointer"
+              className="p-2 rounded-full text-[#f9f0e5]/70 hover:text-white hover:bg-white/10 cursor-pointer transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
@@ -391,84 +408,82 @@ export const SuperAdminDashboardPage: React.FC<SuperAdminDashboardPageProps> = (
 
       {/* Platform Statistics */}
       {stats && (
-        <section className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
-          {[
-            { label: 'Universities', value: stats.totalUniversities },
-            { label: 'Active Tenants', value: stats.activeUniversities },
-            { label: 'Suspended', value: stats.inactiveUniversities },
-            { label: 'Onboarded', value: stats.onboardedUniversities },
-            { label: 'Pending Setup', value: stats.pendingOnboardingUniversities },
-            { label: 'Platform Users', value: stats.totalUsers },
-            { label: 'Published Timetables', value: stats.totalPublishedTimetables }
-          ].map(card => (
-            <div
-              key={card.label}
-              className="bg-white border border-[#E4E2DA] rounded-2xl p-4 flex flex-col justify-between"
-            >
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                {card.label}
-              </span>
-              <span className="font-mono-tabular text-2xl font-bold text-[#171717] mt-1">
-                {card.value}
-              </span>
-            </div>
-          ))}
+        <section className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
+          <MetricCard label="Universities" value={stats.totalUniversities} accentTone="navy" />
+          <MetricCard label="Active Tenants" value={stats.activeUniversities} accentTone="cyan" />
+          <MetricCard label="Suspended" value={stats.inactiveUniversities} accentTone="orange" />
+          <MetricCard label="Onboarded" value={stats.onboardedUniversities} accentTone="cyan" />
+          <MetricCard label="Pending Setup" value={stats.pendingOnboardingUniversities} accentTone="orange" />
+          <MetricCard label="Platform Users" value={stats.totalUsers} accentTone="violet" />
+          <MetricCard label="Published Grids" value={stats.totalPublishedTimetables} accentTone="cream" />
         </section>
       )}
 
       {/* Filter & Search Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="input-group-field h-10 px-3 flex-1 max-w-md bg-white">
-          <Search className="w-4 h-4 text-[#77766F] shrink-0" />
-          <input
-            type="text"
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            placeholder="Search universities by name, code, campus, or registrar..."
-            className="text-xs w-full"
-          />
-        </div>
+      <div className="rounded-[20px] bg-white border border-[#062b42]/12 px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-[0_4px_16px_-10px_rgba(6,43,66,0.12)]">
+        <SearchInput
+          size="sm"
+          value={search}
+          onValueChange={setSearch}
+          placeholder="Search universities by name, code, campus, or registrar..."
+          className="w-full lg:max-w-md"
+        />
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {[
+        <SegmentedTabs
+          value={statusFilter}
+          onChange={v => setStatusFilter(v as typeof statusFilter)}
+          layoutId="superadmin-status-filter"
+          ariaLabel="Filter universities by status"
+          items={[
             { id: 'all', label: 'All' },
             { id: 'active', label: 'Active' },
             { id: 'inactive', label: 'Suspended' },
             { id: 'pending_onboarding', label: 'Onboarding Incomplete' }
-          ].map(tab => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setStatusFilter(tab.id as typeof statusFilter)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                statusFilter === tab.id
-                  ? 'bg-[#171717] text-white border-[#171717]'
-                  : 'bg-white text-[#57564F] border-[#E4E2DA] hover:text-[#171717]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+          ]}
+        />
       </div>
 
       {/* Universities Table */}
       {loading ? (
         <TableSkeleton rows={5} />
       ) : filteredUniversities.length === 0 ? (
-        <div className="bg-white border border-[#E4E2DA] rounded-2xl p-10 text-center space-y-3">
-          <Building2 className="w-8 h-8 text-[#77766F] mx-auto" />
-          <h3 className="font-serif-editorial text-xl text-[#171717]">No matching universities</h3>
-          <p className="text-xs text-[#57564F] max-w-md mx-auto">
-            Register a new university workspace or clear your active search filters.
-          </p>
-        </div>
+        <EmptyState
+          icon={<Building2 className="w-6 h-6" />}
+          title="No matching universities"
+          description="Register a new university workspace or clear your active search filters."
+          action={
+            search || statusFilter !== 'all' ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setSearch('');
+                  setStatusFilter('all');
+                }}
+              >
+                Clear Filters
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="primary"
+                fillStyle="filled"
+                size="sm"
+                leftIcon={<Plus className="w-3.5 h-3.5" />}
+                onClick={() => setShowCreateModal(true)}
+              >
+                Onboard New University
+              </Button>
+            )
+          }
+        />
       ) : (
-        <div className="bg-white border border-[#E4E2DA] rounded-2xl overflow-hidden shadow-xs">
+        <div className="bg-white border border-[#062b42]/12 rounded-[22px] overflow-hidden shadow-[0_6px_22px_-12px_rgba(6,43,66,0.12)]">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/70">
                   <th className="py-3 px-4">University &amp; Campus</th>
                   <th className="py-3 px-3">Status</th>
                   <th className="py-3 px-3">Onboarding</th>
@@ -477,28 +492,33 @@ export const SuperAdminDashboardPage: React.FC<SuperAdminDashboardPageProps> = (
                   <th className="py-3 px-4 text-right">Governance Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E4E2DA] text-xs">
+              <tbody className="divide-y divide-[#062b42]/8 text-xs">
                 {filteredUniversities.map(u => {
                   const isCurrentWorkspace = u.id === activeInstitutionId;
+                  const onboardingPct = Math.round(
+                    (u.onboardingProgress.completedStepsCount /
+                      Math.max(1, u.onboardingProgress.totalSteps)) *
+                      100
+                  );
                   return (
-                    <tr key={u.id} className="hover:bg-[#F7F6EF]/50 transition-colors align-top">
+                    <tr key={u.id} className="hover:bg-[#fcf7f1]/75 transition-colors align-top">
                       <td className="py-4 px-4">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono-tabular font-bold text-[#171717] px-2 py-0.5 rounded bg-[#EDEAE0]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono-tabular font-bold text-[#062b42] px-2 py-0.5 rounded-lg bg-[#f3e6d6]">
                             {u.code}
                           </span>
-                          <span className="font-semibold text-[#171717] text-sm">{u.name}</span>
+                          <span className="font-semibold text-[#062b42] text-sm">{u.name}</span>
                           {isCurrentWorkspace && (
-                            <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-[#B8F2E6] text-[#171717]">
+                            <Badge tone="cyan" dot>
                               Active View
-                            </span>
+                            </Badge>
                           )}
                         </div>
-                        <div className="text-[11px] text-[#57564F] mt-1">
+                        <div className="text-[11px] text-[#062b42]/65 mt-1">
                           {u.campusName} · {u.academicYear}
                         </div>
                         {u.registrarEmail && (
-                          <div className="text-[11px] font-mono-tabular text-[#77766F] mt-0.5">
+                          <div className="text-[11px] font-mono-tabular text-[#062b42]/55 mt-0.5">
                             Registrar: {u.registrarName || 'Admin'} ({u.registrarEmail})
                           </div>
                         )}
@@ -506,49 +526,43 @@ export const SuperAdminDashboardPage: React.FC<SuperAdminDashboardPageProps> = (
 
                       <td className="py-4 px-3 whitespace-nowrap">
                         {u.isActive ? (
-                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B5E20]">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            Active
-                          </span>
+                          <Badge tone="success" dot>
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>Active</span>
+                          </Badge>
                         ) : (
-                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8B1E1E]">
-                            <PauseCircle className="w-3.5 h-3.5" />
-                            Deactivated
-                          </span>
+                          <Badge tone="error" dot>
+                            <PauseCircle className="w-3 h-3" />
+                            <span>Deactivated</span>
+                          </Badge>
                         )}
                       </td>
 
-                      <td className="py-4 px-3 min-w-[165px]">
-                        <div className="flex items-center justify-between text-[11px] font-mono-tabular">
-                          <span className={u.onboardingCompleted ? 'text-[#1B5E20] font-semibold' : 'text-[#8B5E00] font-semibold'}>
+                      <td className="py-4 px-3 min-w-[175px]">
+                        <div className="flex items-center justify-between text-[11px] font-mono-tabular mb-1.5">
+                          <span className={u.onboardingCompleted ? 'text-[#14532d] font-semibold' : 'text-[#92400e] font-semibold'}>
                             {u.onboardingCompleted
                               ? 'Completed'
                               : `Stage ${u.onboardingProgress.completedStepsCount}/${u.onboardingProgress.totalSteps}`}
                           </span>
+                          <span className="text-[#062b42]/60">{onboardingPct}%</span>
                         </div>
-                        <div className="h-1.5 w-full bg-[#EDEAE0] rounded-sm mt-1.5 overflow-hidden">
-                          <div
-                            className={`h-full ${u.onboardingCompleted ? 'bg-[#1B5E20]' : 'bg-[#171717]'}`}
-                            style={{
-                              width: `${Math.round(
-                                (u.onboardingProgress.completedStepsCount /
-                                  Math.max(1, u.onboardingProgress.totalSteps)) *
-                                  100
-                              )}%`
-                            }}
-                          />
-                        </div>
+                        <ProgressBar
+                          value={onboardingPct}
+                          tone={u.onboardingCompleted ? 'success' : 'orange'}
+                          size="sm"
+                        />
                         <button
                           type="button"
                           onClick={() => onOpenOnboarding(u.id)}
-                          className="mt-1.5 text-[11px] font-semibold text-[#171717] underline cursor-pointer inline-flex items-center gap-1"
+                          className="mt-2 text-[11px] font-semibold text-[#ff4a22] hover:text-[#062b42] underline cursor-pointer inline-flex items-center gap-1 transition-colors"
                         >
                           <Layers className="w-3 h-3" />
                           <span>{u.onboardingCompleted ? 'Inspect Setup' : 'Resume Onboarding'}</span>
                         </button>
                       </td>
 
-                      <td className="py-4 px-3 font-mono-tabular text-[11px] text-[#57564F] whitespace-nowrap">
+                      <td className="py-4 px-3 font-mono-tabular text-[11px] text-[#062b42]/68 whitespace-nowrap space-y-0.5">
                         <div>{u.counts.departments} depts · {u.counts.courses} courses</div>
                         <div>{u.counts.batches} batches · {u.counts.rooms + u.counts.labs} rooms</div>
                         <div>{u.counts.totalUsers} users · {u.counts.publishedTimetables} published</div>
@@ -558,17 +572,17 @@ export const SuperAdminDashboardPage: React.FC<SuperAdminDashboardPageProps> = (
                         <div className="space-y-1">
                           {u.administrators.slice(0, 2).map(adm => (
                             <div key={adm.id} className="text-[11px]">
-                              <span className="font-semibold text-[#171717]">{adm.name}</span>{' '}
-                              <span className="font-mono-tabular text-[#77766F]">({adm.email})</span>
+                              <span className="font-semibold text-[#062b42]">{adm.name}</span>{' '}
+                              <span className="font-mono-tabular text-[#062b42]/60">({adm.email})</span>
                             </div>
                           ))}
                           {u.administrators.length === 0 && (
-                            <div className="text-[11px] text-[#8B5E00]">No administrator assigned</div>
+                            <div className="text-[11px] text-[#92400e] font-medium">No administrator assigned</div>
                           )}
                           <button
                             type="button"
                             onClick={() => void openManageAdminsModal(u)}
-                            className="text-[11px] font-semibold text-[#171717] underline cursor-pointer inline-flex items-center gap-1 pt-0.5"
+                            className="text-[11px] font-semibold text-[#062b42] hover:text-[#ff4a22] underline cursor-pointer inline-flex items-center gap-1 pt-0.5 transition-colors"
                           >
                             <UserPlus className="w-3 h-3" />
                             <span>Manage Admins ({u.administrators.length})</span>
@@ -578,46 +592,43 @@ export const SuperAdminDashboardPage: React.FC<SuperAdminDashboardPageProps> = (
 
                       <td className="py-4 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                          <button
+                          <Button
                             type="button"
+                            size="xs"
+                            variant="tertiary"
+                            fillStyle="filled"
+                            leftIcon={<ArrowRightLeft className="w-3 h-3" />}
                             onClick={() => onSwitchWorkspace(u.id)}
-                            className="px-2.5 py-1.5 rounded-lg bg-[#171717] text-white text-[11px] font-semibold hover:bg-black cursor-pointer inline-flex items-center gap-1"
                           >
-                            <ArrowRightLeft className="w-3 h-3" />
-                            <span>Open Workspace</span>
-                          </button>
-                          <button
+                            Open Workspace
+                          </Button>
+                          <Button
                             type="button"
+                            size="xs"
+                            variant="secondary"
+                            leftIcon={<Pencil className="w-3 h-3" />}
                             onClick={() => openEditModal(u)}
-                            className="px-2.5 py-1.5 rounded-lg bg-[#F7F6EF] border border-[#E4E2DA] text-[11px] font-semibold text-[#171717] hover:bg-[#EDEAE0] cursor-pointer inline-flex items-center gap-1"
                           >
-                            <Pencil className="w-3 h-3" />
-                            <span>Edit</span>
-                          </button>
-                          <button
+                            Edit
+                          </Button>
+                          <Button
                             type="button"
+                            size="xs"
+                            variant={u.isActive ? 'destructive' : 'secondary'}
+                            leftIcon={
+                              u.isActive ? (
+                                <PauseCircle className="w-3 h-3" />
+                              ) : (
+                                <PlayCircle className="w-3 h-3 text-[#16a34a]" />
+                              )
+                            }
                             onClick={() => {
                               setStatusTarget(u);
                               setStatusReason('');
                             }}
-                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1 ${
-                              u.isActive
-                                ? 'bg-[#FDE8E8] text-[#8B1E1E] hover:bg-[#fbd5d5]'
-                                : 'bg-[#E8F8E0] text-[#1B5E20] hover:bg-[#d6f2c7]'
-                            }`}
                           >
-                            {u.isActive ? (
-                              <>
-                                <PauseCircle className="w-3 h-3" />
-                                <span>Deactivate</span>
-                              </>
-                            ) : (
-                              <>
-                                <PlayCircle className="w-3 h-3" />
-                                <span>Reactivate</span>
-                              </>
-                            )}
-                          </button>
+                            {u.isActive ? 'Deactivate' : 'Reactivate'}
+                          </Button>
                         </div>
                       </td>
                     </tr>
@@ -630,370 +641,380 @@ export const SuperAdminDashboardPage: React.FC<SuperAdminDashboardPageProps> = (
       )}
 
       {/* CREATE UNIVERSITY MODAL */}
-      {showCreateModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          onClick={() => setShowCreateModal(false)}
+      <Modal
+        open={showCreateModal}
+        onClose={() => !createSubmitting && setShowCreateModal(false)}
+        size="lg"
+        title="Onboard New University"
+        subtitle="Create a multi-tenant university workspace and optionally invite its initial administrator"
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={createSubmitting}
+              onClick={() => setShowCreateModal(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="create-university-form"
+              variant="primary"
+              fillStyle="filled"
+              size="sm"
+              loading={createSubmitting}
+              loadingText="Creating..."
+            >
+              Create University
+            </Button>
+          </>
+        }
+      >
+        <form
+          id="create-university-form"
+          onSubmit={handleCreateUniversity}
+          className="space-y-4"
         >
-          <form
-            onClick={e => e.stopPropagation()}
-            onSubmit={handleCreateUniversity}
-            className="bg-white border border-[#E4E2DA] rounded-2xl max-w-xl w-full p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto"
-          >
-            <div className="flex items-center justify-between border-b border-[#E4E2DA] pb-3">
-              <h3 className="font-serif-editorial text-2xl text-[#171717]">
-                Onboard New University
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(false)}
-                className="p-1.5 rounded-lg text-[#77766F] hover:text-[#171717] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-[#171717] mb-1">
-                  University Name *
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g., National Institute of Technology"
-                  value={newName}
-                  onChange={e => setNewName(e.target.value)}
-                  className="input-field h-10 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">
-                  Short Code *
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="NIT"
-                  value={newCode}
-                  onChange={e => setNewCode(e.target.value.toUpperCase())}
-                  className="input-field h-10 text-xs font-mono-tabular uppercase"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">
-                  Primary Campus
-                </label>
-                <input
-                  type="text"
-                  value={newCampus}
-                  onChange={e => setNewCampus(e.target.value)}
-                  className="input-field h-10 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">
-                  Accreditation
-                </label>
-                <input
-                  type="text"
-                  value={newAccreditation}
-                  onChange={e => setNewAccreditation(e.target.value)}
-                  className="input-field h-10 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">
-                  Academic Year
-                </label>
-                <input
-                  type="text"
-                  value={newAcademicYear}
-                  onChange={e => setNewAcademicYear(e.target.value)}
-                  className="input-field h-10 text-xs"
-                />
-              </div>
-            </div>
-
-            <div className="pt-2 border-t border-[#E4E2DA] space-y-3">
-              <div className="text-xs font-semibold text-[#171717] flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4" />
-                <span>Initial University Administrator (Optional)</span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[#171717] mb-1">
-                    Administrator Name
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g., Dr. Tariq Mahmood"
-                    value={newAdminName}
-                    onChange={e => setNewAdminName(e.target.value)}
-                    className="input-field h-10 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#171717] mb-1">
-                    Administrator Email
-                  </label>
-                  <input
-                    type="email"
-                    placeholder="admin@university.edu"
-                    value={newAdminEmail}
-                    onChange={e => setNewAdminEmail(e.target.value)}
-                    className="input-field h-10 text-xs font-mono-tabular"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">
-                  Initial Password (Leave blank to issue secure single-use setup link)
-                </label>
-                <input
-                  type="password"
-                  placeholder="Optional — minimum 6 characters if provided"
-                  value={newAdminPassword}
-                  onChange={e => setNewAdminPassword(e.target.value)}
-                  className="input-field h-10 text-xs font-mono-tabular"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E4E2DA]">
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(false)}
-                className="btn-secondary py-2 px-4 text-xs"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={createSubmitting}
-                className="btn-primary py-2 px-5 text-xs font-semibold"
-              >
-                <InlineButtonLoader loading={createSubmitting} loadingText="Creating...">
-                  <span>Create University</span>
-                </InlineButtonLoader>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* EDIT UNIVERSITY MODAL */}
-      {editingUni && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          onClick={() => setEditingUni(null)}
-        >
-          <form
-            onClick={e => e.stopPropagation()}
-            onSubmit={handleSaveEditUniversity}
-            className="bg-white border border-[#E4E2DA] rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4"
-          >
-            <h3 className="font-serif-editorial text-2xl text-[#171717]">
-              Edit Institutional Details
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-[#171717] mb-1">University Name</label>
-                <input
-                  type="text"
-                  required
-                  value={editName}
-                  onChange={e => setEditName(e.target.value)}
-                  className="input-field h-10 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">Code</label>
-                <input
-                  type="text"
-                  required
-                  value={editCode}
-                  onChange={e => setEditCode(e.target.value.toUpperCase())}
-                  className="input-field h-10 text-xs font-mono-tabular uppercase"
-                />
-              </div>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">Campus Name</label>
-                <input
-                  type="text"
-                  value={editCampus}
-                  onChange={e => setEditCampus(e.target.value)}
-                  className="input-field h-10 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">Academic Year</label>
-                <input
-                  type="text"
-                  value={editAcademicYear}
-                  onChange={e => setEditAcademicYear(e.target.value)}
-                  className="input-field h-10 text-xs"
-                />
-              </div>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#171717] mb-1">Accreditation</label>
-              <input
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                University Name *
+              </label>
+              <Input
                 type="text"
-                value={editAccreditation}
-                onChange={e => setEditAccreditation(e.target.value)}
-                className="input-field h-10 text-xs"
+                required
+                placeholder="e.g., National Institute of Technology"
+                value={newName}
+                onChange={e => setNewName(e.target.value)}
               />
             </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                Short Code *
+              </label>
+              <Input
+                type="text"
+                required
+                placeholder="NIT"
+                value={newCode}
+                onChange={e => setNewCode(e.target.value.toUpperCase())}
+                className="font-mono-tabular uppercase"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                Primary Campus
+              </label>
+              <Input
+                type="text"
+                value={newCampus}
+                onChange={e => setNewCampus(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                Accreditation
+              </label>
+              <Input
+                type="text"
+                value={newAccreditation}
+                onChange={e => setNewAccreditation(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                Academic Year
+              </label>
+              <Input
+                type="text"
+                value={newAcademicYear}
+                onChange={e => setNewAcademicYear(e.target.value)}
+                className="font-mono-tabular"
+              />
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-[#062b42]/12 space-y-3">
+            <div className="text-xs font-semibold text-[#062b42] flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-[#ff4a22]" />
+              <span>Initial University Administrator (Optional)</span>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">Registrar Name</label>
-                <input
+                <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                  Administrator Name
+                </label>
+                <Input
                   type="text"
-                  value={editRegistrarName}
-                  onChange={e => setEditRegistrarName(e.target.value)}
-                  className="input-field h-10 text-xs"
+                  placeholder="e.g., Dr. Tariq Mahmood"
+                  value={newAdminName}
+                  onChange={e => setNewAdminName(e.target.value)}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">Registrar Email</label>
-                <input
+                <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                  Administrator Email
+                </label>
+                <Input
                   type="email"
-                  value={editRegistrarEmail}
-                  onChange={e => setEditRegistrarEmail(e.target.value)}
-                  className="input-field h-10 text-xs font-mono-tabular"
+                  placeholder="admin@university.edu"
+                  value={newAdminEmail}
+                  onChange={e => setNewAdminEmail(e.target.value)}
+                  className="font-mono-tabular"
                 />
               </div>
             </div>
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E4E2DA]">
-              <button type="button" onClick={() => setEditingUni(null)} className="btn-secondary py-2 px-4 text-xs">
-                Cancel
-              </button>
-              <button type="submit" disabled={editSaving} className="btn-primary py-2 px-5 text-xs font-semibold">
-                <InlineButtonLoader loading={editSaving} loadingText="Saving...">
-                  <span>Save Changes</span>
-                </InlineButtonLoader>
-              </button>
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                Initial Password (Leave blank to issue secure single-use setup link)
+              </label>
+              <Input
+                type="password"
+                allowPasswordToggle
+                placeholder="Optional — minimum 6 characters if provided"
+                value={newAdminPassword}
+                onChange={e => setNewAdminPassword(e.target.value)}
+                className="font-mono-tabular"
+              />
             </div>
-          </form>
-        </div>
-      )}
+          </div>
+        </form>
+      </Modal>
+
+      {/* EDIT UNIVERSITY MODAL */}
+      <Modal
+        open={Boolean(editingUni)}
+        onClose={() => !editSaving && setEditingUni(null)}
+        size="md"
+        title="Edit Institutional Details"
+        subtitle={editingUni ? `${editingUni.code} · ${editingUni.name}` : undefined}
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={editSaving}
+              onClick={() => setEditingUni(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="edit-university-form"
+              variant="primary"
+              fillStyle="filled"
+              size="sm"
+              loading={editSaving}
+              loadingText="Saving..."
+            >
+              Save Changes
+            </Button>
+          </>
+        }
+      >
+        <form
+          id="edit-university-form"
+          onSubmit={handleSaveEditUniversity}
+          className="space-y-4"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">University Name</label>
+              <Input
+                type="text"
+                required
+                value={editName}
+                onChange={e => setEditName(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Code</label>
+              <Input
+                type="text"
+                required
+                value={editCode}
+                onChange={e => setEditCode(e.target.value.toUpperCase())}
+                className="font-mono-tabular uppercase"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Campus Name</label>
+              <Input
+                type="text"
+                value={editCampus}
+                onChange={e => setEditCampus(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Academic Year</label>
+              <Input
+                type="text"
+                value={editAcademicYear}
+                onChange={e => setEditAcademicYear(e.target.value)}
+                className="font-mono-tabular"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Accreditation</label>
+            <Input
+              type="text"
+              value={editAccreditation}
+              onChange={e => setEditAccreditation(e.target.value)}
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Registrar Name</label>
+              <Input
+                type="text"
+                value={editRegistrarName}
+                onChange={e => setEditRegistrarName(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Registrar Email</label>
+              <Input
+                type="email"
+                value={editRegistrarEmail}
+                onChange={e => setEditRegistrarEmail(e.target.value)}
+                className="font-mono-tabular"
+              />
+            </div>
+          </div>
+        </form>
+      </Modal>
 
       {/* NON-DESTRUCTIVE ACTIVATE / DEACTIVATE MODAL */}
-      {statusTarget && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          onClick={() => setStatusTarget(null)}
-        >
-          <div
-            onClick={e => e.stopPropagation()}
-            className="bg-white border border-[#E4E2DA] rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4"
-          >
-            <div className="flex items-start gap-3">
-              <AlertTriangle className={`w-5 h-5 shrink-0 mt-0.5 ${statusTarget.isActive ? 'text-[#8B1E1E]' : 'text-[#1B5E20]'}`} />
-              <div>
-                <h3 className="font-serif-editorial text-xl text-[#171717]">
-                  {statusTarget.isActive ? 'Deactivate' : 'Reactivate'} {statusTarget.name}?
-                </h3>
-                <p className="text-xs text-[#57564F] mt-1 leading-relaxed">
-                  {statusTarget.isActive
-                    ? 'Suspending an institution blocks university users from signing in or running schedules while preserving 100% of timetables, users, courses, and audit history.'
-                    : 'Reactivating immediately restores full access for all university administrators, faculty, BRs, and students with all prior data intact.'}
-                </p>
-              </div>
-            </div>
+      <Modal
+        open={Boolean(statusTarget)}
+        onClose={() => !statusSaving && setStatusTarget(null)}
+        size="sm"
+        title={
+          statusTarget
+            ? `${statusTarget.isActive ? 'Deactivate' : 'Reactivate'} ${statusTarget.name}?`
+            : undefined
+        }
+        footer={
+          statusTarget && (
+            <>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={statusSaving}
+                onClick={() => setStatusTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant={statusTarget.isActive ? 'destructive' : 'primary'}
+                fillStyle="filled"
+                size="sm"
+                loading={statusSaving}
+                loadingText="Updating..."
+                onClick={() => void handleConfirmToggleStatus()}
+              >
+                {statusTarget.isActive ? 'Confirm Deactivation' : 'Confirm Reactivation'}
+              </Button>
+            </>
+          )
+        }
+      >
+        {statusTarget && (
+          <div className="space-y-4">
+            <Alert
+              variant={statusTarget.isActive ? 'warning' : 'info'}
+              title={
+                statusTarget.isActive
+                  ? 'Non-destructive tenant suspension'
+                  : 'Restore full workspace access'
+              }
+            >
+              <span className="inline-flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 hidden" />
+                {statusTarget.isActive
+                  ? 'Suspending an institution blocks university users from signing in or running schedules while preserving 100% of timetables, users, courses, and audit history.'
+                  : 'Reactivating immediately restores full access for all university administrators, faculty, BRs, and students with all prior data intact.'}
+              </span>
+            </Alert>
 
             <div>
-              <label className="block text-xs font-semibold text-[#171717] mb-1">
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                 Governance Note (Optional)
               </label>
-              <input
+              <Input
                 type="text"
                 value={statusReason}
                 onChange={e => setStatusReason(e.target.value)}
                 placeholder="Reason for audit history..."
-                className="input-field h-10 text-xs"
               />
             </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setStatusTarget(null)} className="btn-secondary py-2 px-4 text-xs">
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={statusSaving}
-                onClick={() => void handleConfirmToggleStatus()}
-                className={`px-4 py-2 rounded-xl text-white text-xs font-semibold cursor-pointer ${
-                  statusTarget.isActive ? 'bg-[#8B1E1E]' : 'bg-[#1B5E20]'
-                }`}
-              >
-                <InlineButtonLoader loading={statusSaving} loadingText="Updating...">
-                  <span>{statusTarget.isActive ? 'Confirm Deactivation' : 'Confirm Reactivation'}</span>
-                </InlineButtonLoader>
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* MANAGE UNIVERSITY ADMINISTRATORS MODAL */}
-      {adminModalUni && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          onClick={() => setAdminModalUni(null)}
-        >
-          <div
-            onClick={e => e.stopPropagation()}
-            className="bg-white border border-[#E4E2DA] rounded-2xl max-w-2xl w-full p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto"
+      <Modal
+        open={Boolean(adminModalUni)}
+        onClose={() => !assigningAdmin && setAdminModalUni(null)}
+        size="lg"
+        title={adminModalUni ? `University Administrators — ${adminModalUni.code}` : undefined}
+        subtitle={adminModalUni?.name}
+        footer={
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={assigningAdmin}
+            onClick={() => setAdminModalUni(null)}
           >
-            <div className="flex items-center justify-between border-b border-[#E4E2DA] pb-3">
-              <div>
-                <h3 className="font-serif-editorial text-2xl text-[#171717]">
-                  University Administrators — {adminModalUni.code}
-                </h3>
-                <p className="text-xs text-[#57564F]">{adminModalUni.name}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAdminModalUni(null)}
-                className="p-1.5 rounded-lg text-[#77766F] hover:text-[#171717] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-2">
-              <div className="text-xs font-semibold text-[#171717] flex items-center gap-1.5">
-                <Users className="w-4 h-4" />
+            Close
+          </Button>
+        }
+      >
+        {adminModalUni && (
+          <div className="space-y-5">
+            <div className="space-y-2.5">
+              <div className="text-xs font-semibold text-[#062b42] flex items-center gap-1.5">
+                <Users className="w-4 h-4 text-[#ff4a22]" />
                 <span>Assigned Administrative Accounts ({uniAdmins.length})</span>
               </div>
               {adminsLoading ? (
-                <p className="text-xs text-[#77766F]">Loading administrator roster...</p>
+                <p className="text-xs text-[#062b42]/62">Loading administrator roster...</p>
               ) : uniAdmins.length === 0 ? (
-                <p className="text-xs text-[#77766F] py-3 border border-[#E4E2DA] rounded-xl text-center">
-                  No administrators assigned yet.
-                </p>
+                <EmptyState
+                  icon={<Users className="w-5 h-5" />}
+                  title="No administrators assigned yet"
+                  description="Assign an administrator below to manage this university."
+                />
               ) : (
-                <div className="divide-y divide-[#E4E2DA] border border-[#E4E2DA] rounded-xl">
+                <div className="divide-y divide-[#062b42]/10 border border-[#062b42]/12 rounded-2xl bg-white overflow-hidden">
                   {uniAdmins.map(adm => (
-                    <div key={adm.id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
+                    <div
+                      key={adm.id}
+                      className="px-4 py-3 flex items-center justify-between gap-3 text-xs hover:bg-[#fcf7f1]/70 transition-colors"
+                    >
                       <div>
-                        <div className="font-semibold text-[#171717]">{adm.name}</div>
-                        <div className="font-mono-tabular text-[11px] text-[#57564F]">{adm.email}</div>
+                        <div className="font-semibold text-[#062b42]">{adm.name}</div>
+                        <div className="font-mono-tabular text-[11px] text-[#062b42]/62">{adm.email}</div>
                       </div>
-                      <div className="text-right">
-                        <span className="px-2 py-0.5 rounded bg-[#F7F6EF] border border-[#E4E2DA] font-mono-tabular text-[10.5px]">
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Badge tone="neutral" className="font-mono-tabular">
                           {adm.systemRole}
-                        </span>
-                        <div className={`text-[10.5px] mt-0.5 ${adm.isActive ? 'text-[#1B5E20]' : 'text-[#8B1E1E]'}`}>
+                        </Badge>
+                        <Badge tone={adm.isActive ? 'success' : 'error'} dot>
                           {adm.isActive ? 'Active' : 'Inactive'}
-                        </div>
+                        </Badge>
                       </div>
                     </div>
                   ))}
@@ -1001,62 +1022,63 @@ export const SuperAdminDashboardPage: React.FC<SuperAdminDashboardPageProps> = (
               )}
             </div>
 
-            <form onSubmit={handleAssignAdmin} className="pt-3 border-t border-[#E4E2DA] space-y-3">
-              <div className="text-xs font-semibold text-[#171717]">
+            <form onSubmit={handleAssignAdmin} className="pt-4 border-t border-[#062b42]/12 space-y-3">
+              <div className="text-xs font-semibold text-[#062b42]">
                 Assign New University Administrator
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <input
+                <Input
                   type="text"
                   required
                   placeholder="Full Name"
                   value={assignAdminName}
                   onChange={e => setAssignAdminName(e.target.value)}
-                  className="input-field h-10 text-xs"
                 />
-                <input
+                <Input
                   type="email"
                   required
                   placeholder="admin@university.edu"
                   value={assignAdminEmail}
                   onChange={e => setAssignAdminEmail(e.target.value)}
-                  className="input-field h-10 text-xs font-mono-tabular"
+                  className="font-mono-tabular"
                 />
-                <select
+                <Select
                   value={assignAdminRole}
                   onChange={e =>
                     setAssignAdminRole(e.target.value as 'university_admin' | 'admin' | 'timetable_manager')
                   }
-                  className="input-field h-10 text-xs bg-white"
                 >
                   <option value="university_admin">University Admin</option>
                   <option value="admin">Registrar / Admin</option>
                   <option value="timetable_manager">Timetable Manager</option>
-                </select>
+                </Select>
               </div>
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                <input
+                <Input
                   type="password"
+                  allowPasswordToggle
                   placeholder="Optional initial password (or leave blank for setup link)"
                   value={assignAdminPassword}
                   onChange={e => setAssignAdminPassword(e.target.value)}
-                  className="input-field h-10 text-xs font-mono-tabular flex-1"
+                  className="font-mono-tabular flex-1"
                 />
-                <button
+                <Button
                   type="submit"
-                  disabled={assigningAdmin}
-                  className="btn-primary h-10 px-4 text-xs font-semibold shrink-0"
+                  variant="primary"
+                  fillStyle="filled"
+                  size="sm"
+                  loading={assigningAdmin}
+                  loadingText="Assigning..."
+                  leftIcon={<UserPlus className="w-3.5 h-3.5" />}
+                  className="shrink-0"
                 >
-                  <InlineButtonLoader loading={assigningAdmin} loadingText="Assigning...">
-                    <UserPlus className="w-3.5 h-3.5" />
-                    <span>Assign Admin</span>
-                  </InlineButtonLoader>
-                </button>
+                  Assign Admin
+                </Button>
               </div>
             </form>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </div>
   );
 };

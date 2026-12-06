@@ -1063,10 +1063,12 @@ export async function reportDisruptionAndRescheduleBackend(
 
 export async function approveReschedulingProposalBackend(
   currentUser: AuthenticatedVotingUser,
-  proposalId: string
+  proposalId: string,
+  reviewNotes?: string
 ): Promise<Record<string, unknown>> {
+  const q = reviewNotes ? `?reviewNotes=${encodeURIComponent(reviewNotes)}` : '';
   return authorizedFetch<Record<string, unknown>>(
-    `/api/rescheduling/proposals/${encodeURIComponent(proposalId)}/approve`,
+    `/api/rescheduling/proposals/${encodeURIComponent(proposalId)}/approve${q}`,
     currentUser,
     {
       method: 'POST'
@@ -1378,16 +1380,90 @@ export interface BackendTimetableVersionDTO {
   };
 }
 
+export interface DisruptionRecordDTO {
+  id: string;
+  institution_id?: string;
+  disruption_type: string;
+  affected_resource_id?: string;
+  affected_days: string[];
+  affected_start_times: string[];
+  description: string;
+  status: string;
+  created_at: string;
+  resourceLabel?: string;
+  title?: string;
+  dismissedReason?: string | null;
+  affectedPublishedSessionsCount?: number | null;
+}
+
+export interface ReschedulingComparisonRowDTO {
+  sessionId?: string;
+  sectionId: string;
+  courseCode?: string;
+  courseTitle?: string;
+  batchCode?: string;
+  sectionCode?: string;
+  sessionType?: string;
+  instructorName?: string;
+  changeType: 'moved' | 'room_changed' | 'moved_and_room_changed' | 'unplaced' | 'invalid' | 'unchanged' | string;
+  isAffected?: boolean;
+  before?: {
+    day: string;
+    startTime: string;
+    endTime?: string;
+    roomId?: string;
+    roomCode?: string;
+  } | null;
+  after?: {
+    day: string;
+    startTime: string;
+    endTime?: string;
+    roomId?: string;
+    roomCode?: string;
+  } | null;
+  reason?: string;
+}
+
+export interface ReschedulingProposalDetailDTO {
+  id: string;
+  institution_id?: string;
+  disruption_id?: string | null;
+  base_timetable_version_id?: string | null;
+  baseVersionName?: string | null;
+  status: string;
+  review_notes?: string | null;
+  remaining_hard_violations: number;
+  stability_percentage?: number;
+  changed_sessions_count?: number;
+  feasible?: boolean;
+  infeasibleReason?: string | null;
+  blockingConstraints?: string[];
+  isStale?: boolean;
+  staleReason?: string | null;
+  summary?: {
+    stabilityPercentage?: number;
+    changedSessions?: number;
+    movedSlots?: number;
+    roomChanges?: number;
+    unplacedSessions?: number;
+    originalQualityScore?: number;
+    proposedQualityScore?: number;
+  };
+  comparisonRows: ReschedulingComparisonRowDTO[];
+}
+
 export interface BackendReschedulingProposalDTO {
   id: string;
   institution_id: string;
   disruption_id: string;
   base_timetable_version_id: string | null;
-  status: 'pending_approval' | 'approved' | 'rejected' | string;
+  base_version_name?: string | null;
+  status: 'pending_approval' | 'approved' | 'rejected' | 'published' | string;
   algorithm_used: string;
   disruption_type?: string;
   disruption_title?: string;
   disruption_description?: string;
+  resource_label?: string;
   affected_sessions_count: number;
   changed_sessions_count: number;
   unchanged_sessions_count: number;
@@ -1398,6 +1474,9 @@ export interface BackendReschedulingProposalDTO {
   proposed_quality_score: number;
   new_fitness_score: number;
   repair_execution_time_ms: number;
+  feasible?: boolean;
+  isStale?: boolean;
+  review_notes?: string | null;
   changes: Array<{
     sectionId: string;
     courseCode?: string;
@@ -2289,14 +2368,68 @@ export async function fetchReschedulingProposalsBackend(
 
 export async function fetchReschedulingDisruptionsBackend(
   currentUser: AuthenticatedVotingUser,
-  universityId?: string
-): Promise<Array<Record<string, unknown>>> {
-  const q = universityId ? `?universityId=${encodeURIComponent(universityId)}` : '';
-  const res = await authorizedFetch<{ disruptions: Array<Record<string, unknown>> }>(
-    `/api/rescheduling/disruptions${q}`,
+  options?:
+    | string
+    | {
+        universityId?: string;
+        termId?: string;
+        departmentId?: string;
+        status?: string;
+      }
+): Promise<DisruptionRecordDTO[]> {
+  const params = new URLSearchParams();
+  if (typeof options === 'string') {
+    if (options) params.set('universityId', options);
+  } else if (options) {
+    if (options.universityId) params.set('universityId', options.universityId);
+    if (options.status && options.status !== 'ALL') params.set('status', options.status);
+  }
+  const qs = params.toString();
+  const res = await authorizedFetch<{ disruptions: DisruptionRecordDTO[] }>(
+    `/api/rescheduling/disruptions${qs ? `?${qs}` : ''}`,
     currentUser
   );
   return res.disruptions || [];
+}
+
+export async function fetchReschedulingProposalDetailBackend(
+  currentUser: AuthenticatedVotingUser,
+  proposalId: string
+): Promise<ReschedulingProposalDetailDTO> {
+  return authorizedFetch<ReschedulingProposalDetailDTO>(
+    `/api/rescheduling/proposals/${encodeURIComponent(proposalId)}`,
+    currentUser
+  );
+}
+
+export async function rescheduleDisruptionBackend(
+  currentUser: AuthenticatedVotingUser,
+  disruptionId: string,
+  payload?: { preserveRooms?: boolean }
+): Promise<Record<string, unknown>> {
+  return authorizedFetch<Record<string, unknown>>(
+    `/api/rescheduling/disruptions/${encodeURIComponent(disruptionId)}/reschedule`,
+    currentUser,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload || {})
+    }
+  );
+}
+
+export async function dismissDisruptionBackend(
+  currentUser: AuthenticatedVotingUser,
+  disruptionId: string,
+  reason?: string
+): Promise<{ message: string; disruptionId: string }> {
+  return authorizedFetch<{ message: string; disruptionId: string }>(
+    `/api/rescheduling/disruptions/${encodeURIComponent(disruptionId)}/dismiss`,
+    currentUser,
+    {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {})
+    }
+  );
 }
 
 export async function fetchReschedulingHistoryBackend(
@@ -2313,10 +2446,12 @@ export async function fetchReschedulingHistoryBackend(
 
 export async function rejectReschedulingProposalBackend(
   currentUser: AuthenticatedVotingUser,
-  proposalId: string
+  proposalId: string,
+  reviewNotes?: string
 ): Promise<{ message: string; proposalId: string }> {
+  const q = reviewNotes ? `?reviewNotes=${encodeURIComponent(reviewNotes)}` : '';
   return authorizedFetch<{ message: string; proposalId: string }>(
-    `/api/rescheduling/proposals/${encodeURIComponent(proposalId)}/reject`,
+    `/api/rescheduling/proposals/${encodeURIComponent(proposalId)}/reject${q}`,
     currentUser,
     { method: 'POST' }
   );

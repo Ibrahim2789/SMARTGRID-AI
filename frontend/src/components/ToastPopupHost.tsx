@@ -171,9 +171,11 @@ const ToastItem: React.FC<{ toast: ActiveToast }> = ({ toast }) => {
                   dismissAppPopup(toast.id);
                   action.onClick();
                 }}
-                className={`${
-                  action.variant === 'primary' ? 'btn-primary' : 'btn-secondary'
-                } h-7 px-3 text-[11px] font-semibold`}
+                className={`rounded-full h-7 px-3 text-[11px] font-semibold inline-flex items-center justify-center transition-colors cursor-pointer ${
+                  action.variant === 'primary'
+                    ? 'bg-[#ff4a22] text-[#f9f0e5] hover:bg-[#062b42]'
+                    : 'bg-white border border-[#062b42]/18 text-[#062b42] hover:bg-[#f9f0e5]'
+                }`}
               >
                 <span>{action.label}</span>
               </button>

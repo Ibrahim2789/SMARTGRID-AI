@@ -12,18 +12,30 @@ import {
   Layers,
   Loader2,
   RefreshCw,
-  Search,
   Sparkles,
   Trash2,
   UserCheck,
-  Users,
   X
 } from 'lucide-react';
 import { RouteType } from './SmartGridNav';
 import { showAppPopup } from './ToastPopupHost';
 import { institutionalStore } from '../data/store';
 import { getAuthorizedDepartmentId, isDepartmentAdminRole } from '../utils/userTimetableScope';
-import { TableSkeleton, InlineButtonLoader } from './loading';
+import { TableSkeleton } from './loading';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  MetricCard,
+  Modal,
+  PageHeader,
+  ProgressBar,
+  SearchInput,
+  SegmentedTabs,
+  Select
+} from './ui';
 import {
   applyBulkAssignmentApi,
   AssignmentApiError,
@@ -67,30 +79,35 @@ interface PendingImpactConfirm {
 
 const STATUS_META: Record<
   AssignmentOfferingDTO['assignmentStatus'],
-  { label: string; colorClass: string; dotColor: string; sortRank: number }
+  {
+    label: string;
+    colorClass: string;
+    badgeVariant: 'success' | 'warning' | 'error' | 'neutral';
+    sortRank: number;
+  }
 > = {
   assigned: {
     label: 'Assigned',
-    colorClass: 'text-emerald-700',
-    dotColor: '#15803D',
+    colorClass: 'text-[#16a34a]',
+    badgeVariant: 'success',
     sortRank: 4
   },
   partial: {
     label: 'Partial',
-    colorClass: 'text-amber-700',
-    dotColor: '#B45309',
+    colorClass: 'text-[#d97706]',
+    badgeVariant: 'warning',
     sortRank: 2
   },
   invalid: {
     label: 'Invalid',
-    colorClass: 'text-red-700',
-    dotColor: '#B91C1C',
+    colorClass: 'text-[#dc2626]',
+    badgeVariant: 'error',
     sortRank: 1
   },
   unassigned: {
     label: 'Unassigned',
-    colorClass: 'text-neutral-600',
-    dotColor: '#737373',
+    colorClass: 'text-[#6c7c89]',
+    badgeVariant: 'neutral',
     sortRank: 3
   }
 };
@@ -836,878 +853,853 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
   };
 
   return (
-    <div className="min-h-screen bg-[#F7F6EF] text-[#171717]">
-      <div className="max-w-[1440px] mx-auto px-6 py-7 space-y-5">
-        {/* Header Bar */}
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[#E4E2DA] pb-5">
-          <div>
-            <h1 className="serif-editorial text-3xl text-[#171717]">
-              Course Assignments
-            </h1>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
+    <div className="space-y-6 text-[#062b42]">
+      {/* Header Bar */}
+      <PageHeader
+        kicker={isDeptAdmin ? 'Department Assignment Control' : 'Institutional Course Staffing'}
+        title="Course Assignments"
+        subtitle="Pin lecture instructors, laboratory engineers, and dedicated laboratories across sections before running optimization."
+        actions={
+          <>
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={handleSyncOfferings}
-              disabled={isSyncing}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-white border border-[#E4E2DA] hover:border-[#171717] text-[#171717] rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              loading={isSyncing}
+              loadingText="Syncing..."
+              leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
             >
-              <InlineButtonLoader loading={isSyncing} loadingText="Syncing...">
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Sync Missing Offerings</span>
-                {summary && summary.unsyncedOfferingsCount > 0 && (
-                  <span className="font-mono-tabular text-[11px] font-semibold text-amber-700">
-                    ({summary.unsyncedOfferingsCount})
-                  </span>
-                )}
-              </InlineButtonLoader>
-            </button>
-            <button
+              <span>Sync Missing Offerings</span>
+              {summary && summary.unsyncedOfferingsCount > 0 && (
+                <span className="font-mono-tabular text-[11px] font-semibold text-[#d97706] ml-0.5">
+                  ({summary.unsyncedOfferingsCount})
+                </span>
+              )}
+            </Button>
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={openCopyModal}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-white border border-[#E4E2DA] hover:border-[#171717] text-[#171717] rounded-md transition-colors"
+              leftIcon={<Copy className="w-3.5 h-3.5" />}
             >
-              <Copy className="w-3.5 h-3.5" />
-              <span>Copy Section</span>
-            </button>
-            <button
+              Copy Section
+            </Button>
+            <Button
               type="button"
+              variant="primary"
+              size="sm"
               onClick={() => onNavigate('generate')}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#171717] hover:bg-[#2E2E2E] text-white rounded-md transition-colors"
+              leftIcon={<Sparkles className="w-3.5 h-3.5" />}
+              rightIcon={<ChevronRight className="w-3.5 h-3.5" />}
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Generate Timetable</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
+              Generate Timetable
+            </Button>
+          </>
+        }
+      />
+
+      {/* Summary KPI Strip */}
+      {summary && (
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('offerings');
+              setStatusFilter('all');
+            }}
+            className="text-left w-full rounded-[20px] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#062b42]"
+          >
+            <MetricCard
+              label="Total Offerings"
+              value={summary.totalOfferings}
+              sublabel={`${summary.labOfferingsCount} include labs`}
+              accentTone="cream"
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('offerings');
+              setStatusFilter('assigned');
+            }}
+            className="text-left w-full rounded-[20px] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#062b42]"
+          >
+            <MetricCard
+              label="Solver Ready"
+              value={summary.generationReadyCount}
+              sublabel={`${summary.completeCount} fully pinned`}
+              accentTone="cyan"
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('offerings');
+              setStatusFilter('missing_instructor');
+            }}
+            className="text-left w-full rounded-[20px] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#062b42]"
+          >
+            <MetricCard
+              label="Missing Instructor"
+              value={summary.missingInstructorCount}
+              sublabel="Filter missing lecture"
+              accentTone={summary.missingInstructorCount > 0 ? 'orange' : 'cream'}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('offerings');
+              setStatusFilter('missing_lab_engineer');
+            }}
+            className="text-left w-full rounded-[20px] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#062b42]"
+          >
+            <MetricCard
+              label="Missing Lab Eng."
+              value={summary.missingLabEngineerCount}
+              sublabel="Filter missing lab staff"
+              accentTone={summary.missingLabEngineerCount > 0 ? 'orange' : 'cream'}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('offerings');
+              setStatusFilter('missing_lab');
+            }}
+            className="text-left w-full rounded-[20px] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#062b42]"
+          >
+            <MetricCard
+              label="Unpinned Labs"
+              value={summary.missingLaboratoryCount}
+              sublabel="Filter auto-select labs"
+              accentTone="violet"
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('offerings');
+              setStatusFilter('invalid');
+            }}
+            className="text-left w-full rounded-[20px] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#062b42]"
+          >
+            <MetricCard
+              label="Invalid Conflicts"
+              value={summary.invalidCount}
+              sublabel="Inspect blocked rows"
+              accentTone={summary.invalidCount > 0 ? 'orange' : 'cream'}
+            />
+          </button>
         </div>
+      )}
 
-        {/* Summary KPI Strip */}
-        {summary && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            <div className="bg-white border border-[#E4E2DA] rounded-md px-4 py-3">
-              <div className="text-[11px] uppercase tracking-wider text-[#737373]">Total Offerings</div>
-              <div className="font-mono-tabular text-2xl font-semibold text-[#171717] mt-1">
-                {summary.totalOfferings}
-              </div>
-              <div className="text-[11px] text-[#737373] mt-0.5">
-                {summary.labOfferingsCount} include labs
-              </div>
-            </div>
-            <div className="bg-white border border-[#E4E2DA] rounded-md px-4 py-3">
-              <div className="text-[11px] uppercase tracking-wider text-[#737373]">Solver Ready</div>
-              <div className="font-mono-tabular text-2xl font-semibold text-emerald-700 mt-1">
-                {summary.generationReadyCount}
-              </div>
-              <div className="text-[11px] text-[#737373] mt-0.5">
-                {summary.completeCount} fully pinned
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('offerings');
-                setStatusFilter('missing_instructor');
-              }}
-              className="text-left bg-white border border-[#E4E2DA] hover:border-[#171717] rounded-md px-4 py-3 transition-colors"
-            >
-              <div className="text-[11px] uppercase tracking-wider text-[#737373]">Missing Instructor</div>
-              <div
-                className={`font-mono-tabular text-2xl font-semibold mt-1 ${
-                  summary.missingInstructorCount > 0 ? 'text-amber-700' : 'text-[#171717]'
-                }`}
-              >
-                {summary.missingInstructorCount}
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('offerings');
-                setStatusFilter('missing_lab_engineer');
-              }}
-              className="text-left bg-white border border-[#E4E2DA] hover:border-[#171717] rounded-md px-4 py-3 transition-colors"
-            >
-              <div className="text-[11px] uppercase tracking-wider text-[#737373]">Missing Lab Engineer</div>
-              <div
-                className={`font-mono-tabular text-2xl font-semibold mt-1 ${
-                  summary.missingLabEngineerCount > 0 ? 'text-amber-700' : 'text-[#171717]'
-                }`}
-              >
-                {summary.missingLabEngineerCount}
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('offerings');
-                setStatusFilter('missing_lab');
-              }}
-              className="text-left bg-white border border-[#E4E2DA] hover:border-[#171717] rounded-md px-4 py-3 transition-colors"
-            >
-              <div className="text-[11px] uppercase tracking-wider text-[#737373]">Unpinned Labs</div>
-              <div className="font-mono-tabular text-2xl font-semibold text-[#171717] mt-1">
-                {summary.missingLaboratoryCount}
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('offerings');
-                setStatusFilter('invalid');
-              }}
-              className="text-left bg-white border border-[#E4E2DA] hover:border-[#171717] rounded-md px-4 py-3 transition-colors"
-            >
-              <div className="text-[11px] uppercase tracking-wider text-[#737373]">Invalid Conflicts</div>
-              <div
-                className={`font-mono-tabular text-2xl font-semibold mt-1 ${
-                  summary.invalidCount > 0 ? 'text-red-700' : 'text-[#171717]'
-                }`}
-              >
-                {summary.invalidCount}
-              </div>
-            </button>
-          </div>
+      {/* Workspace Tab Navigation */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <SegmentedTabs
+          layoutId="sg-assignments-workspace-tab"
+          value={activeTab}
+          onChange={v => setActiveTab(v as WorkspaceTab)}
+          items={[
+            {
+              id: 'offerings',
+              label: 'Course Offerings',
+              badge: workspace?.offerings.length
+            },
+            {
+              id: 'workload',
+              label: 'Staff Workload Overview',
+              badge: staffDirectory.length
+            },
+            {
+              id: 'history',
+              label: 'Assignment History'
+            }
+          ]}
+        />
+
+        {summary && summary.generationReadyCount < summary.totalOfferings && (
+          <Badge tone="warning">
+            <AlertTriangle className="w-3.5 h-3.5 mr-1 shrink-0" />
+            {summary.totalOfferings - summary.generationReadyCount} incomplete offering(s)
+          </Badge>
         )}
+      </div>
 
-        {/* Workspace Tab Navigation */}
-        <div className="flex items-center justify-between border-b border-[#E4E2DA]">
-          <div className="flex items-center gap-6">
-            <button
-              type="button"
-              onClick={() => setActiveTab('offerings')}
-              className={`pb-3 text-sm font-medium border-b-2 transition-colors inline-flex items-center gap-2 ${
-                activeTab === 'offerings'
-                  ? 'border-[#171717] text-[#171717]'
-                  : 'border-transparent text-[#737373] hover:text-[#171717]'
-              }`}
-            >
-              <Layers className="w-4 h-4" />
-              <span>Course Offerings</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('workload')}
-              className={`pb-3 text-sm font-medium border-b-2 transition-colors inline-flex items-center gap-2 ${
-                activeTab === 'workload'
-                  ? 'border-[#171717] text-[#171717]'
-                  : 'border-transparent text-[#737373] hover:text-[#171717]'
-              }`}
-            >
-              <Users className="w-4 h-4" />
-              <span>Staff Workload Overview</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('history')}
-              className={`pb-3 text-sm font-medium border-b-2 transition-colors inline-flex items-center gap-2 ${
-                activeTab === 'history'
-                  ? 'border-[#171717] text-[#171717]'
-                  : 'border-transparent text-[#737373] hover:text-[#171717]'
-              }`}
-            >
-              <History className="w-4 h-4" />
-              <span>Assignment History</span>
-            </button>
-          </div>
-          {summary && summary.generationReadyCount < summary.totalOfferings && (
-            <div className="hidden md:flex items-center gap-2 text-xs text-amber-800 pb-2">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {summary.totalOfferings - summary.generationReadyCount} incomplete offering(s)
-              </span>
+      {/* Error State */}
+      {loadError && (
+        <Alert
+          variant="error"
+          title="Unable to Load Assignments"
+          action={
+            <Button type="button" variant="secondary" size="xs" onClick={() => loadWorkspace()}>
+              Retry
+            </Button>
+          }
+        >
+          {loadError}
+        </Alert>
+      )}
+
+      {/* TAB 1: COURSE OFFERINGS WORKSPACE */}
+      {activeTab === 'offerings' && (
+        <div className="space-y-4">
+          {/* Cascading Hierarchy Filter Bar */}
+          <Card padding="md" className="space-y-3 border-[#062b42]/10">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase tracking-wider mb-1">
+                  Academic Term
+                </label>
+                <Select
+                  size="sm"
+                  value={termFilter}
+                  onChange={e => setTermFilter(e.target.value)}
+                >
+                  <option value="all">All Terms</option>
+                  {(hierarchy?.terms || []).map(t => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.code})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase tracking-wider mb-1">
+                  Department
+                </label>
+                <Select
+                  size="sm"
+                  value={deptFilter}
+                  disabled={isDeptAdmin && Boolean(authorizedDeptId)}
+                  onChange={e => handleDepartmentChange(e.target.value)}
+                >
+                  {!(isDeptAdmin && authorizedDeptId) && <option value="all">All Departments</option>}
+                  {(hierarchy?.departments || [])
+                    .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                    .map(d => (
+                      <option key={d.id} value={d.id}>
+                        {d.code} — {d.name}
+                      </option>
+                    ))}
+                </Select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase tracking-wider mb-1">
+                  Cohort / Batch
+                </label>
+                <Select
+                  size="sm"
+                  value={cohortFilter}
+                  onChange={e => handleCohortChange(e.target.value)}
+                >
+                  <option value="all">All Cohorts</option>
+                  {availableCohorts.map(c => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase tracking-wider mb-1">
+                  Program
+                </label>
+                <Select
+                  size="sm"
+                  value={programFilter}
+                  onChange={e => handleProgramChange(e.target.value)}
+                >
+                  <option value="all">All Programs</option>
+                  {availablePrograms.map(p => (
+                    <option key={p.id} value={p.id}>
+                      {p.code} — {p.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase tracking-wider mb-1">
+                  Section
+                </label>
+                <Select
+                  size="sm"
+                  value={sectionFilter}
+                  onChange={e => setSectionFilter(e.target.value)}
+                >
+                  <option value="all">All Sections</option>
+                  {availableSections.map(s => (
+                    <option key={s.id} value={s.id}>
+                      {s.code} ({s.studentCount} students)
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-3 border-t border-[#062b42]/10 items-center">
+              <div className="md:col-span-5">
+                <SearchInput
+                  size="sm"
+                  value={searchQuery}
+                  onValueChange={setSearchQuery}
+                  placeholder="Search course code, title, section, instructor, lab..."
+                />
+              </div>
+              <div className="md:col-span-3">
+                <Select
+                  size="sm"
+                  value={statusFilter}
+                  onChange={e => setStatusFilter(e.target.value)}
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="missing_instructor">Missing Lecture Instructor</option>
+                  <option value="missing_lab_engineer">Missing Lab Engineer</option>
+                  <option value="missing_lab">No Specific Lab Pinned</option>
+                  <option value="invalid">Invalid / Conflicts</option>
+                  <option value="unassigned">Unassigned Only</option>
+                  <option value="partial">Partial Assignment</option>
+                  <option value="assigned">Assigned &amp; Complete</option>
+                </Select>
+              </div>
+              <div className="md:col-span-2">
+                <Select
+                  size="sm"
+                  value={componentFilter}
+                  onChange={e => setComponentFilter(e.target.value)}
+                >
+                  <option value="all">All Components</option>
+                  <option value="lecture">Includes Lecture</option>
+                  <option value="lab">Includes Lab</option>
+                  <option value="lecture_lab">Lecture + Lab</option>
+                </Select>
+              </div>
+              <div className="md:col-span-2 flex justify-end">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  fullWidth
+                  onClick={() => {
+                    setTermFilter('all');
+                    if (!(isDeptAdmin && authorizedDeptId)) setDeptFilter('all');
+                    setCohortFilter('all');
+                    setProgramFilter('all');
+                    setSectionFilter('all');
+                    setStatusFilter('all');
+                    setComponentFilter('all');
+                    setSearchQuery('');
+                  }}
+                >
+                  Reset Filters
+                </Button>
+              </div>
+            </div>
+          </Card>
+
+          {/* Bulk Selection Action Bar */}
+          {selectedIds.length > 0 && (
+            <div className="bg-[#062b42] text-white rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 border border-[#062b42]">
+              <div className="text-xs font-medium">
+                <span className="font-mono-tabular font-bold text-[#c9fcff]">{selectedIds.length}</span>{' '}
+                offering(s) selected for batch assignment
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="xs"
+                  fillStyle="filled"
+                  onClick={openBulkModal}
+                  leftIcon={<UserCheck className="w-3.5 h-3.5" />}
+                >
+                  Bulk Assign
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  loading={isClearingBulk}
+                  loadingText="Clearing..."
+                  onClick={() => handleClearBulk(false)}
+                  leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+                  className="text-white border border-white/25 hover:bg-white/10"
+                >
+                  Clear Selected
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                  className="px-2.5 py-1 text-xs text-white/75 hover:text-white cursor-pointer"
+                >
+                  Deselect
+                </button>
+              </div>
             </div>
           )}
-        </div>
 
-        {/* Error State */}
-        {loadError && (
-          <div className="bg-white border border-red-300 rounded-md p-4 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3 text-sm text-red-700">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{loadError}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => loadWorkspace()}
-              className="px-3 py-1.5 text-xs font-medium bg-[#171717] text-white rounded-md"
-            >
-              Retry
-            </button>
-          </div>
-        )}
-
-        {/* TAB 1: COURSE OFFERINGS WORKSPACE */}
-        {activeTab === 'offerings' && (
-          <div className="space-y-4">
-            {/* Cascading Hierarchy Filter Bar */}
-            <div className="bg-white border border-[#E4E2DA] rounded-md p-4 space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                <div>
-                  <label className="block text-[11px] font-medium text-[#737373] uppercase tracking-wider mb-1">
-                    Academic Term
-                  </label>
-                  <select
-                    value={termFilter}
-                    onChange={e => setTermFilter(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded focus:outline-none focus:border-[#171717]"
-                  >
-                    <option value="all">All Terms</option>
-                    {(hierarchy?.terms || []).map(t => (
-                      <option key={t.id} value={t.id}>
-                        {t.name} ({t.code})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-medium text-[#737373] uppercase tracking-wider mb-1">
-                    Department
-                  </label>
-                  <select
-                    value={deptFilter}
-                    disabled={isDeptAdmin && Boolean(authorizedDeptId)}
-                    onChange={e => handleDepartmentChange(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded focus:outline-none focus:border-[#171717] disabled:opacity-75"
-                  >
-                    {!(isDeptAdmin && authorizedDeptId) && <option value="all">All Departments</option>}
-                    {(hierarchy?.departments || [])
-                      .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
-                      .map(d => (
-                        <option key={d.id} value={d.id}>
-                          {d.code} — {d.name}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-medium text-[#737373] uppercase tracking-wider mb-1">
-                    Cohort / Batch
-                  </label>
-                  <select
-                    value={cohortFilter}
-                    onChange={e => handleCohortChange(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded focus:outline-none focus:border-[#171717]"
-                  >
-                    <option value="all">All Cohorts</option>
-                    {availableCohorts.map(c => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-medium text-[#737373] uppercase tracking-wider mb-1">
-                    Program
-                  </label>
-                  <select
-                    value={programFilter}
-                    onChange={e => handleProgramChange(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded focus:outline-none focus:border-[#171717]"
-                  >
-                    <option value="all">All Programs</option>
-                    {availablePrograms.map(p => (
-                      <option key={p.id} value={p.id}>
-                        {p.code} — {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-medium text-[#737373] uppercase tracking-wider mb-1">
-                    Section
-                  </label>
-                  <select
-                    value={sectionFilter}
-                    onChange={e => setSectionFilter(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded focus:outline-none focus:border-[#171717]"
-                  >
-                    <option value="all">All Sections</option>
-                    {availableSections.map(s => (
-                      <option key={s.id} value={s.id}>
-                        {s.code} ({s.studentCount} students)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-2 border-t border-[#E4E2DA]">
-                <div className="md:col-span-5 relative">
-                  <Search className="w-3.5 h-3.5 text-[#737373] absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={e => setSearchQuery(e.target.value)}
-                    placeholder="Search course code, title, section, instructor, lab..."
-                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded focus:outline-none focus:border-[#171717]"
-                  />
-                </div>
-                <div className="md:col-span-3">
-                  <select
-                    value={statusFilter}
-                    onChange={e => setStatusFilter(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded focus:outline-none focus:border-[#171717]"
-                  >
-                    <option value="all">All Statuses</option>
-                    <option value="missing_instructor">Missing Lecture Instructor</option>
-                    <option value="missing_lab_engineer">Missing Lab Engineer</option>
-                    <option value="missing_lab">No Specific Lab Pinned</option>
-                    <option value="invalid">Invalid / Conflicts</option>
-                    <option value="unassigned">Unassigned Only</option>
-                    <option value="partial">Partial Assignment</option>
-                    <option value="assigned">Assigned &amp; Complete</option>
-                  </select>
-                </div>
-                <div className="md:col-span-2">
-                  <select
-                    value={componentFilter}
-                    onChange={e => setComponentFilter(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded focus:outline-none focus:border-[#171717]"
-                  >
-                    <option value="all">All Components</option>
-                    <option value="lecture">Includes Lecture</option>
-                    <option value="lab">Includes Lab</option>
-                    <option value="lecture_lab">Lecture + Lab</option>
-                  </select>
-                </div>
-                <div className="md:col-span-2 flex justify-end">
-                  <button
+          {/* Offerings Table */}
+          <Card padding="none" className="overflow-hidden border-[#062b42]/10">
+            {isLoading ? (
+              <TableSkeleton rows={7} columns={6} showToolbar={false} className="border-0 shadow-none" />
+            ) : sortedOfferings.length === 0 ? (
+              <EmptyState
+                icon={<Layers className="w-5 h-5" />}
+                title="No course offerings match the active filters"
+                description="Sync missing offerings from the curriculum catalog or relax your current hierarchy filters."
+                action={
+                  <Button
                     type="button"
-                    onClick={() => {
-                      setTermFilter('all');
-                      setDeptFilter('all');
-                      setCohortFilter('all');
-                      setProgramFilter('all');
-                      setSectionFilter('all');
-                      setStatusFilter('all');
-                      setComponentFilter('all');
-                      setSearchQuery('');
-                    }}
-                    className="w-full px-3 py-1.5 text-xs font-medium text-[#525252] hover:text-[#171717] border border-[#E4E2DA] rounded bg-white transition-colors"
-                  >
-                    Reset Filters
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Bulk Selection Action Bar */}
-            {selectedIds.length > 0 && (
-              <div className="bg-[#171717] text-white rounded-md px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-                <div className="text-xs font-medium">
-                  <span className="font-mono-tabular font-semibold">{selectedIds.length}</span> offering(s) selected
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={openBulkModal}
-                    className="px-3 py-1.5 text-xs font-medium bg-white text-[#171717] hover:bg-[#F7F6EF] rounded transition-colors inline-flex items-center gap-1.5"
-                  >
-                    <UserCheck className="w-3.5 h-3.5" />
-                    <span>Bulk Assign</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isClearingBulk}
-                    onClick={() => handleClearBulk(false)}
-                    className="px-3 py-1.5 text-xs font-medium bg-transparent border border-neutral-600 hover:border-white text-white rounded transition-colors inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    <InlineButtonLoader loading={isClearingBulk} loadingText="Clearing...">
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Clear Selected</span>
-                    </InlineButtonLoader>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedIds([])}
-                    className="px-2.5 py-1.5 text-xs text-neutral-300 hover:text-white"
-                  >
-                    Deselect
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Offerings Table */}
-            <div className="bg-white border border-[#E4E2DA] rounded-md overflow-hidden">
-              {isLoading ? (
-                <TableSkeleton rows={7} columns={6} showToolbar={false} className="border-0 shadow-none" />
-              ) : sortedOfferings.length === 0 ? (
-                <div className="py-16 px-6 text-center space-y-3">
-                  <p className="text-sm font-medium text-[#171717]">
-                    No course offerings match the active filters.
-                  </p>
-                  <p className="text-xs text-[#737373] max-w-md mx-auto">
-                    Sync offerings to load section-specific assignments.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={isSyncing}
+                    variant="primary"
+                    size="sm"
+                    loading={isSyncing}
+                    loadingText="Syncing..."
                     onClick={handleSyncOfferings}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#171717] text-white rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
+                    leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
                   >
-                    <InlineButtonLoader loading={isSyncing} loadingText="Syncing...">
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      <span>Sync Course Offerings</span>
-                    </InlineButtonLoader>
-                  </button>
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="border-b border-[#E4E2DA] bg-[#F7F6EF]/70 text-[11px] uppercase tracking-wider text-[#737373]">
-                        <th className="py-2.5 pl-4 pr-2 w-8">
-                          <input
-                            type="checkbox"
-                            checked={allVisibleSelected}
-                            onChange={toggleAllVisible}
-                            aria-label="Select all visible offerings"
-                            className="rounded border-[#D4D1C7] text-[#171717] focus:ring-0"
-                          />
-                        </th>
-                        <th className="py-2.5 px-3">
-                          <button
-                            type="button"
-                            onClick={() => toggleSort('course')}
-                            className="inline-flex items-center gap-1 font-semibold hover:text-[#171717]"
-                          >
-                            <span>Course &amp; Component</span>
-                            <ArrowUpDown className="w-3 h-3" />
-                          </button>
-                        </th>
-                        <th className="py-2.5 px-3">
-                          <button
-                            type="button"
-                            onClick={() => toggleSort('section')}
-                            className="inline-flex items-center gap-1 font-semibold hover:text-[#171717]"
-                          >
-                            <span>Section / Hierarchy</span>
-                            <ArrowUpDown className="w-3 h-3" />
-                          </button>
-                        </th>
-                        <th className="py-2.5 px-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => toggleSort('hours')}
-                            className="inline-flex items-center gap-1 font-semibold hover:text-[#171717]"
-                          >
-                            <span>Load</span>
-                            <ArrowUpDown className="w-3 h-3" />
-                          </button>
-                        </th>
-                        <th className="py-2.5 px-3">Lecture Instructor</th>
-                        <th className="py-2.5 px-3">Lab Engineer</th>
-                        <th className="py-2.5 px-3">Assigned Lab</th>
-                        <th className="py-2.5 px-3">
-                          <button
-                            type="button"
-                            onClick={() => toggleSort('status')}
-                            className="inline-flex items-center gap-1 font-semibold hover:text-[#171717]"
-                          >
-                            <span>Status</span>
-                            <ArrowUpDown className="w-3 h-3" />
-                          </button>
-                        </th>
-                        <th className="py-2.5 pl-3 pr-4 text-right">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#E4E2DA] text-xs">
-                      {sortedOfferings.map(off => {
-                        const meta = STATUS_META[off.assignmentStatus];
-                        const isChecked = selectedIds.includes(off.id);
-                        const isActiveRow = activeOfferingId === off.id;
-                        return (
-                          <tr
-                            key={off.id}
-                            className={`transition-colors ${
-                              isActiveRow
-                                ? 'bg-[#EFECE2]'
-                                : isChecked
-                                ? 'bg-[#F7F6EF]'
-                                : 'hover:bg-[#FAF9F4]'
-                            }`}
-                          >
-                            <td className="py-2.5 pl-4 pr-2 align-top">
-                              <input
-                                type="checkbox"
-                                checked={isChecked}
-                                onChange={() => toggleRow(off.id)}
-                                aria-label={`Select ${off.courseCode} ${off.sectionLabel}`}
-                                className="mt-0.5 rounded border-[#D4D1C7] text-[#171717] focus:ring-0"
-                              />
-                            </td>
-                            <td className="py-2.5 px-3 align-top">
-                              <div className="font-mono-tabular font-semibold text-[#171717]">
-                                {off.courseCode}
-                              </div>
-                              <div className="text-[#525252] truncate max-w-[230px]">
-                                {off.courseTitle}
-                              </div>
-                              <div className="text-[11px] text-[#737373] mt-0.5">
-                                {off.requiresLecture && off.requiresLab
-                                  ? `Lecture (${off.lectureHours}h) · Lab (${off.labHours}h)`
-                                  : off.requiresLab
-                                  ? `Lab Only (${off.labHours}h)`
-                                  : `Lecture Only (${off.lectureHours}h)`}
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-3 align-top">
-                              <div className="font-mono-tabular font-medium text-[#171717]">
-                                {off.sectionLabel}
-                              </div>
-                              <div className="text-[11px] text-[#737373]">
-                                {off.departmentCode || 'GEN'} · {off.cohortCode}
-                                {off.programCode ? ` · ${off.programCode}` : ''}
-                              </div>
-                              <div className="font-mono-tabular text-[11px] text-[#737373]">
-                                {off.expectedStudents} students
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-3 align-top text-right font-mono-tabular whitespace-nowrap">
-                              <div className="font-medium text-[#171717]">
-                                {off.lectureCredits}+{off.labCredits} cr
-                              </div>
-                              <div className="text-[11px] text-[#737373]">
-                                {off.totalWeeklyHours} h/wk
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-3 align-top">
-                              {!off.requiresLecture ? (
-                                <span className="text-[#A3A3A3]">Not applicable</span>
-                              ) : off.instructorName ? (
-                                <div>
-                                  <div className="font-medium text-[#171717]">{off.instructorName}</div>
-                                  <div className="font-mono-tabular text-[11px] text-[#737373]">
-                                    {off.instructorCode}
-                                  </div>
-                                </div>
-                              ) : (
-                                <span className="text-amber-700 font-medium">Unassigned</span>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3 align-top">
-                              {!off.requiresLab ? (
-                                <span className="text-[#A3A3A3]">Not applicable</span>
-                              ) : off.labEngineerName ? (
-                                <div>
-                                  <div className="font-medium text-[#171717]">{off.labEngineerName}</div>
-                                  <div className="font-mono-tabular text-[11px] text-[#737373]">
-                                    {off.labEngineerCode}
-                                  </div>
-                                </div>
-                              ) : (
-                                <span className="text-amber-700 font-medium">Unassigned</span>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3 align-top">
-                              {!off.requiresLab ? (
-                                <span className="text-[#A3A3A3]">—</span>
-                              ) : off.assignedLabId ? (
-                                <div>
-                                  <div className="font-mono-tabular font-medium text-[#171717]">
-                                    {off.assignedLabCode}
-                                  </div>
-                                  <div className="text-[11px] text-[#737373] truncate max-w-[140px]">
-                                    {off.assignedLabName}
-                                  </div>
-                                </div>
-                              ) : (
-                                <span className="text-[#737373]">Auto-select</span>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3 align-top">
-                              <div className={`inline-flex items-center gap-1.5 font-medium ${meta.colorClass}`}>
-                                <span
-                                  className="w-1.5 h-1.5 rounded-full inline-block shrink-0"
-                                  style={{ backgroundColor: meta.dotColor }}
-                                />
-                                <span>{meta.label}</span>
-                              </div>
-                              {off.validationErrors.length > 0 && (
-                                <div className="text-[11px] text-red-700 mt-0.5 max-w-[200px] leading-snug">
-                                  {off.validationErrors[0].message}
-                                </div>
-                              )}
-                              {off.validationErrors.length === 0 && off.validationWarnings.length > 0 && (
-                                <div className="text-[11px] text-amber-700 mt-0.5 max-w-[200px] leading-snug">
-                                  {off.validationWarnings[0].message}
-                                </div>
-                              )}
-                            </td>
-                            <td className="py-2.5 pl-3 pr-4 align-top text-right">
-                              <button
-                                type="button"
-                                onClick={() => openOfferingDrawer(off)}
-                                className="px-2.5 py-1 text-xs font-medium bg-white border border-[#E4E2DA] hover:border-[#171717] text-[#171717] rounded transition-colors"
-                              >
-                                Assign
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* TAB 2: STAFF WORKLOAD OVERVIEW */}
-        {activeTab === 'workload' && (
-          <div className="space-y-4">
-            <div className="bg-white border border-[#E4E2DA] rounded-md p-4 flex flex-col sm:flex-row gap-3 items-end justify-between">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 w-full sm:w-auto flex-1">
-                <div>
-                  <label className="block text-[11px] font-medium text-[#737373] uppercase tracking-wider mb-1">
-                    Department
-                  </label>
-                  <select
-                    value={workloadDeptFilter}
-                    disabled={isDeptAdmin && Boolean(authorizedDeptId)}
-                    onChange={e => {
-                      if (!(isDeptAdmin && authorizedDeptId)) setWorkloadDeptFilter(e.target.value);
-                    }}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded disabled:opacity-75"
-                  >
-                    {!(isDeptAdmin && authorizedDeptId) && <option value="all">All Departments</option>}
-                    {(hierarchy?.departments || [])
-                      .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
-                      .map(d => (
-                        <option key={d.id} value={d.id}>
-                          {d.code} — {d.name}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-[#737373] uppercase tracking-wider mb-1">
-                    Staff Role
-                  </label>
-                  <select
-                    value={workloadRoleFilter}
-                    onChange={e => setWorkloadRoleFilter(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded"
-                  >
-                    <option value="all">All Roles</option>
-                    <option value="faculty">Faculty (Lecture Instructors)</option>
-                    <option value="lab_engineer">Lab Engineers</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-[#737373] uppercase tracking-wider mb-1">
-                    Search Staff
-                  </label>
-                  <input
-                    type="text"
-                    value={workloadSearch}
-                    onChange={e => setWorkloadSearch(e.target.value)}
-                    placeholder="Name, email, or code..."
-                    className="w-full px-3 py-1.5 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded"
-                  />
-                </div>
-              </div>
-              <div className="flex items-center gap-5 text-xs text-[#525252] font-mono-tabular">
-                <span>Total: {filteredWorkloadStaff.length}</span>
-                <span className="text-red-700">
-                  Overloaded: {filteredWorkloadStaff.filter(s => s.currentWeeklyHours > s.maxWeeklyHours).length}
-                </span>
-                <span>
-                  Unassigned: {filteredWorkloadStaff.filter(s => s.currentWeeklyHours === 0).length}
-                </span>
-              </div>
-            </div>
-
-            <div className="bg-white border border-[#E4E2DA] rounded-md overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-[#E4E2DA] bg-[#F7F6EF]/70 text-[11px] uppercase tracking-wider text-[#737373]">
-                      <th className="py-2.5 px-4">Staff Member</th>
-                      <th className="py-2.5 px-3">Role &amp; Dept</th>
-                      <th className="py-2.5 px-3">Status</th>
-                      <th className="py-2.5 px-3 text-right">Courses</th>
-                      <th className="py-2.5 px-3 text-right">Lec Hrs</th>
-                      <th className="py-2.5 px-3 text-right">Lab Hrs</th>
-                      <th className="py-2.5 px-3 text-right">Total / Max</th>
-                      <th className="py-2.5 px-3 w-44">Utilization</th>
-                      <th className="py-2.5 px-4 text-right">Remaining</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E4E2DA] text-xs">
-                    {filteredWorkloadStaff.map(st => {
-                      const overloaded = st.currentWeeklyHours > st.maxWeeklyHours;
-                      const barPct = Math.min(100, Math.round(st.utilizationPct));
-                      return (
-                        <tr
-                          key={st.id}
-                          onClick={() => setSelectedStaffForDetail(st)}
-                          className="hover:bg-[#FAF9F4] cursor-pointer transition-colors"
-                        >
-                          <td className="py-2.5 px-4">
-                            <div className="font-medium text-[#171717]">{st.name}</div>
-                            <div className="text-[11px] text-[#737373]">
-                              <span className="font-mono-tabular">{st.staffCode}</span> · {st.email}
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <div className="text-[#171717]">
-                              {st.staffRole === 'lab_engineer' ? 'Lab Engineer' : 'Faculty Instructor'}
-                            </div>
-                            <div className="text-[11px] text-[#737373]">
-                              {st.departmentCode || 'GEN'} · {st.designation}
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <span
-                              className={`inline-flex items-center gap-1.5 font-medium ${
-                                st.isActive ? 'text-emerald-700' : 'text-red-700'
-                              }`}
-                            >
-                              <span
-                                className="w-1.5 h-1.5 rounded-full"
-                                style={{ backgroundColor: st.isActive ? '#15803D' : '#B91C1C' }}
-                              />
-                              <span>{st.isActive ? 'Active' : 'Inactive'}</span>
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono-tabular">
-                            {st.assignedCoursesCount}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono-tabular">
-                            {st.currentLectureHours}h
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono-tabular">
-                            {st.currentLabHours}h
-                          </td>
-                          <td
-                            className={`py-2.5 px-3 text-right font-mono-tabular font-semibold ${
-                              overloaded ? 'text-red-700' : 'text-[#171717]'
-                            }`}
-                          >
-                            {st.currentWeeklyHours} / {st.maxWeeklyHours}h
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <div className="flex items-center gap-2">
-                              <div className="flex-1 h-1.5 bg-[#E4E2DA] rounded-full overflow-hidden">
-                                <div
-                                  className="h-full transition-all"
-                                  style={{
-                                    width: `${barPct}%`,
-                                    backgroundColor: overloaded
-                                      ? '#B91C1C'
-                                      : st.utilizationPct > 85
-                                      ? '#B45309'
-                                      : '#171717'
-                                  }}
-                                />
-                              </div>
-                              <span className="font-mono-tabular text-[11px] w-10 text-right">
-                                {st.utilizationPct}%
-                              </span>
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-4 text-right font-mono-tabular">
-                            <span className={overloaded ? 'text-red-700 font-semibold' : 'text-[#525252]'}>
-                              {st.remainingCapacityHours}h
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {filteredWorkloadStaff.length === 0 && (
-                      <tr>
-                        <td colSpan={9} className="py-12 text-center text-xs text-[#737373]">
-                          No instructors or lab engineers found for this filter.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 3: ASSIGNMENT HISTORY */}
-        {activeTab === 'history' && (
-          <div className="bg-white border border-[#E4E2DA] rounded-md overflow-hidden">
-            {isLoadingHistory ? (
-              <TableSkeleton rows={5} columns={5} showToolbar={false} className="border-0 shadow-none" />
-            ) : historyRows.length === 0 ? (
-              <div className="py-16 text-center text-xs text-[#737373]">
-                No course assignment changes recorded yet.
-              </div>
+                    Sync Course Offerings
+                  </Button>
+                }
+              />
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-[#E4E2DA] bg-[#F7F6EF]/70 text-[11px] uppercase tracking-wider text-[#737373]">
-                      <th className="py-2.5 px-4">Timestamp</th>
-                      <th className="py-2.5 px-3">Actor</th>
-                      <th className="py-2.5 px-3">Action</th>
-                      <th className="py-2.5 px-3">Summary</th>
-                      <th className="py-2.5 px-4">Change Diff</th>
+                    <tr className="border-b border-[#062b42]/10 bg-[#f9f0e5] text-[11px] uppercase tracking-wider text-[#6c7c89]">
+                      <th className="py-3 pl-4 pr-2 w-9">
+                        <input
+                          type="checkbox"
+                          checked={allVisibleSelected}
+                          onChange={toggleAllVisible}
+                          aria-label="Select all visible offerings"
+                          className="rounded border-[#062b42]/30 accent-[#ff4a22] focus:ring-0"
+                        />
+                      </th>
+                      <th className="py-3 px-3">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('course')}
+                          className="inline-flex items-center gap-1 font-semibold hover:text-[#062b42] cursor-pointer"
+                        >
+                          <span>Course &amp; Component</span>
+                          <ArrowUpDown className="w-3 h-3" />
+                        </button>
+                      </th>
+                      <th className="py-3 px-3">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('section')}
+                          className="inline-flex items-center gap-1 font-semibold hover:text-[#062b42] cursor-pointer"
+                        >
+                          <span>Section / Hierarchy</span>
+                          <ArrowUpDown className="w-3 h-3" />
+                        </button>
+                      </th>
+                      <th className="py-3 px-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('hours')}
+                          className="inline-flex items-center gap-1 font-semibold hover:text-[#062b42] cursor-pointer"
+                        >
+                          <span>Load</span>
+                          <ArrowUpDown className="w-3 h-3" />
+                        </button>
+                      </th>
+                      <th className="py-3 px-3">Lecture Instructor</th>
+                      <th className="py-3 px-3">Lab Engineer</th>
+                      <th className="py-3 px-3">Assigned Lab</th>
+                      <th className="py-3 px-3">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('status')}
+                          className="inline-flex items-center gap-1 font-semibold hover:text-[#062b42] cursor-pointer"
+                        >
+                          <span>Status</span>
+                          <ArrowUpDown className="w-3 h-3" />
+                        </button>
+                      </th>
+                      <th className="py-3 pl-3 pr-4 text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E4E2DA] text-xs">
-                    {historyRows.map(log => (
-                      <tr key={log.id} className="hover:bg-[#FAF9F4]">
-                        <td className="py-2.5 px-4 font-mono-tabular text-[11px] text-[#737373] whitespace-nowrap">
-                          {new Date(log.created_at).toLocaleString()}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <div className="font-medium text-[#171717]">{log.actor_name || 'Admin'}</div>
-                          <div className="text-[11px] text-[#737373]">{log.actor_role || 'admin'}</div>
-                        </td>
-                        <td className="py-2.5 px-3 font-mono-tabular uppercase text-[11px] font-semibold text-[#171717]">
-                          {log.action}
-                        </td>
-                        <td className="py-2.5 px-3 text-[#171717]">{log.summary}</td>
-                        <td className="py-2.5 px-4 font-mono-tabular text-[11px] text-[#525252]">
-                          {log.previous_value || log.new_value
-                            ? `${log.previous_value || 'none'} → ${log.new_value || 'none'}`
-                            : '—'}
-                        </td>
-                      </tr>
-                    ))}
+                  <tbody className="divide-y divide-[#062b42]/8 text-xs">
+                    {sortedOfferings.map(off => {
+                      const meta = STATUS_META[off.assignmentStatus];
+                      const isChecked = selectedIds.includes(off.id);
+                      const isActiveRow = activeOfferingId === off.id;
+                      return (
+                        <tr
+                          key={off.id}
+                          className={`transition-colors ${
+                            isActiveRow
+                              ? 'bg-[#c9fcff]/30'
+                              : isChecked
+                              ? 'bg-[#dddcff]/25'
+                              : 'hover:bg-[#fcf7f1]'
+                          }`}
+                        >
+                          <td className="py-3 pl-4 pr-2 align-top">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleRow(off.id)}
+                              aria-label={`Select ${off.courseCode} ${off.sectionLabel}`}
+                              className="mt-0.5 rounded border-[#062b42]/30 accent-[#ff4a22] focus:ring-0"
+                            />
+                          </td>
+                          <td className="py-3 px-3 align-top">
+                            <div className="font-mono-tabular font-bold text-[#062b42]">
+                              {off.courseCode}
+                            </div>
+                            <div className="text-[#4a6274] truncate max-w-[230px]">
+                              {off.courseTitle}
+                            </div>
+                            <div className="text-[11px] text-[#6c7c89] mt-0.5">
+                              {off.requiresLecture && off.requiresLab
+                                ? `Lecture (${off.lectureHours}h) · Lab (${off.labHours}h)`
+                                : off.requiresLab
+                                ? `Lab Only (${off.labHours}h)`
+                                : `Lecture Only (${off.lectureHours}h)`}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 align-top">
+                            <div className="font-mono-tabular font-semibold text-[#062b42]">
+                              {off.sectionLabel}
+                            </div>
+                            <div className="text-[11px] text-[#6c7c89]">
+                              {off.departmentCode || 'GEN'} · {off.cohortCode}
+                              {off.programCode ? ` · ${off.programCode}` : ''}
+                            </div>
+                            <div className="font-mono-tabular text-[11px] text-[#6c7c89]">
+                              {off.expectedStudents} students
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 align-top text-right font-mono-tabular whitespace-nowrap">
+                            <div className="font-semibold text-[#062b42]">
+                              {off.lectureCredits}+{off.labCredits} cr
+                            </div>
+                            <div className="text-[11px] text-[#6c7c89]">
+                              {off.totalWeeklyHours} h/wk
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 align-top">
+                            {!off.requiresLecture ? (
+                              <span className="text-[#94a3b8]">Not applicable</span>
+                            ) : off.instructorName ? (
+                              <div>
+                                <div className="font-semibold text-[#062b42]">{off.instructorName}</div>
+                                <div className="font-mono-tabular text-[11px] text-[#6c7c89]">
+                                  {off.instructorCode}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-[#d97706] font-semibold">Unassigned</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 align-top">
+                            {!off.requiresLab ? (
+                              <span className="text-[#94a3b8]">Not applicable</span>
+                            ) : off.labEngineerName ? (
+                              <div>
+                                <div className="font-semibold text-[#062b42]">{off.labEngineerName}</div>
+                                <div className="font-mono-tabular text-[11px] text-[#6c7c89]">
+                                  {off.labEngineerCode}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-[#d97706] font-semibold">Unassigned</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 align-top">
+                            {!off.requiresLab ? (
+                              <span className="text-[#94a3b8]">—</span>
+                            ) : off.assignedLabId ? (
+                              <div>
+                                <div className="font-mono-tabular font-semibold text-[#062b42]">
+                                  {off.assignedLabCode}
+                                </div>
+                                <div className="text-[11px] text-[#6c7c89] truncate max-w-[140px]">
+                                  {off.assignedLabName}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-[#6c7c89]">Auto-select</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 align-top">
+                            <Badge tone={meta.badgeVariant}>
+                              {meta.label}
+                            </Badge>
+                            {off.validationErrors.length > 0 && (
+                              <div className="text-[11px] text-[#dc2626] mt-1 max-w-[200px] leading-snug">
+                                {off.validationErrors[0].message}
+                              </div>
+                            )}
+                            {off.validationErrors.length === 0 && off.validationWarnings.length > 0 && (
+                              <div className="text-[11px] text-[#d97706] mt-1 max-w-[200px] leading-snug">
+                                {off.validationWarnings[0].message}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 pl-3 pr-4 align-top text-right">
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="xs"
+                              onClick={() => openOfferingDrawer(off)}
+                            >
+                              Assign
+                            </Button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             )}
-          </div>
-        )}
-      </div>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB 2: STAFF WORKLOAD OVERVIEW */}
+      {activeTab === 'workload' && (
+        <div className="space-y-4">
+          <Card padding="md" className="flex flex-col lg:flex-row gap-3 lg:items-end justify-between border-[#062b42]/10">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 w-full lg:w-auto flex-1">
+              <div>
+                <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase tracking-wider mb-1">
+                  Department
+                </label>
+                <Select
+                  size="sm"
+                  value={workloadDeptFilter}
+                  disabled={isDeptAdmin && Boolean(authorizedDeptId)}
+                  onChange={e => {
+                    if (!(isDeptAdmin && authorizedDeptId)) setWorkloadDeptFilter(e.target.value);
+                  }}
+                >
+                  {!(isDeptAdmin && authorizedDeptId) && <option value="all">All Departments</option>}
+                  {(hierarchy?.departments || [])
+                    .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                    .map(d => (
+                      <option key={d.id} value={d.id}>
+                        {d.code} — {d.name}
+                      </option>
+                    ))}
+                </Select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase tracking-wider mb-1">
+                  Staff Role
+                </label>
+                <Select
+                  size="sm"
+                  value={workloadRoleFilter}
+                  onChange={e => setWorkloadRoleFilter(e.target.value)}
+                >
+                  <option value="all">All Roles</option>
+                  <option value="faculty">Faculty (Lecture Instructors)</option>
+                  <option value="lab_engineer">Lab Engineers</option>
+                </Select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase tracking-wider mb-1">
+                  Search Staff
+                </label>
+                <SearchInput
+                  size="sm"
+                  value={workloadSearch}
+                  onValueChange={setWorkloadSearch}
+                  placeholder="Name, email, or code..."
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-xs text-[#4a6274] font-mono-tabular shrink-0 pb-1">
+              <span>Total: <strong className="text-[#062b42]">{filteredWorkloadStaff.length}</strong></span>
+              <span className="text-[#dc2626]">
+                Overloaded: <strong>{filteredWorkloadStaff.filter(s => s.currentWeeklyHours > s.maxWeeklyHours).length}</strong>
+              </span>
+              <span>
+                Unassigned: <strong className="text-[#062b42]">{filteredWorkloadStaff.filter(s => s.currentWeeklyHours === 0).length}</strong>
+              </span>
+            </div>
+          </Card>
+
+          <Card padding="none" className="overflow-hidden border-[#062b42]/10">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#062b42]/10 bg-[#f9f0e5] text-[11px] uppercase tracking-wider text-[#6c7c89]">
+                    <th className="py-3 px-4">Staff Member</th>
+                    <th className="py-3 px-3">Role &amp; Dept</th>
+                    <th className="py-3 px-3">Status</th>
+                    <th className="py-3 px-3 text-right">Courses</th>
+                    <th className="py-3 px-3 text-right">Lec Hrs</th>
+                    <th className="py-3 px-3 text-right">Lab Hrs</th>
+                    <th className="py-3 px-3 text-right">Total / Max</th>
+                    <th className="py-3 px-3 w-48">Utilization</th>
+                    <th className="py-3 px-4 text-right">Remaining</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#062b42]/8 text-xs">
+                  {filteredWorkloadStaff.map(st => {
+                    const overloaded = st.currentWeeklyHours > st.maxWeeklyHours;
+                    const barPct = Math.min(100, Math.round(st.utilizationPct));
+                    return (
+                      <tr
+                        key={st.id}
+                        onClick={() => setSelectedStaffForDetail(st)}
+                        className="hover:bg-[#fcf7f1] cursor-pointer transition-colors"
+                      >
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-[#062b42]">{st.name}</div>
+                          <div className="text-[11px] text-[#6c7c89]">
+                            <span className="font-mono-tabular">{st.staffCode}</span> · {st.email}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3">
+                          <div className="text-[#062b42] font-medium">
+                            {st.staffRole === 'lab_engineer' ? 'Lab Engineer' : 'Faculty Instructor'}
+                          </div>
+                          <div className="text-[11px] text-[#6c7c89]">
+                            {st.departmentCode || 'GEN'} · {st.designation}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3">
+                          <Badge tone={st.isActive ? 'success' : 'error'}>
+                            {st.isActive ? 'Active' : 'Inactive'}
+                          </Badge>
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-tabular">
+                          {st.assignedCoursesCount}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-tabular">
+                          {st.currentLectureHours}h
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-tabular">
+                          {st.currentLabHours}h
+                        </td>
+                        <td
+                          className={`py-3 px-3 text-right font-mono-tabular font-semibold ${
+                            overloaded ? 'text-[#dc2626]' : 'text-[#062b42]'
+                          }`}
+                        >
+                          {st.currentWeeklyHours} / {st.maxWeeklyHours}h
+                        </td>
+                        <td className="py-3 px-3">
+                          <div className="flex items-center gap-2">
+                            <ProgressBar
+                              value={barPct}
+                              tone={overloaded ? 'orange' : st.utilizationPct > 85 ? 'violet' : 'navy'}
+                              className="flex-1"
+                            />
+                            <span className="font-mono-tabular text-[11px] w-10 text-right text-[#4a6274]">
+                              {st.utilizationPct}%
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono-tabular">
+                          <span className={overloaded ? 'text-[#dc2626] font-semibold' : 'text-[#4a6274]'}>
+                            {st.remainingCapacityHours}h
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {filteredWorkloadStaff.length === 0 && (
+                    <tr>
+                      <td colSpan={9} className="py-12 text-center text-xs text-[#6c7c89]">
+                        No instructors or lab engineers found for this filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB 3: ASSIGNMENT HISTORY */}
+      {activeTab === 'history' && (
+        <Card padding="none" className="overflow-hidden border-[#062b42]/10">
+          {isLoadingHistory ? (
+            <TableSkeleton rows={5} columns={5} showToolbar={false} className="border-0 shadow-none" />
+          ) : historyRows.length === 0 ? (
+            <EmptyState
+              icon={<History className="w-5 h-5" />}
+              title="No course assignment changes recorded yet"
+              description="Pin or modify instructors, lab engineers, or laboratory rooms to begin building an immutable assignment audit trail."
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#062b42]/10 bg-[#f9f0e5] text-[11px] uppercase tracking-wider text-[#6c7c89]">
+                    <th className="py-3 px-4">Timestamp</th>
+                    <th className="py-3 px-3">Actor</th>
+                    <th className="py-3 px-3">Action</th>
+                    <th className="py-3 px-3">Summary</th>
+                    <th className="py-3 px-4">Change Diff</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#062b42]/8 text-xs">
+                  {historyRows.map(log => (
+                    <tr key={log.id} className="hover:bg-[#fcf7f1] transition-colors">
+                      <td className="py-3 px-4 font-mono-tabular text-[11px] text-[#6c7c89] whitespace-nowrap">
+                        {new Date(log.created_at).toLocaleString()}
+                      </td>
+                      <td className="py-3 px-3">
+                        <div className="font-semibold text-[#062b42]">{log.actor_name || 'Admin'}</div>
+                        <div className="text-[11px] text-[#6c7c89]">{log.actor_role || 'admin'}</div>
+                      </td>
+                      <td className="py-3 px-3">
+                        <Badge tone="navy">
+                          {log.action}
+                        </Badge>
+                      </td>
+                      <td className="py-3 px-3 text-[#062b42]">{log.summary}</td>
+                      <td className="py-3 px-4 font-mono-tabular text-[11px] text-[#4a6274]">
+                        {log.previous_value || log.new_value
+                          ? `${log.previous_value || 'none'} → ${log.new_value || 'none'}`
+                          : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
 
       {/* SLIDE-OVER DETAIL ASSIGNMENT DRAWER */}
       {activeOffering && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/35">
-          <div className="w-full max-w-xl bg-white h-full border-l border-[#E4E2DA] flex flex-col">
+        <div className="fixed inset-0 z-50 flex justify-end bg-[#062b42]/45 backdrop-blur-[2px]">
+          <div className="w-full max-w-xl bg-white h-full border-l border-[#062b42]/15 flex flex-col">
             {/* Drawer Header */}
-            <div className="px-6 py-4 border-b border-[#E4E2DA] flex items-start justify-between gap-4 bg-[#F7F6EF]">
+            <div className="px-6 py-5 border-b border-[#062b42]/10 flex items-start justify-between gap-4 bg-[#fcf7f1]">
               <div>
-                <div className="font-mono-tabular text-xs font-semibold text-[#737373]">
+                <div className="font-mono-tabular text-xs font-semibold text-[#ff4a22]">
                   {activeOffering.courseCode} · {activeOffering.sectionLabel}
                 </div>
-                <h2 className="serif-editorial text-xl text-[#171717] mt-0.5">
+                <h2 className="font-serif-editorial text-2xl text-[#062b42] mt-0.5">
                   {activeOffering.courseTitle}
                 </h2>
-                <div className="text-xs text-[#525252] mt-1 font-mono-tabular">
+                <div className="text-xs text-[#4a6274] mt-1 font-mono-tabular">
                   {activeOffering.departmentCode} · {activeOffering.cohortCode} · {activeOffering.expectedStudents} students · {activeOffering.totalWeeklyHours} h/wk total
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setActiveOfferingId(null)}
-                className="p-1.5 text-[#737373] hover:text-[#171717] rounded"
+                className="p-2 text-[#6c7c89] hover:text-[#062b42] hover:bg-[#f3e6d6]/50 rounded-full transition-colors cursor-pointer"
                 aria-label="Close assignment drawer"
               >
                 <X className="w-4 h-4" />
@@ -1715,15 +1707,15 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
             </div>
 
             {/* Drawer Body */}
-            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5 bg-white">
               {/* Lecture Instructor Assignment Block */}
-              <div className="border border-[#E4E2DA] rounded-md p-4 space-y-3 bg-white">
+              <div className="border border-[#062b42]/12 rounded-2xl p-4 space-y-3 bg-white">
                 <div className="flex items-center justify-between">
                   <div>
-                    <h3 className="text-sm font-semibold text-[#171717]">
+                    <h3 className="text-sm font-semibold text-[#062b42]">
                       Lecture Component
                     </h3>
-                    <p className="text-[11px] text-[#737373] font-mono-tabular">
+                    <p className="text-[11px] text-[#6c7c89] font-mono-tabular">
                       {activeOffering.requiresLecture
                         ? `${activeOffering.lectureCredits} credit hr · ${activeOffering.lectureHours} contact hrs/wk`
                         : 'No lecture sessions in this course'}
@@ -1733,7 +1725,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                     <button
                       type="button"
                       onClick={() => handleDraftChange({ instructorId: '' })}
-                      className="text-[11px] text-red-700 hover:underline"
+                      className="text-[11px] font-semibold text-[#dc2626] hover:underline cursor-pointer"
                     >
                       Clear Instructor
                     </button>
@@ -1742,14 +1734,14 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
 
                 {activeOffering.requiresLecture ? (
                   <>
-                    <div className="flex items-center justify-between gap-3 p-3 bg-[#F7F6EF] border border-[#E4E2DA] rounded">
+                    <div className="flex items-center justify-between gap-3 p-3.5 bg-[#f9f0e5] border border-[#062b42]/10 rounded-xl">
                       <div className="min-w-0">
                         {selectedStaffInstructor ? (
                           <>
-                            <div className="text-xs font-semibold text-[#171717]">
+                            <div className="text-xs font-semibold text-[#062b42]">
                               {selectedStaffInstructor.name}
                             </div>
-                            <div className="text-[11px] text-[#525252] font-mono-tabular mt-0.5">
+                            <div className="text-[11px] text-[#4a6274] font-mono-tabular mt-0.5">
                               {selectedStaffInstructor.staffCode} · {selectedStaffInstructor.departmentCode} ·{' '}
                               {(liveValidation?.updatedWorkloadPreview?.instructor?.currentWeeklyHours ??
                                 selectedStaffInstructor.currentWeeklyHours)}
@@ -1757,35 +1749,35 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                             </div>
                           </>
                         ) : (
-                          <div className="text-xs text-amber-700 font-medium">
+                          <div className="text-xs text-[#d97706] font-semibold">
                             No Lecture Instructor assigned
                           </div>
                         )}
                       </div>
-                      <button
+                      <Button
                         type="button"
+                        variant="secondary"
+                        size="xs"
                         onClick={() => {
                           setStaffPickerMode(staffPickerMode === 'lecture' ? null : 'lecture');
                           setStaffPickerSearch('');
                         }}
-                        className="shrink-0 px-3 py-1.5 text-xs font-medium bg-white border border-[#E4E2DA] hover:border-[#171717] rounded"
                       >
                         {staffPickerMode === 'lecture' ? 'Hide Picker' : 'Choose Faculty'}
-                      </button>
+                      </Button>
                     </div>
 
                     {staffPickerMode === 'lecture' && (
-                      <div className="border border-[#E4E2DA] rounded-md bg-white overflow-hidden">
-                        <div className="p-2 border-b border-[#E4E2DA] bg-[#F7F6EF]">
-                          <input
-                            type="text"
+                      <div className="border border-[#062b42]/12 rounded-xl bg-white overflow-hidden">
+                        <div className="p-2.5 border-b border-[#062b42]/10 bg-[#fcf7f1]">
+                          <SearchInput
+                            size="sm"
                             value={staffPickerSearch}
-                            onChange={e => setStaffPickerSearch(e.target.value)}
+                            onValueChange={setStaffPickerSearch}
                             placeholder="Filter faculty by name, code, or department..."
-                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E4E2DA] rounded focus:outline-none focus:border-[#171717]"
                           />
                         </div>
-                        <div className="max-h-56 overflow-y-auto divide-y divide-[#E4E2DA]">
+                        <div className="max-h-56 overflow-y-auto divide-y divide-[#062b42]/8">
                           {filteredPickerStaff.map(st => {
                             const selected = draftInstructorId === st.id;
                             return (
@@ -1797,37 +1789,32 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                                   handleDraftChange({ instructorId: st.id });
                                   setStaffPickerMode(null);
                                 }}
-                                className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 text-xs transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
-                                  selected ? 'bg-[#EFECE2]' : 'hover:bg-[#FAF9F4]'
+                                className={`w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                                  selected ? 'bg-[#c9fcff]/35' : 'hover:bg-[#fcf7f1]'
                                 }`}
                               >
                                 <div className="min-w-0">
-                                  <div className="font-medium text-[#171717] flex items-center gap-2">
+                                  <div className="font-semibold text-[#062b42] flex items-center gap-2">
                                     <span>{st.name}</span>
                                     {!st.isActive && (
-                                      <span className="text-[10px] text-red-700 font-semibold">Inactive</span>
+                                      <Badge tone="error">Inactive</Badge>
                                     )}
                                   </div>
-                                  <div className="text-[11px] text-[#737373] font-mono-tabular">
+                                  <div className="text-[11px] text-[#6c7c89] font-mono-tabular">
                                     {st.staffCode} · {st.departmentCode} · {st.assignedCoursesCount} courses · {st.unavailableSlots.length} blocked slots
                                   </div>
                                 </div>
-                                <div className="text-right shrink-0 font-mono-tabular">
-                                  <div className="text-[11px] font-semibold text-[#171717]">
+                                <div className="text-right shrink-0 font-mono-tabular w-20">
+                                  <div className="text-[11px] font-semibold text-[#062b42] mb-1">
                                     {st.currentWeeklyHours}/{st.maxWeeklyHours}h
                                   </div>
-                                  <div className="w-16 h-1 bg-[#E4E2DA] rounded-full mt-1 overflow-hidden">
-                                    <div
-                                      className="h-full bg-[#171717]"
-                                      style={{ width: `${Math.min(100, st.utilizationPct)}%` }}
-                                    />
-                                  </div>
+                                  <ProgressBar value={st.utilizationPct} tone="navy" />
                                 </div>
                               </button>
                             );
                           })}
                           {filteredPickerStaff.length === 0 && (
-                            <div className="p-4 text-center text-xs text-[#737373]">
+                            <div className="p-4 text-center text-xs text-[#6c7c89]">
                               No matching active faculty instructors found.
                             </div>
                           )}
@@ -1836,21 +1823,21 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                     )}
                   </>
                 ) : (
-                  <p className="text-xs text-[#737373]">
+                  <p className="text-xs text-[#6c7c89]">
                     Lab-only course
                   </p>
                 )}
               </div>
 
               {/* Lab Engineer & Specific Laboratory Block */}
-              <div className="border border-[#E4E2DA] rounded-md p-4 space-y-3 bg-white">
+              <div className="border border-[#062b42]/12 rounded-2xl p-4 space-y-3 bg-white">
                 <div className="flex items-center justify-between">
                   <div>
-                    <h3 className="text-sm font-semibold text-[#171717] inline-flex items-center gap-1.5">
-                      <FlaskConical className="w-3.5 h-3.5" />
+                    <h3 className="text-sm font-semibold text-[#062b42] inline-flex items-center gap-1.5">
+                      <FlaskConical className="w-3.5 h-3.5 text-[#5300ff]" />
                       <span>Laboratory Component</span>
                     </h3>
-                    <p className="text-[11px] text-[#737373] font-mono-tabular">
+                    <p className="text-[11px] text-[#6c7c89] font-mono-tabular">
                       {activeOffering.requiresLab
                         ? `${activeOffering.labCredits} lab cr · ${activeOffering.labHours} contact hrs/wk (3h continuous blocks)`
                         : 'No laboratory component on this course'}
@@ -1860,7 +1847,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                     <button
                       type="button"
                       onClick={() => handleDraftChange({ labEngineerId: '' })}
-                      className="text-[11px] text-red-700 hover:underline"
+                      className="text-[11px] font-semibold text-[#dc2626] hover:underline cursor-pointer"
                     >
                       Clear Lab Engineer
                     </button>
@@ -1870,14 +1857,14 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                 {activeOffering.requiresLab ? (
                   <>
                     {/* Lab Engineer Picker */}
-                    <div className="flex items-center justify-between gap-3 p-3 bg-[#F7F6EF] border border-[#E4E2DA] rounded">
+                    <div className="flex items-center justify-between gap-3 p-3.5 bg-[#f9f0e5] border border-[#062b42]/10 rounded-xl">
                       <div className="min-w-0">
                         {selectedStaffEngineer ? (
                           <>
-                            <div className="text-xs font-semibold text-[#171717]">
+                            <div className="text-xs font-semibold text-[#062b42]">
                               {selectedStaffEngineer.name}
                             </div>
-                            <div className="text-[11px] text-[#525252] font-mono-tabular mt-0.5">
+                            <div className="text-[11px] text-[#4a6274] font-mono-tabular mt-0.5">
                               {selectedStaffEngineer.staffCode} · {selectedStaffEngineer.departmentCode} ·{' '}
                               {(liveValidation?.updatedWorkloadPreview?.labEngineer?.currentWeeklyHours ??
                                 selectedStaffEngineer.currentWeeklyHours)}
@@ -1885,35 +1872,35 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                             </div>
                           </>
                         ) : (
-                          <div className="text-xs text-amber-700 font-medium">
+                          <div className="text-xs text-[#d97706] font-semibold">
                             No Lab Engineer assigned
                           </div>
                         )}
                       </div>
-                      <button
+                      <Button
                         type="button"
+                        variant="secondary"
+                        size="xs"
                         onClick={() => {
                           setStaffPickerMode(staffPickerMode === 'lab' ? null : 'lab');
                           setStaffPickerSearch('');
                         }}
-                        className="shrink-0 px-3 py-1.5 text-xs font-medium bg-white border border-[#E4E2DA] hover:border-[#171717] rounded"
                       >
                         {staffPickerMode === 'lab' ? 'Hide Picker' : 'Choose Lab Engineer'}
-                      </button>
+                      </Button>
                     </div>
 
                     {staffPickerMode === 'lab' && (
-                      <div className="border border-[#E4E2DA] rounded-md bg-white overflow-hidden">
-                        <div className="p-2 border-b border-[#E4E2DA] bg-[#F7F6EF]">
-                          <input
-                            type="text"
+                      <div className="border border-[#062b42]/12 rounded-xl bg-white overflow-hidden">
+                        <div className="p-2.5 border-b border-[#062b42]/10 bg-[#fcf7f1]">
+                          <SearchInput
+                            size="sm"
                             value={staffPickerSearch}
-                            onChange={e => setStaffPickerSearch(e.target.value)}
+                            onValueChange={setStaffPickerSearch}
                             placeholder="Filter lab engineers by name, code, or department..."
-                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E4E2DA] rounded focus:outline-none focus:border-[#171717]"
                           />
                         </div>
-                        <div className="max-h-56 overflow-y-auto divide-y divide-[#E4E2DA]">
+                        <div className="max-h-56 overflow-y-auto divide-y divide-[#062b42]/8">
                           {filteredPickerStaff.map(st => {
                             const selected = draftLabEngineerId === st.id;
                             return (
@@ -1925,23 +1912,23 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                                   handleDraftChange({ labEngineerId: st.id });
                                   setStaffPickerMode(null);
                                 }}
-                                className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 text-xs transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
-                                  selected ? 'bg-[#EFECE2]' : 'hover:bg-[#FAF9F4]'
+                                className={`w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                                  selected ? 'bg-[#c9fcff]/35' : 'hover:bg-[#fcf7f1]'
                                 }`}
                               >
                                 <div className="min-w-0">
-                                  <div className="font-medium text-[#171717]">
-                                    {st.name}
+                                  <div className="font-semibold text-[#062b42] flex items-center gap-2">
+                                    <span>{st.name}</span>
                                     {!st.isActive && (
-                                      <span className="ml-2 text-[10px] text-red-700 font-semibold">Inactive</span>
+                                      <Badge tone="error">Inactive</Badge>
                                     )}
                                   </div>
-                                  <div className="text-[11px] text-[#737373] font-mono-tabular">
+                                  <div className="text-[11px] text-[#6c7c89] font-mono-tabular">
                                     {st.staffCode} · {st.departmentCode} · {st.assignedCoursesCount} labs
                                   </div>
                                 </div>
                                 <div className="text-right shrink-0 font-mono-tabular">
-                                  <div className="text-[11px] font-semibold text-[#171717]">
+                                  <div className="text-[11px] font-semibold text-[#062b42]">
                                     {st.currentWeeklyHours}/{st.maxWeeklyHours}h
                                   </div>
                                 </div>
@@ -1949,7 +1936,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                             );
                           })}
                           {filteredPickerStaff.length === 0 && (
-                            <div className="p-4 text-center text-xs text-[#737373]">
+                            <div className="p-4 text-center text-xs text-[#6c7c89]">
                               No matching active lab engineers found. Add staff with Lab Engineer role in Setup.
                             </div>
                           )}
@@ -1959,13 +1946,13 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
 
                     {/* Specific Laboratory Pinning */}
                     <div className="pt-2 space-y-1.5">
-                      <label className="block text-[11px] font-medium text-[#737373] uppercase tracking-wider">
+                      <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase tracking-wider">
                         Specific Assigned Laboratory (Optional Pinning)
                       </label>
-                      <select
+                      <Select
+                        size="sm"
                         value={draftAssignedLabId}
                         onChange={e => handleDraftChange({ assignedLabId: e.target.value })}
-                        className="w-full px-3 py-2 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded focus:outline-none focus:border-[#171717]"
                       >
                         <option value="">Auto-select compatible lab during generation</option>
                         {laboratories.map((lab: AssignmentLaboratoryDTO) => (
@@ -1975,45 +1962,41 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                             {lab.capacity < activeOffering.expectedStudents ? ' · Below capacity' : ''})
                           </option>
                         ))}
-                      </select>
-                      <p className="text-[11px] text-[#737373]">
+                      </Select>
+                      <p className="text-[11px] text-[#6c7c89]">
                         Locks lab sessions to this room during generation.
                       </p>
                     </div>
                   </>
                 ) : (
-                  <p className="text-xs text-[#737373]">
+                  <p className="text-xs text-[#6c7c89]">
                     No lab component
                   </p>
                 )}
               </div>
 
               {/* Validation & Readiness Feedback Panel */}
-              <div className="border border-[#E4E2DA] rounded-md p-4 bg-[#F7F6EF] space-y-2.5">
+              <div className="border border-[#062b42]/12 rounded-2xl p-4 bg-[#fcf7f1] space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#171717] inline-flex items-center gap-1.5">
+                  <span className="text-xs font-semibold text-[#062b42] inline-flex items-center gap-1.5">
                     {isValidating ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#ff4a22]" />
                     ) : liveValidation?.valid && liveValidation?.staffReady ? (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[#16a34a]" />
                     ) : (
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-700" />
+                      <AlertTriangle className="w-3.5 h-3.5 text-[#d97706]" />
                     )}
                     <span>Live Assignment Validation</span>
                   </span>
                   {liveValidation && (
-                    <span
-                      className={`text-xs font-medium ${
-                        STATUS_META[liveValidation.status].colorClass
-                      }`}
-                    >
+                    <Badge tone={STATUS_META[liveValidation.status].badgeVariant}>
                       {STATUS_META[liveValidation.status].label}
-                    </span>
+                    </Badge>
                   )}
                 </div>
 
                 {liveValidation?.errors && liveValidation.errors.length > 0 && (
-                  <ul className="space-y-1 text-xs text-red-700">
+                  <ul className="space-y-1 text-xs text-[#dc2626]">
                     {liveValidation.errors.map((e, idx) => (
                       <li key={idx} className="flex items-start gap-1.5">
                         <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -2024,7 +2007,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                 )}
 
                 {liveValidation?.warnings && liveValidation.warnings.length > 0 && (
-                  <ul className="space-y-1 text-xs text-amber-800">
+                  <ul className="space-y-1 text-xs text-[#d97706]">
                     {liveValidation.warnings.map((w, idx) => (
                       <li key={idx} className="flex items-start gap-1.5">
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -2037,7 +2020,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                 {liveValidation?.valid &&
                   (!liveValidation.warnings || liveValidation.warnings.length === 0) &&
                   liveValidation.staffReady && (
-                    <p className="text-xs text-emerald-700">
+                    <p className="text-xs text-[#16a34a] font-medium">
                       Ready for timetable generation
                     </p>
                   )}
@@ -2045,19 +2028,19 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                 {((liveValidation?.errors?.some(e => e.code.includes('workload')) ||
                   liveValidation?.warnings?.some(w => w.code.includes('workload'))) ??
                   false) && (
-                  <label className="flex items-center gap-2 pt-2 border-t border-[#E4E2DA] text-xs text-[#171717] cursor-pointer">
+                  <label className="flex items-center gap-2 pt-2 border-t border-[#062b42]/10 text-xs text-[#062b42] cursor-pointer">
                     <input
                       type="checkbox"
                       checked={allowWorkloadOverride}
                       onChange={e => handleDraftChange({ allowOverride: e.target.checked })}
-                      className="rounded border-[#D4D1C7] text-[#171717] focus:ring-0"
+                      className="rounded border-[#062b42]/30 accent-[#ff4a22] focus:ring-0"
                     />
                     <span>Allow weekly workload cap override for this offering</span>
                   </label>
                 )}
 
                 {liveValidation?.timetableImpact?.hasPublishedImpact && (
-                  <div className="pt-2 border-t border-[#E4E2DA] text-[11px] text-[#525252]">
+                  <div className="pt-2 border-t border-[#062b42]/10 text-[11px] text-[#4a6274]">
                     Referenced in published/active timetable version(s):{' '}
                     {liveValidation.timetableImpact.affectedVersions.map(v => v.name).join(', ')}. Saving requires confirmation; published versions stay intact until regeneration.
                   </div>
@@ -2066,36 +2049,38 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
             </div>
 
             {/* Drawer Footer */}
-            <div className="px-6 py-4 border-t border-[#E4E2DA] bg-white flex items-center justify-between gap-3">
-              <button
+            <div className="px-6 py-4 border-t border-[#062b42]/10 bg-[#fcf7f1] flex items-center justify-between gap-3">
+              <Button
                 type="button"
+                variant="destructive"
+                size="sm"
+                loading={isSavingSingle}
+                loadingText="Working..."
                 onClick={() => handleClearSingle(false)}
-                disabled={isSavingSingle}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50 border border-red-200 rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <InlineButtonLoader loading={isSavingSingle} loadingText="Working...">
-                  <span>Clear Assignment</span>
-                </InlineButtonLoader>
-              </button>
+                Clear Assignment
+              </Button>
               <div className="flex items-center gap-2">
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="sm"
                   onClick={() => setActiveOfferingId(null)}
-                  className="px-3.5 py-2 text-xs font-medium bg-white border border-[#E4E2DA] text-[#171717] rounded-md"
                 >
                   Cancel
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="primary"
+                  size="sm"
+                  loading={isSavingSingle}
+                  loadingText="Saving..."
+                  disabled={liveValidation !== null && !liveValidation.valid}
                   onClick={() => handleSaveSingle(false)}
-                  disabled={isSavingSingle || (liveValidation !== null && !liveValidation.valid)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#171717] hover:bg-[#2E2E2E] text-white rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  leftIcon={<Check className="w-3.5 h-3.5" />}
                 >
-                  <InlineButtonLoader loading={isSavingSingle} loadingText="Saving...">
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Save Changes</span>
-                  </InlineButtonLoader>
-                </button>
+                  Save Changes
+                </Button>
               </div>
             </div>
           </div>
@@ -2103,485 +2088,456 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
       )}
 
       {/* STAFF WORKLOAD DETAIL MODAL */}
-      {selectedStaffForDetail && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4">
-          <div className="bg-white border border-[#E4E2DA] rounded-md w-full max-w-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#E4E2DA] bg-[#F7F6EF] flex items-center justify-between">
-              <div>
-                <h3 className="serif-editorial text-xl text-[#171717]">
-                  {selectedStaffForDetail.name}
-                </h3>
-                <p className="text-xs text-[#525252] font-mono-tabular mt-0.5">
-                  {selectedStaffForDetail.staffCode} · {selectedStaffForDetail.departmentCode} ·{' '}
-                  {selectedStaffForDetail.currentWeeklyHours}/{selectedStaffForDetail.maxWeeklyHours} h/wk ({selectedStaffForDetail.utilizationPct}%)
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedStaffForDetail(null)}
-                className="p-1 text-[#737373] hover:text-[#171717]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-5 max-h-[65vh] overflow-y-auto space-y-4">
-              <div>
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-[#737373] mb-2">
-                  Assigned Course Offerings ({selectedStaffForDetail.assignedOfferings.length})
-                </h4>
-                {selectedStaffForDetail.assignedOfferings.length === 0 ? (
-                  <p className="text-xs text-[#737373]">No course offerings currently assigned.</p>
-                ) : (
-                  <div className="border border-[#E4E2DA] rounded divide-y divide-[#E4E2DA]">
-                    {selectedStaffForDetail.assignedOfferings.map((ao, i) => (
-                      <div key={i} className="px-3 py-2 flex items-center justify-between text-xs">
-                        <div>
-                          <span className="font-mono-tabular font-semibold text-[#171717]">{ao.courseCode}</span>{' '}
-                          <span className="text-[#525252]">— {ao.courseTitle}</span>
-                          <div className="text-[11px] text-[#737373]">
-                            Section {ao.sectionLabel} · {ao.role}
-                          </div>
+      <Modal
+        open={Boolean(selectedStaffForDetail)}
+        onClose={() => setSelectedStaffForDetail(null)}
+        size="lg"
+        title={selectedStaffForDetail?.name || 'Staff Workload'}
+        subtitle={
+          selectedStaffForDetail
+            ? `${selectedStaffForDetail.staffCode} · ${selectedStaffForDetail.departmentCode} · ${selectedStaffForDetail.currentWeeklyHours}/${selectedStaffForDetail.maxWeeklyHours} h/wk (${selectedStaffForDetail.utilizationPct}%)`
+            : undefined
+        }
+      >
+        {selectedStaffForDetail && (
+          <div className="space-y-4">
+            <div>
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-[#6c7c89] mb-2">
+                Assigned Course Offerings ({selectedStaffForDetail.assignedOfferings.length})
+              </h4>
+              {selectedStaffForDetail.assignedOfferings.length === 0 ? (
+                <p className="text-xs text-[#6c7c89]">No course offerings currently assigned.</p>
+              ) : (
+                <div className="border border-[#062b42]/12 rounded-xl divide-y divide-[#062b42]/8 overflow-hidden">
+                  {selectedStaffForDetail.assignedOfferings.map((ao, i) => (
+                    <div key={i} className="px-4 py-2.5 flex items-center justify-between text-xs bg-white">
+                      <div>
+                        <span className="font-mono-tabular font-bold text-[#062b42]">{ao.courseCode}</span>{' '}
+                        <span className="text-[#4a6274]">— {ao.courseTitle}</span>
+                        <div className="text-[11px] text-[#6c7c89] mt-0.5">
+                          Section {ao.sectionLabel} · {ao.role}
                         </div>
-                        <span className="font-mono-tabular font-semibold text-[#171717]">
-                          {ao.hours} h/wk
-                        </span>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {selectedStaffForDetail.unavailableSlots.length > 0 && (
-                <div>
-                  <h4 className="text-xs font-semibold uppercase tracking-wider text-[#737373] mb-2">
-                    Unavailable Time Windows
-                  </h4>
-                  <div className="flex flex-wrap gap-3 text-xs font-mono-tabular text-[#525252]">
-                    {selectedStaffForDetail.unavailableSlots.map((u, idx) => (
-                      <span key={idx}>
-                        {u.day} {u.startTime}–{u.endTime}
-                      </span>
-                    ))}
-                  </div>
+                      <Badge tone="navy">
+                        <span className="font-mono-tabular">{ao.hours} h/wk</span>
+                      </Badge>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
+
+            {selectedStaffForDetail.unavailableSlots.length > 0 && (
+              <div>
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-[#6c7c89] mb-2">
+                  Unavailable Time Windows
+                </h4>
+                <div className="flex flex-wrap gap-2 text-xs font-mono-tabular">
+                  {selectedStaffForDetail.unavailableSlots.map((u, idx) => (
+                    <Badge key={idx} tone="warning">
+                      {u.day} {u.startTime}–{u.endTime}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* BULK ASSIGNMENT MODAL */}
-      {showBulkModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4">
-          <div className="bg-white border border-[#E4E2DA] rounded-md w-full max-w-3xl overflow-hidden flex flex-col max-h-[90vh]">
-            <div className="px-6 py-4 border-b border-[#E4E2DA] bg-[#F7F6EF] flex items-center justify-between">
-              <div>
-                <h3 className="serif-editorial text-xl text-[#171717]">
-                  Bulk Assign Across {selectedIds.length} Offering(s)
-                </h3>
-              </div>
-              <button
+      <Modal
+        open={showBulkModal}
+        onClose={() => setShowBulkModal(false)}
+        size="xl"
+        title={`Bulk Assign Across ${selectedIds.length} Offering(s)`}
+        subtitle="Preview conflict checks and published schedule impact before applying changes across selected offerings."
+        footer={
+          <div className="w-full flex flex-wrap items-center justify-between gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={isLoadingBulkPreview}
+              loadingText="Previewing..."
+              disabled={isApplyingBulk}
+              onClick={handlePreviewBulk}
+            >
+              Preview Changes
+            </Button>
+            <div className="flex items-center gap-2">
+              <Button
                 type="button"
+                variant="ghost"
+                size="sm"
                 onClick={() => setShowBulkModal(false)}
-                className="p-1 text-[#737373] hover:text-[#171717]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-6 overflow-y-auto space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[11px] font-medium text-[#737373] uppercase mb-1">
-                    Lecture Instructor (Optional)
-                  </label>
-                  <select
-                    value={bulkInstructorId}
-                    onChange={e => {
-                      setBulkInstructorId(e.target.value);
-                      setBulkPreview(null);
-                    }}
-                    className="w-full px-2.5 py-2 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded"
-                  >
-                    <option value="">Leave unchanged</option>
-                    {staffDirectory
-                      .filter(s => s.staffRole === 'faculty' && s.isActive)
-                      .map(s => (
-                        <option key={s.id} value={s.id}>
-                          {s.name} ({s.currentWeeklyHours}/{s.maxWeeklyHours}h)
-                        </option>
-                      ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-[#737373] uppercase mb-1">
-                    Lab Engineer (Optional)
-                  </label>
-                  <select
-                    value={bulkLabEngineerId}
-                    onChange={e => {
-                      setBulkLabEngineerId(e.target.value);
-                      setBulkPreview(null);
-                    }}
-                    className="w-full px-2.5 py-2 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded"
-                  >
-                    <option value="">Leave unchanged</option>
-                    {staffDirectory
-                      .filter(s => s.staffRole === 'lab_engineer' && s.isActive)
-                      .map(s => (
-                        <option key={s.id} value={s.id}>
-                          {s.name} ({s.currentWeeklyHours}/{s.maxWeeklyHours}h)
-                        </option>
-                      ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-[#737373] uppercase mb-1">
-                    Specific Laboratory (Optional)
-                  </label>
-                  <select
-                    value={bulkAssignedLabId}
-                    onChange={e => {
-                      setBulkAssignedLabId(e.target.value);
-                      setBulkPreview(null);
-                    }}
-                    className="w-full px-2.5 py-2 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded"
-                  >
-                    <option value="">Leave unchanged</option>
-                    {laboratories
-                      .filter(l => l.isAvailable)
-                      .map(l => (
-                        <option key={l.id} value={l.id}>
-                          {l.code} — {l.name} ({l.capacity} cap)
-                        </option>
-                      ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-6 pt-1 text-xs">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={bulkOverwrite}
-                    onChange={e => {
-                      setBulkOverwrite(e.target.checked);
-                      setBulkPreview(null);
-                    }}
-                    className="rounded border-[#D4D1C7] text-[#171717]"
-                  />
-                  <span>Overwrite already assigned offerings (otherwise fills unassigned only)</span>
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={bulkAllowOverride}
-                    onChange={e => {
-                      setBulkAllowOverride(e.target.checked);
-                      setBulkPreview(null);
-                    }}
-                    className="rounded border-[#D4D1C7] text-[#171717]"
-                  />
-                  <span>Allow weekly workload cap override</span>
-                </label>
-              </div>
-
-              {bulkPreview && (
-                <div className="border border-[#E4E2DA] rounded-md overflow-hidden">
-                  <div className="px-4 py-2.5 bg-[#F7F6EF] border-b border-[#E4E2DA] flex flex-wrap gap-4 text-xs font-mono-tabular">
-                    <span>Will Update: <strong>{bulkPreview.applicableCount}</strong></span>
-                    <span>Overwrites: <strong>{bulkPreview.overwriteCount}</strong></span>
-                    <span className={bulkPreview.invalidCount > 0 ? 'text-red-700' : ''}>
-                      Invalid: <strong>{bulkPreview.invalidCount}</strong>
-                    </span>
-                    {bulkPreview.publishedImpactCount > 0 && (
-                      <span className="text-amber-700">
-                        Published Schedule Impact: <strong>{bulkPreview.publishedImpactCount}</strong>
-                      </span>
-                    )}
-                  </div>
-                  <div className="max-h-64 overflow-y-auto divide-y divide-[#E4E2DA] text-xs">
-                    {bulkPreview.previewRows.map(r => (
-                      <div key={r.offeringId} className="px-4 py-2 flex items-start justify-between gap-3">
-                        <div>
-                          <div className="font-medium text-[#171717]">
-                            <span className="font-mono-tabular">{r.courseCode}</span> · {r.sectionLabel}
-                          </div>
-                          {r.changedFields.length === 0 ? (
-                            <div className="text-[11px] text-[#737373]">
-                              Skipped ({r.skippedReasons.join(', ') || 'unchanged'})
-                            </div>
-                          ) : (
-                            <div className="text-[11px] text-[#525252]">
-                              Fields: {r.changedFields.join(', ')}
-                            </div>
-                          )}
-                          {r.errors.length > 0 && (
-                            <div className="text-[11px] text-red-700 mt-0.5">{r.errors[0].message}</div>
-                          )}
-                        </div>
-                        <span className={r.valid ? 'text-emerald-700 font-medium' : 'text-red-700 font-medium'}>
-                          {r.valid ? 'Valid' : 'Blocked'}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="px-6 py-4 border-t border-[#E4E2DA] bg-[#F7F6EF] flex items-center justify-between">
-              <button
-                type="button"
-                onClick={handlePreviewBulk}
-                disabled={isLoadingBulkPreview || isApplyingBulk}
-                className="px-4 py-2 text-xs font-medium bg-white border border-[#E4E2DA] hover:border-[#171717] rounded-md inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <InlineButtonLoader loading={isLoadingBulkPreview} loadingText="Previewing...">
-                  <span>Preview Changes</span>
-                </InlineButtonLoader>
-              </button>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowBulkModal(false)}
-                  className="px-3.5 py-2 text-xs font-medium bg-white border border-[#E4E2DA] rounded-md"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleApplyBulk(false)}
-                  disabled={isApplyingBulk || !bulkPreview || bulkPreview.invalidCount > 0 || bulkPreview.applicableCount === 0}
-                  className="px-4 py-2 text-xs font-medium bg-[#171717] hover:bg-[#2E2E2E] text-white rounded-md disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
-                >
-                  <InlineButtonLoader loading={isApplyingBulk} loadingText="Applying...">
-                    <span>Apply Changes</span>
-                  </InlineButtonLoader>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* COPY SECTION MODAL */}
-      {showCopyModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4">
-          <div className="bg-white border border-[#E4E2DA] rounded-md w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]">
-            <div className="px-6 py-4 border-b border-[#E4E2DA] bg-[#F7F6EF] flex items-center justify-between">
-              <div>
-                <h3 className="serif-editorial text-xl text-[#171717]">
-                  Copy Assignments Between Sections
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowCopyModal(false)}
-                className="p-1 text-[#737373] hover:text-[#171717]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-6 overflow-y-auto space-y-4">
-              <div>
-                <label className="block text-[11px] font-medium text-[#737373] uppercase mb-1">
-                  Source Section
-                </label>
-                <select
-                  value={copySourceSectionId}
-                  onChange={e => {
-                    const nextSrc = e.target.value;
-                    setCopySourceSectionId(nextSrc);
-                    setCopyTargetSectionIds(prev => prev.filter(id => id !== nextSrc));
-                    setCopyPreview(null);
-                  }}
-                  className="w-full px-3 py-2 text-xs bg-[#F7F6EF] border border-[#E4E2DA] rounded"
-                >
-                  {(hierarchy?.sections || []).map(s => (
-                    <option key={s.id} value={s.id}>
-                      {s.code} — {s.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-[#737373] uppercase mb-1">
-                  Target Sections
-                </label>
-                <div className="max-h-40 overflow-y-auto border border-[#E4E2DA] rounded divide-y divide-[#E4E2DA]">
-                  {(hierarchy?.sections || [])
-                    .filter(s => s.id !== copySourceSectionId)
-                    .map(s => {
-                      const checked = copyTargetSectionIds.includes(s.id);
-                      return (
-                        <label
-                          key={s.id}
-                          className="px-3 py-2 flex items-center gap-2.5 text-xs hover:bg-[#FAF9F4] cursor-pointer"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => {
-                              setCopyTargetSectionIds(prev =>
-                                prev.includes(s.id) ? prev.filter(x => x !== s.id) : [...prev, s.id]
-                              );
-                              setCopyPreview(null);
-                            }}
-                            className="rounded border-[#D4D1C7] text-[#171717]"
-                          />
-                          <span className="font-mono-tabular font-medium text-[#171717]">{s.code}</span>
-                          <span className="text-[#737373]">{s.cohortCode}</span>
-                        </label>
-                      );
-                    })}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-6 text-xs">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={copyOverwrite}
-                    onChange={e => {
-                      setCopyOverwrite(e.target.checked);
-                      setCopyPreview(null);
-                    }}
-                    className="rounded border-[#D4D1C7] text-[#171717]"
-                  />
-                  <span>Overwrite existing target assignments</span>
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={copyAllowOverride}
-                    onChange={e => {
-                      setCopyAllowOverride(e.target.checked);
-                      setCopyPreview(null);
-                    }}
-                    className="rounded border-[#D4D1C7] text-[#171717]"
-                  />
-                  <span>Allow weekly workload cap override</span>
-                </label>
-              </div>
-
-              {copyPreview && (
-                <div className="border border-[#E4E2DA] rounded-md overflow-hidden">
-                  <div className="px-4 py-2 bg-[#F7F6EF] border-b border-[#E4E2DA] text-xs font-mono-tabular flex flex-wrap gap-4">
-                    <span>Matched: <strong>{copyPreview.matchedOfferings || 0}</strong></span>
-                    <span>Will Apply: <strong>{copyPreview.willApplyCount || 0}</strong></span>
-                    <span>Overwrites: <strong>{copyPreview.overwriteCount || 0}</strong></span>
-                    <span className={(copyPreview.invalidCount || 0) > 0 ? 'text-red-700' : ''}>
-                      Invalid: <strong>{copyPreview.invalidCount || 0}</strong>
-                    </span>
-                  </div>
-                  <div className="max-h-48 overflow-y-auto divide-y divide-[#E4E2DA] text-xs">
-                    {(copyPreview.items || []).map(item => (
-                      <div key={item.offeringId} className="px-4 py-2 flex items-center justify-between gap-2">
-                        <div>
-                          <span className="font-mono-tabular font-semibold">{item.courseCode}</span> · {item.sectionLabel}
-                          {item.errors.length > 0 && (
-                            <div className="text-[11px] text-red-700">{item.errors[0].message}</div>
-                          )}
-                        </div>
-                        <span className={item.valid ? 'text-emerald-700' : 'text-red-700'}>
-                          {item.valid ? `${item.changedFields.length} field(s)` : 'Invalid'}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="px-6 py-4 border-t border-[#E4E2DA] bg-[#F7F6EF] flex items-center justify-between">
-              <button
-                type="button"
-                onClick={handlePreviewCopy}
-                disabled={isLoadingCopyPreview || isApplyingCopy}
-                className="px-4 py-2 text-xs font-medium bg-white border border-[#E4E2DA] hover:border-[#171717] rounded-md inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <InlineButtonLoader loading={isLoadingCopyPreview} loadingText="Previewing...">
-                  <span>Preview Copy</span>
-                </InlineButtonLoader>
-              </button>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowCopyModal(false)}
-                  className="px-3.5 py-2 text-xs font-medium bg-white border border-[#E4E2DA] rounded-md"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleApplyCopy(false)}
-                  disabled={
-                    isApplyingCopy ||
-                    !copyPreview ||
-                    (copyPreview.invalidCount || 0) > 0 ||
-                    (copyPreview.willApplyCount || 0) === 0
-                  }
-                  className="px-4 py-2 text-xs font-medium bg-[#171717] text-white rounded-md disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
-                >
-                  <InlineButtonLoader loading={isApplyingCopy} loadingText="Copying...">
-                    <span>Confirm Copy</span>
-                  </InlineButtonLoader>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TIMETABLE IMPACT CONFIRMATION MODAL (HTTP 409) */}
-      {impactConfirm && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4">
-          <div className="bg-white border border-[#E4E2DA] rounded-md w-full max-w-md p-6 space-y-4">
-            <div className="flex items-start gap-3">
-              <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-              <div>
-                <h3 className="text-base font-semibold text-[#171717]">
-                  {impactConfirm.title}
-                </h3>
-                <p className="text-xs text-[#525252] mt-1 leading-relaxed">
-                  {impactConfirm.description}
-                </p>
-                {impactConfirm.affectedVersions && impactConfirm.affectedVersions.length > 0 && (
-                  <div className="mt-2 p-2.5 bg-[#F7F6EF] border border-[#E4E2DA] rounded text-[11px] text-[#171717]">
-                    Versions impacted: {impactConfirm.affectedVersions.map(v => `${v.name} (${v.status})`).join(', ')}
-                  </div>
-                )}
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setImpactConfirm(null)}
-                disabled={isSavingSingle || isApplyingBulk || isApplyingCopy || isClearingBulk}
-                className="px-3.5 py-2 text-xs font-medium bg-white border border-[#E4E2DA] rounded-md disabled:opacity-50"
               >
                 Cancel
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                onClick={confirmModalProceed}
-                disabled={isSavingSingle || isApplyingBulk || isApplyingCopy || isClearingBulk}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#171717] text-white rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
+                variant="primary"
+                size="sm"
+                loading={isApplyingBulk}
+                loadingText="Applying..."
+                disabled={!bulkPreview || bulkPreview.invalidCount > 0 || bulkPreview.applicableCount === 0}
+                onClick={() => handleApplyBulk(false)}
               >
-                <InlineButtonLoader
-                  loading={isSavingSingle || isApplyingBulk || isApplyingCopy || isClearingBulk}
-                  loadingText="Saving..."
-                >
-                  <span>Confirm &amp; Save Change</span>
-                </InlineButtonLoader>
-              </button>
+                Apply Changes
+              </Button>
             </div>
           </div>
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase mb-1">
+                Lecture Instructor (Optional)
+              </label>
+              <Select
+                size="sm"
+                value={bulkInstructorId}
+                onChange={e => {
+                  setBulkInstructorId(e.target.value);
+                  setBulkPreview(null);
+                }}
+              >
+                <option value="">Leave unchanged</option>
+                {staffDirectory
+                  .filter(s => s.staffRole === 'faculty' && s.isActive)
+                  .map(s => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.currentWeeklyHours}/{s.maxWeeklyHours}h)
+                    </option>
+                  ))}
+              </Select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase mb-1">
+                Lab Engineer (Optional)
+              </label>
+              <Select
+                size="sm"
+                value={bulkLabEngineerId}
+                onChange={e => {
+                  setBulkLabEngineerId(e.target.value);
+                  setBulkPreview(null);
+                }}
+              >
+                <option value="">Leave unchanged</option>
+                {staffDirectory
+                  .filter(s => s.staffRole === 'lab_engineer' && s.isActive)
+                  .map(s => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.currentWeeklyHours}/{s.maxWeeklyHours}h)
+                    </option>
+                  ))}
+              </Select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase mb-1">
+                Specific Laboratory (Optional)
+              </label>
+              <Select
+                size="sm"
+                value={bulkAssignedLabId}
+                onChange={e => {
+                  setBulkAssignedLabId(e.target.value);
+                  setBulkPreview(null);
+                }}
+              >
+                <option value="">Leave unchanged</option>
+                {laboratories
+                  .filter(l => l.isAvailable)
+                  .map(l => (
+                    <option key={l.id} value={l.id}>
+                      {l.code} — {l.name} ({l.capacity} cap)
+                    </option>
+                  ))}
+              </Select>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-6 pt-1 text-xs text-[#062b42]">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={bulkOverwrite}
+                onChange={e => {
+                  setBulkOverwrite(e.target.checked);
+                  setBulkPreview(null);
+                }}
+                className="rounded border-[#062b42]/30 accent-[#ff4a22]"
+              />
+              <span>Overwrite already assigned offerings (otherwise fills unassigned only)</span>
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={bulkAllowOverride}
+                onChange={e => {
+                  setBulkAllowOverride(e.target.checked);
+                  setBulkPreview(null);
+                }}
+                className="rounded border-[#062b42]/30 accent-[#ff4a22]"
+              />
+              <span>Allow weekly workload cap override</span>
+            </label>
+          </div>
+
+          {bulkPreview && (
+            <div className="border border-[#062b42]/12 rounded-xl overflow-hidden">
+              <div className="px-4 py-2.5 bg-[#f9f0e5] border-b border-[#062b42]/10 flex flex-wrap gap-4 text-xs font-mono-tabular">
+                <span>Will Update: <strong>{bulkPreview.applicableCount}</strong></span>
+                <span>Overwrites: <strong>{bulkPreview.overwriteCount}</strong></span>
+                <span className={bulkPreview.invalidCount > 0 ? 'text-[#dc2626]' : ''}>
+                  Invalid: <strong>{bulkPreview.invalidCount}</strong>
+                </span>
+                {bulkPreview.publishedImpactCount > 0 && (
+                  <span className="text-[#d97706]">
+                    Published Schedule Impact: <strong>{bulkPreview.publishedImpactCount}</strong>
+                  </span>
+                )}
+              </div>
+              <div className="max-h-64 overflow-y-auto divide-y divide-[#062b42]/8 text-xs">
+                {bulkPreview.previewRows.map(r => (
+                  <div key={r.offeringId} className="px-4 py-2.5 flex items-start justify-between gap-3">
+                    <div>
+                      <div className="font-semibold text-[#062b42]">
+                        <span className="font-mono-tabular">{r.courseCode}</span> · {r.sectionLabel}
+                      </div>
+                      {r.changedFields.length === 0 ? (
+                        <div className="text-[11px] text-[#6c7c89]">
+                          Skipped ({r.skippedReasons.join(', ') || 'unchanged'})
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-[#4a6274]">
+                          Fields: {r.changedFields.join(', ')}
+                        </div>
+                      )}
+                      {r.errors.length > 0 && (
+                        <div className="text-[11px] text-[#dc2626] mt-0.5">{r.errors[0].message}</div>
+                      )}
+                    </div>
+                    <Badge tone={r.valid ? 'success' : 'error'}>
+                      {r.valid ? 'Valid' : 'Blocked'}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
-      )}
+      </Modal>
+
+      {/* COPY SECTION MODAL */}
+      <Modal
+        open={showCopyModal}
+        onClose={() => setShowCopyModal(false)}
+        size="lg"
+        title="Copy Assignments Between Sections"
+        subtitle="Replicate validated lecturer, lab engineer, and laboratory pins from a source section onto parallel sections."
+        footer={
+          <div className="w-full flex flex-wrap items-center justify-between gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={isLoadingCopyPreview}
+              loadingText="Previewing..."
+              disabled={isApplyingCopy}
+              onClick={handlePreviewCopy}
+            >
+              Preview Copy
+            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setShowCopyModal(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                loading={isApplyingCopy}
+                loadingText="Copying..."
+                disabled={
+                  !copyPreview ||
+                  (copyPreview.invalidCount || 0) > 0 ||
+                  (copyPreview.willApplyCount || 0) === 0
+                }
+                onClick={() => handleApplyCopy(false)}
+              >
+                Confirm Copy
+              </Button>
+            </div>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase mb-1">
+              Source Section
+            </label>
+            <Select
+              size="sm"
+              value={copySourceSectionId}
+              onChange={e => {
+                const nextSrc = e.target.value;
+                setCopySourceSectionId(nextSrc);
+                setCopyTargetSectionIds(prev => prev.filter(id => id !== nextSrc));
+                setCopyPreview(null);
+              }}
+            >
+              {(hierarchy?.sections || []).map(s => (
+                <option key={s.id} value={s.id}>
+                  {s.code} — {s.name}
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase mb-1">
+              Target Sections
+            </label>
+            <div className="max-h-40 overflow-y-auto border border-[#062b42]/12 rounded-xl divide-y divide-[#062b42]/8">
+              {(hierarchy?.sections || [])
+                .filter(s => s.id !== copySourceSectionId)
+                .map(s => {
+                  const checked = copyTargetSectionIds.includes(s.id);
+                  return (
+                    <label
+                      key={s.id}
+                      className="px-3.5 py-2 flex items-center gap-2.5 text-xs hover:bg-[#fcf7f1] cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          setCopyTargetSectionIds(prev =>
+                            prev.includes(s.id) ? prev.filter(x => x !== s.id) : [...prev, s.id]
+                          );
+                          setCopyPreview(null);
+                        }}
+                        className="rounded border-[#062b42]/30 accent-[#ff4a22]"
+                      />
+                      <span className="font-mono-tabular font-semibold text-[#062b42]">{s.code}</span>
+                      <span className="text-[#6c7c89]">{s.cohortCode}</span>
+                    </label>
+                  );
+                })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-6 text-xs text-[#062b42]">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={copyOverwrite}
+                onChange={e => {
+                  setCopyOverwrite(e.target.checked);
+                  setCopyPreview(null);
+                }}
+                className="rounded border-[#062b42]/30 accent-[#ff4a22]"
+              />
+              <span>Overwrite existing target assignments</span>
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={copyAllowOverride}
+                onChange={e => {
+                  setCopyAllowOverride(e.target.checked);
+                  setCopyPreview(null);
+                }}
+                className="rounded border-[#062b42]/30 accent-[#ff4a22]"
+              />
+              <span>Allow weekly workload cap override</span>
+            </label>
+          </div>
+
+          {copyPreview && (
+            <div className="border border-[#062b42]/12 rounded-xl overflow-hidden">
+              <div className="px-4 py-2.5 bg-[#f9f0e5] border-b border-[#062b42]/10 text-xs font-mono-tabular flex flex-wrap gap-4">
+                <span>Matched: <strong>{copyPreview.matchedOfferings || 0}</strong></span>
+                <span>Will Apply: <strong>{copyPreview.willApplyCount || 0}</strong></span>
+                <span>Overwrites: <strong>{copyPreview.overwriteCount || 0}</strong></span>
+                <span className={(copyPreview.invalidCount || 0) > 0 ? 'text-[#dc2626]' : ''}>
+                  Invalid: <strong>{copyPreview.invalidCount || 0}</strong>
+                </span>
+              </div>
+              <div className="max-h-48 overflow-y-auto divide-y divide-[#062b42]/8 text-xs">
+                {(copyPreview.items || []).map(item => (
+                  <div key={item.offeringId} className="px-4 py-2.5 flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-mono-tabular font-semibold text-[#062b42]">{item.courseCode}</span> · {item.sectionLabel}
+                      {item.errors.length > 0 && (
+                        <div className="text-[11px] text-[#dc2626]">{item.errors[0].message}</div>
+                      )}
+                    </div>
+                    <Badge tone={item.valid ? 'success' : 'error'}>
+                      {item.valid ? `${item.changedFields.length} field(s)` : 'Invalid'}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      {/* TIMETABLE IMPACT CONFIRMATION MODAL (HTTP 409) */}
+      <Modal
+        open={Boolean(impactConfirm)}
+        onClose={() => setImpactConfirm(null)}
+        size="md"
+        title={impactConfirm?.title || 'Confirm Timetable Impact'}
+        footer={
+          <div className="w-full flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={isSavingSingle || isApplyingBulk || isApplyingCopy || isClearingBulk}
+              onClick={() => setImpactConfirm(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              loading={isSavingSingle || isApplyingBulk || isApplyingCopy || isClearingBulk}
+              loadingText="Saving..."
+              onClick={confirmModalProceed}
+            >
+              Confirm &amp; Save Change
+            </Button>
+          </div>
+        }
+      >
+        {impactConfirm && (
+          <div className="space-y-3">
+            <Alert variant="warning" title="Published Schedule Impact">
+              {impactConfirm.description}
+            </Alert>
+            {impactConfirm.affectedVersions && impactConfirm.affectedVersions.length > 0 && (
+              <div className="p-3 bg-[#f9f0e5] border border-[#062b42]/10 rounded-xl text-xs text-[#062b42]">
+                Versions impacted:{' '}
+                <span className="font-semibold">
+                  {impactConfirm.affectedVersions.map(v => `${v.name} (${v.status})`).join(', ')}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

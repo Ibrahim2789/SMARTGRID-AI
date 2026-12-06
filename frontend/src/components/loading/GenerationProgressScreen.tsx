@@ -12,6 +12,7 @@ import {
   Clock,
   History
 } from 'lucide-react';
+import { Button } from '../ui';
 
 export type GenerationStageStatus =
   | 'pending'
@@ -117,7 +118,7 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
       transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
       role="status"
       aria-live="polite"
-      className="sf-card-white p-6 sm:p-8 max-w-3xl mx-auto space-y-6"
+      className="bg-white border border-[#062b42]/12 rounded-[22px] shadow-[0_6px_22px_-12px_rgba(6,43,66,0.10)] p-6 sm:p-8 max-w-3xl mx-auto space-y-6"
     >
       {/* Header Row */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-5 border-b border-[#062b42]/12">
@@ -383,56 +384,63 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
 
       {/* Action Footer */}
       <div className="pt-3 border-t border-[#062b42]/12 flex flex-wrap items-center justify-between gap-3">
-        <button
+        <Button
           type="button"
+          variant="secondary"
+          size="sm"
           disabled={isRunning}
           onClick={onBackToScope}
-          className="btn-secondary h-9 px-4 text-xs"
         >
-          <span>{isSuccess ? 'New Scope' : 'Back'}</span>
-        </button>
+          {isSuccess ? 'New Scope' : 'Back'}
+        </Button>
 
         <div className="flex flex-wrap items-center gap-2.5">
           {isFailed && (
-            <button
+            <Button
               type="button"
+              variant="primary"
+              fillStyle="filled"
+              size="sm"
               onClick={onRetry}
-              className="btn-primary h-9 px-4 text-xs"
+              leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Retry Generation</span>
-            </button>
+              Retry Generation
+            </Button>
           )}
 
           {isSuccess && (
             <>
               {onViewHistory && (
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="sm"
                   onClick={onViewHistory}
-                  className="btn-secondary h-9 px-4 text-xs"
+                  leftIcon={<History className="w-3.5 h-3.5" />}
                 >
-                  <History className="w-3.5 h-3.5" />
-                  <span>Inspect in History</span>
-                </button>
+                  Inspect in History
+                </Button>
               )}
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="sm"
                 onClick={onViewReport}
-                className="btn-secondary h-9 px-4 text-xs"
+                leftIcon={<ShieldCheck className="w-3.5 h-3.5" />}
               >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>View Report</span>
-              </button>
-              <button
+                View Report
+              </Button>
+              <Button
                 type="button"
+                variant="primary"
+                fillStyle="filled"
+                size="sm"
                 onClick={onViewTimetable}
-                className="btn-primary h-9 px-4 text-xs"
+                leftIcon={<Calendar className="w-3.5 h-3.5" />}
+                rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
               >
-                <Calendar className="w-3.5 h-3.5" />
-                <span>View Draft Timetable</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
+                View Draft Timetable
+              </Button>
             </>
           )}
         </div>

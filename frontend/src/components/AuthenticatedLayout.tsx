@@ -33,7 +33,8 @@ import {
   Loader2,
   Building2,
   PanelLeftClose,
-  PanelLeftOpen
+  PanelLeftOpen,
+  Wrench
 } from 'lucide-react';
 import { useInstitutionalData, institutionalStore, useWorkspaceLoadState } from '../data/store';
 import { computeAcademicScheduleConfig } from '../types/institutional';
@@ -58,7 +59,6 @@ import { UniversityOnboardingModal } from './UniversityOnboardingModal';
 import { DataImportWizard } from './DataImportWizard';
 import { GlobalSearch } from './GlobalSearch';
 import { showAppPopup } from './ToastPopupHost';
-import { InlineButtonLoader } from './loading';
 import { Breadcrumbs, Button, FlowerMark, StatusCard, Tooltip, sgPopoverVariants } from './ui';
 
 interface AuthenticatedLayoutProps {
@@ -679,6 +679,17 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           }
         },
         {
+          id: 'nav-rescheduling',
+          label: 'Disruption Repair',
+          icon: Wrench,
+          meta: 'Tabu',
+          isActive: activeRoute === 'rescheduling',
+          onClick: () => {
+            closeAllChromeMenus();
+            onNavigate('rescheduling');
+          }
+        },
+        {
           id: 'nav-history',
           label: 'Schedule History',
           icon: History,
@@ -912,6 +923,8 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
         return 'Course Assignments';
       case 'generate':
         return 'Generate Schedule';
+      case 'rescheduling':
+        return 'Disruption Rescheduling';
       case 'timetables':
         return isAdminRole ? 'Timetable Matrix' : isBrRole ? 'Batch Timetable' : 'My Timetable';
       case 'validation-reports':
@@ -1468,7 +1481,9 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                         fillStyle="outline"
                         size="sm"
                         fullWidth
-                        disabled={isResettingWorkspace}
+                        loading={isResettingWorkspace}
+                        loadingText="Resetting..."
+                        leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
                         onClick={async () => {
                           if (isResettingWorkspace) return;
                           if (!currentUser?.token) {
@@ -1507,13 +1522,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                           }
                         }}
                       >
-                        <InlineButtonLoader
-                          loading={isResettingWorkspace}
-                          loadingText="Resetting..."
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          <span>Reset Workspace</span>
-                        </InlineButtonLoader>
+                        Reset Workspace
                       </Button>
                     )}
                   </div>

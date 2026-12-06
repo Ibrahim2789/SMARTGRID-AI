@@ -11,17 +11,11 @@ import {
   MessageSquarePlus,
   ArrowRight,
   Calendar,
-  Search,
   ChevronDown,
   ChevronUp,
-  AlertCircle,
-  CheckCircle2,
   RotateCcw,
   GitCompare,
   Plus,
-  X,
-  BarChart3,
-  History,
   UserCheck,
   FileCheck2,
   Eye,
@@ -30,10 +24,12 @@ import {
   Award,
   Layers,
   ShieldAlert,
-  Scale
+  Scale,
+  Building2,
+  Activity
 } from 'lucide-react';
 import { showAppPopup } from './ToastPopupHost';
-import { DashboardSkeleton, TableSkeleton, InlineButtonLoader } from './loading';
+import { DashboardSkeleton, TableSkeleton } from './loading';
 import {
   getStoredUser,
   AuthenticatedVotingUser,
@@ -52,6 +48,24 @@ import {
   fetchReschedulingHistoryBackend
 } from '../services/votingApi';
 import { isDepartmentAdminRole, getAuthorizedDepartmentId } from '../utils/userTimetableScope';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  FormField,
+  Input,
+  MetricCard,
+  Modal,
+  PageHeader,
+  ProgressBar,
+  SearchInput,
+  SectionContainer,
+  SegmentedTabs,
+  Select,
+  Textarea
+} from './ui';
 
 interface FeedbackScreenProps {
   onNavigate: (route: RouteType) => void;
@@ -942,98 +956,66 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
   };
 
   return (
-    <div className="space-y-6">
-      {/* =====================================================================
-          SHARED PAGE HEADER WITH SCREEN-SPECIFIC TITLE & NAVIGATION ACTIONS
-         ===================================================================== */}
-      <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-[#E4E2DA]">
-        <div>
-          <h1 className="font-serif-editorial text-3xl sm:text-4xl text-[#171717] tracking-tight">
-            {activeTab === 'analytics' ? 'Schedule Analytics' : 'Schedule History'}
-          </h1>
-          <p className="text-xs text-[#77766F] mt-1">
-            {activeTab === 'analytics'
-              ? 'Timetable-wide quality, satisfaction, fairness, facility utilization, instructor workload, and gap balance.'
-              : 'Historical generation runs, saved draft/published/archived versions, optimization outcomes, validation records, and rescheduling logs.'}
-          </p>
-        </div>
-
-        {/* Right Controls: Direct Screen Switcher + Quick Actions */}
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <div
-            role="tablist"
-            aria-label="Analytics & History Views"
-            className="inline-flex items-center p-1 rounded-xl bg-[#EDEAE0] border border-[#E4E2DA]"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'analytics'}
-              onClick={() => handleSwitchScreen('analytics')}
-              className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                activeTab === 'analytics'
-                  ? 'bg-[#171717] text-white'
-                  : 'text-[#57564F] hover:text-[#171717]'
-              }`}
+    <SectionContainer className="max-w-[1440px] mx-auto">
+      {/* Shared Page Header with Direct Screen Switcher */}
+      <PageHeader
+        kicker={isDeptAdmin ? 'Department Schedule Intelligence' : 'Schedule Intelligence & Archive'}
+        title={activeTab === 'analytics' ? 'Schedule Analytics' : 'Schedule History'}
+        subtitle={
+          activeTab === 'analytics'
+            ? 'Timetable-wide quality, satisfaction, fairness, facility utilization, instructor workload, and gap balance.'
+            : 'Historical generation runs, saved draft/published/archived versions, optimization outcomes, validation records, and rescheduling logs.'
+        }
+        actions={
+          <>
+            <SegmentedTabs
+              layoutId="sg-insights-view"
+              ariaLabel="Analytics and History Views"
+              value={activeTab}
+              onChange={handleSwitchScreen}
+              items={[
+                { id: 'analytics', label: 'Schedule Analytics' },
+                { id: 'history', label: 'Schedule History', badge: store.scenarios.length }
+              ]}
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => onNavigate('validation-reports')}
+              leftIcon={<FileCheck2 className="w-3.5 h-3.5" />}
             >
-              <BarChart3 className="w-3.5 h-3.5" />
-              <span>Schedule Analytics</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'history'}
-              onClick={() => handleSwitchScreen('history')}
-              className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                activeTab === 'history'
-                  ? 'bg-[#171717] text-white'
-                  : 'text-[#57564F] hover:text-[#171717]'
-              }`}
+              Validation &amp; Reports
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => onNavigate('timetables')}
+              leftIcon={<Calendar className="w-3.5 h-3.5" />}
             >
-              <History className="w-3.5 h-3.5" />
-              <span>Schedule History</span>
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('validation-reports')}
-            className="btn-secondary text-xs h-9 px-3.5"
-          >
-            <FileCheck2 className="w-3.5 h-3.5" />
-            <span>Validation &amp; Reports</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('timetables')}
-            className="btn-secondary text-xs h-9 px-3.5"
-          >
-            <Calendar className="w-3.5 h-3.5" />
-            <span>Timetable Matrix</span>
-          </button>
-
-          {activeTab === 'history' ? (
-            <button
-              type="button"
-              onClick={() => setShowNewProposalModal(true)}
-              className="btn-primary text-xs h-9 px-4"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>New Proposal</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => onNavigate('generate')}
-              className="btn-primary text-xs h-9 px-4"
-            >
-              <span>Generate / Re-Optimize</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      </header>
+              Timetable Matrix
+            </Button>
+            {activeTab === 'history' ? (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => setShowNewProposalModal(true)}
+                leftIcon={<Plus className="w-3.5 h-3.5" />}
+              >
+                New Proposal
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => onNavigate('generate')}
+                rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
+              >
+                Generate / Re-Optimize
+              </Button>
+            )}
+          </>
+        }
+      />
 
       {(workspaceLoad.isLoading && store.sections.length === 0 && store.scenarios.length === 0) ||
       (activeTab === 'analytics' && loadingAnalytics && !backendAnalytics && store.rooms.length === 0) ? (
@@ -1044,23 +1026,23 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
         )
       ) : (
         <>
-          {/* =====================================================================
+          {/* =================================================================
               SCREEN 1: SCHEDULE ANALYTICS
-              Focus: Overall Timetable Quality, Fairness, Room vs Lab Util, Workload,
-                     Student Idle Gaps, Density, Early/Late Distribution
-             ===================================================================== */}
+             ================================================================= */}
           {activeTab === 'analytics' && (
             <div className="space-y-6">
-              {/* Context Filter Bar (Semester & Department Scope) */}
-              <div className="sf-card-white p-3.5 px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <span className="text-xs font-semibold text-[#171717]">Scope</span>
-
+              {/* Context Scope Bar */}
+              <div className="rounded-[20px] bg-white border border-[#062b42]/12 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-[0_4px_16px_-10px_rgba(6,43,66,0.1)]">
+                <div className="text-[12px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/70">
+                  Analytics Scope
+                </div>
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <select
+                  <Select
+                    size="sm"
                     aria-label="Filter by Semester"
                     value={selectedTermId}
                     onChange={e => setSelectedTermId(e.target.value)}
-                    className="input-field h-8 text-xs w-44 py-1"
+                    className="w-48"
                   >
                     <option value="ALL">All Semesters ({store.terms.length})</option>
                     {store.terms.map(t => (
@@ -1068,14 +1050,15 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                         {t.name} ({t.status})
                       </option>
                     ))}
-                  </select>
+                  </Select>
 
-                  <select
+                  <Select
+                    size="sm"
                     aria-label="Filter by Department"
                     value={selectedDeptId}
                     disabled={isDeptAdmin && Boolean(authorizedDeptId)}
                     onChange={e => setSelectedDeptId(e.target.value)}
-                    className="input-field h-8 text-xs w-52 py-1 disabled:opacity-75"
+                    className="w-56"
                   >
                     {!isDeptAdmin && (
                       <option value="ALL">All Departments ({store.departments.length})</option>
@@ -1087,212 +1070,190 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                           {d.code} — {d.name}
                         </option>
                       ))}
-                  </select>
+                  </Select>
 
                   {(selectedTermId !== 'ALL' || (!isDeptAdmin && selectedDeptId !== 'ALL')) && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="xs"
                       onClick={() => {
                         setSelectedTermId('ALL');
                         if (!isDeptAdmin) setSelectedDeptId('ALL');
                       }}
-                      className="text-xs font-semibold text-[#171717] underline cursor-pointer px-1"
                     >
-                      Reset
-                    </button>
+                      Reset Scope
+                    </Button>
                   )}
                 </div>
               </div>
 
-              {/* 1. Overall Timetable Quality Scoreboard (Satisfaction, Fairness, Room vs Lab Utilization) */}
-              <section className="sf-card-white overflow-hidden">
-                <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA]">
-                  <div className="p-4 sm:px-5 space-y-1">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                      Overall Performance
-                    </div>
-                    <div className="flex items-baseline gap-2">
-                      <span className="font-serif-editorial text-2xl font-bold text-[#171717] font-mono-tabular">
-                        {qualityMetrics.overallPerformance}%
-                      </span>
-                      <span className="text-xs font-mono-tabular text-[#57564F]">
-                        ({coveragePct}% placed)
-                      </span>
-                    </div>
-                  </div>
+              {/* 1. Overall Timetable Quality Scoreboard */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <MetricCard
+                  label="Overall Performance"
+                  value={`${qualityMetrics.overallPerformance}%`}
+                  sublabel={`${coveragePct}% sessions placed`}
+                  icon={<Award className="w-4 h-4" />}
+                  accentTone="navy"
+                />
+                <MetricCard
+                  label="Student Satisfaction"
+                  value={`${qualityMetrics.studentSatisfaction}%`}
+                  sublabel={`${qualityMetrics.compactnessScore}% compact routing`}
+                  icon={<Sparkles className="w-4 h-4" />}
+                  accentTone="orange"
+                />
+                <MetricCard
+                  label="Batch & Rawlsian Fairness"
+                  value={`${qualityMetrics.batchFairness}%`}
+                  sublabel={`Worst batch floor: ${qualityMetrics.rawlsianFairness}%`}
+                  icon={<Scale className="w-4 h-4" />}
+                  accentTone="violet"
+                />
+                <MetricCard
+                  label="Classroom · Lab Util."
+                  value={`${classroomUtilPct}% · ${laboratoryUtilPct}%`}
+                  sublabel={`${lectureRoomsStats.length} rooms · ${labRoomsStats.length} labs`}
+                  icon={<Building2 className="w-4 h-4" />}
+                  accentTone="cyan"
+                />
+              </div>
 
-                  <div className="p-4 sm:px-5 space-y-1">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                      Student Satisfaction
-                    </div>
-                    <div className="flex items-baseline gap-2">
-                      <span className="font-serif-editorial text-2xl font-bold text-[#171717] font-mono-tabular">
-                        {qualityMetrics.studentSatisfaction}%
-                      </span>
-                      <span className="text-xs text-[#57564F] font-mono-tabular">
-                        ({qualityMetrics.compactnessScore}% compact)
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="p-4 sm:px-5 space-y-1">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                      Batch &amp; Rawlsian Fairness
-                    </div>
-                    <div className="flex items-baseline gap-2">
-                      <span className="font-serif-editorial text-2xl font-bold text-[#171717] font-mono-tabular">
-                        {qualityMetrics.batchFairness}%
-                      </span>
-                      <span className="text-xs font-mono-tabular text-[#57564F]">
-                        (Worst batch: {qualityMetrics.rawlsianFairness}%)
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="p-4 sm:px-5 space-y-1">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                      Classroom vs. Lab Util.
-                    </div>
-                    <div className="flex items-baseline gap-2">
-                      <span className="font-serif-editorial text-2xl font-bold text-[#171717] font-mono-tabular">
-                        {classroomUtilPct}% · {laboratoryUtilPct}%
-                      </span>
-                      <span className="text-xs text-[#57564F]">
-                        (Rm · Lab)
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </section>
-
-              {/* 2. Timetable Structure, Student Gaps, Instructor Workload & Early/Late Distribution */}
+              {/* 2. Structure, Gaps & Distribution + Facility Balance */}
               <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-                <div className="lg:col-span-7 sf-card-white p-5 space-y-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="font-serif-editorial text-xl text-[#171717]">
-                      Structure, Gaps &amp; Class Distribution
-                    </h2>
-                    <button
-                      type="button"
+                <Card
+                  className="lg:col-span-7 flex flex-col justify-between"
+                  title="Structure, Gaps & Class Distribution"
+                  subtitle="Cohort compactness, faculty workload balance, and slot timing spread."
+                  action={
+                    <Button
+                      variant="secondary"
+                      size="xs"
                       onClick={() => setShowBatchFairnessTable(!showBatchFairnessTable)}
-                      className="btn-secondary h-8 px-3 text-xs shrink-0"
+                      leftIcon={<Scale className="w-3.5 h-3.5" />}
                     >
-                      <Scale className="w-3.5 h-3.5" />
-                      <span>{showBatchFairnessTable ? 'Hide Cohort Fairness' : 'Cohort Breakdown'}</span>
-                    </button>
+                      {showBatchFairnessTable ? 'Hide Cohort Fairness' : 'Cohort Breakdown'}
+                    </Button>
+                  }
+                >
+                  <div className="space-y-5">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="p-3.5 rounded-[16px] bg-[#fcf7f1] border border-[#062b42]/10">
+                        <div className="text-[11px] font-medium text-[#062b42]/65">Student Idle Gaps</div>
+                        <div className="font-mono-tabular text-xl font-bold text-[#062b42] mt-0.5">
+                          {qualityMetrics.studentGapMinutesAvg}m
+                        </div>
+                        <div className="text-[10.5px] text-[#062b42]/58">avg per cohort-day</div>
+                      </div>
+
+                      <div className="p-3.5 rounded-[16px] bg-[#fcf7f1] border border-[#062b42]/10">
+                        <div className="text-[11px] font-medium text-[#062b42]/65">Timetable Density</div>
+                        <div className="font-mono-tabular text-xl font-bold text-[#062b42] mt-0.5">
+                          {timetableQualityStats.timetableDensityPct}%
+                        </div>
+                        <div className="text-[10.5px] text-[#062b42]/58">cohort occupancy</div>
+                      </div>
+
+                      <div className="p-3.5 rounded-[16px] bg-[#fcf7f1] border border-[#062b42]/10">
+                        <div className="text-[11px] font-medium text-[#062b42]/65">Faculty Workload</div>
+                        <div className="font-mono-tabular text-xl font-bold text-[#062b42] mt-0.5">
+                          {qualityMetrics.avgWeeklyHours}h/wk
+                        </div>
+                        <div className="text-[10.5px] text-[#062b42]/58">
+                          {qualityMetrics.withinCapPct}% within cap
+                        </div>
+                      </div>
+
+                      <div className="p-3.5 rounded-[16px] bg-[#fcf7f1] border border-[#062b42]/10">
+                        <div className="text-[11px] font-medium text-[#062b42]/65">Faculty Alignment</div>
+                        <div className="font-mono-tabular text-xl font-bold text-[#062b42] mt-0.5">
+                          {qualityMetrics.instructorSatisfaction}%
+                        </div>
+                        <div className="text-[10.5px] text-[#062b42]/58 font-mono-tabular">
+                          {scopedLecturesCount}L · {scopedLabsCount}Lab
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Early / Core / Late Class Distribution Bar */}
+                    <div className="pt-2 border-t border-[#062b42]/10 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-[#062b42]">
+                          Early &amp; Late Class Distribution ({scopedScheduled.length} placed)
+                        </span>
+                        <span className="font-mono-tabular text-[11px] text-[#062b42]/70">
+                          Early ({periods[0] || 'Slot 1'}): {timetableQualityStats.earlyPct}% · Core:{' '}
+                          {timetableQualityStats.corePct}% · Late: {timetableQualityStats.latePct}%
+                        </span>
+                      </div>
+                      <div className="h-3 rounded-full bg-[#f3e6d6] overflow-hidden flex">
+                        {timetableQualityStats.earlyPct > 0 && (
+                          <div
+                            className="h-full bg-[#5300ff]"
+                            style={{ width: `${timetableQualityStats.earlyPct}%` }}
+                            title={`Early classes: ${timetableQualityStats.earlyCount}`}
+                          />
+                        )}
+                        {timetableQualityStats.corePct > 0 && (
+                          <div
+                            className="h-full bg-[#062b42]"
+                            style={{ width: `${timetableQualityStats.corePct}%` }}
+                            title={`Core midday classes: ${timetableQualityStats.coreCount}`}
+                          />
+                        )}
+                        {timetableQualityStats.latePct > 0 && (
+                          <div
+                            className="h-full bg-[#ff4a22]"
+                            style={{ width: `${timetableQualityStats.latePct}%` }}
+                            title={`Late afternoon classes: ${timetableQualityStats.lateCount}`}
+                          />
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-4 text-[11.5px] text-[#062b42]/72 font-mono-tabular">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-sm bg-[#5300ff]" />
+                          Early Slot ({timetableQualityStats.earlyCount})
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-sm bg-[#062b42]" />
+                          Core Hours ({timetableQualityStats.coreCount})
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-sm bg-[#ff4a22]" />
+                          Late Slots ({timetableQualityStats.lateCount})
+                        </span>
+                      </div>
+                    </div>
                   </div>
+                </Card>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    <div className="p-3 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA]">
-                      <div className="text-[11px] text-[#77766F]">Student Idle Gaps</div>
-                      <div className="font-mono-tabular text-lg font-bold text-[#171717] mt-0.5">
-                        {qualityMetrics.studentGapMinutesAvg}m
-                      </div>
-                      <div className="text-[10px] text-[#77766F]">avg per cohort-day</div>
-                    </div>
-
-                    <div className="p-3 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA]">
-                      <div className="text-[11px] text-[#77766F]">Timetable Density</div>
-                      <div className="font-mono-tabular text-lg font-bold text-[#171717] mt-0.5">
-                        {timetableQualityStats.timetableDensityPct}%
-                      </div>
-                      <div className="text-[10px] text-[#77766F]">cohort slot occupancy</div>
-                    </div>
-
-                    <div className="p-3 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA]">
-                      <div className="text-[11px] text-[#77766F]">Instructor Workload</div>
-                      <div className="font-mono-tabular text-lg font-bold text-[#171717] mt-0.5">
-                        {qualityMetrics.avgWeeklyHours}h/wk
-                      </div>
-                      <div className="text-[10px] text-[#77766F]">
-                        {qualityMetrics.withinCapPct}% within cap
-                      </div>
-                    </div>
-
-                    <div className="p-3 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA]">
-                      <div className="text-[11px] text-[#77766F]">Faculty Alignment</div>
-                      <div className="font-mono-tabular text-lg font-bold text-[#171717] mt-0.5">
-                        {qualityMetrics.instructorSatisfaction}%
-                      </div>
-                      <div className="text-[10px] text-[#77766F]">
-                        {scopedLecturesCount}L · {scopedLabsCount}Lab
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Early / Core / Late Class Distribution Bar */}
-                  <div className="pt-1 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-[#171717]">
-                        Early &amp; Late Class Distribution ({scopedScheduled.length} placed sessions)
-                      </span>
-                      <span className="font-mono-tabular text-[11px] text-[#57564F]">
-                        Early ({periods[0] || 'Slot 1'}): {timetableQualityStats.earlyPct}% · Core:{' '}
-                        {timetableQualityStats.corePct}% · Late: {timetableQualityStats.latePct}%
-                      </span>
-                    </div>
-                    <div className="h-3 rounded-full bg-[#F7F6EF] border border-[#E4E2DA] overflow-hidden flex">
-                      {timetableQualityStats.earlyPct > 0 && (
-                        <div
-                          className="h-full bg-[#64748B]"
-                          style={{ width: `${timetableQualityStats.earlyPct}%` }}
-                          title={`Early classes: ${timetableQualityStats.earlyCount}`}
-                        />
-                      )}
-                      {timetableQualityStats.corePct > 0 && (
-                        <div
-                          className="h-full bg-[#171717]"
-                          style={{ width: `${timetableQualityStats.corePct}%` }}
-                          title={`Core midday classes: ${timetableQualityStats.coreCount}`}
-                        />
-                      )}
-                      {timetableQualityStats.latePct > 0 && (
-                        <div
-                          className="h-full bg-[#B45309]"
-                          style={{ width: `${timetableQualityStats.latePct}%` }}
-                          title={`Late afternoon classes: ${timetableQualityStats.lateCount}`}
-                        />
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-4 text-[11px] text-[#57564F]">
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-[#64748B]" />
-                        Early Slot ({timetableQualityStats.earlyCount})
-                      </span>
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-[#171717]" />
-                        Core Hours ({timetableQualityStats.coreCount})
-                      </span>
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-[#B45309]" />
-                        Late Slots ({timetableQualityStats.lateCount})
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Right: Facility & Fairness Summary Card */}
-                <div className="lg:col-span-5 sf-card-white p-5 flex flex-col justify-between space-y-4">
+                {/* Right: Deep Navy Facility & Fairness Balance Card */}
+                <section className="lg:col-span-5 rounded-[22px] bg-[#062b42] text-[#f9f0e5] border border-white/10 p-6 flex flex-col justify-between space-y-5 shadow-[0_22px_54px_-26px_rgba(6,43,66,0.48)]">
                   <div className="space-y-1">
-                    <h2 className="font-serif-editorial text-xl text-[#171717]">
+                    <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#c9fcff]">
+                      Capacity &amp; Equity Balance
+                    </div>
+                    <h2 className="font-serif-editorial text-[22px] font-light text-[#f9f0e5]">
                       Facility &amp; Fairness Balance
                     </h2>
-                    <p className="text-xs text-[#77766F]">
-                      Separate lecture classroom and laboratory demand relative to institutional capacity.
+                    <p className="text-xs text-[#f9f0e5]/72 leading-relaxed">
+                      Lecture classroom and specialized laboratory demand relative to institutional capacity.
                     </p>
                   </div>
 
-                  <div className="space-y-3 text-xs">
+                  <div className="space-y-4 text-xs">
                     <div className="space-y-1.5">
                       <div className="flex justify-between">
-                        <span className="font-semibold text-[#171717]">
+                        <span className="font-medium text-[#f9f0e5]">
                           Classroom Utilization ({lectureRoomsStats.length} rooms)
                         </span>
-                        <span className="font-mono-tabular font-bold text-[#171717]">{classroomUtilPct}%</span>
+                        <span className="font-mono-tabular font-bold text-[#c9fcff]">
+                          {classroomUtilPct}%
+                        </span>
                       </div>
-                      <div className="h-2 rounded-full bg-[#F7F6EF] border border-[#E4E2DA] overflow-hidden">
+                      <div className="h-2 rounded-full bg-white/12 overflow-hidden">
                         <div
-                          className="h-full bg-[#171717] rounded-full"
+                          className="h-full bg-[#c9fcff] rounded-full transition-all duration-300"
                           style={{ width: `${Math.min(100, classroomUtilPct)}%` }}
                         />
                       </div>
@@ -1300,14 +1261,16 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
 
                     <div className="space-y-1.5">
                       <div className="flex justify-between">
-                        <span className="font-semibold text-[#171717]">
+                        <span className="font-medium text-[#f9f0e5]">
                           Laboratory Utilization ({labRoomsStats.length} labs)
                         </span>
-                        <span className="font-mono-tabular font-bold text-[#171717]">{laboratoryUtilPct}%</span>
+                        <span className="font-mono-tabular font-bold text-[#ff4a22]">
+                          {laboratoryUtilPct}%
+                        </span>
                       </div>
-                      <div className="h-2 rounded-full bg-[#F7F6EF] border border-[#E4E2DA] overflow-hidden">
+                      <div className="h-2 rounded-full bg-white/12 overflow-hidden">
                         <div
-                          className="h-full bg-[#171717] rounded-full"
+                          className="h-full bg-[#ff4a22] rounded-full transition-all duration-300"
                           style={{ width: `${Math.min(100, laboratoryUtilPct)}%` }}
                         />
                       </div>
@@ -1315,26 +1278,26 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
 
                     <div className="space-y-1.5">
                       <div className="flex justify-between">
-                        <span className="font-semibold text-[#171717]">
+                        <span className="font-medium text-[#f9f0e5]">
                           Rawlsian Worst-Batch Floor
                         </span>
-                        <span className="font-mono-tabular font-bold text-[#171717]">
+                        <span className="font-mono-tabular font-bold text-[#dddcff]">
                           {qualityMetrics.rawlsianFairness}%
                         </span>
                       </div>
-                      <div className="h-2 rounded-full bg-[#F7F6EF] border border-[#E4E2DA] overflow-hidden">
+                      <div className="h-2 rounded-full bg-white/12 overflow-hidden">
                         <div
-                          className="h-full bg-[#166534] rounded-full"
+                          className="h-full bg-[#dddcff] rounded-full transition-all duration-300"
                           style={{ width: `${Math.min(100, qualityMetrics.rawlsianFairness)}%` }}
                         />
                       </div>
                     </div>
                   </div>
 
-                  <div className="pt-2 border-t border-[#E4E2DA] flex items-center justify-between text-[11px] text-[#77766F]">
+                  <div className="pt-3 border-t border-white/12 flex items-center justify-between text-[11.5px] text-[#f9f0e5]/78">
                     <span>
                       Midday Break:{' '}
-                      <strong className="text-[#171717]">
+                      <strong className="font-mono-tabular text-[#f9f0e5]">
                         {computedTiming.middayBreak.enabled
                           ? computedTiming.middayBreak.timeRangeLabel
                           : 'Disabled'}
@@ -1343,37 +1306,37 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                     <button
                       type="button"
                       onClick={() => onNavigate('validation-reports')}
-                      className="font-semibold text-[#171717] underline cursor-pointer"
+                      className="font-semibold text-[#c9fcff] hover:text-[#ff4a22] underline cursor-pointer transition-colors"
                     >
-                      Validation Audit
+                      Validation Audit →
                     </button>
                   </div>
-                </div>
+                </section>
               </section>
 
               {/* Optional Expandable Cohort-Level Fairness & Gap Breakdown */}
               {showBatchFairnessTable && (
-                <section className="sf-card-white overflow-hidden">
-                  <div className="px-5 py-3.5 border-b border-[#E4E2DA] flex items-center justify-between">
-                    <h3 className="font-serif-editorial text-lg text-[#171717]">
-                      Cohort Fairness, Idle Gaps &amp; Time Distribution
-                    </h3>
-                    <span className="text-xs font-mono-tabular text-[#77766F]">
+                <Card
+                  padding="none"
+                  title="Cohort Fairness, Idle Gaps & Time Distribution"
+                  action={
+                    <Badge tone="violet">
                       {timetableQualityStats.cohortStatsMap.size} active cohorts
-                    </span>
-                  </div>
+                    </Badge>
+                  }
+                >
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-xs">
+                    <table className="w-full text-left border-collapse text-[12.5px]">
                       <thead>
-                        <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                          <th className="py-2.5 px-5">Cohort / Section</th>
-                          <th className="py-2.5 px-4">Sessions</th>
-                          <th className="py-2.5 px-4">Early / Late</th>
-                          <th className="py-2.5 px-4">Avg Idle Gap / Day</th>
-                          <th className="py-2.5 px-5 text-right">Satisfaction Score</th>
+                        <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/70">
+                          <th className="py-3 px-5">Cohort / Section</th>
+                          <th className="py-3 px-4">Sessions</th>
+                          <th className="py-3 px-4">Early / Late</th>
+                          <th className="py-3 px-4">Avg Idle Gap / Day</th>
+                          <th className="py-3 px-5 text-right">Satisfaction Score</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[#E4E2DA]">
+                      <tbody className="divide-y divide-[#062b42]/8">
                         {Array.from(timetableQualityStats.cohortStatsMap.entries()).map(([groupId, st]) => {
                           const group = store.studentGroups.find(g => g.id === groupId);
                           const batchSat =
@@ -1382,20 +1345,20 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                           const avgGap =
                             st.activeDays > 0 ? Math.round((st.gapMinutes / st.activeDays) * 10) / 10 : 0;
                           return (
-                            <tr key={groupId} className="hover:bg-[#F7F6EF]/50">
-                              <td className="py-2.5 px-5 font-semibold text-[#171717]">
+                            <tr key={groupId} className="hover:bg-[#fcf7f1] transition-colors">
+                              <td className="py-3 px-5 font-semibold text-[#062b42]">
                                 {group?.code || groupId}
                               </td>
-                              <td className="py-2.5 px-4 font-mono-tabular text-[#57564F]">
+                              <td className="py-3 px-4 font-mono-tabular text-[#062b42]/75">
                                 {st.sessions} sessions
                               </td>
-                              <td className="py-2.5 px-4 font-mono-tabular text-[#57564F]">
+                              <td className="py-3 px-4 font-mono-tabular text-[#062b42]/75">
                                 {st.early} early · {st.late} late
                               </td>
-                              <td className="py-2.5 px-4 font-mono-tabular text-[#171717]">
+                              <td className="py-3 px-4 font-mono-tabular text-[#062b42]">
                                 {avgGap} mins
                               </td>
-                              <td className="py-2.5 px-5 text-right font-mono-tabular font-bold text-[#171717]">
+                              <td className="py-3 px-5 text-right font-mono-tabular font-bold text-[#062b42]">
                                 {batchSat !== undefined ? `${Number(batchSat).toFixed(1)}%` : '—'}
                               </td>
                             </tr>
@@ -1404,29 +1367,24 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                       </tbody>
                     </table>
                   </div>
-                </section>
+                </Card>
               )}
 
-              {/* 3. Daily Workload & Study Window Distribution (Compact Horizontal Table) */}
-              <section className="sf-card-white overflow-hidden">
-                <div className="px-5 py-4 border-b border-[#E4E2DA] flex items-center justify-between gap-3">
-                  <h2 className="font-serif-editorial text-xl text-[#171717]">
-                    Daily Workload &amp; Study Windows
-                  </h2>
-
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('setup')}
-                    className="btn-secondary h-8 px-3 text-xs shrink-0"
-                  >
+              {/* 3. Daily Workload & Study Windows */}
+              <Card
+                padding="none"
+                title="Daily Workload & Study Windows"
+                subtitle="Teaching session density across working weekdays and preserved study gaps."
+                action={
+                  <Button variant="secondary" size="xs" onClick={() => onNavigate('setup')}>
                     Adjust Caps
-                  </button>
-                </div>
-
+                  </Button>
+                }
+              >
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                      <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/70">
                         <th className="py-3 px-5">Teaching Day</th>
                         <th className="py-3 px-4">Scheduled Sessions</th>
                         <th className="py-3 px-4">Lectures vs. Labs</th>
@@ -1435,38 +1393,33 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                         <th className="py-3 px-5 w-60">Daily Workload</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#E4E2DA] text-xs">
+                    <tbody className="divide-y divide-[#062b42]/8 text-[12.5px]">
                       {dailyRows.map(row => (
-                        <tr key={row.day} className="hover:bg-[#F7F6EF]/60 transition-colors">
-                          <td className="py-3 px-5 font-semibold text-[#171717]">
+                        <tr key={row.day} className="hover:bg-[#fcf7f1] transition-colors">
+                          <td className="py-3.5 px-5 font-semibold text-[#062b42]">
                             <span className="inline-block w-10 font-mono-tabular font-bold">
                               {row.day}
                             </span>
-                            <span className="text-[#77766F] font-normal ml-1">
+                            <span className="text-[#062b42]/60 font-normal ml-1">
                               {row.day === 'Fri' ? '(Half-Day / PM Break)' : 'Full Operating Day'}
                             </span>
                           </td>
-                          <td className="py-3 px-4 font-mono-tabular font-bold text-[#171717]">
+                          <td className="py-3.5 px-4 font-mono-tabular font-bold text-[#062b42]">
                             {row.totalSessions} sessions
                           </td>
-                          <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
+                          <td className="py-3.5 px-4 font-mono-tabular text-[#062b42]/75">
                             {row.dayLectures} Lec · {row.dayLabs} Lab
                           </td>
-                          <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
+                          <td className="py-3.5 px-4 font-mono-tabular text-[#062b42]/75">
                             {row.activeCohortsCount} cohorts
                           </td>
-                          <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
+                          <td className="py-3.5 px-4 font-mono-tabular text-[#062b42]/75">
                             {row.openStudyWindows} open periods
                           </td>
-                          <td className="py-3 px-5">
-                            <div className="flex items-center gap-2.5">
-                              <div className="flex-1 h-2 rounded-full bg-[#F7F6EF] border border-[#E4E2DA] overflow-hidden">
-                                <div
-                                  className="h-full bg-[#171717] rounded-full transition-all duration-300"
-                                  style={{ width: `${row.loadPct}%` }}
-                                />
-                              </div>
-                              <span className="font-mono-tabular font-semibold text-[#171717] w-10 text-right">
+                          <td className="py-3.5 px-5">
+                            <div className="flex items-center gap-3">
+                              <ProgressBar value={row.loadPct} tone="navy" size="sm" className="flex-1" />
+                              <span className="font-mono-tabular font-semibold text-[#062b42] w-10 text-right">
                                 {row.loadPct}%
                               </span>
                             </div>
@@ -1476,74 +1429,53 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                     </tbody>
                   </table>
                 </div>
-              </section>
+              </Card>
 
-              {/* 4. Classroom & Laboratory Utilization (Searchable & Filterable) */}
-              <section className="sf-card-white overflow-hidden">
-                <div className="px-5 py-4 border-b border-[#E4E2DA] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                  <h2 className="font-serif-editorial text-xl text-[#171717]">
-                    Classroom &amp; Laboratory Utilization ({filteredRoomStats.length} of {store.rooms.length})
-                  </h2>
-
+              {/* 4. Classroom & Laboratory Utilization */}
+              <Card
+                padding="none"
+                title={`Classroom & Laboratory Utilization (${filteredRoomStats.length} of ${store.rooms.length})`}
+                subtitle="Search rooms, filter lecture halls vs. laboratories, and inspect booked periods."
+                action={
                   <div className="flex flex-wrap items-center gap-2">
-                    <div className="input-group-field h-8 w-52">
-                      <Search className="w-3.5 h-3.5 text-[#77766F]" />
-                      <input
-                        type="text"
-                        placeholder="Search room code or name..."
-                        value={roomSearch}
-                        onChange={e => setRoomSearch(e.target.value)}
-                      />
-                    </div>
-
-                    <div className="inline-flex items-center p-0.5 rounded-lg bg-[#EDEAE0] border border-[#E4E2DA] text-xs">
-                      {(
-                        [
-                          { key: 'ALL', label: `All (${allRoomStats.length})` },
-                          {
-                            key: 'lecture',
-                            label: `Classrooms (${lectureRoomsStats.length})`
-                          },
-                          {
-                            key: 'lab',
-                            label: `Labs (${labRoomsStats.length})`
-                          }
-                        ] as const
-                      ).map(tab => (
-                        <button
-                          key={tab.key}
-                          type="button"
-                          onClick={() => setRoomTypeFilter(tab.key)}
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
-                            roomTypeFilter === tab.key
-                              ? 'bg-[#171717] text-white'
-                              : 'text-[#57564F] hover:text-[#171717]'
-                          }`}
-                        >
-                          {tab.label}
-                        </button>
-                      ))}
-                    </div>
-
-                    <select
+                    <SearchInput
+                      size="sm"
+                      placeholder="Search room code..."
+                      value={roomSearch}
+                      onValueChange={setRoomSearch}
+                      className="w-48"
+                    />
+                    <SegmentedTabs
+                      layoutId="sg-room-type-filter"
+                      ariaLabel="Filter room type"
+                      value={roomTypeFilter}
+                      onChange={setRoomTypeFilter}
+                      items={[
+                        { id: 'ALL', label: `All (${allRoomStats.length})` },
+                        { id: 'lecture', label: `Rooms (${lectureRoomsStats.length})` },
+                        { id: 'lab', label: `Labs (${labRoomsStats.length})` }
+                      ]}
+                    />
+                    <Select
+                      size="sm"
                       aria-label="Sort Rooms"
                       value={roomSortBy}
                       onChange={e =>
                         setRoomSortBy(e.target.value as 'occupancy' | 'code' | 'capacity')
                       }
-                      className="input-field h-8 text-xs w-36 py-1"
+                      className="w-40"
                     >
                       <option value="occupancy">Sort: Occupancy</option>
                       <option value="code">Sort: Room Code</option>
                       <option value="capacity">Sort: Capacity</option>
-                    </select>
+                    </Select>
                   </div>
-                </div>
-
+                }
+              >
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                      <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/70">
                         <th className="py-3 px-5">Room / Lab</th>
                         <th className="py-3 px-4">Facility Type</th>
                         <th className="py-3 px-4">Capacity</th>
@@ -1552,52 +1484,52 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                         <th className="py-3 px-5 text-right">Details</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#E4E2DA] text-xs">
+                    <tbody className="divide-y divide-[#062b42]/8 text-[12.5px]">
                       {filteredRoomStats.map(room => {
                         const isExpanded = expandedRoomId === room.id;
                         const isLab = room.type === 'lab';
                         return (
                           <React.Fragment key={room.id}>
-                            <tr className="hover:bg-[#F7F6EF]/60 transition-colors">
-                              <td className="py-3 px-5">
-                                <div className="flex items-center gap-2.5">
-                                  <span className="font-mono-tabular font-bold text-[#171717]">
+                            <tr className="hover:bg-[#fcf7f1] transition-colors">
+                              <td className="py-3.5 px-5">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono-tabular font-bold text-[#062b42]">
                                     {room.code}
                                   </span>
-                                  <span className="text-[#77766F]">—</span>
-                                  <span className="font-semibold text-[#171717]">{room.name}</span>
+                                  <span className="text-[#062b42]/45">—</span>
+                                  <span className="font-semibold text-[#062b42]">{room.name}</span>
                                 </div>
                               </td>
-                              <td className="py-3 px-4 text-[#57564F] capitalize">
-                                {isLab ? 'Specialized Laboratory' : 'Lecture Classroom'}
+                              <td className="py-3.5 px-4">
+                                <Badge tone={isLab ? 'violet' : 'cyan'}>
+                                  {isLab ? 'Laboratory' : 'Classroom'}
+                                </Badge>
                               </td>
-                              <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
+                              <td className="py-3.5 px-4 font-mono-tabular text-[#062b42]/75">
                                 {room.capacity} seats
                               </td>
-                              <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
-                                <strong className="text-[#171717]">{room.assignedSections.length}</strong>{' '}
+                              <td className="py-3.5 px-4 font-mono-tabular text-[#062b42]/75">
+                                <strong className="text-[#062b42]">{room.assignedSections.length}</strong>{' '}
                                 sessions ({room.occupiedSlotHours}/{totalWeeklySlotsPerRoom} slots)
                               </td>
-                              <td className="py-3 px-4">
-                                <div className="flex items-center gap-2.5">
-                                  <div className="flex-1 h-2 rounded-full bg-[#F7F6EF] border border-[#E4E2DA] overflow-hidden">
-                                    <div
-                                      className="h-full bg-[#171717] rounded-full"
-                                      style={{ width: `${room.utilPct}%` }}
-                                    />
-                                  </div>
-                                  <span className="font-mono-tabular font-semibold text-[#171717] w-9 text-right">
+                              <td className="py-3.5 px-4">
+                                <div className="flex items-center gap-3">
+                                  <ProgressBar
+                                    value={room.utilPct}
+                                    tone={isLab ? 'violet' : 'orange'}
+                                    size="sm"
+                                    className="flex-1"
+                                  />
+                                  <span className="font-mono-tabular font-semibold text-[#062b42] w-9 text-right">
                                     {room.utilPct}%
                                   </span>
                                 </div>
                               </td>
-                              <td className="py-3 px-5 text-right">
+                              <td className="py-3.5 px-5 text-right">
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setExpandedRoomId(isExpanded ? null : room.id)
-                                  }
-                                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#171717] hover:underline cursor-pointer"
+                                  onClick={() => setExpandedRoomId(isExpanded ? null : room.id)}
+                                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#062b42] hover:text-[#ff4a22] cursor-pointer transition-colors"
                                 >
                                   <span>{isExpanded ? 'Hide' : 'Sessions'}</span>
                                   {isExpanded ? (
@@ -1610,24 +1542,30 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                             </tr>
 
                             {isExpanded && (
-                              <tr className="bg-[#F7F6EF]/60">
-                                <td colSpan={6} className="py-3.5 px-5 border-t border-[#E4E2DA]">
-                                  <div className="space-y-2">
-                                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#77766F]">
+                              <tr className="bg-[#fcf7f1]">
+                                <td colSpan={6} className="py-3.5 px-5 border-t border-[#062b42]/8">
+                                  <div className="space-y-2.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#062b42]/70">
                                       <span>
-                                        Equipment: <strong className="text-[#171717]">{room.equipment.join(', ') || 'Standard AV'}</strong>
+                                        Equipment:{' '}
+                                        <strong className="text-[#062b42]">
+                                          {room.equipment.join(', ') || 'Standard AV'}
+                                        </strong>
                                       </span>
                                       <span>
-                                        Accessibility: <strong className="text-[#171717]">{room.isAccessible ? 'ADA Accessible' : 'Standard'}</strong>
+                                        Accessibility:{' '}
+                                        <strong className="text-[#062b42]">
+                                          {room.isAccessible ? 'ADA Accessible' : 'Standard'}
+                                        </strong>
                                       </span>
                                     </div>
 
                                     {room.assignedSections.length === 0 ? (
-                                      <div className="text-xs text-[#77766F] py-1">
+                                      <div className="text-xs text-[#062b42]/65 py-1">
                                         No sessions currently assigned to {room.code} under the active filter.
                                       </div>
                                     ) : (
-                                      <div className="flex flex-wrap gap-2 pt-1">
+                                      <div className="flex flex-wrap gap-2 pt-0.5">
                                         {room.assignedSections.map(sec => {
                                           const c = store.courses.find(cr => cr.id === sec.courseId);
                                           const g = store.studentGroups.find(
@@ -1636,7 +1574,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                           return (
                                             <span
                                               key={sec.id}
-                                              className="px-2.5 py-1 rounded-lg bg-white border border-[#E4E2DA] text-[11px] font-mono-tabular text-[#171717]"
+                                              className="px-2.5 py-1 rounded-xl bg-white border border-[#062b42]/12 text-[11px] font-mono-tabular text-[#062b42]"
                                             >
                                               <strong>{sec.assignedSlot?.day}</strong>{' '}
                                               {sec.assignedSlot?.continuousTimeLabel ||
@@ -1657,15 +1595,15 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                     </tbody>
                   </table>
                 </div>
-              </section>
+              </Card>
 
-              {/* 5. Course Staff & Laboratory Assignment Readiness + Staff Workload Overview */}
-              <section className="sf-card-white overflow-hidden">
-                <div className="px-5 py-4 border-b border-[#E4E2DA] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <h2 className="font-serif-editorial text-xl text-[#171717]">
-                    Course Assignment Readiness &amp; Staff Workload
-                  </h2>
-                  {(!currentUser?.systemRole ||
+              {/* 5. Course Assignment Readiness & Staff Workload */}
+              <Card
+                padding="none"
+                title="Course Assignment Readiness & Staff Workload"
+                subtitle="Staffing coverage prior to solver execution and weekly faculty hours relative to caps."
+                action={
+                  (!currentUser?.systemRole ||
                     [
                       'admin',
                       'registrar',
@@ -1675,17 +1613,17 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                       'timetable_manager',
                       'department_admin'
                     ].includes(String(currentUser.systemRole).toLowerCase())) && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="xs"
                       onClick={() => onNavigate('assignments')}
-                      className="btn-secondary h-8 px-3 text-xs shrink-0 inline-flex items-center gap-1.5"
+                      leftIcon={<UserCheck className="w-3.5 h-3.5" />}
                     >
-                      <UserCheck className="w-3.5 h-3.5" />
-                      <span>Manage Assignments</span>
-                    </button>
-                  )}
-                </div>
-
+                      Manage Assignments
+                    </Button>
+                  )
+                }
+              >
                 {(() => {
                   const readiness = backendAnalytics?.assignmentReadiness;
                   const staffRows = backendAnalytics?.staffWorkloadSummary || [];
@@ -1705,35 +1643,44 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                       : 100;
 
                   return (
-                    <div className="divide-y divide-[#E4E2DA]">
-                      <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA]">
-                        <div className="px-5 py-3.5">
-                          <div className="text-[11px] font-medium text-[#77766F]">Solver Readiness</div>
-                          <div className="font-serif-editorial text-2xl text-[#171717] font-mono-tabular mt-0.5">
+                    <div className="divide-y divide-[#062b42]/10">
+                      <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#062b42]/10">
+                        <div className="px-5 py-4">
+                          <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#062b42]/65">
+                            Solver Readiness
+                          </div>
+                          <div className="font-serif-editorial text-[28px] text-[#062b42] font-mono-tabular mt-1">
                             {readinessPct}%
                           </div>
                         </div>
-                        <div className="px-5 py-3.5">
-                          <div className="text-[11px] font-medium text-[#77766F]">Fully Assigned Offerings</div>
-                          <div className="font-serif-editorial text-2xl text-[#171717] font-mono-tabular mt-0.5">
-                            {assignedOff} <span className="text-xs font-sans text-[#77766F]">/ {totalOff}</span>
+                        <div className="px-5 py-4">
+                          <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#062b42]/65">
+                            Fully Assigned Offerings
+                          </div>
+                          <div className="font-serif-editorial text-[28px] text-[#062b42] font-mono-tabular mt-1">
+                            {assignedOff}{' '}
+                            <span className="text-xs font-sans text-[#062b42]/55">/ {totalOff}</span>
                           </div>
                         </div>
-                        <div className="px-5 py-3.5">
-                          <div className="text-[11px] font-medium text-[#77766F]">Unassigned Offerings</div>
+                        <div className="px-5 py-4">
+                          <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#062b42]/65">
+                            Unassigned Offerings
+                          </div>
                           <div
-                            className={`font-serif-editorial text-2xl font-mono-tabular mt-0.5 ${
-                              unassignedOff > 0 ? 'text-[#8B5E00]' : 'text-[#171717]'
+                            className={`font-serif-editorial text-[28px] font-mono-tabular mt-1 ${
+                              unassignedOff > 0 ? 'text-[#d97706]' : 'text-[#062b42]'
                             }`}
                           >
                             {unassignedOff}
                           </div>
                         </div>
-                        <div className="px-5 py-3.5">
-                          <div className="text-[11px] font-medium text-[#77766F]">Validation Blockers</div>
+                        <div className="px-5 py-4">
+                          <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#062b42]/65">
+                            Validation Blockers
+                          </div>
                           <div
-                            className={`font-serif-editorial text-2xl font-mono-tabular mt-0.5 ${
-                              invalidOff > 0 ? 'text-[#8B1E1E]' : 'text-[#171717]'
+                            className={`font-serif-editorial text-[28px] font-mono-tabular mt-1 ${
+                              invalidOff > 0 ? 'text-[#dc2626]' : 'text-[#062b42]'
                             }`}
                           >
                             {invalidOff}
@@ -1745,27 +1692,27 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                         <div className="overflow-x-auto">
                           <table className="w-full text-left border-collapse">
                             <thead>
-                              <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                                <th className="py-2.5 px-5">Staff Member</th>
-                                <th className="py-2.5 px-4">Role</th>
-                                <th className="py-2.5 px-4">Courses</th>
-                                <th className="py-2.5 px-4">Weekly Load</th>
-                                <th className="py-2.5 px-4 w-48">Utilization</th>
-                                <th className="py-2.5 px-5 text-right">Status</th>
+                              <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/70">
+                                <th className="py-3 px-5">Staff Member</th>
+                                <th className="py-3 px-4">Role</th>
+                                <th className="py-3 px-4">Courses</th>
+                                <th className="py-3 px-4">Weekly Load</th>
+                                <th className="py-3 px-4 w-48">Utilization</th>
+                                <th className="py-3 px-5 text-right">Status</th>
                               </tr>
                             </thead>
-                            <tbody className="divide-y divide-[#E4E2DA] text-xs">
+                            <tbody className="divide-y divide-[#062b42]/8 text-[12.5px]">
                               {staffRows.slice(0, 12).map(st => {
                                 const isOverloaded = st.currentWeeklyHours > st.maxWeeklyHours;
                                 const isNearCap = !isOverloaded && st.utilizationPct >= 85;
                                 const isIdle = st.currentWeeklyHours === 0;
-                                const statusColor = isOverloaded
-                                  ? 'text-[#8B1E1E]'
+                                const statusTone = isOverloaded
+                                  ? 'error'
                                   : isNearCap
-                                  ? 'text-[#8B5E00]'
+                                  ? 'warning'
                                   : isIdle
-                                  ? 'text-[#77766F]'
-                                  : 'text-[#1B5E20]';
+                                  ? 'neutral'
+                                  : 'success';
                                 const statusLabel = isOverloaded
                                   ? 'Overloaded'
                                   : isNearCap
@@ -1773,42 +1720,41 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                   : isIdle
                                   ? 'Idle'
                                   : 'Balanced';
+
                                 return (
-                                  <tr key={st.id} className="hover:bg-[#F7F6EF]/60 transition-colors">
-                                    <td className="py-2.5 px-5 font-semibold text-[#171717]">
+                                  <tr key={st.id} className="hover:bg-[#fcf7f1] transition-colors">
+                                    <td className="py-3 px-5 font-semibold text-[#062b42]">
                                       {st.name}
                                       {st.departmentCode && (
-                                        <span className="ml-2 text-[11px] font-mono-tabular font-normal text-[#77766F]">
-                                          {st.departmentCode}
+                                        <span className="ml-2 text-[11px] font-mono-tabular font-normal text-[#062b42]/58">
+                                          · {st.departmentCode}
                                         </span>
                                       )}
                                     </td>
-                                    <td className="py-2.5 px-4 text-[#57564F]">
+                                    <td className="py-3 px-4 text-[#062b42]/75">
                                       {st.staffRole === 'lab_engineer' ? 'Lab Engineer' : 'Faculty'}
                                     </td>
-                                    <td className="py-2.5 px-4 font-mono-tabular text-[#57564F]">
+                                    <td className="py-3 px-4 font-mono-tabular text-[#062b42]/75">
                                       {st.assignedCoursesCount}
                                     </td>
-                                    <td className="py-2.5 px-4 font-mono-tabular text-[#171717]">
+                                    <td className="py-3 px-4 font-mono-tabular text-[#062b42]">
                                       {st.currentWeeklyHours} / {st.maxWeeklyHours} hrs
                                     </td>
-                                    <td className="py-2.5 px-4">
-                                      <div className="flex items-center gap-2">
-                                        <div className="flex-1 h-2 rounded-full bg-[#F7F6EF] border border-[#E4E2DA] overflow-hidden">
-                                          <div
-                                            className="h-full bg-[#171717] rounded-full"
-                                            style={{
-                                              width: `${Math.min(100, Math.max(0, st.utilizationPct))}%`
-                                            }}
-                                          />
-                                        </div>
-                                        <span className="font-mono-tabular text-[#171717] w-9 text-right">
+                                    <td className="py-3 px-4">
+                                      <div className="flex items-center gap-2.5">
+                                        <ProgressBar
+                                          value={st.utilizationPct}
+                                          tone={isOverloaded ? 'orange' : 'navy'}
+                                          size="sm"
+                                          className="flex-1"
+                                        />
+                                        <span className="font-mono-tabular text-[#062b42] w-9 text-right">
                                           {st.utilizationPct}%
                                         </span>
                                       </div>
                                     </td>
-                                    <td className={`py-2.5 px-5 text-right font-semibold ${statusColor}`}>
-                                      {statusLabel}
+                                    <td className="py-3 px-5 text-right">
+                                      <Badge tone={statusTone}>{statusLabel}</Badge>
                                     </td>
                                   </tr>
                                 );
@@ -1820,142 +1766,95 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                     </div>
                   );
                 })()}
-              </section>
+              </Card>
             </div>
           )}
 
-          {/* =====================================================================
+          {/* =================================================================
               SCREEN 2: SCHEDULE HISTORY
-              Focus: Saved Timetable Versions (Draft/Published/Archived) + Historical
-                     Optimization Results + Inspect Run Modal + Version Diff +
-                     Rescheduling Proposals & Outcomes + Schedule Change Proposals
-             ===================================================================== */}
+             ================================================================= */}
           {activeTab === 'history' && (
             <div className="space-y-6">
-              {/* 1. Compact Top History Metric Strip */}
-              <section className="sf-card-white overflow-hidden">
-                <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA]">
-                  <div className="p-4 sm:px-5 space-y-1">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                      Saved Schedules
-                    </div>
-                    <div className="flex items-baseline gap-2">
-                      <span className="font-serif-editorial text-2xl font-bold text-[#171717] font-mono-tabular">
-                        {store.scenarios.length}
-                      </span>
-                      <span className="text-xs font-mono-tabular text-[#57564F]">
-                        ({store.scenarios.filter(s => s.status === 'published').length} pub ·{' '}
-                        {store.scenarios.filter(s => s.status === 'draft').length} draft ·{' '}
-                        {store.scenarios.filter(s => s.status === 'archived').length} arch)
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="p-4 sm:px-5 space-y-1">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                      Optimization Runs
-                    </div>
-                    <div className="flex items-baseline gap-2">
-                      <span className="font-serif-editorial text-2xl font-bold text-[#171717] font-mono-tabular">
-                        {optRuns.length}
-                      </span>
-                      <span className="text-xs font-mono-tabular text-[#57564F]">
-                        {optRuns[0]?.execution_time_ms
-                          ? `Latest: ${optRuns[0].execution_time_ms}ms`
-                          : loadingHistoryData
-                          ? 'Loading runs...'
-                          : 'Archive'}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="p-4 sm:px-5 space-y-1">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                      Published Baseline
-                    </div>
-                    <div className="flex items-baseline gap-2 truncate">
-                      <span className="font-serif-editorial text-2xl font-bold text-[#171717] font-mono-tabular">
-                        {publishedScenario?.metrics.satisfactionScore ?? 0}%
-                      </span>
-                      <span className="text-xs text-[#57564F] truncate">
-                        {publishedScenario?.version || 'v1.0'} · {publishedScenario?.metrics.clashCount ?? 0} clashes
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="p-4 sm:px-5 space-y-1">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                      Rescheduling &amp; Proposals
-                    </div>
-                    <div className="flex items-baseline gap-2">
-                      <span className="font-serif-editorial text-2xl font-bold text-[#171717] font-mono-tabular">
-                        {reschedulingProposals.length + polls.length}
-                      </span>
-                      <span className="text-xs text-[#57564F] font-mono-tabular">
-                        ({reschedulingProposals.length} repair · {polls.length} feedback)
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </section>
+              {/* 1. Top History Metric Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <MetricCard
+                  label="Saved Schedules"
+                  value={store.scenarios.length}
+                  sublabel={`${store.scenarios.filter(s => s.status === 'published').length} pub · ${store.scenarios.filter(s => s.status === 'draft').length} draft · ${store.scenarios.filter(s => s.status === 'archived').length} arch`}
+                  icon={<Layers className="w-4 h-4" />}
+                  accentTone="navy"
+                />
+                <MetricCard
+                  label="Optimization Runs"
+                  value={optRuns.length}
+                  sublabel={
+                    optRuns[0]?.execution_time_ms
+                      ? `Latest: ${optRuns[0].execution_time_ms}ms`
+                      : loadingHistoryData
+                      ? 'Loading runs...'
+                      : 'Solver Archive'
+                  }
+                  icon={<Activity className="w-4 h-4" />}
+                  accentTone="violet"
+                />
+                <MetricCard
+                  label="Published Baseline"
+                  value={`${publishedScenario?.metrics.satisfactionScore ?? 0}%`}
+                  sublabel={`${publishedScenario?.version || 'v1.0'} · ${publishedScenario?.metrics.clashCount ?? 0} clashes`}
+                  icon={<Award className="w-4 h-4" />}
+                  accentTone="cyan"
+                />
+                <MetricCard
+                  label="Rescheduling & Proposals"
+                  value={reschedulingProposals.length + polls.length}
+                  sublabel={`${reschedulingProposals.length} repair · ${polls.length} feedback`}
+                  icon={<MessageSquarePlus className="w-4 h-4" />}
+                  accentTone="orange"
+                />
+              </div>
 
               {/* 2. Saved Timetable Versions & Historical Optimization Archive Table */}
-              <section className="sf-card-white overflow-hidden">
-                <div className="px-5 py-4 border-b border-[#E4E2DA] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                  <h2 className="font-serif-editorial text-xl text-[#171717]">
-                    Saved Timetable Versions &amp; Optimization History
-                  </h2>
-
+              <Card
+                padding="none"
+                title="Saved Timetable Versions & Optimization History"
+                subtitle="Compare versions against the active published baseline, inspect solver traces, or restore baselines."
+                action={
                   <div className="flex flex-wrap items-center gap-2">
-                    <div className="input-group-field h-8 w-52">
-                      <Search className="w-3.5 h-3.5 text-[#77766F]" />
-                      <input
-                        type="text"
-                        placeholder="Search version or author..."
-                        value={historySearch}
-                        onChange={e => setHistorySearch(e.target.value)}
-                      />
-                    </div>
-
-                    <div className="inline-flex items-center p-0.5 rounded-lg bg-[#EDEAE0] border border-[#E4E2DA] text-xs">
-                      {(
-                        [
-                          { key: 'ALL', label: `All (${store.scenarios.length})` },
-                          {
-                            key: 'published',
-                            label: `Published (${store.scenarios.filter(s => s.status === 'published').length})`
-                          },
-                          {
-                            key: 'draft',
-                            label: `Draft (${store.scenarios.filter(s => s.status === 'draft').length})`
-                          },
-                          {
-                            key: 'archived',
-                            label: `Archived (${store.scenarios.filter(s => s.status === 'archived').length})`
-                          }
-                        ] as const
-                      ).map(tab => (
-                        <button
-                          key={tab.key}
-                          type="button"
-                          onClick={() => setHistoryStatusFilter(tab.key)}
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
-                            historyStatusFilter === tab.key
-                              ? 'bg-[#171717] text-white'
-                              : 'text-[#57564F] hover:text-[#171717]'
-                          }`}
-                        >
-                          {tab.label}
-                        </button>
-                      ))}
-                    </div>
+                    <SearchInput
+                      size="sm"
+                      placeholder="Search version or author..."
+                      value={historySearch}
+                      onValueChange={setHistorySearch}
+                      className="w-52"
+                    />
+                    <SegmentedTabs
+                      layoutId="sg-history-status-filter"
+                      ariaLabel="Filter timetable version status"
+                      value={historyStatusFilter}
+                      onChange={setHistoryStatusFilter}
+                      items={[
+                        { id: 'ALL', label: `All (${store.scenarios.length})` },
+                        {
+                          id: 'published',
+                          label: `Published (${store.scenarios.filter(s => s.status === 'published').length})`
+                        },
+                        {
+                          id: 'draft',
+                          label: `Draft (${store.scenarios.filter(s => s.status === 'draft').length})`
+                        },
+                        {
+                          id: 'archived',
+                          label: `Archived (${store.scenarios.filter(s => s.status === 'archived').length})`
+                        }
+                      ]}
+                    />
                   </div>
-                </div>
-
+                }
+              >
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                      <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/70">
                         <th className="py-3 px-5">Version &amp; Algorithm</th>
                         <th className="py-3 px-4">Generated / Timestamp</th>
                         <th className="py-3 px-4">Status &amp; Audit</th>
@@ -1963,11 +1862,14 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                         <th className="py-3 px-5 text-right">Actions</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#E4E2DA] text-xs">
+                    <tbody className="divide-y divide-[#062b42]/8 text-[12.5px]">
                       {filteredScenarios.length === 0 ? (
                         <tr>
-                          <td colSpan={5} className="py-10 text-center text-[#77766F]">
-                            No saved timetable versions match the active search or status filter.
+                          <td colSpan={5} className="p-6">
+                            <EmptyState
+                              title="No saved timetable versions match"
+                              description="Clear your search or status filter to browse historical timetable snapshots."
+                            />
                           </td>
                         </tr>
                       ) : (
@@ -2002,28 +1904,30 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                           return (
                             <React.Fragment key={sc.id}>
                               <tr
-                                className={`hover:bg-[#F7F6EF]/60 transition-colors ${
-                                  isPublished ? 'bg-[#B7F77C]/10' : ''
+                                className={`transition-colors ${
+                                  isPublished ? 'bg-[#c9fcff]/22 hover:bg-[#c9fcff]/32' : 'hover:bg-[#fcf7f1]'
                                 }`}
                               >
                                 <td className="py-3.5 px-5">
                                   <div className="flex flex-wrap items-center gap-2">
-                                    <span className="font-mono-tabular font-bold text-[#171717]">
+                                    <span className="font-mono-tabular font-bold text-[#062b42]">
                                       {sc.version}
                                     </span>
-                                    <span className="text-[#77766F]">·</span>
-                                    <span className="font-semibold text-[#171717]">{sc.name}</span>
+                                    <span className="text-[#062b42]/40">·</span>
+                                    <span className="font-semibold text-[#062b42]">{sc.name}</span>
                                   </div>
-                                  <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] font-mono-tabular text-[#77766F]">
-                                    <span>{matchedRun?.algorithm_pipeline || matchedRun?.algorithm || 'Hybrid Solver'}</span>
+                                  <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] font-mono-tabular text-[#062b42]/62">
+                                    <span>
+                                      {matchedRun?.algorithm_pipeline || matchedRun?.algorithm || 'Hybrid Solver'}
+                                    </span>
                                     {matchedRun?.execution_time_ms ? (
                                       <span>· {matchedRun.execution_time_ms}ms</span>
                                     ) : null}
                                   </div>
                                 </td>
-                                <td className="py-3.5 px-4 text-[#57564F]">
-                                  <div>{sc.author}</div>
-                                  <div className="text-[11px] font-mono-tabular text-[#77766F]">
+                                <td className="py-3.5 px-4 text-[#062b42]/78">
+                                  <div className="font-medium text-[#062b42]">{sc.author}</div>
+                                  <div className="text-[11px] font-mono-tabular text-[#062b42]/60">
                                     {new Date(sc.createdAt).toLocaleDateString()} ·{' '}
                                     {new Date(sc.createdAt).toLocaleTimeString([], {
                                       hour: '2-digit',
@@ -2032,82 +1936,74 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                   </div>
                                 </td>
                                 <td className="py-3.5 px-4 space-y-1">
-                                  <span
-                                    className={`inline-flex items-center gap-1.5 text-xs font-semibold capitalize ${
+                                  <Badge
+                                    tone={
                                       isPublished
-                                        ? 'text-[#1B5E20]'
+                                        ? 'success'
                                         : sc.status === 'draft'
-                                        ? 'text-[#854D0E]'
-                                        : 'text-[#57564F]'
-                                    }`}
+                                        ? 'warning'
+                                        : 'neutral'
+                                    }
+                                    className="capitalize"
                                   >
-                                    <span
-                                      className={`w-1.5 h-1.5 rounded-full ${
-                                        isPublished
-                                          ? 'bg-[#1B5E20]'
-                                          : sc.status === 'draft'
-                                          ? 'bg-[#D97706]'
-                                          : 'bg-[#77766F]'
-                                      }`}
-                                    />
                                     {isPublished ? 'Published Baseline' : sc.status}
-                                  </span>
+                                  </Badge>
                                   {matchedVal && (
-                                    <div className="text-[10px] font-mono-tabular text-[#57564F]">
+                                    <div className="text-[10.5px] font-mono-tabular text-[#062b42]/62">
                                       Audit: {matchedVal.validation_status}
                                     </div>
                                   )}
                                 </td>
                                 <td className="py-3.5 px-4 font-mono-tabular">
-                                  <div className="font-bold text-[#171717]">
+                                  <div className="font-bold text-[#062b42]">
                                     Fitness {Number(fitnessVal ?? 0).toFixed(1)}
                                     {fairnessVal !== undefined && fairnessVal !== null
                                       ? ` · Fair ${Number(fairnessVal).toFixed(1)}%`
                                       : ''}
                                   </div>
-                                  <div className="text-[11px] text-[#57564F] mt-0.5">
+                                  <div className="text-[11px] text-[#062b42]/65 mt-0.5">
                                     {sc.metrics.clashCount} conflicts · {sc.metrics.roomUtilizationPercent}% room util
                                     {placedStr ? ` · ${placedStr}` : ''}
                                   </div>
                                 </td>
                                 <td className="py-3.5 px-5 text-right whitespace-nowrap">
                                   <div className="inline-flex items-center gap-1.5">
-                                    <button
-                                      type="button"
+                                    <Button
+                                      variant="secondary"
+                                      fillStyle="filled"
+                                      size="xs"
                                       onClick={() => openInspectModal(sc)}
-                                      className="px-2.5 py-1 rounded-lg bg-[#171717] hover:bg-[#333333] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                      title="Open Historical Optimization & Validation Record"
+                                      leftIcon={<Eye className="w-3 h-3" />}
                                     >
-                                      <Eye className="w-3 h-3" />
-                                      <span>Inspect Run</span>
-                                    </button>
+                                      Inspect
+                                    </Button>
 
-                                    <button
-                                      type="button"
+                                    <Button
+                                      variant="secondary"
+                                      size="xs"
                                       onClick={() => onNavigate('timetables')}
-                                      className="px-2.5 py-1 rounded-lg bg-white border border-[#E4E2DA] hover:border-[#171717] text-[11px] font-semibold text-[#171717] cursor-pointer"
                                     >
                                       Matrix
-                                    </button>
+                                    </Button>
 
-                                    <button
-                                      type="button"
+                                    <Button
+                                      variant={isComparing ? 'violet' : 'tertiary'}
+                                      fillStyle={isComparing ? 'filled' : 'outline'}
+                                      size="xs"
                                       onClick={() =>
                                         setComparingScenarioId(isComparing ? null : sc.id)
                                       }
-                                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
-                                        isComparing
-                                          ? 'bg-[#171717] text-white border-[#171717]'
-                                          : 'bg-white text-[#171717] border-[#E4E2DA] hover:border-[#171717]'
-                                      }`}
+                                      leftIcon={<GitCompare className="w-3 h-3" />}
                                     >
-                                      <GitCompare className="w-3 h-3" />
-                                      <span>Compare</span>
-                                    </button>
+                                      Compare
+                                    </Button>
 
                                     {!isPublished && (
-                                      <button
-                                        type="button"
+                                      <Button
+                                        variant="primary"
+                                        size="xs"
+                                        loading={restoringScenarioId === sc.id}
+                                        loadingText="Restoring..."
                                         disabled={(sc.metrics?.clashCount ?? 0) > 0 || restoringScenarioId !== null}
                                         title={
                                           (sc.metrics?.clashCount ?? 0) > 0
@@ -2117,59 +2013,51 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                         onClick={() =>
                                           handleRestoreVersion(sc.id, sc.name, sc.version)
                                         }
-                                        className="px-2.5 py-1 rounded-lg bg-[#F7F6EF] border border-[#E4E2DA] hover:bg-[#EDEAE0] disabled:opacity-45 disabled:cursor-not-allowed text-[11px] font-semibold text-[#171717] inline-flex items-center gap-1 cursor-pointer"
+                                        leftIcon={<RotateCcw className="w-3 h-3" />}
                                       >
-                                        <InlineButtonLoader
-                                          loading={restoringScenarioId === sc.id}
-                                          loadingText="Restoring..."
-                                        >
-                                          <RotateCcw className="w-3 h-3" />
-                                          <span>
-                                            {(sc.metrics?.clashCount ?? 0) > 0
-                                              ? 'Invalid'
-                                              : sc.status === 'draft'
-                                              ? 'Publish'
-                                              : 'Restore'}
-                                          </span>
-                                        </InlineButtonLoader>
-                                      </button>
+                                        {(sc.metrics?.clashCount ?? 0) > 0
+                                          ? 'Invalid'
+                                          : sc.status === 'draft'
+                                          ? 'Publish'
+                                          : 'Restore'}
+                                      </Button>
                                     )}
                                   </div>
                                 </td>
                               </tr>
 
                               {isComparing && publishedScenario && (
-                                <tr className="bg-[#F7F6EF]/85">
-                                  <td colSpan={5} className="py-4 px-5 border-t border-[#E4E2DA] space-y-3">
+                                <tr className="bg-[#fcf7f1]">
+                                  <td colSpan={5} className="py-4 px-5 border-t border-[#062b42]/10 space-y-3">
                                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                                      <div className="font-semibold text-[#171717]">
+                                      <div className="font-semibold text-[#062b42]">
                                         Version Comparison vs. Active Baseline ({publishedScenario.version} —{' '}
-                                        {publishedScenario.name}):
+                                        {publishedScenario.name})
                                       </div>
-                                      <div className="flex flex-wrap items-center gap-4 font-mono-tabular">
+                                      <div className="flex flex-wrap items-center gap-4 font-mono-tabular text-[#062b42]/75">
                                         <span>
                                           Satisfaction:{' '}
-                                          <strong className="text-[#171717]">
+                                          <strong className="text-[#062b42]">
                                             {sc.metrics.satisfactionScore}% vs{' '}
                                             {publishedScenario.metrics.satisfactionScore}%
                                           </strong>
                                         </span>
                                         <span>
                                           Hard Clashes:{' '}
-                                          <strong className="text-[#171717]">
+                                          <strong className="text-[#062b42]">
                                             {sc.metrics.clashCount} vs {publishedScenario.metrics.clashCount}
                                           </strong>
                                         </span>
                                         <span>
                                           Room Util:{' '}
-                                          <strong className="text-[#171717]">
+                                          <strong className="text-[#062b42]">
                                             {sc.metrics.roomUtilizationPercent}% vs{' '}
                                             {publishedScenario.metrics.roomUtilizationPercent}%
                                           </strong>
                                         </span>
                                         <span>
                                           Faculty Match:{' '}
-                                          <strong className="text-[#171717]">
+                                          <strong className="text-[#062b42]">
                                             {sc.metrics.instructorSatisfaction}% vs{' '}
                                             {publishedScenario.metrics.instructorSatisfaction}%
                                           </strong>
@@ -2178,29 +2066,29 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                     </div>
 
                                     {sc.id === publishedScenario.id ? (
-                                      <div className="text-[11px] text-[#77766F]">
+                                      <div className="text-[11.5px] text-[#062b42]/65">
                                         This version is currently the active published baseline.
                                       </div>
                                     ) : sessionDiffs.length === 0 ? (
-                                      <div className="text-[11px] text-[#57564F]">
+                                      <div className="text-[11.5px] text-[#062b42]/65">
                                         No slot or room placement changes detected relative to the active baseline.
                                       </div>
                                     ) : (
                                       <div className="space-y-1.5">
-                                        <div className="text-[11px] font-semibold text-[#171717]">
-                                          Changed Slot Placements ({sessionDiffs.length} differences):
+                                        <div className="text-[11.5px] font-semibold text-[#062b42]">
+                                          Changed Slot Placements ({sessionDiffs.length} differences)
                                         </div>
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-40 overflow-y-auto pr-1">
                                           {sessionDiffs.slice(0, 12).map((d, i) => (
                                             <div
                                               key={i}
-                                              className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E4E2DA] text-[11px] flex items-center justify-between gap-2"
+                                              className="px-3 py-1.5 rounded-xl bg-white border border-[#062b42]/12 text-[11px] flex items-center justify-between gap-2"
                                             >
-                                              <span className="font-semibold text-[#171717]">
+                                              <span className="font-semibold text-[#062b42]">
                                                 {d.courseLabel} ({d.sectionLabel})
                                               </span>
-                                              <span className="font-mono-tabular text-[#57564F] truncate">
-                                                {d.baselineSlot} → <strong className="text-[#171717]">{d.targetSlot}</strong>
+                                              <span className="font-mono-tabular text-[#062b42]/68 truncate">
+                                                {d.baselineSlot} → <strong className="text-[#062b42]">{d.targetSlot}</strong>
                                               </span>
                                             </div>
                                           ))}
@@ -2218,76 +2106,71 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                   </table>
                 </div>
 
-                {/* Unlinked Historical Optimization Runs (if any runs exist without a matching scenario card) */}
+                {/* Unlinked Historical Optimization Runs */}
                 {unlinkedOptRuns.length > 0 && (
-                  <div className="border-t border-[#E4E2DA] p-4 bg-[#F7F6EF]/50 space-y-2.5">
-                    <div className="text-xs font-bold text-[#171717]">
+                  <div className="border-t border-[#062b42]/10 p-5 bg-[#fcf7f1] space-y-3">
+                    <div className="text-xs font-semibold text-[#062b42]">
                       Additional Archived Optimization Runs ({unlinkedOptRuns.length})
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       {unlinkedOptRuns.slice(0, 6).map(run => {
                         const fitness = run.summary_metrics?.totalScore ?? run.sa_final_fitness ?? 0;
                         return (
                           <div
                             key={run.id}
-                            className="p-3 rounded-xl bg-white border border-[#E4E2DA] flex items-center justify-between gap-3 text-xs"
+                            className="p-3.5 rounded-2xl bg-white border border-[#062b42]/12 flex items-center justify-between gap-3 text-xs"
                           >
                             <div className="min-w-0">
-                              <div className="font-semibold text-[#171717] truncate">
+                              <div className="font-semibold text-[#062b42] truncate">
                                 {run.algorithm_pipeline || run.algorithm} · {run.status}
                               </div>
-                              <div className="text-[11px] font-mono-tabular text-[#77766F]">
+                              <div className="text-[11px] font-mono-tabular text-[#062b42]/62 mt-0.5">
                                 {new Date(run.created_at).toLocaleString()} · Fitness{' '}
                                 {Number(fitness).toFixed(1)} · {run.placed_sessions}/{run.total_sessions} placed ·{' '}
                                 {run.execution_time_ms}ms
                               </div>
                             </div>
-                            <button
-                              type="button"
+                            <Button
+                              variant="secondary"
+                              size="xs"
                               onClick={() => openRunModal(run)}
-                              className="btn-secondary h-7 px-2.5 text-[11px] shrink-0"
+                              leftIcon={<Eye className="w-3 h-3" />}
                             >
-                              <Eye className="w-3 h-3" />
-                              <span>Inspect</span>
-                            </button>
+                              Inspect
+                            </Button>
                           </div>
                         );
                       })}
                     </div>
                   </div>
                 )}
-              </section>
+              </Card>
 
-              {/* 3. Rescheduling Proposals & Outcomes */}
-              <section className="sf-card-white overflow-hidden">
-                <div className="px-5 py-4 border-b border-[#E4E2DA] flex items-center justify-between gap-3">
-                  <div>
-                    <h2 className="font-serif-editorial text-xl text-[#171717]">
-                      Rescheduling Proposals &amp; Disruption Outcomes ({reschedulingProposals.length})
-                    </h2>
-                    <p className="text-xs text-[#77766F] mt-0.5">
-                      Minimal-disruption repair proposals, stability retention, quality deltas, and approval outcomes.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
+              {/* 3. Rescheduling Proposals & Disruption Outcomes */}
+              <Card
+                padding="none"
+                title={`Rescheduling Proposals & Disruption Outcomes (${reschedulingProposals.length})`}
+                subtitle="Minimal-disruption repair proposals, stability retention, quality deltas, and approval outcomes."
+                action={
+                  <Button
+                    variant="secondary"
+                    size="xs"
                     onClick={() => onNavigate('rescheduling')}
-                    className="btn-secondary h-8 px-3 text-xs shrink-0"
+                    rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
                   >
-                    <span>Open Rescheduling</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
+                    Open Rescheduling
+                  </Button>
+                }
+              >
                 {reschedulingProposals.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-[#77766F]">
+                  <div className="p-6 text-center text-xs text-[#062b42]/65">
                     No disruption repair or rescheduling proposals recorded for this institution yet.
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>
-                        <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                        <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/70">
                           <th className="py-3 px-5">Disruption &amp; Algorithm</th>
                           <th className="py-3 px-4">Outcome Status</th>
                           <th className="py-3 px-4">Stability &amp; Impact</th>
@@ -2295,53 +2178,51 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                           <th className="py-3 px-5 text-right">Details</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[#E4E2DA] text-xs">
+                      <tbody className="divide-y divide-[#062b42]/8 text-[12.5px]">
                         {reschedulingProposals.map(rp => {
                           const isExp = expandedRescheduleId === rp.id;
                           const stLower = String(rp.status || '').toLowerCase();
-                          const statusBadgeClass =
+                          const statusTone =
                             stLower === 'approved'
-                              ? 'bg-[#DCFCE7] text-[#166534]'
+                              ? 'success'
                               : stLower === 'rejected'
-                              ? 'bg-[#FEE2E2] text-[#991B1B]'
-                              : 'bg-[#FEF9C3] text-[#854D0E]';
+                              ? 'error'
+                              : 'warning';
 
                           return (
                             <React.Fragment key={rp.id}>
-                              <tr className="hover:bg-[#F7F6EF]/60 transition-colors">
-                                <td className="py-3 px-5">
-                                  <div className="font-semibold text-[#171717]">
+                              <tr className="hover:bg-[#fcf7f1] transition-colors">
+                                <td className="py-3.5 px-5">
+                                  <div className="font-semibold text-[#062b42]">
                                     {rp.disruption_title || rp.disruption_type || 'Schedule Disruption Repair'}
                                   </div>
-                                  <div className="text-[11px] font-mono-tabular text-[#77766F]">
+                                  <div className="text-[11px] font-mono-tabular text-[#062b42]/60 mt-0.5">
                                     {rp.algorithm_used} · {new Date(rp.created_at).toLocaleDateString()}
                                   </div>
                                 </td>
-                                <td className="py-3 px-4">
-                                  <span
-                                    className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold capitalize ${statusBadgeClass}`}
-                                  >
+                                <td className="py-3.5 px-4">
+                                  <Badge tone={statusTone} className="capitalize">
                                     {rp.status.replace(/_/g, ' ')}
-                                  </span>
+                                  </Badge>
                                 </td>
-                                <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
-                                  <strong className="text-[#171717]">
+                                <td className="py-3.5 px-4 font-mono-tabular text-[#062b42]/75">
+                                  <strong className="text-[#062b42]">
                                     {Number(rp.stability_percentage ?? rp.stability_score ?? 0).toFixed(1)}% stability
                                   </strong>{' '}
                                   · {rp.changed_sessions_count} moved / {rp.affected_sessions_count} affected
                                 </td>
-                                <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
-                                  <strong className="text-[#171717]">
+                                <td className="py-3.5 px-4 font-mono-tabular text-[#062b42]/75">
+                                  <strong className="text-[#062b42]">
                                     {Number(rp.original_quality_score ?? 0).toFixed(1)} →{' '}
                                     {Number(rp.proposed_quality_score ?? rp.new_fitness_score ?? 0).toFixed(1)}
                                   </strong>{' '}
                                   ({rp.repair_execution_time_ms}ms)
                                 </td>
-                                <td className="py-3 px-5 text-right">
+                                <td className="py-3.5 px-5 text-right">
                                   <button
                                     type="button"
                                     onClick={() => setExpandedRescheduleId(isExp ? null : rp.id)}
-                                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#171717] hover:underline cursor-pointer"
+                                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#062b42] hover:text-[#ff4a22] cursor-pointer transition-colors"
                                   >
                                     <span>{isExp ? 'Hide' : `Changes (${rp.changes?.length || 0})`}</span>
                                     {isExp ? (
@@ -2354,13 +2235,15 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                               </tr>
 
                               {isExp && (
-                                <tr className="bg-[#F7F6EF]/70">
-                                  <td colSpan={5} className="py-3.5 px-5 border-t border-[#E4E2DA] space-y-2">
+                                <tr className="bg-[#fcf7f1]">
+                                  <td colSpan={5} className="py-3.5 px-5 border-t border-[#062b42]/8 space-y-2.5">
                                     {rp.disruption_description && (
-                                      <p className="text-xs text-[#57564F]">{rp.disruption_description}</p>
+                                      <p className="text-xs text-[#062b42]/78 leading-relaxed">
+                                        {rp.disruption_description}
+                                      </p>
                                     )}
                                     {!rp.changes || rp.changes.length === 0 ? (
-                                      <div className="text-xs text-[#77766F]">
+                                      <div className="text-xs text-[#062b42]/65">
                                         No individual session movements recorded in this proposal.
                                       </div>
                                     ) : (
@@ -2368,14 +2251,14 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                         {rp.changes.map((chg, idx) => (
                                           <div
                                             key={idx}
-                                            className="p-2.5 rounded-lg bg-white border border-[#E4E2DA] text-[11px] flex items-center justify-between gap-2"
+                                            className="p-2.5 rounded-xl bg-white border border-[#062b42]/12 text-[11px] flex items-center justify-between gap-2"
                                           >
-                                            <span className="font-semibold text-[#171717]">
+                                            <span className="font-semibold text-[#062b42]">
                                               {chg.courseCode || chg.sectionId}
                                             </span>
-                                            <span className="font-mono-tabular text-[#57564F]">
+                                            <span className="font-mono-tabular text-[#062b42]/68">
                                               {chg.oldDay || ''} {chg.oldStartTime || ''} →{' '}
-                                              <strong className="text-[#171717]">
+                                              <strong className="text-[#062b42]">
                                                 {chg.newDay || ''} {chg.newStartTime || ''}
                                               </strong>
                                             </span>
@@ -2395,40 +2278,38 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                 )}
 
                 {reschedulingHistory.length > 0 && (
-                  <div className="border-t border-[#E4E2DA] px-5 py-3 bg-[#F7F6EF]/50 flex flex-wrap items-center gap-3 text-[11px] text-[#57564F]">
-                    <span className="font-semibold text-[#171717]">Recent Rescheduling Events:</span>
+                  <div className="border-t border-[#062b42]/10 px-5 py-3 bg-[#fcf7f1] flex flex-wrap items-center gap-2.5 text-[11.5px] text-[#062b42]/72">
+                    <span className="font-semibold text-[#062b42]">Recent Rescheduling Events:</span>
                     {reschedulingHistory.slice(0, 4).map((ev, i) => (
-                      <span key={i} className="px-2 py-0.5 rounded bg-white border border-[#E4E2DA] font-mono-tabular">
+                      <span key={i} className="font-mono-tabular">
+                        {i > 0 && <span className="mr-2.5 text-[#062b42]/35">·</span>}
                         {String(ev.summary || ev.action || 'Reschedule action')}
                       </span>
                     ))}
                   </div>
                 )}
-              </section>
+              </Card>
 
               {/* 4. Schedule Change Proposals & Adjustment Log */}
-              <section className="sf-card-white overflow-hidden">
-                <div className="px-5 py-4 border-b border-[#E4E2DA] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                  <h2 className="font-serif-editorial text-xl text-[#171717]">
-                    Schedule Change Proposals ({filteredPolls.length})
-                  </h2>
-
+              <Card
+                padding="none"
+                title={`Schedule Change Proposals (${filteredPolls.length})`}
+                subtitle="Stakeholder policy suggestions and slot adjustment endorsements."
+                action={
                   <div className="flex flex-wrap items-center gap-2">
-                    <div className="input-group-field h-8 w-52">
-                      <Search className="w-3.5 h-3.5 text-[#77766F]" />
-                      <input
-                        type="text"
-                        placeholder="Search proposals..."
-                        value={proposalSearch}
-                        onChange={e => setProposalSearch(e.target.value)}
-                      />
-                    </div>
-
-                    <select
+                    <SearchInput
+                      size="sm"
+                      placeholder="Search proposals..."
+                      value={proposalSearch}
+                      onValueChange={setProposalSearch}
+                      className="w-48"
+                    />
+                    <Select
+                      size="sm"
                       aria-label="Filter Proposal Category"
                       value={proposalCategoryFilter}
                       onChange={e => setProposalCategoryFilter(e.target.value)}
-                      className="input-field h-8 text-xs w-44 py-1"
+                      className="w-48"
                     >
                       <option value="ALL">All Categories</option>
                       <option value="Student Wellbeing">Student Wellbeing</option>
@@ -2436,23 +2317,22 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                       <option value="Circadian Alertness">Circadian Alertness</option>
                       <option value="Faculty Research">Faculty Research</option>
                       <option value="Lab Safety Buffer">Lab Safety Buffer</option>
-                    </select>
-
-                    <button
-                      type="button"
+                    </Select>
+                    <Button
+                      variant="primary"
+                      size="xs"
                       onClick={() => setShowNewProposalModal(true)}
-                      className="btn-primary h-8 px-3.5 text-xs"
+                      leftIcon={<Plus className="w-3.5 h-3.5" />}
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>New Proposal</span>
-                    </button>
+                      New Proposal
+                    </Button>
                   </div>
-                </div>
-
+                }
+              >
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                      <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/70">
                         <th className="py-3 px-5">Proposal Title</th>
                         <th className="py-3 px-4">Category</th>
                         <th className="py-3 px-4">Target Window</th>
@@ -2461,7 +2341,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                         <th className="py-3 px-5 text-right">Details</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#E4E2DA] text-xs">
+                    <tbody className="divide-y divide-[#062b42]/8 text-[12.5px]">
                       {filteredPolls.map(poll => {
                         const totalVotes = Math.max(1, poll.votesApprove + poll.votesRevise);
                         const approvePct = Math.round((poll.votesApprove / totalVotes) * 100);
@@ -2471,32 +2351,32 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                           <React.Fragment key={poll.id}>
                             <tr
                               onClick={() => setExpandedPollId(isExpanded ? null : poll.id)}
-                              className="hover:bg-[#F7F6EF]/60 transition-colors cursor-pointer"
+                              className="hover:bg-[#fcf7f1] transition-colors cursor-pointer"
                             >
-                              <td className="py-3 px-5 font-semibold text-[#171717]">
+                              <td className="py-3.5 px-5 font-semibold text-[#062b42]">
                                 {poll.title}
                               </td>
-                              <td className="py-3 px-4 text-[#57564F] font-medium">
+                              <td className="py-3.5 px-4 text-[#062b42]/75 font-medium">
                                 {poll.category}
                               </td>
-                              <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
+                              <td className="py-3.5 px-4 font-mono-tabular text-[#062b42]/75">
                                 {poll.targetSlot}
                               </td>
-                              <td className="py-3 px-4 text-[#57564F]">{poll.submittedBy}</td>
-                              <td className="py-3 px-4 font-mono-tabular">
-                                <span className="font-bold text-[#171717] mr-1.5">
+                              <td className="py-3.5 px-4 text-[#062b42]/75">{poll.submittedBy}</td>
+                              <td className="py-3.5 px-4 font-mono-tabular">
+                                <span className="font-bold text-[#062b42] mr-1.5">
                                   {approvePct}% Favorable
                                 </span>
-                                <span className="text-[#77766F]">({totalVotes} votes)</span>
+                                <span className="text-[#062b42]/60">({totalVotes} votes)</span>
                               </td>
-                              <td className="py-3 px-5 text-right">
+                              <td className="py-3.5 px-5 text-right">
                                 <button
                                   type="button"
                                   onClick={e => {
                                     e.stopPropagation();
                                     setExpandedPollId(isExpanded ? null : poll.id);
                                   }}
-                                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#171717] hover:underline cursor-pointer"
+                                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#062b42] hover:text-[#ff4a22] cursor-pointer transition-colors"
                                 >
                                   <span>{isExpanded ? 'Hide' : 'Expand'}</span>
                                   {isExpanded ? (
@@ -2509,33 +2389,33 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                             </tr>
 
                             {isExpanded && (
-                              <tr className="bg-[#F7F6EF]/70">
-                                <td colSpan={6} className="py-4 px-5 border-t border-[#E4E2DA]">
+                              <tr className="bg-[#fcf7f1]">
+                                <td colSpan={6} className="py-4 px-5 border-t border-[#062b42]/8">
                                   <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                                    <div className="space-y-2 max-w-2xl">
-                                      <div className="text-[11px] font-mono-tabular text-[#77766F]">
+                                    <div className="space-y-2.5 max-w-2xl">
+                                      <div className="text-[11px] font-mono-tabular text-[#062b42]/65">
                                         Logged on {poll.createdAt} · Status: {poll.status}
                                       </div>
-                                      <p className="text-xs text-[#171717] leading-relaxed">
+                                      <p className="text-xs text-[#062b42] leading-relaxed">
                                         {poll.description}
                                       </p>
-                                      <div className="flex items-center gap-3 pt-1 max-w-md">
-                                        <div className="flex-1 h-2 bg-white border border-[#E4E2DA] rounded-full overflow-hidden">
-                                          <div
-                                            className="h-full bg-[#171717] rounded-full"
-                                            style={{ width: `${approvePct}%` }}
-                                          />
-                                        </div>
-                                        <span className="text-[11px] font-mono-tabular text-[#57564F]">
+                                      <div className="flex items-center gap-3 pt-0.5 max-w-md">
+                                        <ProgressBar value={approvePct} tone="navy" size="sm" className="flex-1" />
+                                        <span className="text-[11px] font-mono-tabular text-[#062b42]/70 whitespace-nowrap">
                                           {poll.votesApprove} endorse · {poll.votesRevise} revise
                                         </span>
                                       </div>
                                     </div>
 
                                     <div className="flex items-center gap-2 shrink-0">
-                                      <button
-                                        type="button"
-                                        disabled={votingPollKey?.startsWith(`${poll.id}:`)}
+                                      <Button
+                                        variant={poll.userVote === 'approve' ? 'primary' : 'secondary'}
+                                        fillStyle={poll.userVote === 'approve' ? 'filled' : 'outline'}
+                                        size="xs"
+                                        loading={votingPollKey === `${poll.id}:approve`}
+                                        loadingText="Endorsing..."
+                                        disabled={Boolean(votingPollKey?.startsWith(`${poll.id}:`))}
+                                        leftIcon={<ThumbsUp className="w-3.5 h-3.5" />}
                                         onClick={async () => {
                                           if (votingPollKey) return;
                                           const authUser = resolveAuthUser();
@@ -2578,24 +2458,17 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                             setVotingPollKey(null);
                                           }
                                         }}
-                                        className={`${
-                                          poll.userVote === 'approve'
-                                            ? 'btn-primary h-8 text-xs'
-                                            : 'btn-secondary h-8 text-xs'
-                                        } disabled:opacity-60 disabled:cursor-not-allowed`}
                                       >
-                                        <InlineButtonLoader
-                                          loading={votingPollKey === `${poll.id}:approve`}
-                                          loadingText="Endorsing..."
-                                        >
-                                          <ThumbsUp className="w-3.5 h-3.5" />
-                                          <span>Endorse ({poll.votesApprove})</span>
-                                        </InlineButtonLoader>
-                                      </button>
+                                        Endorse ({poll.votesApprove})
+                                      </Button>
 
-                                      <button
-                                        type="button"
-                                        disabled={votingPollKey?.startsWith(`${poll.id}:`)}
+                                      <Button
+                                        variant={poll.userVote === 'revise' ? 'primary' : 'secondary'}
+                                        fillStyle={poll.userVote === 'revise' ? 'filled' : 'outline'}
+                                        size="xs"
+                                        loading={votingPollKey === `${poll.id}:revise`}
+                                        loadingText="Submitting..."
+                                        disabled={Boolean(votingPollKey?.startsWith(`${poll.id}:`))}
                                         onClick={async () => {
                                           if (votingPollKey) return;
                                           const authUser = resolveAuthUser();
@@ -2638,19 +2511,9 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                                             setVotingPollKey(null);
                                           }
                                         }}
-                                        className={`${
-                                          poll.userVote === 'revise'
-                                            ? 'btn-primary h-8 text-xs'
-                                            : 'btn-secondary h-8 text-xs'
-                                        } disabled:opacity-60 disabled:cursor-not-allowed`}
                                       >
-                                        <InlineButtonLoader
-                                          loading={votingPollKey === `${poll.id}:revise`}
-                                          loadingText="Submitting..."
-                                        >
-                                          <span>Request Revision ({poll.votesRevise})</span>
-                                        </InlineButtonLoader>
-                                      </button>
+                                        Request Revision ({poll.votesRevise})
+                                      </Button>
                                     </div>
                                   </div>
                                 </td>
@@ -2662,7 +2525,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                     </tbody>
                   </table>
                 </div>
-              </section>
+              </Card>
             </div>
           )}
         </>
@@ -2671,452 +2534,386 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
       {/* =====================================================================
           MODAL: INSPECT HISTORICAL GENERATION & OPTIMIZATION RESULT RECORD
          ===================================================================== */}
-      {inspectedRecord && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setInspectedRecord(null)}
-        >
-          <div
-            onClick={e => e.stopPropagation()}
-            className="bg-white border border-[#E4E2DA] rounded-3xl max-w-4xl w-full max-h-[90vh] overflow-y-auto shadow-2xl p-6 sm:p-8 space-y-6"
+      {(() => {
+        if (!inspectedRecord) {
+          return (
+            <Modal open={false} onClose={() => setInspectedRecord(null)} size="xl" title="">
+              <span />
+            </Modal>
+          );
+        }
+
+        const { scenario, run, score, validation } = inspectedRecord;
+        const params = (run?.parameters || {}) as Record<string, unknown>;
+        const algoExec = (params.algorithmExecution || {}) as {
+          stages?: Array<{ stage: string; score: number; hardViolations: number; elapsedMs: number }>;
+          hyperparameters?: Record<string, unknown>;
+        };
+        const unplacedDiag = (params.unplacedDiagnostics ||
+          validation?.report_data?.unplacedDiagnostics ||
+          []) as Array<{ courseCode?: string; batchCode?: string; reasonCode?: string; message?: string }>;
+        const batchBreakdown = (score?.batch_satisfaction_breakdown ||
+          run?.summary_metrics?.batchSatisfactionByBatch ||
+          {}) as Record<string, number>;
+
+        const fitnessScore = Number(
+          score?.total_fitness_score ??
+            run?.summary_metrics?.totalScore ??
+            scenario?.metrics.satisfactionScore ??
+            0
+        ).toFixed(1);
+        const studentSat = Number(
+          score?.student_satisfaction_score ??
+            run?.summary_metrics?.studentSatisfaction ??
+            scenario?.metrics.satisfactionScore ??
+            0
+        ).toFixed(1);
+        const instructorSat = Number(
+          score?.instructor_satisfaction_score ??
+            run?.summary_metrics?.instructorSatisfaction ??
+            scenario?.metrics.instructorSatisfaction ??
+            0
+        ).toFixed(1);
+        const fairnessScore = Number(
+          score?.fairness_score ?? run?.summary_metrics?.fairnessScore ?? 0
+        ).toFixed(1);
+        const rawlsianFloor = Number(
+          score?.least_satisfied_batch_score ??
+            run?.summary_metrics?.worstBatchSatisfaction ??
+            fairnessScore
+        ).toFixed(1);
+        const roomUtil = Number(
+          score?.room_utilization_score ??
+            run?.summary_metrics?.roomUtilization ??
+            scenario?.metrics.roomUtilizationPercent ??
+            0
+        ).toFixed(1);
+        const placed = run?.placed_sessions ?? validation?.total_scheduled_sessions ?? 0;
+        const total = run?.total_sessions ?? validation?.total_required_sessions ?? 0;
+        const unplaced = Math.max(0, total - placed);
+        const hardViolations =
+          run?.hard_constraint_violations ??
+          validation?.total_hard_violations ??
+          scenario?.metrics.clashCount ??
+          0;
+        const execMs = run?.execution_time_ms ?? 0;
+        const diffs =
+          scenario && publishedScenario && scenario.id !== publishedScenario.id
+            ? buildScenarioDiffs(
+                scenario,
+                publishedScenario,
+                store.courses,
+                store.rooms,
+                store.sections
+              )
+            : [];
+
+        return (
+          <Modal
+            open={true}
+            onClose={() => setInspectedRecord(null)}
+            size="xl"
+            title={
+              scenario
+                ? `${scenario.version} — ${scenario.name}`
+                : `Optimization Run ${run?.id || ''}`
+            }
+            subtitle={
+              <span className="inline-flex flex-wrap items-center gap-2 font-mono-tabular text-[11.5px]">
+                <span className="uppercase">{scenario?.status || run?.status || 'Archived Run'}</span>
+                <span aria-hidden="true">·</span>
+                <span>{run?.algorithm_pipeline || run?.algorithm || 'Hybrid DSatur + GA + SA'}</span>
+                {execMs > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="w-3 h-3" /> {execMs}ms
+                    </span>
+                  </>
+                )}
+                <span aria-hidden="true">·</span>
+                <span>
+                  Recorded{' '}
+                  {new Date(
+                    run?.created_at || scenario?.createdAt || new Date().toISOString()
+                  ).toLocaleString()}
+                </span>
+              </span>
+            }
+            footer={
+              <div className="w-full flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setInspectedRecord(null);
+                      onNavigate('timetables');
+                    }}
+                    leftIcon={<Calendar className="w-3.5 h-3.5" />}
+                  >
+                    Open Timetable Matrix
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setInspectedRecord(null);
+                      onNavigate('validation-reports');
+                    }}
+                    leftIcon={<FileCheck2 className="w-3.5 h-3.5" />}
+                  >
+                    Validation Reports
+                  </Button>
+                </div>
+                <Button variant="primary" size="sm" onClick={() => setInspectedRecord(null)}>
+                  Close Record
+                </Button>
+              </div>
+            }
           >
-            {(() => {
-              const { scenario, run, score, validation } = inspectedRecord;
-              const params = (run?.parameters || {}) as Record<string, unknown>;
-              const algoExec = (params.algorithmExecution || {}) as {
-                stages?: Array<{ stage: string; score: number; hardViolations: number; elapsedMs: number }>;
-                hyperparameters?: Record<string, unknown>;
-              };
-              const unplacedDiag = (params.unplacedDiagnostics ||
-                validation?.report_data?.unplacedDiagnostics ||
-                []) as Array<{ courseCode?: string; batchCode?: string; reasonCode?: string; message?: string }>;
-              const batchBreakdown = (score?.batch_satisfaction_breakdown ||
-                run?.summary_metrics?.batchSatisfactionByBatch ||
-                {}) as Record<string, number>;
-
-              const fitnessScore = Number(
-                score?.total_fitness_score ??
-                  run?.summary_metrics?.totalScore ??
-                  scenario?.metrics.satisfactionScore ??
-                  0
-              ).toFixed(1);
-              const studentSat = Number(
-                score?.student_satisfaction_score ??
-                  run?.summary_metrics?.studentSatisfaction ??
-                  scenario?.metrics.satisfactionScore ??
-                  0
-              ).toFixed(1);
-              const instructorSat = Number(
-                score?.instructor_satisfaction_score ??
-                  run?.summary_metrics?.instructorSatisfaction ??
-                  scenario?.metrics.instructorSatisfaction ??
-                  0
-              ).toFixed(1);
-              const fairnessScore = Number(
-                score?.fairness_score ?? run?.summary_metrics?.fairnessScore ?? 0
-              ).toFixed(1);
-              const rawlsianFloor = Number(
-                score?.least_satisfied_batch_score ??
-                  run?.summary_metrics?.worstBatchSatisfaction ??
-                  fairnessScore
-              ).toFixed(1);
-              const roomUtil = Number(
-                score?.room_utilization_score ??
-                  run?.summary_metrics?.roomUtilization ??
-                  scenario?.metrics.roomUtilizationPercent ??
-                  0
-              ).toFixed(1);
-              const placed = run?.placed_sessions ?? validation?.total_scheduled_sessions ?? 0;
-              const total = run?.total_sessions ?? validation?.total_required_sessions ?? 0;
-              const unplaced = Math.max(0, total - placed);
-              const hardViolations =
-                run?.hard_constraint_violations ??
-                validation?.total_hard_violations ??
-                scenario?.metrics.clashCount ??
-                0;
-              const execMs = run?.execution_time_ms ?? 0;
-              const diffs =
-                scenario && publishedScenario && scenario.id !== publishedScenario.id
-                  ? buildScenarioDiffs(
-                      scenario,
-                      publishedScenario,
-                      store.courses,
-                      store.rooms,
-                      store.sections
-                    )
-                  : [];
-
-              return (
-                <>
-                  <div className="flex items-start justify-between border-b border-[#E4E2DA] pb-4 gap-4">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2 mb-1">
-                        <span className="px-2 py-0.5 rounded bg-[#171717] text-white text-[10px] font-mono-tabular uppercase font-semibold">
-                          {scenario?.status || run?.status || 'Archived Run'}
-                        </span>
-                        <span className="text-xs font-mono-tabular text-[#77766F]">
-                          {run?.algorithm_pipeline || run?.algorithm || 'Hybrid DSatur + GA + SA'}
-                        </span>
-                        {execMs > 0 && (
-                          <span className="inline-flex items-center gap-1 text-xs font-mono-tabular text-[#57564F]">
-                            <Clock className="w-3 h-3" /> {execMs}ms
-                          </span>
-                        )}
-                      </div>
-                      <h2 className="font-serif-editorial text-2xl text-[#171717]">
-                        {scenario
-                          ? `${scenario.version} — ${scenario.name}`
-                          : `Optimization Run ${run?.id || ''}`}
-                      </h2>
-                      <p className="text-xs text-[#77766F] mt-0.5">
-                        Recorded{' '}
-                        {new Date(
-                          run?.created_at || scenario?.createdAt || new Date().toISOString()
-                        ).toLocaleString()}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setInspectedRecord(null)}
-                      className="p-2 rounded-xl text-[#77766F] hover:bg-[#EDEAE0] hover:text-[#171717] cursor-pointer"
-                      aria-label="Close inspection dialog"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
+            <div className="space-y-6">
+              {/* Primary Metrics Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 rounded-[18px] bg-[#fcf7f1] border border-[#062b42]/12 divide-y sm:divide-y-0 sm:divide-x divide-[#062b42]/10 overflow-hidden">
+                <div className="p-4">
+                  <div className="text-[11px] font-medium text-[#062b42]/65">Fitness Score</div>
+                  <div className="font-serif-editorial font-mono-tabular text-2xl text-[#062b42] mt-0.5">
+                    {fitnessScore}
                   </div>
-
-                  {/* Primary Metrics Strip */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    <div className="p-3.5 rounded-2xl bg-[#F7F6EF] border border-[#E4E2DA]">
-                      <div className="text-[11px] text-[#77766F] flex items-center gap-1">
-                        <Award className="w-3.5 h-3.5" /> Fitness Score
-                      </div>
-                      <div className="font-serif-editorial font-mono-tabular text-2xl text-[#171717] mt-1">
-                        {fitnessScore}
-                      </div>
-                    </div>
-                    <div className="p-3.5 rounded-2xl bg-[#F7F6EF] border border-[#E4E2DA]">
-                      <div className="text-[11px] text-[#77766F] flex items-center gap-1">
-                        <Sparkles className="w-3.5 h-3.5" /> Satisfaction
-                      </div>
-                      <div className="font-serif-editorial font-mono-tabular text-2xl text-[#171717] mt-1">
-                        {studentSat}%
-                      </div>
-                    </div>
-                    <div className="p-3.5 rounded-2xl bg-[#F7F6EF] border border-[#E4E2DA]">
-                      <div className="text-[11px] text-[#77766F] flex items-center gap-1">
-                        <Scale className="w-3.5 h-3.5" /> Fairness / Floor
-                      </div>
-                      <div className="font-serif-editorial font-mono-tabular text-2xl text-[#171717] mt-1">
-                        {fairnessScore}%
-                      </div>
-                      <div className="text-[10px] font-mono-tabular text-[#77766F]">
-                        Worst batch: {rawlsianFloor}%
-                      </div>
-                    </div>
-                    <div className="p-3.5 rounded-2xl bg-[#F7F6EF] border border-[#E4E2DA]">
-                      <div className="text-[11px] text-[#77766F] flex items-center gap-1">
-                        <Layers className="w-3.5 h-3.5" /> Sessions &amp; Clashes
-                      </div>
-                      <div className="font-serif-editorial font-mono-tabular text-2xl text-[#171717] mt-1">
-                        {placed}/{total}
-                      </div>
-                      <div className="text-[10px] font-mono-tabular text-[#57564F]">
-                        {unplaced} unplaced · {hardViolations} hard clashes
-                      </div>
-                    </div>
+                </div>
+                <div className="p-4">
+                  <div className="text-[11px] font-medium text-[#062b42]/65">Satisfaction</div>
+                  <div className="font-serif-editorial font-mono-tabular text-2xl text-[#062b42] mt-0.5">
+                    {studentSat}%
                   </div>
-
-                  {/* Quality & Facility Breakdown */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                    <div className="p-3 rounded-xl border border-[#E4E2DA] bg-white flex justify-between">
-                      <span className="text-[#57564F]">Instructor Satisfaction</span>
-                      <strong className="font-mono-tabular text-[#171717]">{instructorSat}%</strong>
-                    </div>
-                    <div className="p-3 rounded-xl border border-[#E4E2DA] bg-white flex justify-between">
-                      <span className="text-[#57564F]">Facility Utilization</span>
-                      <strong className="font-mono-tabular text-[#171717]">{roomUtil}%</strong>
-                    </div>
-                    <div className="p-3 rounded-xl border border-[#E4E2DA] bg-white flex justify-between">
-                      <span className="text-[#57564F]">Validation Status</span>
-                      <strong className="font-mono-tabular text-[#171717]">
-                        {validation?.validation_status || (hardViolations === 0 ? 'VALID' : 'CONFLICTS')}
-                      </strong>
-                    </div>
+                </div>
+                <div className="p-4">
+                  <div className="text-[11px] font-medium text-[#062b42]/65">Fairness / Floor</div>
+                  <div className="font-serif-editorial font-mono-tabular text-2xl text-[#062b42] mt-0.5">
+                    {fairnessScore}%
                   </div>
+                  <div className="text-[10.5px] font-mono-tabular text-[#062b42]/60">
+                    Worst batch: {rawlsianFloor}%
+                  </div>
+                </div>
+                <div className="p-4">
+                  <div className="text-[11px] font-medium text-[#062b42]/65">Sessions &amp; Clashes</div>
+                  <div className="font-serif-editorial font-mono-tabular text-2xl text-[#062b42] mt-0.5">
+                    {placed}/{total}
+                  </div>
+                  <div className="text-[10.5px] font-mono-tabular text-[#062b42]/60">
+                    {unplaced} unplaced · {hardViolations} hard clashes
+                  </div>
+                </div>
+              </div>
 
-                  {/* Algorithm Execution Stages & Convergence History */}
-                  {(algoExec.stages?.length || run?.convergence_history?.length) ? (
-                    <div className="p-4 rounded-2xl bg-[#F7F6EF]/70 border border-[#E4E2DA] space-y-3">
-                      <div className="text-xs font-bold text-[#171717]">
-                        Algorithm Execution &amp; Convergence Progression
-                      </div>
-                      {algoExec.stages && algoExec.stages.length > 0 && (
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                          {algoExec.stages.map((st, idx) => (
-                            <div
-                              key={idx}
-                              className="p-2.5 rounded-xl bg-white border border-[#E4E2DA] text-xs"
-                            >
-                              <div className="font-semibold text-[#171717] uppercase">{st.stage}</div>
-                              <div className="font-mono-tabular text-[11px] text-[#57564F] mt-0.5">
-                                Score: <strong className="text-[#171717]">{Number(st.score).toFixed(2)}</strong> ·{' '}
-                                {st.hardViolations} clashes · {st.elapsedMs}ms
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      {run?.convergence_history && run.convergence_history.length > 0 && (
-                        <div className="text-[11px] font-mono-tabular text-[#57564F]">
-                          Convergence trace ({run.convergence_history.length} checkpoints):{' '}
-                          <span className="text-[#171717]">
-                            {run.convergence_history
-                              .slice(0, 8)
-                              .map(v => Number(v).toFixed(1))
-                              .join(' → ')}
-                            {run.convergence_history.length > 8
-                              ? ` → … → ${Number(
-                                  run.convergence_history[run.convergence_history.length - 1]
-                                ).toFixed(1)}`
-                              : ''}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  ) : null}
+              {/* Quality & Facility Breakdown */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="p-3.5 rounded-2xl border border-[#062b42]/12 bg-white flex justify-between">
+                  <span className="text-[#062b42]/72">Instructor Satisfaction</span>
+                  <strong className="font-mono-tabular text-[#062b42]">{instructorSat}%</strong>
+                </div>
+                <div className="p-3.5 rounded-2xl border border-[#062b42]/12 bg-white flex justify-between">
+                  <span className="text-[#062b42]/72">Facility Utilization</span>
+                  <strong className="font-mono-tabular text-[#062b42]">{roomUtil}%</strong>
+                </div>
+                <div className="p-3.5 rounded-2xl border border-[#062b42]/12 bg-white flex justify-between">
+                  <span className="text-[#062b42]/72">Validation Status</span>
+                  <strong className="font-mono-tabular text-[#062b42]">
+                    {validation?.validation_status || (hardViolations === 0 ? 'VALID' : 'CONFLICTS')}
+                  </strong>
+                </div>
+              </div>
 
-                  {/* Batch Satisfaction Breakdown */}
-                  {Object.keys(batchBreakdown).length > 0 && (
-                    <div className="space-y-2">
-                      <div className="text-xs font-bold text-[#171717]">
-                        Per-Batch Satisfaction Breakdown
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        {Object.entries(batchBreakdown).map(([bKey, bScore]) => (
-                          <span
-                            key={bKey}
-                            className="px-2.5 py-1 rounded-lg bg-[#F7F6EF] border border-[#E4E2DA] text-[11px] font-mono-tabular text-[#171717]"
-                          >
-                            {bKey}: <strong>{Number(bScore).toFixed(1)}%</strong>
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Unplaced Diagnostics if any */}
-                  {unplacedDiag.length > 0 && (
-                    <div className="space-y-2">
-                      <div className="text-xs font-bold text-[#991B1B] flex items-center gap-1.5">
-                        <ShieldAlert className="w-3.5 h-3.5" />
-                        <span>Unplaced Session Diagnostics ({unplacedDiag.length})</span>
-                      </div>
-                      <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                        {unplacedDiag.map((d, i) => (
-                          <div
-                            key={i}
-                            className="p-2.5 rounded-xl bg-[#FEF3C7]/50 border border-[#FDE68A] text-[11px]"
-                          >
-                            <strong className="text-[#171717]">
-                              {d.courseCode || 'Course'} ({d.batchCode || 'Batch'})
-                            </strong>{' '}
-                            {d.reasonCode ? `[${d.reasonCode}] ` : ''}
-                            <span className="text-[#57564F]">{d.message}</span>
+              {/* Algorithm Execution Stages & Convergence History */}
+              {(algoExec.stages?.length || run?.convergence_history?.length) ? (
+                <div className="p-4 rounded-[18px] bg-[#fcf7f1] border border-[#062b42]/12 space-y-3">
+                  <div className="text-xs font-semibold text-[#062b42]">
+                    Algorithm Execution &amp; Convergence Progression
+                  </div>
+                  {algoExec.stages && algoExec.stages.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {algoExec.stages.map((st, idx) => (
+                        <div
+                          key={idx}
+                          className="p-3 rounded-xl bg-white border border-[#062b42]/12 text-xs"
+                        >
+                          <div className="font-semibold text-[#062b42] uppercase">{st.stage}</div>
+                          <div className="font-mono-tabular text-[11px] text-[#062b42]/70 mt-0.5">
+                            Score: <strong className="text-[#062b42]">{Number(st.score).toFixed(2)}</strong> ·{' '}
+                            {st.hardViolations} clashes · {st.elapsedMs}ms
                           </div>
-                        ))}
-                      </div>
+                        </div>
+                      ))}
                     </div>
                   )}
-
-                  {/* Version Changes vs Published Baseline */}
-                  {diffs.length > 0 && (
-                    <div className="space-y-2">
-                      <div className="text-xs font-bold text-[#171717]">
-                        Changes vs. Published Baseline ({diffs.length} slot updates)
-                      </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-36 overflow-y-auto">
-                        {diffs.slice(0, 10).map((d, i) => (
-                          <div
-                            key={i}
-                            className="p-2 rounded-lg bg-[#F7F6EF] border border-[#E4E2DA] text-[11px] flex justify-between gap-2"
-                          >
-                            <span className="font-semibold text-[#171717]">
-                              {d.courseLabel} ({d.sectionLabel})
-                            </span>
-                            <span className="font-mono-tabular text-[#57564F] truncate">
-                              {d.baselineSlot} → <strong className="text-[#171717]">{d.targetSlot}</strong>
-                            </span>
-                          </div>
-                        ))}
-                      </div>
+                  {run?.convergence_history && run.convergence_history.length > 0 && (
+                    <div className="text-[11px] font-mono-tabular text-[#062b42]/70">
+                      Convergence trace ({run.convergence_history.length} checkpoints):{' '}
+                      <span className="text-[#062b42]">
+                        {run.convergence_history
+                          .slice(0, 8)
+                          .map(v => Number(v).toFixed(1))
+                          .join(' → ')}
+                        {run.convergence_history.length > 8
+                          ? ` → … → ${Number(
+                              run.convergence_history[run.convergence_history.length - 1]
+                            ).toFixed(1)}`
+                          : ''}
+                      </span>
                     </div>
                   )}
+                </div>
+              ) : null}
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-[#E4E2DA]">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setInspectedRecord(null);
-                          onNavigate('timetables');
-                        }}
-                        className="btn-secondary h-9 px-3.5 text-xs"
-                      >
-                        <Calendar className="w-3.5 h-3.5" />
-                        <span>Open Timetable Matrix</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setInspectedRecord(null);
-                          onNavigate('validation-reports');
-                        }}
-                        className="btn-secondary h-9 px-3.5 text-xs"
-                      >
-                        <FileCheck2 className="w-3.5 h-3.5" />
-                        <span>Validation Reports</span>
-                      </button>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setInspectedRecord(null)}
-                      className="btn-primary h-9 px-5 text-xs"
-                    >
-                      Close Record
-                    </button>
+              {/* Batch Satisfaction Breakdown */}
+              {Object.keys(batchBreakdown).length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-[#062b42]">
+                    Per-Batch Satisfaction Breakdown
                   </div>
-                </>
-              );
-            })()}
-          </div>
-        </div>
-      )}
+                  <div className="flex flex-wrap gap-2">
+                    {Object.entries(batchBreakdown).map(([bKey, bScore]) => (
+                      <span
+                        key={bKey}
+                        className="px-2.5 py-1 rounded-xl bg-[#fcf7f1] border border-[#062b42]/12 text-[11px] font-mono-tabular text-[#062b42]"
+                      >
+                        {bKey}: <strong>{Number(bScore).toFixed(1)}%</strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Unplaced Diagnostics if any */}
+              {unplacedDiag.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-[#991b1b] flex items-center gap-1.5">
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                    <span>Unplaced Session Diagnostics ({unplacedDiag.length})</span>
+                  </div>
+                  <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                    {unplacedDiag.map((d, i) => (
+                      <Alert
+                        key={i}
+                        variant="warning"
+                        title={`${d.courseCode || 'Course'} (${d.batchCode || 'Batch'})`}
+                      >
+                        {d.reasonCode ? `[${d.reasonCode}] ` : ''}
+                        {d.message}
+                      </Alert>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Version Changes vs Published Baseline */}
+              {diffs.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-[#062b42]">
+                    Changes vs. Published Baseline ({diffs.length} slot updates)
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-36 overflow-y-auto">
+                    {diffs.slice(0, 10).map((d, i) => (
+                      <div
+                        key={i}
+                        className="p-2.5 rounded-xl bg-[#fcf7f1] border border-[#062b42]/12 text-[11px] flex justify-between gap-2"
+                      >
+                        <span className="font-semibold text-[#062b42]">
+                          {d.courseLabel} ({d.sectionLabel})
+                        </span>
+                        <span className="font-mono-tabular text-[#062b42]/68 truncate">
+                          {d.baselineSlot} → <strong className="text-[#062b42]">{d.targetSlot}</strong>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </Modal>
+        );
+      })()}
 
       {/* =====================================================================
           MODAL: + NEW SCHEDULE ADJUSTMENT PROPOSAL
          ===================================================================== */}
-      {showNewProposalModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          onClick={() => setShowNewProposalModal(false)}
-        >
-          <div
-            onClick={e => e.stopPropagation()}
-            className="bg-white border border-[#E4E2DA] rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-5"
-          >
-            <div className="flex items-center justify-between border-b border-[#E4E2DA] pb-3.5">
-              <div className="flex items-center gap-2">
-                <MessageSquarePlus className="w-4 h-4 text-[#171717]" />
-                <h3 className="font-serif-editorial text-xl text-[#171717]">
-                  Propose Schedule Adjustment
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowNewProposalModal(false)}
-                className="p-1 rounded-lg text-[#77766F] hover:text-[#171717] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      <Modal
+        open={showNewProposalModal}
+        onClose={() => !isSubmittingProposal && setShowNewProposalModal(false)}
+        size="md"
+        title="Propose Schedule Adjustment"
+        subtitle="Submit a policy or timing recommendation for administrative and stakeholder review."
+      >
+        <form onSubmit={handleSubmitProposal} className="space-y-4">
+          <FormField label="Proposal Headline" required>
+            <Input
+              required
+              placeholder="e.g. Reserve Wednesday 14:00 for Engineering Colloquium"
+              value={title}
+              onChange={e => setTitle(e.target.value)}
+            />
+          </FormField>
 
-            <form onSubmit={handleSubmitProposal} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                  Proposal Headline
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Reserve Wednesday 14:00 for Engineering Colloquium"
-                  value={title}
-                  onChange={e => setTitle(e.target.value)}
-                  className="input-field text-xs"
-                />
-              </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <FormField label="Policy Category">
+              <Select value={category} onChange={e => setCategory(e.target.value)}>
+                <option value="Student Wellbeing">Student Wellbeing</option>
+                <option value="Campus Transit">Campus Transit</option>
+                <option value="Circadian Alertness">Circadian Alertness</option>
+                <option value="Faculty Research">Faculty Research</option>
+                <option value="Lab Safety Buffer">Lab Safety Buffer</option>
+              </Select>
+            </FormField>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                    Policy Category
-                  </label>
-                  <select
-                    value={category}
-                    onChange={e => setCategory(e.target.value)}
-                    className="input-field text-xs"
-                  >
-                    <option value="Student Wellbeing">Student Wellbeing</option>
-                    <option value="Campus Transit">Campus Transit</option>
-                    <option value="Circadian Alertness">Circadian Alertness</option>
-                    <option value="Faculty Research">Faculty Research</option>
-                    <option value="Lab Safety Buffer">Lab Safety Buffer</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                    Target Time Window
-                  </label>
-                  <input
-                    type="text"
-                    value={targetSlot}
-                    onChange={e => setTargetSlot(e.target.value)}
-                    placeholder="e.g. Wed 14:00 - 16:00"
-                    className="input-field text-xs font-mono-tabular"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                  Submitted By
-                </label>
-                <input
-                  type="text"
-                  value={submittedBy}
-                  onChange={e => setSubmittedBy(e.target.value)}
-                  className="input-field text-xs"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                  Rationale &amp; Impact
-                </label>
-                <textarea
-                  rows={3}
-                  required
-                  placeholder="Describe how this rule improves student workload balance or room utilization..."
-                  value={description}
-                  onChange={e => setDescription(e.target.value)}
-                  className="w-full p-3 text-xs bg-white border border-[#E4E2DA] rounded-xl text-[#171717] focus:outline-none focus:border-[#171717]"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[#E4E2DA]">
-                <button
-                  type="button"
-                  disabled={isSubmittingProposal}
-                  onClick={() => setShowNewProposalModal(false)}
-                  className="btn-secondary text-xs h-9 px-4 disabled:opacity-60"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmittingProposal}
-                  className="btn-primary text-xs h-9 px-5 disabled:opacity-60 disabled:cursor-not-allowed"
-                >
-                  <InlineButtonLoader loading={isSubmittingProposal} loadingText="Publishing...">
-                    <span>Publish Proposal</span>
-                  </InlineButtonLoader>
-                </button>
-              </div>
-            </form>
+            <FormField label="Target Time Window">
+              <Input
+                value={targetSlot}
+                onChange={e => setTargetSlot(e.target.value)}
+                placeholder="e.g. Wed 14:00 - 16:00"
+                className="font-mono-tabular"
+              />
+            </FormField>
           </div>
-        </div>
-      )}
-    </div>
+
+          <FormField label="Submitted By">
+            <Input value={submittedBy} onChange={e => setSubmittedBy(e.target.value)} />
+          </FormField>
+
+          <FormField label="Rationale & Impact" required>
+            <Textarea
+              rows={3}
+              required
+              placeholder="Describe how this rule improves student workload balance or room utilization..."
+              value={description}
+              onChange={e => setDescription(e.target.value)}
+            />
+          </FormField>
+
+          <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#062b42]/10">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={isSubmittingProposal}
+              onClick={() => setShowNewProposalModal(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              fillStyle="filled"
+              size="sm"
+              loading={isSubmittingProposal}
+              loadingText="Publishing..."
+              disabled={isSubmittingProposal}
+            >
+              Publish Proposal
+            </Button>
+          </div>
+        </form>
+      </Modal>
+    </SectionContainer>
   );
 };
+

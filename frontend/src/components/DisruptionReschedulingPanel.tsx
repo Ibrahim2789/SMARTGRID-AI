@@ -31,7 +31,17 @@ import {
   fetchInstitutionWorkspace
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
-import { InlineButtonLoader, TableSkeleton } from './loading';
+import { TableSkeleton } from './loading';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  MetricCard,
+  Modal,
+  SegmentedTabs
+} from './ui';
 
 interface DisruptionReschedulingPanelProps {
   currentUser?: AuthenticatedVotingUser | null;
@@ -462,366 +472,355 @@ export const DisruptionReschedulingPanel: React.FC<DisruptionReschedulingPanelPr
     return filtered.length > 0 ? filtered : rows;
   }, [proposalDetail, comparisonFilter]);
 
-  const formatChangeBadge = (type: string) => {
+  const formatChangeBadge = (type: string): { label: string; tone: 'warning' | 'cyan' | 'violet' | 'error' | 'neutral' } => {
     switch (type) {
       case 'moved':
-        return { label: 'Time Moved', cls: 'bg-[#FFF5D6] text-[#8B5E00] border-[#F0D58C]' };
+        return { label: 'Time Moved', tone: 'warning' };
       case 'room_changed':
-        return { label: 'Room Swapped', cls: 'bg-[#E6F4FA] text-[#115E78] border-[#B4DEEE]' };
+        return { label: 'Room Swapped', tone: 'cyan' };
       case 'moved_and_room_changed':
-        return { label: 'Time + Room', cls: 'bg-[#F2D8FA] text-[#6B21A8] border-[#DFB9EC]' };
+        return { label: 'Time + Room', tone: 'violet' };
       case 'unplaced':
-        return { label: 'Unplaced', cls: 'bg-[#FDE8E8] text-[#8B1E1E] border-[#F5B5B5]' };
+        return { label: 'Unplaced', tone: 'error' };
       case 'invalid':
-        return { label: 'Invalid', cls: 'bg-[#FDE8E8] text-[#8B1E1E] border-[#F5B5B5]' };
+        return { label: 'Invalid', tone: 'error' };
       default:
-        return { label: 'Unchanged', cls: 'bg-[#F7F6EF] text-[#57564F] border-[#E4E2DA]' };
+        return { label: 'Unchanged', tone: 'neutral' };
     }
   };
 
   return (
     <div className="space-y-6">
-      {/* 1. Operational KPI Strip */}
-      <section className="sf-card-white overflow-hidden">
-        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA]">
-          <div className="p-4 sm:px-5 space-y-1">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-              Open Disruptions
-            </div>
-            <div className="font-serif-editorial text-2xl font-bold text-[#171717] font-mono-tabular">
-              {openDisruptionsCount}
-            </div>
-          </div>
-
-          <div className="p-4 sm:px-5 space-y-1">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-              Pending Proposals
-            </div>
-            <div className="font-serif-editorial text-2xl font-bold text-[#171717] font-mono-tabular">
-              {pendingProposalsCount}
-            </div>
-          </div>
-
-          <div className="p-4 sm:px-5 space-y-1">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-              Resolved Incidents
-            </div>
-            <div className="font-serif-editorial text-2xl font-bold text-[#1B5E20] font-mono-tabular">
-              {resolvedCount}
-            </div>
-          </div>
-
-          <div className="p-4 sm:px-5 space-y-1">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-              Sessions Rescheduled
-            </div>
-            <div className="font-serif-editorial text-2xl font-bold text-[#171717] font-mono-tabular">
-              {totalMovedSessions}
-            </div>
-          </div>
-        </div>
-      </section>
+      {/* 1. Operational KPI Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <MetricCard
+          label="Open Disruptions"
+          value={openDisruptionsCount}
+          sublabel="Awaiting repair or dismissal"
+          accentTone="orange"
+          icon={<AlertTriangle className="w-4 h-4" />}
+        />
+        <MetricCard
+          label="Pending Proposals"
+          value={pendingProposalsCount}
+          sublabel="Tabu repairs awaiting approval"
+          accentTone="violet"
+          icon={<GitCompare className="w-4 h-4" />}
+        />
+        <MetricCard
+          label="Resolved Incidents"
+          value={resolvedCount}
+          sublabel="Closed cleanly"
+          accentTone="cyan"
+          icon={<CheckCircle2 className="w-4 h-4" />}
+        />
+        <MetricCard
+          label="Sessions Rescheduled"
+          value={totalMovedSessions}
+          sublabel="Across approved baselines"
+          accentTone="navy"
+          icon={<Clock className="w-4 h-4" />}
+        />
+      </div>
 
       {/* 2. Report Disruption & Run Controlled Tabu Repair */}
-      <section className="sf-card-white p-5 sm:p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#E4E2DA] pb-3.5">
-          <div>
-            <h2 className="font-serif-editorial text-xl text-[#171717]">
-              Report Disruption &amp; Tabu Search Repair
-            </h2>
-            <p className="text-xs text-[#77766F] mt-0.5">
-              Computes minimal-perturbation repairs directly against the published baseline without modifying unrelated locked slots.
-            </p>
-          </div>
-          <button
-            type="button"
+      <Card
+        title="Report Disruption & Tabu Search Repair"
+        subtitle="Computes minimal-perturbation repairs directly against the published baseline without modifying unrelated locked slots."
+        action={
+          <Button
+            variant="secondary"
+            size="xs"
+            loading={loading}
+            loadingText="Refreshing..."
+            leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
             onClick={() => void loadOperationalData()}
-            disabled={loading}
-            className="btn-secondary h-8 px-3 text-xs shrink-0"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh Queue</span>
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div>
-            <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-              Disruption Type
-            </label>
-            <select
-              value={disruptionType}
-              onChange={e => setDisruptionType(e.target.value as DisruptionTypeValue)}
-              className="input-field h-9 text-xs"
-            >
-              {DISRUPTION_TYPE_OPTIONS.map(opt => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-              Affected Resource
-            </label>
-            {resourceOptions.length > 0 ? (
+            Refresh Queue
+          </Button>
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                Disruption Type
+              </label>
               <select
-                value={affectedResourceId}
-                onChange={e => setAffectedResourceId(e.target.value)}
+                value={disruptionType}
+                onChange={e => setDisruptionType(e.target.value as DisruptionTypeValue)}
                 className="input-field h-9 text-xs"
               >
-                {resourceOptions.map(opt => (
+                {DISRUPTION_TYPE_OPTIONS.map(opt => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                Affected Resource
+              </label>
+              {resourceOptions.length > 0 ? (
+                <select
+                  value={affectedResourceId}
+                  onChange={e => setAffectedResourceId(e.target.value)}
+                  className="input-field h-9 text-xs"
+                >
+                  {resourceOptions.map(opt => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  disabled
+                  value="Institutional Policy Scope"
+                  className="input-field h-9 text-xs opacity-60"
+                />
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                Semester Scope
+              </label>
+              <select
+                value={termId}
+                onChange={e => setTermId(e.target.value)}
+                className="input-field h-9 text-xs"
+              >
+                <option value="">Active Published Scope</option>
+                {store.terms.map(t => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} ({t.status})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                Department Filter (Optional)
+              </label>
+              <select
+                value={deptId}
+                disabled={selectedDeptId !== 'ALL'}
+                onChange={e => setDeptId(e.target.value)}
+                className="input-field h-9 text-xs disabled:opacity-75"
+              >
+                {selectedDeptId === 'ALL' && <option value="">All Departments</option>}
+                {store.departments
+                  .filter(d => selectedDeptId === 'ALL' || d.id === selectedDeptId)
+                  .map(d => (
+                    <option key={d.id} value={d.id}>
+                      {d.code} — {d.name}
+                    </option>
+                  ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-5 space-y-2">
+              <label className="block text-xs font-semibold text-[#062b42]">
+                Affected Working Days
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {workingDays.map(day => {
+                  const active = affectedDays.includes(day);
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      onClick={() => handleToggleDay(day)}
+                      className={`px-3 py-1.5 rounded-full text-xs font-semibold border cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42]'
+                          : 'bg-[#fcf7f1] text-[#062b42]/75 border-[#062b42]/14 hover:border-[#062b42]/40'
+                      }`}
+                    >
+                      {day}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="lg:col-span-7 space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="block text-xs font-semibold text-[#062b42]">
+                  Affected Start Slots (Leave empty for full day)
+                </label>
+                {affectedStartTimes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setAffectedStartTimes([])}
+                    className="text-[11px] font-semibold text-[#ff4a22] hover:underline cursor-pointer"
+                  >
+                    Clear (Full Day)
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {startTimesList.map(st => {
+                  const active = affectedStartTimes.includes(st);
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => handleToggleTime(st)}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-mono-tabular font-semibold border cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42]'
+                          : 'bg-[#fcf7f1] text-[#062b42]/75 border-[#062b42]/14 hover:border-[#062b42]/40'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                Target Scheduled Session (Optional)
+              </label>
+              <select
+                value={affectedSessionId}
+                onChange={e => setAffectedSessionId(e.target.value)}
+                className="input-field h-9 text-xs"
+              >
+                <option value="">Auto-detect from resource &amp; slots</option>
+                {scheduledSectionsOptions.map(opt => (
                   <option key={opt.id} value={opt.id}>
                     {opt.label}
                   </option>
                 ))}
               </select>
-            ) : (
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                Incident Headline (Optional)
+              </label>
               <input
                 type="text"
-                disabled
-                value="Institutional Policy Scope"
-                className="input-field h-9 text-xs opacity-60"
+                placeholder="e.g. Lab 2 power maintenance"
+                value={title}
+                onChange={e => setTitle(e.target.value)}
+                className="input-field h-9 text-xs"
               />
-            )}
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-              Semester Scope
-            </label>
-            <select
-              value={termId}
-              onChange={e => setTermId(e.target.value)}
-              className="input-field h-9 text-xs"
-            >
-              <option value="">Active Published Scope</option>
-              {store.terms.map(t => (
-                <option key={t.id} value={t.id}>
-                  {t.name} ({t.status})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-              Department Filter (Optional)
-            </label>
-            <select
-              value={deptId}
-              onChange={e => setDeptId(e.target.value)}
-              className="input-field h-9 text-xs"
-            >
-              <option value="">All Departments</option>
-              {store.departments.map(d => (
-                <option key={d.id} value={d.id}>
-                  {d.code} — {d.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div className="lg:col-span-5 space-y-2">
-            <label className="block text-xs font-semibold text-[#171717]">
-              Affected Working Days
-            </label>
-            <div className="flex flex-wrap gap-1.5">
-              {workingDays.map(day => {
-                const active = affectedDays.includes(day);
-                return (
-                  <button
-                    key={day}
-                    type="button"
-                    onClick={() => handleToggleDay(day)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
-                      active
-                        ? 'bg-[#171717] text-white border-[#171717]'
-                        : 'bg-[#F7F6EF] text-[#57564F] border-[#E4E2DA] hover:border-[#171717]'
-                    }`}
-                  >
-                    {day}
-                  </button>
-                );
-              })}
             </div>
-          </div>
 
-          <div className="lg:col-span-7 space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="block text-xs font-semibold text-[#171717]">
-                Affected Start Slots (Leave empty for full day)
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                Effective Date (Optional)
               </label>
-              {affectedStartTimes.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setAffectedStartTimes([])}
-                  className="text-[11px] font-semibold text-[#171717] underline cursor-pointer"
-                >
-                  Clear (Full Day)
-                </button>
-              )}
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {startTimesList.map(st => {
-                const active = affectedStartTimes.includes(st);
-                return (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => handleToggleTime(st)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-mono-tabular font-semibold border cursor-pointer transition-colors ${
-                      active
-                        ? 'bg-[#171717] text-white border-[#171717]'
-                        : 'bg-[#F7F6EF] text-[#57564F] border-[#E4E2DA] hover:border-[#171717]'
-                    }`}
-                  >
-                    {st}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div>
-            <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-              Target Scheduled Session (Optional)
-            </label>
-            <select
-              value={affectedSessionId}
-              onChange={e => setAffectedSessionId(e.target.value)}
-              className="input-field h-9 text-xs"
-            >
-              <option value="">Auto-detect from resource &amp; slots</option>
-              {scheduledSectionsOptions.map(opt => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-              Incident Headline (Optional)
-            </label>
-            <input
-              type="text"
-              placeholder="e.g. Lab 2 power maintenance"
-              value={title}
-              onChange={e => setTitle(e.target.value)}
-              className="input-field h-9 text-xs"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-              Effective Date (Optional)
-            </label>
-            <input
-              type="date"
-              value={affectedDate}
-              onChange={e => setAffectedDate(e.target.value)}
-              className="input-field h-9 text-xs font-mono-tabular"
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
-          <div className="lg:col-span-7">
-            <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-              Operational Reason / Notes
-            </label>
-            <input
-              type="text"
-              placeholder="Document faculty leave, room outage, or schedule adjustment rationale..."
-              value={description}
-              onChange={e => setDescription(e.target.value)}
-              className="input-field h-9 text-xs"
-            />
-          </div>
-
-          <div className="lg:col-span-5 flex flex-wrap items-center justify-between lg:justify-end gap-2.5">
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-[#171717] cursor-pointer pr-2">
               <input
-                type="checkbox"
-                checked={preserveRooms}
-                onChange={e => setPreserveRooms(e.target.checked)}
-                className="rounded border-[#E4E2DA]"
+                type="date"
+                value={affectedDate}
+                onChange={e => setAffectedDate(e.target.value)}
+                className="input-field h-9 text-xs font-mono-tabular"
               />
-              <span>Preserve Original Rooms</span>
-            </label>
+            </div>
+          </div>
 
-            <button
-              type="button"
-              disabled={submittingMode !== null}
-              onClick={() => void handleSubmitDisruption(true)}
-              className="btn-secondary h-9 px-3.5 text-xs disabled:opacity-60"
-            >
-              <InlineButtonLoader loading={submittingMode === 'report'} loadingText="Logging...">
-                <span>Report Only</span>
-              </InlineButtonLoader>
-            </button>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end pt-1">
+            <div className="lg:col-span-7">
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                Operational Reason / Notes
+              </label>
+              <input
+                type="text"
+                placeholder="Document faculty leave, room outage, or schedule adjustment rationale..."
+                value={description}
+                onChange={e => setDescription(e.target.value)}
+                className="input-field h-9 text-xs"
+              />
+            </div>
 
-            <button
-              type="button"
-              disabled={submittingMode !== null}
-              onClick={() => void handleSubmitDisruption(false)}
-              className="btn-primary h-9 px-4 text-xs disabled:opacity-60"
-            >
-              <InlineButtonLoader loading={submittingMode === 'repair'} loadingText="Running Tabu...">
-                <Wrench className="w-3.5 h-3.5" />
-                <span>Report &amp; Run Tabu Repair</span>
-              </InlineButtonLoader>
-            </button>
+            <div className="lg:col-span-5 flex flex-wrap items-center justify-between lg:justify-end gap-2.5">
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-[#062b42] cursor-pointer pr-2">
+                <input
+                  type="checkbox"
+                  checked={preserveRooms}
+                  onChange={e => setPreserveRooms(e.target.checked)}
+                  className="rounded border-[#062b42]/28 accent-[#ff4a22]"
+                />
+                <span>Preserve Original Rooms</span>
+              </label>
+
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={submittingMode === 'report'}
+                loadingText="Logging..."
+                disabled={submittingMode !== null}
+                onClick={() => void handleSubmitDisruption(true)}
+              >
+                Report Only
+              </Button>
+
+              <Button
+                variant="primary"
+                size="sm"
+                loading={submittingMode === 'repair'}
+                loadingText="Running Tabu..."
+                disabled={submittingMode !== null}
+                leftIcon={<Wrench className="w-3.5 h-3.5" />}
+                onClick={() => void handleSubmitDisruption(false)}
+              >
+                Report &amp; Run Tabu Repair
+              </Button>
+            </div>
           </div>
         </div>
-      </section>
+      </Card>
 
       {/* 3. Active Disruptions Queue */}
-      <section className="sf-card-white overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#E4E2DA] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h2 className="font-serif-editorial text-xl text-[#171717]">
-            Disruptions Queue ({disruptions.length})
-          </h2>
-
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-[#EDEAE0] border border-[#E4E2DA] text-xs">
-            {(['ALL', 'open', 'proposal_generated', 'resolved', 'dismissed'] as const).map(st => (
-              <button
-                key={st}
-                type="button"
-                onClick={() => setStatusFilter(st)}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold capitalize transition-colors cursor-pointer ${
-                  statusFilter === st
-                    ? 'bg-[#171717] text-white'
-                    : 'text-[#57564F] hover:text-[#171717]'
-                }`}
-              >
-                {st === 'ALL' ? 'All' : st.replace('_', ' ')}
-              </button>
-            ))}
-          </div>
-        </div>
-
+      <Card
+        padding="none"
+        title={`Disruptions Queue (${disruptions.length})`}
+        subtitle="Active schedule incidents queued for Tabu Search minimal-perturbation repair"
+        action={
+          <SegmentedTabs
+            layoutId="sg-disruption-status"
+            value={statusFilter}
+            onChange={setStatusFilter}
+            items={[
+              { id: 'ALL', label: 'All' },
+              { id: 'open', label: 'Open' },
+              { id: 'proposal_generated', label: 'Repaired' },
+              { id: 'resolved', label: 'Resolved' },
+              { id: 'dismissed', label: 'Dismissed' }
+            ]}
+          />
+        }
+      >
         {loading && disruptions.length === 0 ? (
           <div className="p-5">
             <TableSkeleton showHeader={false} rows={4} columns={5} />
           </div>
         ) : disruptions.length === 0 ? (
-          <div className="p-8 text-center text-xs text-[#77766F]">
-            No disruptions recorded under the current scope.
+          <div className="p-6">
+            <EmptyState
+              title="No Disruptions Recorded"
+              description="No schedule incidents or resource outages have been logged under the active scope."
+            />
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#062b42]/70">
                   <th className="py-3 px-5">Incident &amp; Resource</th>
                   <th className="py-3 px-4">Affected Window</th>
                   <th className="py-3 px-4">Published Impact</th>
@@ -829,27 +828,35 @@ export const DisruptionReschedulingPanel: React.FC<DisruptionReschedulingPanelPr
                   <th className="py-3 px-5 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E4E2DA]">
+              <tbody className="divide-y divide-[#062b42]/8">
                 {disruptions.map(d => {
                   const linkedProp = proposals.find(p => p.disruption_id === d.id);
                   const canManage = d.status === 'open' || d.status === 'proposal_generated';
+                  const tone =
+                    d.status === 'resolved'
+                      ? 'success'
+                      : d.status === 'proposal_generated'
+                      ? 'cyan'
+                      : d.status === 'dismissed'
+                      ? 'neutral'
+                      : 'warning';
                   return (
-                    <tr key={d.id} className="hover:bg-[#F7F6EF]/60 transition-colors">
-                      <td className="py-3 px-5 space-y-0.5 max-w-md">
-                        <div className="font-semibold text-[#171717]">
+                    <tr key={d.id} className="hover:bg-[#fcf7f1] transition-colors">
+                      <td className="py-3.5 px-5 space-y-0.5 max-w-md">
+                        <div className="font-semibold text-[#062b42]">
                           {d.resourceLabel || d.title || d.disruption_type}
                         </div>
-                        <div className="text-[11px] text-[#57564F] line-clamp-2">
+                        <div className="text-[11px] text-[#062b42]/68 line-clamp-2">
                           {d.description}
                         </div>
                         {d.dismissedReason && (
-                          <div className="text-[11px] text-[#77766F] italic">
+                          <div className="text-[11px] text-[#062b42]/55 italic">
                             Dismissed: {d.dismissedReason}
                           </div>
                         )}
                       </td>
-                      <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
-                        <div className="font-semibold text-[#171717]">
+                      <td className="py-3.5 px-4 font-mono-tabular text-[#062b42]/72">
+                        <div className="font-semibold text-[#062b42]">
                           {(d.affected_days || []).join(', ') || 'All days'}
                         </div>
                         <div className="text-[11px]">
@@ -858,63 +865,52 @@ export const DisruptionReschedulingPanel: React.FC<DisruptionReschedulingPanelPr
                             : `${d.affected_start_times?.length || 0} slot(s)`}
                         </div>
                       </td>
-                      <td className="py-3 px-4 font-mono-tabular text-[#171717]">
-                        {d.affectedPublishedSessionsCount ?? linkedProp?.affected_sessions_count ?? '—'} session(s)
+                      <td className="py-3.5 px-4 font-mono-tabular text-[#062b42]">
+                        {d.affectedPublishedSessionsCount ?? linkedProp?.affected_sessions_count ?? '—'}{' '}
+                        session(s)
                       </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold capitalize border ${
-                            d.status === 'resolved'
-                              ? 'bg-[#E8F8E0] text-[#1B5E20] border-[#B7E4A3]'
-                              : d.status === 'proposal_generated'
-                              ? 'bg-[#E6F4FA] text-[#115E78] border-[#B4DEEE]'
-                              : d.status === 'dismissed'
-                              ? 'bg-[#F7F6EF] text-[#77766F] border-[#E4E2DA]'
-                              : 'bg-[#FFF5D6] text-[#8B5E00] border-[#F0D58C]'
-                          }`}
-                        >
+                      <td className="py-3.5 px-4">
+                        <Badge tone={tone} dot>
                           {d.status.replace('_', ' ')}
-                        </span>
+                        </Badge>
                       </td>
-                      <td className="py-3 px-5 text-right whitespace-nowrap">
+                      <td className="py-3.5 px-5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-2">
                           {linkedProp && (
-                            <button
-                              type="button"
+                            <Button
+                              variant="secondary"
+                              size="xs"
+                              leftIcon={<GitCompare className="w-3 h-3" />}
                               onClick={() => void openProposalDetail(linkedProp.id)}
-                              className="px-2.5 py-1 rounded-lg bg-white border border-[#E4E2DA] hover:border-[#171717] text-[11px] font-semibold text-[#171717] inline-flex items-center gap-1 cursor-pointer"
                             >
-                              <GitCompare className="w-3 h-3" />
-                              <span>Inspect Proposal</span>
-                            </button>
+                              Inspect Proposal
+                            </Button>
                           )}
                           {canManage && (
-                            <button
-                              type="button"
+                            <Button
+                              variant="secondary"
+                              fillStyle="filled"
+                              size="xs"
+                              loading={runningRepairDisruptionId === d.id}
+                              loadingText="Repairing..."
                               disabled={runningRepairDisruptionId !== null}
+                              leftIcon={<Wrench className="w-3 h-3" />}
                               onClick={() => void handleRunRepairForDisruption(d.id)}
-                              className="px-2.5 py-1 rounded-lg bg-[#171717] text-white hover:bg-[#2E2E2E] disabled:opacity-50 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                             >
-                              <InlineButtonLoader
-                                loading={runningRepairDisruptionId === d.id}
-                                loadingText="Repairing..."
-                              >
-                                <Wrench className="w-3 h-3" />
-                                <span>{linkedProp ? 'Regenerate' : 'Generate Repair'}</span>
-                              </InlineButtonLoader>
-                            </button>
+                              {linkedProp ? 'Regenerate' : 'Generate Repair'}
+                            </Button>
                           )}
                           {canManage && (
-                            <button
-                              type="button"
+                            <Button
+                              variant="destructive"
+                              size="xs"
                               onClick={() => {
                                 setDismissTarget(d);
                                 setDismissReason('');
                               }}
-                              className="px-2.5 py-1 rounded-lg bg-[#F7F6EF] border border-[#E4E2DA] hover:border-[#8B1E1E] text-[11px] font-semibold text-[#57564F] hover:text-[#8B1E1E] cursor-pointer"
                             >
                               Dismiss
-                            </button>
+                            </Button>
                           )}
                         </div>
                       </td>
@@ -925,28 +921,26 @@ export const DisruptionReschedulingPanel: React.FC<DisruptionReschedulingPanelPr
             </table>
           </div>
         )}
-      </section>
+      </Card>
 
       {/* 4. Rescheduling Proposals Queue */}
-      <section className="sf-card-white overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#E4E2DA] flex items-center justify-between">
-          <h2 className="font-serif-editorial text-xl text-[#171717]">
-            Tabu Search Rescheduling Proposals ({proposals.length})
-          </h2>
-          <span className="text-xs text-[#77766F]">
-            Review side-by-side diffs before approving publication
-          </span>
-        </div>
-
+      <Card
+        padding="none"
+        title={`Tabu Search Rescheduling Proposals (${proposals.length})`}
+        subtitle="Review side-by-side session diffs and stability retention before approving publication"
+      >
         {proposals.length === 0 ? (
-          <div className="p-8 text-center text-xs text-[#77766F]">
-            No Tabu Search rescheduling proposals generated yet.
+          <div className="p-6">
+            <EmptyState
+              title="No Rescheduling Proposals Yet"
+              description="Report a disruption and run Tabu Repair to inspect proposed minimal-change timetables here."
+            />
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#062b42]/70">
                   <th className="py-3 px-5">Proposal &amp; Disruption</th>
                   <th className="py-3 px-4">Baseline Version</th>
                   <th className="py-3 px-4">Stability &amp; Diff</th>
@@ -954,131 +948,134 @@ export const DisruptionReschedulingPanel: React.FC<DisruptionReschedulingPanelPr
                   <th className="py-3 px-5 text-right">Review</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E4E2DA]">
-                {proposals.map(p => (
-                  <tr key={p.id} className="hover:bg-[#F7F6EF]/60 transition-colors">
-                    <td className="py-3 px-5 space-y-0.5">
-                      <div className="font-semibold text-[#171717]">
-                        {p.resource_label || p.disruption_title || p.disruption_type || p.id}
-                      </div>
-                      <div className="font-mono-tabular text-[11px] text-[#77766F]">
-                        {p.id} · {new Date(p.created_at).toLocaleString()}
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 text-[#57564F]">
-                      {p.base_version_name || p.base_timetable_version_id || 'Active Published'}
-                    </td>
-                    <td className="py-3 px-4 font-mono-tabular">
-                      <strong className="text-[#171717]">
-                        {Number(p.stability_percentage ?? p.stability_score ?? 100).toFixed(1)}%
-                      </strong>{' '}
-                      <span className="text-[#57564F]">
-                        ({p.changed_sessions_count} changed / {p.unchanged_sessions_count} kept)
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 space-x-1.5">
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold capitalize border ${
-                          p.status === 'approved' || p.status === 'published'
-                            ? 'bg-[#E8F8E0] text-[#1B5E20] border-[#B7E4A3]'
-                            : p.status === 'rejected'
-                            ? 'bg-[#FDE8E8] text-[#8B1E1E] border-[#F5B5B5]'
-                            : 'bg-[#FFF5D6] text-[#8B5E00] border-[#F0D58C]'
-                        }`}
-                      >
-                        {p.status.replace('_', ' ')}
-                      </span>
-                      {p.isStale && (
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[#FDE8E8] text-[#8B1E1E] border border-[#F5B5B5]">
-                          Stale
+              <tbody className="divide-y divide-[#062b42]/8">
+                {proposals.map(p => {
+                  const statusTone =
+                    p.status === 'approved' || p.status === 'published'
+                      ? 'success'
+                      : p.status === 'rejected'
+                      ? 'error'
+                      : 'warning';
+                  return (
+                    <tr key={p.id} className="hover:bg-[#fcf7f1] transition-colors">
+                      <td className="py-3.5 px-5 space-y-0.5">
+                        <div className="font-semibold text-[#062b42]">
+                          {p.resource_label || p.disruption_title || p.disruption_type || p.id}
+                        </div>
+                        <div className="font-mono-tabular text-[11px] text-[#062b42]/60">
+                          {p.id} · {new Date(p.created_at).toLocaleString()}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-[#062b42]/75">
+                        {p.base_version_name || p.base_timetable_version_id || 'Active Published'}
+                      </td>
+                      <td className="py-3.5 px-4 font-mono-tabular">
+                        <strong className="text-[#062b42]">
+                          {Number(p.stability_percentage ?? p.stability_score ?? 100).toFixed(1)}%
+                        </strong>{' '}
+                        <span className="text-[#062b42]/68">
+                          ({p.changed_sessions_count} changed / {p.unchanged_sessions_count} kept)
                         </span>
-                      )}
-                      {p.feasible === false && (
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[#FDE8E8] text-[#8B1E1E] border border-[#F5B5B5]">
-                          Infeasible
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-3 px-5 text-right">
-                      <button
-                        type="button"
-                        onClick={() => void openProposalDetail(p.id)}
-                        className="btn-secondary h-8 px-3 text-xs inline-flex items-center gap-1.5"
-                      >
-                        <GitCompare className="w-3.5 h-3.5" />
-                        <span>Compare &amp; Review</span>
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge tone={statusTone} dot>
+                            {p.status.replace('_', ' ')}
+                          </Badge>
+                          {p.isStale && <Badge tone="error">Stale</Badge>}
+                          {p.feasible === false && <Badge tone="error">Infeasible</Badge>}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-5 text-right">
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          leftIcon={<GitCompare className="w-3.5 h-3.5" />}
+                          onClick={() => void openProposalDetail(p.id)}
+                        >
+                          Compare &amp; Review
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
-      </section>
+      </Card>
 
       {/* 5. Rescheduling Audit History */}
       {historyRows.length > 0 && (
-        <section className="sf-card-white overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#E4E2DA]">
-            <h3 className="font-serif-editorial text-lg text-[#171717]">
-              Rescheduling Decision History
-            </h3>
-          </div>
-          <div className="divide-y divide-[#E4E2DA] max-h-60 overflow-y-auto text-xs">
+        <Card padding="none" title="Rescheduling Decision History">
+          <div className="divide-y divide-[#062b42]/8 max-h-60 overflow-y-auto text-xs">
             {historyRows.slice(0, 12).map((h, i) => (
               <div
                 key={`${String(h.id || h.proposal_id || i)}`}
-                className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-[#fcf7f1]"
               >
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-mono-tabular font-semibold uppercase text-[#171717]">
+                  <span className="font-mono-tabular font-semibold uppercase text-[#062b42]">
                     {String(h.action || 'event')}
                   </span>
-                  <span className="text-[#77766F]">·</span>
-                  <span className="font-semibold text-[#171717]">
+                  <span className="text-[#062b42]/40">·</span>
+                  <span className="font-semibold text-[#062b42]">
                     {String(h.actor_name || 'Administrator')}
                   </span>
-                  <span className="text-[#57564F] truncate">
+                  <span className="text-[#062b42]/70 truncate">
                     — {String(h.notes || h.proposal_id || '')}
                   </span>
                 </div>
-                <span className="font-mono-tabular text-[11px] text-[#77766F]">
+                <span className="font-mono-tabular text-[11px] text-[#062b42]/60">
                   {h.created_at ? new Date(String(h.created_at)).toLocaleString() : ''}
                 </span>
               </div>
             ))}
           </div>
-        </section>
+        </Card>
       )}
 
       {/* MODAL: Dismiss Disruption */}
-      {dismissTarget && (
-        <div
-          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
-          onClick={() => setDismissTarget(null)}
-        >
-          <div
-            onClick={e => e.stopPropagation()}
-            className="bg-white border border-[#E4E2DA] rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4"
-          >
-            <div className="flex items-center justify-between border-b border-[#E4E2DA] pb-3">
-              <h3 className="font-serif-editorial text-xl text-[#171717]">
-                Dismiss Disruption
-              </h3>
-              <button
-                type="button"
-                onClick={() => setDismissTarget(null)}
-                className="text-[#77766F] hover:text-[#171717] p-1 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className="text-xs text-[#57564F]">
-              Dismissing <strong className="text-[#171717]">{dismissTarget.resourceLabel || dismissTarget.id}</strong> will mark the disruption as dismissed and close any pending repair proposal for it.
+      <Modal
+        open={Boolean(dismissTarget)}
+        onClose={() => !isDismissing && setDismissTarget(null)}
+        title="Dismiss Disruption"
+        size="sm"
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={isDismissing}
+              onClick={() => setDismissTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              fillStyle="filled"
+              size="sm"
+              loading={isDismissing}
+              loadingText="Dismissing..."
+              leftIcon={<Ban className="w-3.5 h-3.5" />}
+              onClick={() => void handleConfirmDismiss()}
+            >
+              Confirm Dismiss
+            </Button>
+          </>
+        }
+      >
+        {dismissTarget && (
+          <div className="space-y-4">
+            <p className="text-xs text-[#062b42]/75 leading-relaxed">
+              Dismissing{' '}
+              <strong className="text-[#062b42]">
+                {dismissTarget.resourceLabel || dismissTarget.id}
+              </strong>{' '}
+              will mark the disruption as dismissed and close any pending repair proposal for it.
             </p>
             <div>
-              <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                 Dismissal Reason
               </label>
               <input
@@ -1089,327 +1086,258 @@ export const DisruptionReschedulingPanel: React.FC<DisruptionReschedulingPanelPr
                 className="input-field h-9 text-xs"
               />
             </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-[#E4E2DA]">
-              <button
-                type="button"
-                disabled={isDismissing}
-                onClick={() => setDismissTarget(null)}
-                className="btn-secondary h-9 px-3.5 text-xs"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={isDismissing}
-                onClick={() => void handleConfirmDismiss()}
-                className="btn-primary h-9 px-4 text-xs"
-              >
-                <InlineButtonLoader loading={isDismissing} loadingText="Dismissing...">
-                  <Ban className="w-3.5 h-3.5" />
-                  <span>Confirm Dismiss</span>
-                </InlineButtonLoader>
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* MODAL: Published vs Proposed Side-by-Side Comparison */}
-      {inspectingProposalId && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          onClick={() => {
-            if (!decisionLoading) setInspectingProposalId(null);
-          }}
-        >
-          <div
-            onClick={e => e.stopPropagation()}
-            className="bg-white border border-[#E4E2DA] rounded-2xl max-w-5xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden"
-          >
-            <div className="px-6 py-4 border-b border-[#E4E2DA] flex items-center justify-between gap-3 bg-[#F7F6EF]">
-              <div>
-                <h3 className="font-serif-editorial text-xl text-[#171717]">
-                  Published vs. Proposed Schedule Comparison
-                </h3>
-                <p className="text-xs text-[#77766F] font-mono-tabular mt-0.5">
-                  Proposal {inspectingProposalId}
-                  {proposalDetail?.baseVersionName
-                    ? ` · Baseline: ${proposalDetail.baseVersionName}`
-                    : ''}
-                </p>
+      <Modal
+        open={Boolean(inspectingProposalId)}
+        onClose={() => {
+          if (!decisionLoading) setInspectingProposalId(null);
+        }}
+        title="Published vs. Proposed Schedule Comparison"
+        subtitle={
+          inspectingProposalId
+            ? `Proposal ${inspectingProposalId}${
+                proposalDetail?.baseVersionName ? ` · Baseline: ${proposalDetail.baseVersionName}` : ''
+              }`
+            : undefined
+        }
+        size="xl"
+        footer={
+          proposalDetail ? (
+            <div className="w-full flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-[#062b42]/70">
+                {proposalDetail.status === 'pending_approval'
+                  ? 'Approving creates and validates a new published timetable version without modifying drafts.'
+                  : `Status: ${proposalDetail.status.toUpperCase()}${
+                      proposalDetail.review_notes ? ` — ${proposalDetail.review_notes}` : ''
+                    }`}
               </div>
-              <button
-                type="button"
-                disabled={decisionLoading !== null}
-                onClick={() => setInspectingProposalId(null)}
-                className="p-1.5 rounded-lg text-[#77766F] hover:text-[#171717] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+
+              <div className="flex items-center gap-2.5">
+                {proposalDetail.status === 'pending_approval' && (
+                  <>
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      loading={decisionLoading === 'reject'}
+                      loadingText="Rejecting..."
+                      disabled={decisionLoading !== null}
+                      leftIcon={<XCircle className="w-3.5 h-3.5" />}
+                      onClick={() => void handleRejectProposal()}
+                    >
+                      Reject Proposal
+                    </Button>
+
+                    <Button
+                      variant="primary"
+                      fillStyle="filled"
+                      size="sm"
+                      loading={decisionLoading === 'approve'}
+                      loadingText="Publishing..."
+                      disabled={
+                        decisionLoading !== null ||
+                        Boolean(proposalDetail.isStale) ||
+                        proposalDetail.feasible === false
+                      }
+                      leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                      onClick={() => void handleApproveProposal()}
+                    >
+                      Approve &amp; Publish
+                    </Button>
+                  </>
+                )}
+              </div>
             </div>
+          ) : undefined
+        }
+      >
+        <div className="space-y-5">
+          {loadingDetail || !proposalDetail ? (
+            <TableSkeleton showHeader={true} rows={5} columns={5} />
+          ) : (
+            <>
+              {proposalDetail.isStale && (
+                <Alert variant="error" title="Stale Proposal Against Published Baseline">
+                  {proposalDetail.staleReason ||
+                    'A newer timetable was published after this proposal was generated. Regenerate repair from the disruption queue.'}
+                </Alert>
+              )}
 
-            <div className="p-6 overflow-y-auto space-y-5 flex-1">
-              {loadingDetail || !proposalDetail ? (
-                <TableSkeleton showHeader={true} rows={5} columns={5} />
-              ) : (
-                <>
-                  {/* Stale & Infeasibility Alerts */}
-                  {proposalDetail.isStale && (
-                    <div className="p-3.5 rounded-xl bg-[#FDE8E8] border border-[#F5B5B5] flex items-start gap-2.5 text-xs text-[#8B1E1E]">
-                      <Clock className="w-4 h-4 shrink-0 mt-0.5" />
-                      <div>
-                        <div className="font-bold">Stale Proposal Against Published Baseline</div>
-                        <div>
-                          {proposalDetail.staleReason ||
-                            'A newer timetable was published after this proposal was generated. Regenerate repair from the disruption queue.'}
-                        </div>
+              {!proposalDetail.feasible && (
+                <Alert
+                  variant="error"
+                  title={`Infeasible Repair (${proposalDetail.remaining_hard_violations} hard violation(s), ${
+                    proposalDetail.summary?.unplacedSessions ?? 0
+                  } unplaced)`}
+                >
+                  <div className="space-y-1">
+                    {proposalDetail.infeasibleReason && <div>{proposalDetail.infeasibleReason}</div>}
+                    {(proposalDetail.blockingConstraints || []).slice(0, 4).map((msg, idx) => (
+                      <div key={idx} className="text-[11px]">
+                        • {msg}
                       </div>
-                    </div>
-                  )}
-
-                  {!proposalDetail.feasible && (
-                    <div className="p-3.5 rounded-xl bg-[#FDE8E8] border border-[#F5B5B5] flex items-start gap-2.5 text-xs text-[#8B1E1E]">
-                      <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-                      <div className="space-y-1">
-                        <div className="font-bold">
-                          Infeasible Repair ({proposalDetail.remaining_hard_violations} hard violation(s),{' '}
-                          {proposalDetail.summary?.unplacedSessions ?? 0} unplaced)
-                        </div>
-                        {proposalDetail.infeasibleReason && (
-                          <div>{proposalDetail.infeasibleReason}</div>
-                        )}
-                        {(proposalDetail.blockingConstraints || []).slice(0, 4).map((msg, idx) => (
-                          <div key={idx} className="text-[11px]">
-                            • {msg}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Summary Strip */}
-                  <div className="grid grid-cols-2 sm:grid-cols-5 border border-[#E4E2DA] rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA] text-xs">
-                    <div className="p-3">
-                      <div className="text-[11px] text-[#77766F]">Stability</div>
-                      <div className="font-mono-tabular text-lg font-bold text-[#171717]">
-                        {Number(proposalDetail.summary?.stabilityPercentage ?? proposalDetail.stability_percentage ?? 100).toFixed(1)}%
-                      </div>
-                    </div>
-                    <div className="p-3">
-                      <div className="text-[11px] text-[#77766F]">Changed Sessions</div>
-                      <div className="font-mono-tabular text-lg font-bold text-[#171717]">
-                        {proposalDetail.summary?.changedSessions ?? proposalDetail.changed_sessions_count}
-                      </div>
-                    </div>
-                    <div className="p-3">
-                      <div className="text-[11px] text-[#77766F]">Time Moves</div>
-                      <div className="font-mono-tabular text-lg font-bold text-[#171717]">
-                        {proposalDetail.summary?.movedSlots ?? 0}
-                      </div>
-                    </div>
-                    <div className="p-3">
-                      <div className="text-[11px] text-[#77766F]">Room Swaps</div>
-                      <div className="font-mono-tabular text-lg font-bold text-[#171717]">
-                        {proposalDetail.summary?.roomChanges ?? 0}
-                      </div>
-                    </div>
-                    <div className="p-3">
-                      <div className="text-[11px] text-[#77766F]">Quality Score</div>
-                      <div className="font-mono-tabular text-lg font-bold text-[#171717]">
-                        {Number(proposalDetail.summary?.originalQualityScore ?? 0).toFixed(1)} →{' '}
-                        {Number(proposalDetail.summary?.proposedQualityScore ?? 0).toFixed(1)}
-                      </div>
-                    </div>
+                    ))}
                   </div>
+                </Alert>
+              )}
 
-                  {/* Filter Toggle */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-xs font-semibold text-[#171717]">
-                      Session-by-Session Comparison ({visibleComparisonRows.length})
-                    </div>
-                    <div className="inline-flex items-center p-0.5 rounded-lg bg-[#EDEAE0] border border-[#E4E2DA] text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => setComparisonFilter('changed')}
-                        className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                          comparisonFilter === 'changed'
-                            ? 'bg-[#171717] text-white'
-                            : 'text-[#57564F]'
-                        }`}
-                      >
-                        Changed &amp; Affected
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setComparisonFilter('all')}
-                        className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                          comparisonFilter === 'all'
-                            ? 'bg-[#171717] text-white'
-                            : 'text-[#57564F]'
-                        }`}
-                      >
-                        All Rows ({(proposalDetail.comparisonRows || []).length})
-                      </button>
-                    </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 border border-[#062b42]/12 rounded-2xl divide-y sm:divide-y-0 sm:divide-x divide-[#062b42]/10 bg-[#fcf7f1] text-xs">
+                <div className="p-3">
+                  <div className="text-[11px] text-[#062b42]/62">Stability</div>
+                  <div className="font-mono-tabular text-lg font-bold text-[#062b42]">
+                    {Number(
+                      proposalDetail.summary?.stabilityPercentage ??
+                        proposalDetail.stability_percentage ??
+                        100
+                    ).toFixed(1)}
+                    %
                   </div>
+                </div>
+                <div className="p-3">
+                  <div className="text-[11px] text-[#062b42]/62">Changed Sessions</div>
+                  <div className="font-mono-tabular text-lg font-bold text-[#062b42]">
+                    {proposalDetail.summary?.changedSessions ?? proposalDetail.changed_sessions_count}
+                  </div>
+                </div>
+                <div className="p-3">
+                  <div className="text-[11px] text-[#062b42]/62">Time Moves</div>
+                  <div className="font-mono-tabular text-lg font-bold text-[#062b42]">
+                    {proposalDetail.summary?.movedSlots ?? 0}
+                  </div>
+                </div>
+                <div className="p-3">
+                  <div className="text-[11px] text-[#062b42]/62">Room Swaps</div>
+                  <div className="font-mono-tabular text-lg font-bold text-[#062b42]">
+                    {proposalDetail.summary?.roomChanges ?? 0}
+                  </div>
+                </div>
+                <div className="p-3">
+                  <div className="text-[11px] text-[#062b42]/62">Quality Score</div>
+                  <div className="font-mono-tabular text-lg font-bold text-[#062b42]">
+                    {Number(proposalDetail.summary?.originalQualityScore ?? 0).toFixed(1)} →{' '}
+                    {Number(proposalDetail.summary?.proposedQualityScore ?? 0).toFixed(1)}
+                  </div>
+                </div>
+              </div>
 
-                  {/* Side-by-Side Table */}
-                  <div className="border border-[#E4E2DA] rounded-xl overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                          <th className="py-2.5 px-4">Course &amp; Batch</th>
-                          <th className="py-2.5 px-3">Change</th>
-                          <th className="py-2.5 px-3">Published (Before)</th>
-                          <th className="py-2.5 px-3">Proposed (After)</th>
-                          <th className="py-2.5 px-4">Reason</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#E4E2DA]">
-                        {visibleComparisonRows.length === 0 ? (
-                          <tr>
-                            <td colSpan={5} className="py-6 text-center text-[#77766F]">
-                              No modified sessions under this disruption.
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-[#062b42]">
+                  Session-by-Session Comparison ({visibleComparisonRows.length})
+                </div>
+                <SegmentedTabs
+                  layoutId="sg-resched-compare"
+                  value={comparisonFilter}
+                  onChange={setComparisonFilter}
+                  items={[
+                    { id: 'changed', label: 'Changed & Affected' },
+                    {
+                      id: 'all',
+                      label: `All Rows (${(proposalDetail.comparisonRows || []).length})`
+                    }
+                  ]}
+                />
+              </div>
+
+              <div className="border border-[#062b42]/12 rounded-2xl overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#062b42]/70">
+                      <th className="py-2.5 px-4">Course &amp; Batch</th>
+                      <th className="py-2.5 px-3">Change</th>
+                      <th className="py-2.5 px-3">Published (Before)</th>
+                      <th className="py-2.5 px-3">Proposed (After)</th>
+                      <th className="py-2.5 px-4">Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#062b42]/8">
+                    {visibleComparisonRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-[#062b42]/60">
+                          No modified sessions under this disruption.
+                        </td>
+                      </tr>
+                    ) : (
+                      visibleComparisonRows.map((row, idx) => {
+                        const badge = formatChangeBadge(row.changeType);
+                        return (
+                          <tr key={`${row.sessionId}-${idx}`} className="hover:bg-[#fcf7f1]">
+                            <td className="py-2.5 px-4">
+                              <div className="font-semibold text-[#062b42]">
+                                {row.courseCode || row.sectionId}{' '}
+                                <span className="font-mono-tabular text-[#062b42]/68 font-normal">
+                                  ({row.batchCode || ''} {row.sectionCode || ''})
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-[#062b42]/60">
+                                {row.sessionType || 'Theory'}
+                                {row.instructorName ? ` · ${row.instructorName}` : ''}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <Badge tone={badge.tone}>{badge.label}</Badge>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono-tabular text-[#062b42]/72">
+                              {row.before ? (
+                                <>
+                                  <div className="font-semibold text-[#062b42]">
+                                    {row.before.day} {row.before.startTime}
+                                    {row.before.endTime ? `–${row.before.endTime}` : ''}
+                                  </div>
+                                  <div className="text-[11px]">
+                                    {row.before.roomCode || row.before.roomId}
+                                  </div>
+                                </>
+                              ) : (
+                                'Unscheduled'
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono-tabular text-[#062b42]/72">
+                              {row.after ? (
+                                <>
+                                  <div className="font-semibold text-[#062b42]">
+                                    {row.after.day} {row.after.startTime}
+                                    {row.after.endTime ? `–${row.after.endTime}` : ''}
+                                  </div>
+                                  <div className="text-[11px]">
+                                    {row.after.roomCode || row.after.roomId}
+                                  </div>
+                                </>
+                              ) : (
+                                <span className="text-[#dc2626] font-semibold">Unplaced</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 text-[#062b42]/72 max-w-xs">
+                              {row.reason || '—'}
                             </td>
                           </tr>
-                        ) : (
-                          visibleComparisonRows.map((row, idx) => {
-                            const badge = formatChangeBadge(row.changeType);
-                            return (
-                              <tr key={`${row.sessionId}-${idx}`} className="hover:bg-[#F7F6EF]/60">
-                                <td className="py-2.5 px-4">
-                                  <div className="font-semibold text-[#171717]">
-                                    {row.courseCode || row.sectionId}{' '}
-                                    <span className="font-mono-tabular text-[#57564F] font-normal">
-                                      ({row.batchCode || ''} {row.sectionCode || ''})
-                                    </span>
-                                  </div>
-                                  <div className="text-[11px] text-[#77766F]">
-                                    {row.sessionType || 'Theory'}
-                                    {row.instructorName ? ` · ${row.instructorName}` : ''}
-                                  </div>
-                                </td>
-                                <td className="py-2.5 px-3 whitespace-nowrap">
-                                  <span
-                                    className={`inline-flex px-2 py-0.5 rounded-md text-[11px] font-semibold border ${badge.cls}`}
-                                  >
-                                    {badge.label}
-                                  </span>
-                                </td>
-                                <td className="py-2.5 px-3 font-mono-tabular text-[#57564F]">
-                                  {row.before ? (
-                                    <>
-                                      <div className="font-semibold text-[#171717]">
-                                        {row.before.day} {row.before.startTime}
-                                        {row.before.endTime ? `–${row.before.endTime}` : ''}
-                                      </div>
-                                      <div className="text-[11px]">
-                                        {row.before.roomCode || row.before.roomId}
-                                      </div>
-                                    </>
-                                  ) : (
-                                    'Unscheduled'
-                                  )}
-                                </td>
-                                <td className="py-2.5 px-3 font-mono-tabular text-[#57564F]">
-                                  {row.after ? (
-                                    <>
-                                      <div className="font-semibold text-[#171717]">
-                                        {row.after.day} {row.after.startTime}
-                                        {row.after.endTime ? `–${row.after.endTime}` : ''}
-                                      </div>
-                                      <div className="text-[11px]">
-                                        {row.after.roomCode || row.after.roomId}
-                                      </div>
-                                    </>
-                                  ) : (
-                                    <span className="text-[#8B1E1E] font-semibold">Unplaced</span>
-                                  )}
-                                </td>
-                                <td className="py-2.5 px-4 text-[#57564F] max-w-xs">
-                                  {row.reason || '—'}
-                                </td>
-                              </tr>
-                            );
-                          })
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  {/* Review Notes */}
-                  {proposalDetail.status === 'pending_approval' && (
-                    <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                        Administrator Review Notes (Optional)
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="Record operational rationale for approval or rejection..."
-                        value={reviewNotes}
-                        onChange={e => setReviewNotes(e.target.value)}
-                        className="input-field h-9 text-xs"
-                      />
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-
-            {proposalDetail && (
-              <div className="px-6 py-4 border-t border-[#E4E2DA] bg-[#F7F6EF] flex flex-wrap items-center justify-between gap-3">
-                <div className="text-xs text-[#57564F]">
-                  {proposalDetail.status === 'pending_approval'
-                    ? 'Approving creates and validates a new published timetable version without modifying drafts.'
-                    : `Status: ${proposalDetail.status.toUpperCase()}${
-                        proposalDetail.review_notes ? ` — ${proposalDetail.review_notes}` : ''
-                      }`}
-                </div>
-
-                <div className="flex items-center gap-2.5">
-                  {proposalDetail.status === 'pending_approval' && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={decisionLoading !== null}
-                        onClick={() => void handleRejectProposal()}
-                        className="btn-secondary h-9 px-4 text-xs text-[#8B1E1E] border-[#F5B5B5] hover:bg-[#FDE8E8]"
-                      >
-                        <InlineButtonLoader
-                          loading={decisionLoading === 'reject'}
-                          loadingText="Rejecting..."
-                        >
-                          <XCircle className="w-3.5 h-3.5" />
-                          <span>Reject Proposal</span>
-                        </InlineButtonLoader>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={
-                          decisionLoading !== null ||
-                          Boolean(proposalDetail.isStale) ||
-                          proposalDetail.feasible === false
-                        }
-                        onClick={() => void handleApproveProposal()}
-                        className="btn-primary h-9 px-4 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        <InlineButtonLoader
-                          loading={decisionLoading === 'approve'}
-                          loadingText="Publishing..."
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Approve &amp; Publish</span>
-                        </InlineButtonLoader>
-                      </button>
-                    </>
-                  )}
-                </div>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
               </div>
-            )}
-          </div>
+
+              {proposalDetail.status === 'pending_approval' && (
+                <div>
+                  <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                    Administrator Review Notes (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Record operational rationale for approval or rejection..."
+                    value={reviewNotes}
+                    onChange={e => setReviewNotes(e.target.value)}
+                    className="input-field h-9 text-xs"
+                  />
+                </div>
+              )}
+            </>
+          )}
         </div>
-      )}
+      </Modal>
     </div>
   );
 };

@@ -1,18 +1,8 @@
 import React, { useState } from 'react';
-import {
-  User,
-  Mail,
-  ShieldCheck,
-  Lock,
-  CheckCircle2,
-  AlertCircle,
-  LogOut,
-  Hash,
-  Users
-} from 'lucide-react';
+import { User, Mail, ShieldCheck, Lock, LogOut, Hash, Users } from 'lucide-react';
 import { AuthenticatedVotingUser, updateOwnProfile } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
-import { InlineButtonLoader } from './loading';
+import { Alert, Badge, Button, Card, FormField, Input, PageHeader, Select } from './ui';
 
 interface AccountProfilePageProps {
   currentUser: AuthenticatedVotingUser;
@@ -78,58 +68,50 @@ export const AccountProfilePage: React.FC<AccountProfilePageProps> = ({
 
   return (
     <div className="space-y-6 pb-12 max-w-3xl">
-      <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-[#E4E2DA]">
-        <div className="space-y-1">
-          <div className="text-xs font-medium text-[#77766F]">
-            {currentUser.institution || 'University Workspace'}
-          </div>
-          <h1 className="font-serif-editorial text-3xl text-[#171717] tracking-tight">
-            Account &amp; Profile Settings
-          </h1>
-        </div>
-
-        <button
-          type="button"
-          onClick={onSignOut}
-          className="btn-secondary text-xs h-9 px-3.5 shrink-0"
-        >
-          <LogOut className="w-3.5 h-3.5" />
-          <span>Sign Out</span>
-        </button>
-      </header>
+      <PageHeader
+        kicker={currentUser.institution || 'University Workspace'}
+        title="Account & Profile Settings"
+        subtitle="Manage your institutional identity, section metadata, and account security credentials."
+        actions={
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={onSignOut}
+            leftIcon={<LogOut className="w-3.5 h-3.5" />}
+          >
+            Sign Out
+          </Button>
+        }
+      />
 
       {feedback && (
-        <div
-          className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center gap-2.5 ${
-            feedback.type === 'success'
-              ? 'bg-[#E8F8E0] border-[#A5E087] text-[#1B5E20]'
-              : 'bg-[#FDE8E8] border-[#F5B5B5] text-[#8B1E1E]'
-          }`}
+        <Alert
+          variant={feedback.type === 'success' ? 'success' : 'error'}
+          onDismiss={() => setFeedback(null)}
         >
-          {feedback.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-          ) : (
-            <AlertCircle className="w-4 h-4 shrink-0" />
-          )}
-          <span>{feedback.text}</span>
-        </div>
+          {feedback.text}
+        </Alert>
       )}
 
       {/* Read-Only Verified Role & Cohort Credentials */}
-      <div className="bg-white border border-[#E4E2DA] rounded-2xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-[#E4E2DA]">
-          <h2 className="font-serif-editorial text-xl text-[#171717]">
-            Verified Institutional Assignment
-          </h2>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA] text-xs">
-          <div className="px-6 py-4 space-y-1">
-            <div className="text-[#77766F] flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5" />
+      <Card
+        title="Verified Institutional Assignment"
+        subtitle="Role permissions and institutional email bound to your verified workspace record"
+        padding="none"
+        action={
+          <Badge tone="navy" dot>
+            Verified
+          </Badge>
+        }
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#062b42]/10 text-xs">
+          <div className="px-6 py-4 space-y-1.5">
+            <div className="text-[#062b42]/60 font-medium flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#ff4a22]" />
               <span>Role</span>
             </div>
-            <div className="text-sm font-semibold text-[#171717]">
+            <div className="text-sm font-semibold text-[#062b42]">
               {isBr
                 ? `Batch Representative (${
                     currentUser.brGenderRole === 'female' ? 'Female BR' : 'Male BR'
@@ -138,134 +120,116 @@ export const AccountProfilePage: React.FC<AccountProfilePageProps> = ({
             </div>
           </div>
 
-          <div className="px-6 py-4 space-y-1">
-            <div className="text-[#77766F] flex items-center gap-1.5">
-              <Mail className="w-3.5 h-3.5" />
+          <div className="px-6 py-4 space-y-1.5">
+            <div className="text-[#062b42]/60 font-medium flex items-center gap-1.5">
+              <Mail className="w-3.5 h-3.5 text-[#5300ff]" />
               <span>Institutional Email</span>
             </div>
-            <div className="text-sm font-semibold text-[#171717] font-mono-tabular">
+            <div className="text-sm font-semibold text-[#062b42] font-mono-tabular break-all">
               {currentUser.email}
             </div>
           </div>
         </div>
 
         {(isStudent || isBr) && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 border-t border-[#E4E2DA] divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA] text-xs">
-            <div className="px-6 py-4 space-y-1">
-              <div className="text-[#77766F] flex items-center gap-1.5">
-                <Users className="w-3.5 h-3.5" />
+          <div className="grid grid-cols-1 sm:grid-cols-2 border-t border-[#062b42]/10 divide-y sm:divide-y-0 sm:divide-x divide-[#062b42]/10 text-xs">
+            <div className="px-6 py-4 space-y-1.5">
+              <div className="text-[#062b42]/60 font-medium flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-[#22595c]" />
                 <span>Assigned Batch Cohort</span>
               </div>
-              <div className="text-sm font-semibold text-[#171717]">
+              <div className="text-sm font-semibold text-[#062b42]">
                 {currentUser.batchCode
                   ? `${currentUser.batchCode} — ${currentUser.batchName}`
                   : 'Assigned Cohort'}
               </div>
             </div>
 
-            <div className="px-6 py-4 space-y-1">
-              <div className="text-[#77766F] flex items-center gap-1.5">
-                <Hash className="w-3.5 h-3.5" />
+            <div className="px-6 py-4 space-y-1.5">
+              <div className="text-[#062b42]/60 font-medium flex items-center gap-1.5">
+                <Hash className="w-3.5 h-3.5 text-[#062b42]/70" />
                 <span>Registration / Roll Number</span>
               </div>
-              <div className="text-sm font-semibold text-[#171717] font-mono-tabular">
+              <div className="text-sm font-semibold text-[#062b42] font-mono-tabular">
                 {currentUser.registrationNumber || 'Verified Record'}
               </div>
             </div>
           </div>
         )}
-      </div>
+      </Card>
 
       {/* Editable Profile & Password Form */}
-      <form
-        onSubmit={handleSave}
-        className="bg-white border border-[#E4E2DA] rounded-2xl p-6 space-y-5"
-      >
-        <h2 className="font-serif-editorial text-xl text-[#171717] border-b border-[#E4E2DA] pb-3">
-          Update Profile &amp; Password
-        </h2>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-              Full Name
-            </label>
-            <div className="input-group-field h-10 px-3 gap-2">
-              <User className="w-4 h-4 text-[#77766F]" />
-              <input
-                type="text"
-                required
-                value={name}
-                onChange={e => setName(e.target.value)}
-                className="text-xs"
-              />
-            </div>
-          </div>
-
-          {isStudent && (
-            <div>
-              <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                Class Section
-              </label>
-              <select
-                value={section}
-                onChange={e => setSection(e.target.value)}
-                className="input-field h-10 text-xs"
+      <form onSubmit={handleSave}>
+        <Card
+          title="Update Profile & Password"
+          subtitle="Changes are persisted directly to your institution account"
+          padding="md"
+          footer={
+            <div className="flex justify-end">
+              <Button
+                type="submit"
+                variant="primary"
+                fillStyle="filled"
+                size="sm"
+                loading={saving}
+                loadingText="Saving..."
               >
-                <option value="Section A">Section A</option>
-                <option value="Section B">Section B</option>
-                <option value="Section C">Section C</option>
-                <option value="Section D">Section D</option>
-              </select>
+                Save Changes
+              </Button>
             </div>
-          )}
-        </div>
+          }
+        >
+          <div className="space-y-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <FormField label="Full Name" required>
+                <Input
+                  type="text"
+                  required
+                  value={name}
+                  onChange={e => setName(e.target.value)}
+                  leftIcon={<User className="w-4 h-4" />}
+                />
+              </FormField>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-          <div>
-            <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-              New Password (Optional)
-            </label>
-            <div className="input-group-field h-10 px-3 gap-2">
-              <Lock className="w-4 h-4 text-[#77766F]" />
-              <input
-                type="password"
-                placeholder="Leave blank to keep current"
-                value={newPassword}
-                onChange={e => setNewPassword(e.target.value)}
-                className="text-xs font-mono-tabular"
-              />
+              {isStudent && (
+                <FormField label="Class Section">
+                  <Select value={section} onChange={e => setSection(e.target.value)}>
+                    <option value="Section A">Section A</option>
+                    <option value="Section B">Section B</option>
+                    <option value="Section C">Section C</option>
+                    <option value="Section D">Section D</option>
+                  </Select>
+                </FormField>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+              <FormField label="New Password (Optional)">
+                <Input
+                  type="password"
+                  allowPasswordToggle
+                  placeholder="Leave blank to keep current"
+                  value={newPassword}
+                  onChange={e => setNewPassword(e.target.value)}
+                  leftIcon={<Lock className="w-4 h-4" />}
+                  className="font-mono-tabular"
+                />
+              </FormField>
+
+              <FormField label="Confirm New Password">
+                <Input
+                  type="password"
+                  allowPasswordToggle
+                  placeholder="Confirm new password"
+                  value={confirmPassword}
+                  onChange={e => setConfirmPassword(e.target.value)}
+                  leftIcon={<Lock className="w-4 h-4" />}
+                  className="font-mono-tabular"
+                />
+              </FormField>
             </div>
           </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-              Confirm New Password
-            </label>
-            <div className="input-group-field h-10 px-3 gap-2">
-              <Lock className="w-4 h-4 text-[#77766F]" />
-              <input
-                type="password"
-                placeholder="Confirm new password"
-                value={confirmPassword}
-                onChange={e => setConfirmPassword(e.target.value)}
-                className="text-xs font-mono-tabular"
-              />
-            </div>
-          </div>
-        </div>
-
-        <div className="flex justify-end pt-3 border-t border-[#E4E2DA]">
-          <button
-            type="submit"
-            disabled={saving}
-            className="btn-primary py-2.5 px-6 text-xs font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
-          >
-            <InlineButtonLoader loading={saving} loadingText="Saving...">
-              <span>Save Changes</span>
-            </InlineButtonLoader>
-          </button>
-        </div>
+        </Card>
       </form>
     </div>
   );

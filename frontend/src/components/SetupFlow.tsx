@@ -29,7 +29,6 @@ import {
   Check,
   X,
   Plus,
-  AlertCircle,
   Download,
   Trash2,
   ArrowRight,
@@ -42,11 +41,26 @@ import {
   Users,
   DoorOpen,
   Building2,
-  Search,
   ArrowUpDown
 } from 'lucide-react';
 import { showAppPopup } from './ToastPopupHost';
-import { TableSkeleton, InlineButtonLoader } from './loading';
+import { TableSkeleton } from './loading';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Checkbox,
+  EmptyState,
+  IconButton,
+  Modal,
+  PageHeader,
+  Pagination,
+  SearchInput,
+  SegmentedTabs,
+  Select,
+  Switch
+} from './ui';
 import {
   AuthenticatedVotingUser,
   fetchInstitutionWorkspace,
@@ -400,38 +414,15 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     const totalPages = Math.ceil(totalItems / PAGE_SIZE) || 1;
     if (totalPages <= 1) return null;
 
-    const startItem = (currentPage - 1) * PAGE_SIZE + 1;
-    const endItem = Math.min(currentPage * PAGE_SIZE, totalItems);
-
     return (
-      <div className="flex items-center justify-between px-4 py-3 bg-[#F7F6EF] border-t border-[#E4E2DA] text-xs text-[#77766F]">
-        <div className="font-mono-tabular">
-          Showing <span className="font-semibold text-[#171717]">{startItem}</span>–
-          <span className="font-semibold text-[#171717]">{endItem}</span> of{' '}
-          <span className="font-semibold text-[#171717]">{totalItems}</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setPage(Math.max(1, currentPage - 1))}
-            disabled={currentPage === 1}
-            className="btn-secondary h-8 text-xs"
-          >
-            Previous
-          </button>
-          <span className="px-2 font-mono-tabular text-xs font-semibold text-[#171717]">
-            {currentPage} / {totalPages}
-          </span>
-          <button
-            type="button"
-            onClick={() => setPage(Math.min(totalPages, currentPage + 1))}
-            disabled={currentPage === totalPages}
-            className="btn-secondary h-8 text-xs"
-          >
-            Next
-          </button>
-        </div>
-      </div>
+      <Pagination
+        page={currentPage}
+        totalPages={totalPages}
+        totalItems={totalItems}
+        pageSize={PAGE_SIZE}
+        onPageChange={setPage}
+        className="px-4 py-3 bg-[#fcf7f1] border-t border-[#062b42]/10"
+      />
     );
   };
 
@@ -1377,143 +1368,81 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       : 'Batches, Sections & Departments';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 text-[#062b42]">
       {/* =========================================================
           1. CONTEXTUAL PAGE HEADING & INTERNAL SUB-VIEW TABS
          ========================================================= */}
-      <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-[#E4E2DA]">
-        <div className="space-y-1">
-          <h1 className="font-serif-editorial text-3xl sm:text-4xl text-[#171717] tracking-tight">
-            {currentSectionTitle}
-          </h1>
-          <p className="text-xs sm:text-sm text-[#77766F]">
-            Active Term · {activeTerm?.name || 'Fall 2026'}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
+      <PageHeader
+        kicker={`Active Term · ${activeTerm?.name || 'Fall 2026'}`}
+        title={currentSectionTitle}
+        subtitle={
+          isDeptAdmin && authorizedDept
+            ? `Department-scoped registry for ${authorizedDept.code} — ${authorizedDept.name}.`
+            : 'Configure institutional infrastructure, academic catalog, teaching staff, cohorts, and solver rules.'
+        }
+        actions={
+          <Button
+            variant="primary"
+            size="sm"
             onClick={() => onNavigate('generate')}
-            className="btn-primary text-xs h-9"
+            rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
           >
-            <span>Generate Timetable</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </header>
+            Generate Timetable
+          </Button>
+        }
+      />
 
       {/* Internal Sub-Tabs for Classes/Sections/Departments or Instructors */}
       {isClassesAndSectionsGroup && (
-        <div
-          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#EDEAE0]/70 border border-[#E4E2DA]"
-          role="tablist"
-          aria-label="Batches and sections views"
-        >
-          {[
+        <SegmentedTabs
+          value={String(activeStep)}
+          onChange={val => selectStep(Number(val))}
+          layoutId="sg-setup-cohorts-tab"
+          ariaLabel="Batches and sections views"
+          items={[
             {
-              stepIdx: 4,
+              id: '4',
               label: 'Batches & Sections',
-              count: store.studentGroups.length,
-              icon: Layers
+              badge: store.studentGroups.length
             },
             {
-              stepIdx: 5,
+              id: '5',
               label: 'Course Section Mappings',
-              count: filteredSections.length,
-              icon: Calendar
+              badge: filteredSections.length
             },
             ...(isUniAdmin
               ? [
                   {
-                    stepIdx: 0,
+                    id: '0',
                     label: 'Departments & Time Slots',
-                    count: store.departments.length,
-                    icon: Building2
+                    badge: store.departments.length
                   }
                 ]
               : [])
-          ].map(tab => {
-            const Icon = tab.icon;
-            const active = activeStep === tab.stepIdx;
-            return (
-              <button
-                key={tab.stepIdx}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => selectStep(tab.stepIdx)}
-                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'bg-[#171717] text-white'
-                    : 'text-[#57564F] hover:text-[#171717]'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{tab.label}</span>
-                <span
-                  className={`text-[11px] font-mono-tabular ${
-                    active ? 'text-white/75' : 'text-[#77766F]'
-                  }`}
-                >
-                  {tab.count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+          ]}
+        />
       )}
 
       {isInstructorsGroup && (
-        <div
-          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#EDEAE0]/70 border border-[#E4E2DA]"
-          role="tablist"
-          aria-label="Instructor management views"
-        >
-          {[
+        <SegmentedTabs
+          value={String(activeStep)}
+          onChange={val => selectStep(Number(val))}
+          layoutId="sg-setup-instructors-tab"
+          ariaLabel="Instructor management views"
+          items={[
             {
-              stepIdx: 3,
+              id: '3',
               label: 'Instructors & Teaching Load',
-              count: store.instructors.length,
-              icon: Users
+              badge: store.instructors.length
             },
             {
-              stepIdx: 6,
+              id: '6',
               label: 'Scheduling Rules & Preferences',
-              count: store.constraints.filter(c => c.enabled).length,
-              icon: Sliders
+              badge: store.constraints.filter(c => c.enabled).length
             }
-          ].map(tab => {
-            const Icon = tab.icon;
-            const active = activeStep === tab.stepIdx;
-            return (
-              <button
-                key={tab.stepIdx}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => selectStep(tab.stepIdx)}
-                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'bg-[#171717] text-white'
-                    : 'text-[#57564F] hover:text-[#171717]'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{tab.label}</span>
-                <span
-                  className={`text-[11px] font-mono-tabular ${
-                    active ? 'text-white/75' : 'text-[#77766F]'
-                  }`}
-                >
-                  {tab.count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+          ]}
+        />
       )}
-
 
       {/* =========================================================
           2. HORIZONTAL ROW-BASED DATA TABLES
@@ -1528,1464 +1457,198 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         <>
         {/* STEP 0: Departments & Academic Time Grid (Compact Horizontal Table) */}
         {activeStep === 0 && (
-          <div className="sf-card-white p-6 space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#E4E2DA] pb-4">
-              <h2 className="font-serif-editorial text-2xl text-[#171717]">
-                University Departments ({filteredDepartments.length})
-              </h2>
+          <Card
+            title={`University Departments (${filteredDepartments.length})`}
+            subtitle="Academic departments, teacher sub-divisions, and institution-wide scheduling slots."
+            action={
               <div className="flex flex-wrap items-center gap-2.5">
-                <div className="input-group-field h-9 px-3 gap-2 w-56">
-                  <Search className="w-3.5 h-3.5 text-[#77766F] shrink-0" />
-                  <input
-                    type="text"
-                    placeholder="Search departments..."
-                    value={deptSearch}
-                    onChange={e => setDeptSearch(e.target.value)}
-                    className="text-xs"
-                  />
-                </div>
+                <SearchInput
+                  size="sm"
+                  placeholder="Search departments..."
+                  value={deptSearch}
+                  onValueChange={setDeptSearch}
+                  className="w-56"
+                />
                 {isUniAdmin && (
-                  <button onClick={() => handleOpenAddDept()} className="btn-primary text-xs h-9">
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add Department</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Compact Horizontal Table of Departments */}
-            <div className="border border-[#E4E2DA] rounded-xl overflow-hidden bg-white">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-[#F7F6EF] text-[#57564F] border-b border-[#E4E2DA]">
-                      <th className="py-3 px-4 font-semibold w-28">Code</th>
-                      <th className="py-3 px-4 font-semibold">Department Name &amp; Teacher Sub-Departments</th>
-                      <th className="py-3 px-4 font-semibold hidden md:table-cell">Academic School</th>
-                      <th className="py-3 px-4 font-semibold text-right font-mono-tabular">Courses</th>
-                      <th className="py-3 px-4 font-semibold text-right font-mono-tabular">Staff</th>
-                      <th className="py-3 px-4 font-semibold text-right font-mono-tabular">Sections</th>
-                      <th className="py-3 px-4 font-semibold text-right w-28">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E4E2DA]">
-                    {filteredDepartments.map(dept => {
-                      const courseCount = store.courses.filter(c => c.departmentId === dept.id).length;
-                      const instCount = store.instructors.filter(i => i.departmentId === dept.id).length;
-                      const progIds = new Set(
-                        store.programs.filter(p => p.departmentId === dept.id).map(p => p.id)
-                      );
-                      const groupCount = store.studentGroups.filter(
-                        g => progIds.has(g.programId) || g.departmentCode === dept.code
-                      ).length;
-
-                      return (
-                        <tr key={dept.id} className="hover:bg-[#F7F6EF]/70 transition-colors">
-                          <td className="py-3 px-4 font-mono-tabular font-bold text-[#171717]">
-                            {dept.code}
-                          </td>
-                          <td className="py-3 px-4">
-                            <div className="font-semibold text-[#171717]">{dept.name}</div>
-                            <div className="text-[11px] text-[#77766F] mt-0.5">
-                              {dept.subDepartments && dept.subDepartments.length > 0
-                                ? `Teacher divisions (staff only): ${dept.subDepartments.join(' · ')}`
-                                : 'No internal teacher sub-departments'}
-                            </div>
-                          </td>
-                          <td className="py-3 px-4 text-[#77766F] hidden md:table-cell">
-                            {dept.school || 'School of Engineering & Computing'}
-                          </td>
-                          <td className="py-3 px-4 text-right font-mono-tabular text-[#171717]">
-                            {courseCount}
-                          </td>
-                          <td className="py-3 px-4 text-right font-mono-tabular text-[#171717]">
-                            {instCount}
-                          </td>
-                          <td className="py-3 px-4 text-right font-mono-tabular text-[#171717]">
-                            {groupCount}
-                          </td>
-                          <td className="py-3 px-4 text-right">
-                            {isUniAdmin ? (
-                              <div className="inline-flex items-center justify-end gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenAddDept(dept)}
-                                  className="px-2 py-1 rounded hover:bg-[#EDEAE0] text-[#57564F] hover:text-[#171717] font-medium cursor-pointer"
-                                  title="Edit department"
-                                >
-                                  Edit
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={deletingEntityId === dept.id}
-                                  onClick={async () => {
-                                    if (deletingEntityId) return;
-                                    const authUser = requireAuthUser();
-                                    if (!authUser) return;
-                                    setDeletingEntityId(dept.id);
-                                    try {
-                                      await deleteDepartmentBackend(authUser, dept.id);
-                                      await syncWorkspaceFromSupabase(authUser);
-                                      showToast(`Deleted department ${dept.code} from Supabase.`);
-                                    } catch (err) {
-                                      showError(err instanceof Error ? err.message : 'Unable to delete department.');
-                                    } finally {
-                                      setDeletingEntityId(null);
-                                    }
-                                  }}
-                                  className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                                  title="Delete department"
-                                >
-                                  <InlineButtonLoader loading={deletingEntityId === dept.id} loadingText="">
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </InlineButtonLoader>
-                                </button>
-                              </div>
-                            ) : (
-                              <span className="text-[11px] text-[#77766F]">Read-only</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Active Daily Time Slots Horizontal Table */}
-            <div className="pt-4 border-t border-[#E4E2DA] space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h3 className="font-serif-editorial text-lg text-[#171717]">
-                    Active Academic Timings &amp; Breaks ({computedTiming.slots.length} Daily Slots)
-                  </h3>
-                  <p className="text-xs text-[#77766F]">
-                    {computedTiming.summaryText} · Working Days: {computedTiming.workingDays.join(', ')}
-                  </p>
-                </div>
-                {isUniAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('academic-config')}
-                    className="btn-secondary h-9 text-xs shrink-0"
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => handleOpenAddDept()}
+                    leftIcon={<Plus className="w-3.5 h-3.5" />}
                   >
-                    <Clock className="w-3.5 h-3.5" />
-                    <span>Configure Academic Timings &amp; Calendar</span>
-                  </button>
+                    Add Department
+                  </Button>
                 )}
               </div>
-
-              <div className="border border-[#E4E2DA] rounded-xl overflow-hidden bg-white">
+            }
+            footer={
+              <div className="flex justify-end">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={handleNext}
+                  rightIcon={<ArrowRight className="w-4 h-4" />}
+                >
+                  Continue to Classrooms & Labs
+                </Button>
+              </div>
+            }
+          >
+            <div className="space-y-6">
+              {/* Compact Horizontal Table of Departments */}
+              <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
-                      <tr className="bg-[#F7F6EF] text-[#57564F] border-b border-[#E4E2DA]">
-                        <th className="py-2.5 px-4 font-semibold">Slot</th>
-                        <th className="py-2.5 px-4 font-semibold">Time Period</th>
-                        <th className="py-2.5 px-4 font-semibold">Session Window</th>
-                        <th className="py-2.5 px-4 font-semibold">Transition Break</th>
+                      <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] w-28">Code</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Department Name &amp; Teacher Sub-Departments</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] hidden md:table-cell">Academic School</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right font-mono-tabular">Courses</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right font-mono-tabular">Staff</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right font-mono-tabular">Sections</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-28">Actions</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#E4E2DA]">
-                      {computedTiming.slots.map(slot => (
-                        <tr key={slot.slotNumber} className="hover:bg-[#F7F6EF]/60">
-                          <td className="py-2 px-4 font-mono-tabular font-semibold text-[#171717]">
-                            Slot {slot.slotNumber}
-                          </td>
-                          <td className="py-2 px-4 font-mono-tabular text-[#171717]">
-                            {slot.period}
-                          </td>
-                          <td className="py-2 px-4 text-[#57564F]">
-                            {(slot.startMinutes ?? 540) < 780 ? 'Morning Session' : 'Afternoon Session'}
-                          </td>
-                          <td className="py-2 px-4 font-mono-tabular text-[#77766F]">
-                            {computedTiming.shortBreakEnabled && computedTiming.shortBreakMinutes > 0
-                              ? slot.shortBreak
-                              : 'None'}
-                          </td>
-                        </tr>
-                      ))}
+                    <tbody className="divide-y divide-[#062b42]/8">
+                      {filteredDepartments.map(dept => {
+                        const courseCount = store.courses.filter(c => c.departmentId === dept.id).length;
+                        const instCount = store.instructors.filter(i => i.departmentId === dept.id).length;
+                        const progIds = new Set(
+                          store.programs.filter(p => p.departmentId === dept.id).map(p => p.id)
+                        );
+                        const groupCount = store.studentGroups.filter(
+                          g => progIds.has(g.programId) || g.departmentCode === dept.code
+                        ).length;
+
+                        return (
+                          <tr key={dept.id} className="hover:bg-[#fcf7f1] transition-colors">
+                            <td className="py-3 px-4">
+                              <Badge tone="navy" className="font-mono-tabular font-bold">
+                                {dept.code}
+                              </Badge>
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="font-semibold text-[#062b42]">{dept.name}</div>
+                              <div className="text-[11px] text-[#062b42]/60 mt-0.5">
+                                {dept.subDepartments && dept.subDepartments.length > 0
+                                  ? `Teacher divisions (staff only): ${dept.subDepartments.join(' · ')}`
+                                  : 'No internal teacher sub-departments'}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 text-[#062b42]/70 hidden md:table-cell">
+                              {dept.school || 'School of Engineering & Computing'}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono-tabular font-semibold text-[#062b42]">
+                              {courseCount}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono-tabular font-semibold text-[#062b42]">
+                              {instCount}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono-tabular font-semibold text-[#062b42]">
+                              {groupCount}
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              {isUniAdmin ? (
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => handleOpenAddDept(dept)}
+                                    title="Edit department"
+                                  >
+                                    Edit
+                                  </Button>
+                                  <IconButton
+                                    aria-label={`Delete department ${dept.code}`}
+                                    variant="destructive"
+                                    size="sm"
+                                    loading={deletingEntityId === dept.id}
+                                    onClick={async () => {
+                                      if (deletingEntityId) return;
+                                      const authUser = requireAuthUser();
+                                      if (!authUser) return;
+                                      setDeletingEntityId(dept.id);
+                                      try {
+                                        await deleteDepartmentBackend(authUser, dept.id);
+                                        await syncWorkspaceFromSupabase(authUser);
+                                        showToast(`Deleted department ${dept.code} from Supabase.`);
+                                      } catch (err) {
+                                        showError(err instanceof Error ? err.message : 'Unable to delete department.');
+                                      } finally {
+                                        setDeletingEntityId(null);
+                                      }
+                                    }}
+                                    icon={<Trash2 className="w-3.5 h-3.5" />}
+                                    title="Delete department"
+                                  />
+                                </div>
+                              ) : (
+                                <Badge tone="neutral">Read-only</Badge>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
               </div>
-            </div>
 
-            <div className="pt-4 border-t border-[#E4E2DA] flex justify-end">
-              <button onClick={handleNext} className="btn-primary text-xs">
-                <span>Continue to Classrooms &amp; Labs</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* STEP 1: Classrooms and Laboratories (Compact Horizontal Data Table) */}
-        {activeStep === 1 && (
-          <div className="sf-card-white p-6 space-y-5">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#E4E2DA] pb-4">
-              <h2 className="font-serif-editorial text-2xl text-[#171717]">
-                Classrooms and Laboratories ({filteredRooms.length})
-              </h2>
-              <div className="flex flex-wrap items-center gap-2">
-                <button onClick={() => handleDownloadTemplate('rooms')} className="btn-secondary text-xs h-9">
-                  <Download className="w-3.5 h-3.5" />
-                  <span>CSV Template</span>
-                </button>
-                {isUniAdmin && (
-                  <button onClick={() => handleOpenAddRoom()} className="btn-primary text-xs h-9">
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add Classroom / Lab</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Search & Compact Filters Bar */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="input-group-field h-9 px-3 gap-2 flex-1 max-w-md">
-                <Search className="w-3.5 h-3.5 text-[#77766F] shrink-0" />
-                <input
-                  type="text"
-                  placeholder="Search by room code, building, or equipment..."
-                  value={roomSearch}
-                  onChange={e => {
-                    setRoomSearch(e.target.value);
-                    setRoomPage(1);
-                  }}
-                  className="text-xs"
-                />
-                {roomSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setRoomSearch('')}
-                    className="text-[#77766F] hover:text-[#171717] cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(
-                  [
-                    { id: 'ALL', label: `All Spaces (${store.rooms.length})` },
-                    {
-                      id: 'lecture',
-                      label: `Classrooms (${store.rooms.filter(r => r.type === 'lecture').length})`
-                    },
-                    {
-                      id: 'lab',
-                      label: `Laboratories (${store.rooms.filter(r => r.type === 'lab').length})`
-                    },
-                    {
-                      id: 'seminar',
-                      label: `Seminar (${store.rooms.filter(r => r.type === 'seminar').length})`
-                    }
-                  ] as const
-                ).map(f => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => {
-                      setRoomTypeFilter(f.id as 'ALL' | RoomType);
-                      setRoomPage(1);
-                    }}
-                    className={`h-8 px-3 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
-                      roomTypeFilter === f.id
-                        ? 'bg-[#171717] text-white border-[#171717]'
-                        : 'bg-[#F7F6EF] text-[#57564F] border-[#E4E2DA] hover:text-[#171717]'
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Compact Horizontal Rooms & Labs Table */}
-            <div className="border border-[#E4E2DA] rounded-xl overflow-hidden bg-white">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-[#F7F6EF] text-[#57564F] border-b border-[#E4E2DA]">
-                      <th className="py-3 px-4 font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (roomSortKey === 'code') setRoomSortAsc(!roomSortAsc);
-                            else {
-                              setRoomSortKey('code');
-                              setRoomSortAsc(true);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 hover:text-[#171717] cursor-pointer"
-                        >
-                          <span>Room / Laboratory</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-3 px-4 font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (roomSortKey === 'building') setRoomSortAsc(!roomSortAsc);
-                            else {
-                              setRoomSortKey('building');
-                              setRoomSortAsc(true);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 hover:text-[#171717] cursor-pointer"
-                        >
-                          <span>Building / Location</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-3 px-4 font-semibold text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (roomSortKey === 'capacity') setRoomSortAsc(!roomSortAsc);
-                            else {
-                              setRoomSortKey('capacity');
-                              setRoomSortAsc(false);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 hover:text-[#171717] cursor-pointer"
-                        >
-                          <span>Capacity</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-3 px-4 font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (roomSortKey === 'type') setRoomSortAsc(!roomSortAsc);
-                            else {
-                              setRoomSortKey('type');
-                              setRoomSortAsc(true);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 hover:text-[#171717] cursor-pointer"
-                        >
-                          <span>Room Type</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-3 px-4 font-semibold">Availability Status</th>
-                      <th className="py-3 px-4 font-semibold text-right w-36">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E4E2DA]">
-                    {filteredRooms
-                      .slice((roomPage - 1) * PAGE_SIZE, roomPage * PAGE_SIZE)
-                      .map(room => {
-                        const assignedCount = store.sections.filter(
-                          s => s.assignedSlot?.roomId === room.id
-                        ).length;
-                        const isExpanded = expandedRowId === room.id;
-
-                        return (
-                          <React.Fragment key={room.id}>
-                            <tr className="hover:bg-[#F7F6EF]/70 transition-colors">
-                              <td className="py-3 px-4 font-mono-tabular font-bold text-[#171717]">
-                                {room.code}
-                              </td>
-                              <td className="py-3 px-4 text-[#171717] font-medium">
-                                {room.name}
-                              </td>
-                              <td className="py-3 px-4 text-right font-mono-tabular font-semibold text-[#171717]">
-                                {room.capacity} seats
-                              </td>
-                              <td className="py-3 px-4 capitalize text-[#57564F]">
-                                <div>
-                                  {room.type === 'lab'
-                                    ? 'Laboratory'
-                                    : room.type === 'lecture'
-                                    ? 'Classroom / Lecture'
-                                    : room.type}
-                                </div>
-                                {room.type === 'lab' && room.assignedLabEngineerId && (
-                                  <div className="text-[11px] text-[#77766F] normal-case">
-                                    Eng: {store.instructors.find(i => i.id === room.assignedLabEngineerId)?.name || 'Assigned'}
-                                  </div>
-                                )}
-                              </td>
-                              <td className="py-3 px-4">
-                                <span className="text-[#171717] font-medium">
-                                  {room.isAvailable !== false ? 'Available' : 'Maintenance'}
-                                </span>
-                                <span className="text-[#77766F] font-mono-tabular ml-1.5">
-                                  · {assignedCount} {assignedCount === 1 ? 'session' : 'sessions'}
-                                </span>
-                              </td>
-                              <td className="py-3 px-4 text-right">
-                                <div className="inline-flex items-center justify-end gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setExpandedRowId(isExpanded ? null : room.id)
-                                    }
-                                    className="px-2 py-1 rounded hover:bg-[#EDEAE0] text-[#57564F] hover:text-[#171717] font-medium cursor-pointer"
-                                  >
-                                    {isExpanded ? 'Hide' : 'Details'}
-                                  </button>
-                                  {isUniAdmin && (
-                                    <>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleOpenAddRoom(room)}
-                                        className="px-2 py-1 rounded hover:bg-[#EDEAE0] text-[#57564F] hover:text-[#171717] font-medium cursor-pointer"
-                                      >
-                                        Edit
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={deletingEntityId === room.id}
-                                        onClick={async () => {
-                                          if (deletingEntityId) return;
-                                          const authUser = requireAuthUser();
-                                          if (!authUser) return;
-                                          setDeletingEntityId(room.id);
-                                          try {
-                                            await deleteClassroomBackend(authUser, room.id);
-                                            await syncWorkspaceFromSupabase(authUser);
-                                            showToast(`Deleted room ${room.code} from Supabase.`);
-                                          } catch (err) {
-                                            showError(err instanceof Error ? err.message : 'Unable to delete room.');
-                                          } finally {
-                                            setDeletingEntityId(null);
-                                          }
-                                        }}
-                                        className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                                        title="Delete room"
-                                      >
-                                        <InlineButtonLoader loading={deletingEntityId === room.id} loadingText="">
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </InlineButtonLoader>
-                                      </button>
-                                    </>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-                            {isExpanded && (
-                              <tr className="bg-[#F7F6EF]/60">
-                                <td colSpan={6} className="py-2.5 px-4 text-xs text-[#57564F]">
-                                  <span className="font-semibold text-[#171717]">Equipment &amp; Specs:</span>{' '}
-                                  {room.equipment.join(' · ') || 'Standard AV & Whiteboard'} · Accessible:{' '}
-                                  {room.isAccessible ? 'Yes' : 'No'}
-                                </td>
-                              </tr>
-                            )}
-                          </React.Fragment>
-                        );
-                      })}
-                    {filteredRooms.length === 0 && (
-                      <tr>
-                        <td colSpan={6} className="py-8 text-center text-xs text-[#77766F]">
-                          No classrooms or laboratories match your search filter.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              {renderPagination(roomPage, filteredRooms.length, setRoomPage)}
-            </div>
-
-            <div className="pt-4 border-t border-[#E4E2DA] flex justify-between">
-              <button onClick={handlePrev} className="btn-secondary text-xs">
-                <ArrowLeft className="w-4 h-4" />
-                <span>Previous</span>
-              </button>
-              <button onClick={handleNext} className="btn-primary text-xs">
-                <span>Continue to Courses</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* STEP 2: Courses (Compact Horizontal Data Table) */}
-        {activeStep === 2 && (
-          <div className="sf-card-white p-6 space-y-5">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#E4E2DA] pb-4">
-              <h2 className="font-serif-editorial text-2xl text-[#171717]">
-                Courses ({filteredCourses.length})
-              </h2>
-              <div className="flex flex-wrap items-center gap-2">
-                <button onClick={() => handleDownloadTemplate('courses')} className="btn-secondary text-xs h-9">
-                  <Download className="w-3.5 h-3.5" />
-                  <span>CSV Template</span>
-                </button>
-                <button onClick={() => handleOpenAddCourse()} className="btn-primary text-xs h-9">
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Course</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Search & Compact Filters Bar */}
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="input-group-field h-9 px-3 gap-2 flex-1 max-w-md">
-                <Search className="w-3.5 h-3.5 text-[#77766F] shrink-0" />
-                <input
-                  type="text"
-                  placeholder="Search by course code or title..."
-                  value={courseSearch}
-                  onChange={e => {
-                    setCourseSearch(e.target.value);
-                    setCoursePage(1);
-                  }}
-                  className="text-xs"
-                />
-                {courseSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setCourseSearch('')}
-                    className="text-[#77766F] hover:text-[#171717] cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={courseDeptFilter}
-                  disabled={isDeptAdmin && Boolean(authorizedDeptId)}
-                  onChange={e => {
-                    if (isDeptAdmin && authorizedDeptId) return;
-                    setCourseDeptFilter(e.target.value);
-                    setCoursePage(1);
-                  }}
-                  className="h-8 px-3 rounded-lg border border-[#E4E2DA] bg-[#F7F6EF] text-xs font-medium text-[#171717] disabled:opacity-75"
-                >
-                  {!(isDeptAdmin && authorizedDeptId) && <option value="ALL">All Departments</option>}
-                  {store.departments
-                    .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
-                    .map(d => (
-                      <option key={d.id} value={d.id}>
-                        {d.code} — {d.name}
-                      </option>
-                    ))}
-                </select>
-
-                <div className="inline-flex items-center gap-1">
-                  {(
-                    [
-                      { id: 'ALL', label: 'All Types' },
-                      { id: 'lecture', label: 'Lectures' },
-                      { id: 'lab', label: 'Labs (3h)' },
-                      { id: 'elective', label: 'Electives' }
-                    ] as const
-                  ).map(t => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => {
-                        setCourseTypeFilter(t.id);
-                        setCoursePage(1);
-                      }}
-                      className={`h-8 px-3 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                        courseTypeFilter === t.id
-                          ? 'bg-[#171717] text-white border-[#171717]'
-                          : 'bg-[#F7F6EF] text-[#57564F] border-[#E4E2DA] hover:text-[#171717]'
-                      }`}
+              {/* Active Daily Time Slots Horizontal Table */}
+              <div className="pt-4 border-t border-[#062b42]/10 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-serif-editorial text-lg text-[#062b42]">
+                      Active Academic Timings &amp; Breaks ({computedTiming.slots.length} Daily Slots)
+                    </h3>
+                    <p className="text-xs text-[#062b42]/65">
+                      {computedTiming.summaryText} · Working Days: {computedTiming.workingDays.join(', ')}
+                    </p>
+                  </div>
+                  {isUniAdmin && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => onNavigate('academic-config')}
+                      leftIcon={<Clock className="w-3.5 h-3.5" />}
                     >
-                      {t.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* Compact Horizontal Courses Table */}
-            <div className="border border-[#E4E2DA] rounded-xl overflow-hidden bg-white">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-[#F7F6EF] text-[#57564F] border-b border-[#E4E2DA]">
-                      <th className="py-3 px-4 font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (courseSortKey === 'code') setCourseSortAsc(!courseSortAsc);
-                            else {
-                              setCourseSortKey('code');
-                              setCourseSortAsc(true);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 hover:text-[#171717] cursor-pointer"
-                        >
-                          <span>Course Code &amp; Credits (1:1 Lec / 1:3 Lab)</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-3 px-4 font-semibold">Eligible Faculty / Lab Eng.</th>
-                      <th className="py-3 px-4 font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (courseSortKey === 'sections') setCourseSortAsc(!courseSortAsc);
-                            else {
-                              setCourseSortKey('sections');
-                              setCourseSortAsc(false);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 hover:text-[#171717] cursor-pointer"
-                        >
-                          <span>Sections / Cohorts</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-3 px-4 font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (courseSortKey === 'type') setCourseSortAsc(!courseSortAsc);
-                            else {
-                              setCourseSortKey('type');
-                              setCourseSortAsc(true);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 hover:text-[#171717] cursor-pointer"
-                        >
-                          <span>Format</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-3 px-4 font-semibold text-right w-32">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E4E2DA]">
-                    {filteredCourses
-                      .slice((coursePage - 1) * PAGE_SIZE, coursePage * PAGE_SIZE)
-                      .map(course => {
-                        const dept = store.departments.find(d => d.id === course.departmentId);
-                        const courseSections = store.sections.filter(s => s.courseId === course.id);
-                        const primaryInst =
-                          store.instructors.find(i => i.id === course.assignedInstructorId) ||
-                          store.instructors.find(
-                            i =>
-                              i.id ===
-                              courseSections.find(s => s.sessionType !== 'Lab')?.instructorId
-                          );
-                        const primaryLabEng =
-                          store.instructors.find(i => i.id === course.assignedLabEngineerId) ||
-                          store.instructors.find(
-                            i =>
-                              i.id ===
-                              courseSections.find(s => s.sessionType === 'Lab')?.labEngineerId
-                          );
-                        const primaryGroup =
-                          store.studentGroups.find(g => g.id === course.assignedBatchId) ||
-                          store.studentGroups.find(g => g.id === courseSections[0]?.studentGroupId);
-                        const isPureLab =
-                          course.courseType === 'lab' ||
-                          course.requiredRoomType === 'lab' ||
-                          course.code.endsWith('-L') ||
-                          ((course.labCredits ?? 0) > 0 && (course.lectureCredits ?? 0) === 0);
-                        const lecCr =
-                          course.lectureCredits ??
-                          (isPureLab ? 0 : Math.max(0, course.creditHours - (course.labCredits || 0)));
-                        const labCr =
-                          course.labCredits ??
-                          (course.labHours && course.labHours > 0
-                            ? Math.max(1, Math.round(course.labHours / 3))
-                            : isPureLab
-                              ? course.creditHours || 1
-                              : 0);
-                        const creditSplitLabel =
-                          lecCr > 0 && labCr > 0
-                            ? `${lecCr} Lec + ${labCr} Lab Cr (${lecCr}h + ${labCr * 3}h Lab)`
-                            : labCr > 0
-                              ? `${labCr} Lab Cr (${labCr * 3}h/wk Lab)`
-                              : `${course.creditHours} Lec Cr (${course.weeklyContactHours}h/wk)`;
-
-                        return (
-                          <tr key={course.id} className="hover:bg-[#F7F6EF]/70 transition-colors">
-                            <td className="py-3 px-4">
-                              <div className="flex items-baseline gap-2">
-                                <span className="font-mono-tabular font-bold text-[#171717] shrink-0">
-                                  {course.code}
-                                </span>
-                                <span className="font-semibold text-[#171717]">
-                                  {course.title}
-                                </span>
-                              </div>
-                              <div className="text-[11px] text-[#77766F] mt-0.5">
-                                {dept?.code || 'DEPT'} · {creditSplitLabel}
-                              </div>
-                            </td>
-                            <td className="py-3 px-4 text-[#171717]">
-                              {primaryInst ? (
-                                <div>
-                                  <span>
-                                    {primaryInst.name}
-                                    {course.assignedInstructorId && (
-                                      <span className="text-[10px] text-[#57564F] ml-1">(Assigned)</span>
-                                    )}
-                                  </span>
-                                  {labCr > 0 && primaryLabEng && (
-                                    <div className="text-[11px] text-[#77766F]">
-                                      Lab Eng: {primaryLabEng.name}
-                                    </div>
-                                  )}
-                                </div>
-                              ) : labCr > 0 && primaryLabEng ? (
-                                <div className="text-xs text-[#171717]">
-                                  Lab Eng: {primaryLabEng.name}
-                                </div>
-                              ) : (
-                                <span className="text-[#77766F]">Department Staff</span>
-                              )}
-                            </td>
-                            <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
-                              {primaryGroup ? (
-                                <span>
-                                  {primaryGroup.semester
-                                    ? `Sem ${primaryGroup.semester}`
-                                    : `Yr ${primaryGroup.year}`}{' '}
-                                  · {primaryGroup.code}
-                                  {courseSections.length > 1
-                                    ? ` (+${courseSections.length - 1})`
-                                    : ''}
-                                </span>
-                              ) : (
-                                <span>{courseSections.length} sections</span>
-                              )}
-                            </td>
-                            <td className="py-3 px-4">
-                              <div className="font-medium text-[#171717]">
-                                {lecCr > 0 && labCr > 0
-                                  ? 'Lecture + Lab'
-                                  : isPureLab
-                                    ? 'Lab (3h/cr)'
-                                    : 'Lecture (1h/cr)'}
-                              </div>
-                              <div className="text-[11px] text-[#77766F]">
-                                {course.isElective
-                                  ? `Elective${course.electivePoolName ? ` · ${course.electivePoolName}` : ''}`
-                                  : 'Core Curriculum'}
-                              </div>
-                            </td>
-                            <td className="py-3 px-4 text-right">
-                              <div className="inline-flex items-center justify-end gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenAddCourse(course)}
-                                  className="px-2 py-1 rounded hover:bg-[#EDEAE0] text-[#57564F] hover:text-[#171717] font-medium cursor-pointer"
-                                >
-                                  Edit
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={deletingEntityId === course.id}
-                                  onClick={async () => {
-                                    if (deletingEntityId) return;
-                                    const authUser = requireAuthUser();
-                                    if (!authUser) return;
-                                    setDeletingEntityId(course.id);
-                                    try {
-                                      await deleteCourseBackend(authUser, course.id);
-                                      await syncWorkspaceFromSupabase(authUser);
-                                      showToast(`Deleted course ${course.code} from Supabase.`);
-                                    } catch (err) {
-                                      showError(err instanceof Error ? err.message : 'Unable to delete course.');
-                                    } finally {
-                                      setDeletingEntityId(null);
-                                    }
-                                  }}
-                                  className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                                  title="Delete course"
-                                >
-                                  <InlineButtonLoader loading={deletingEntityId === course.id} loadingText="">
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </InlineButtonLoader>
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    {filteredCourses.length === 0 && (
-                      <tr>
-                        <td colSpan={5} className="py-8 text-center text-xs text-[#77766F]">
-                          No courses match your current search or filter criteria.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              {renderPagination(coursePage, filteredCourses.length, setCoursePage)}
-            </div>
-
-            <div className="pt-4 border-t border-[#E4E2DA] flex justify-between">
-              <button onClick={handlePrev} className="btn-secondary text-xs">
-                <ArrowLeft className="w-4 h-4" />
-                <span>Previous</span>
-              </button>
-              <button onClick={handleNext} className="btn-primary text-xs">
-                <span>Continue to Instructors</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* STEP 3: Instructors (Compact Horizontal Data Table) */}
-        {activeStep === 3 && (
-          <div className="sf-card-white p-6 space-y-5">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#E4E2DA] pb-4">
-              <h2 className="font-serif-editorial text-2xl text-[#171717]">
-                Instructors &amp; Lab Engineers ({filteredInstructors.length})
-              </h2>
-              <button onClick={() => handleOpenAddInstructor()} className="btn-primary text-xs h-9 self-start lg:self-auto">
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add Instructor</span>
-              </button>
-            </div>
-
-            {/* Search & Compact Filters Bar */}
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="input-group-field h-9 px-3 gap-2 flex-1 max-w-md">
-                <Search className="w-3.5 h-3.5 text-[#77766F] shrink-0" />
-                <input
-                  type="text"
-                  placeholder="Search instructor name, title, or email..."
-                  value={instSearch}
-                  onChange={e => {
-                    setInstSearch(e.target.value);
-                    setInstructorPage(1);
-                  }}
-                  className="text-xs"
-                />
-                {instSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setInstSearch('')}
-                    className="text-[#77766F] hover:text-[#171717] cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={instDeptFilter}
-                  disabled={isDeptAdmin && Boolean(authorizedDeptId)}
-                  onChange={e => {
-                    if (isDeptAdmin && authorizedDeptId) return;
-                    setInstDeptFilter(e.target.value);
-                    setInstructorPage(1);
-                  }}
-                  className="h-8 px-3 rounded-lg border border-[#E4E2DA] bg-[#F7F6EF] text-xs font-medium text-[#171717] disabled:opacity-75"
-                >
-                  {!(isDeptAdmin && authorizedDeptId) && <option value="ALL">All Departments</option>}
-                  {store.departments
-                    .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
-                    .map(d => (
-                      <option key={d.id} value={d.id}>
-                        {d.code} — {d.name}
-                      </option>
-                    ))}
-                </select>
-
-                <div className="inline-flex items-center gap-1">
-                  {(
-                    [
-                      { id: 'ALL', label: 'All Staff' },
-                      { id: 'faculty', label: 'Faculty' },
-                      { id: 'lab_engineer', label: 'Lab Engineers' }
-                    ] as const
-                  ).map(r => (
-                    <button
-                      key={r.id}
-                      type="button"
-                      onClick={() => {
-                        setInstRoleFilter(r.id);
-                        setInstructorPage(1);
-                      }}
-                      className={`h-8 px-3 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                        instRoleFilter === r.id
-                          ? 'bg-[#171717] text-white border-[#171717]'
-                          : 'bg-[#F7F6EF] text-[#57564F] border-[#E4E2DA] hover:text-[#171717]'
-                      }`}
-                    >
-                      {r.label}
-                    </button>
-                  ))}
+                      Configure Academic Timings & Calendar
+                    </Button>
+                  )}
                 </div>
 
-                <div className="inline-flex items-center gap-1">
-                  {(
-                    [
-                      { id: 'ALL', label: 'All Statuses' },
-                      { id: 'available', label: 'Available' },
-                      { id: 'restricted', label: 'Blocked Slots' }
-                    ] as const
-                  ).map(st => (
-                    <button
-                      key={st.id}
-                      type="button"
-                      onClick={() => {
-                        setInstStatusFilter(st.id);
-                        setInstructorPage(1);
-                      }}
-                      className={`h-8 px-3 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                        instStatusFilter === st.id
-                          ? 'bg-[#171717] text-white border-[#171717]'
-                          : 'bg-[#F7F6EF] text-[#57564F] border-[#E4E2DA] hover:text-[#171717]'
-                      }`}
-                    >
-                      {st.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* Compact Horizontal Instructors Table */}
-            <div className="border border-[#E4E2DA] rounded-xl overflow-hidden bg-white">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-[#F7F6EF] text-[#57564F] border-b border-[#E4E2DA]">
-                      <th className="py-3 px-4 font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (instSortKey === 'name') setInstSortAsc(!instSortAsc);
-                            else {
-                              setInstSortKey('name');
-                              setInstSortAsc(true);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 hover:text-[#171717] cursor-pointer"
-                        >
-                          <span>Staff Name &amp; Role</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-3 px-4 font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (instSortKey === 'dept') setInstSortAsc(!instSortAsc);
-                            else {
-                              setInstSortKey('dept');
-                              setInstSortAsc(true);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 hover:text-[#171717] cursor-pointer"
-                        >
-                          <span>Dept &amp; Sub-Dept</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-3 px-4 font-semibold">Qualified Subjects</th>
-                      <th className="py-3 px-4 font-semibold">Availability</th>
-                      <th className="py-3 px-4 font-semibold text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (instSortKey === 'load') setInstSortAsc(!instSortAsc);
-                            else {
-                              setInstSortKey('load');
-                              setInstSortAsc(false);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 hover:text-[#171717] cursor-pointer"
-                        >
-                          <span>Assigned Load</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-3 px-4 font-semibold text-right w-48">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E4E2DA]">
-                    {filteredInstructors
-                      .slice((instructorPage - 1) * PAGE_SIZE, instructorPage * PAGE_SIZE)
-                      .map(inst => {
-                        const dept = store.departments.find(d => d.id === inst.departmentId);
-                        const instSections = store.sections.filter(
-                          s => s.instructorId === inst.id || s.labEngineerId === inst.id
-                        );
-                        const assignedHours = instSections.reduce(
-                          (acc, s) =>
-                            acc + (s.sessionType === 'Lab' || (s.spanSlots && s.spanSlots > 1) ? 3 : 1),
-                          0
-                        );
-                        const isLabEng = inst.staffRole === 'lab_engineer';
-                        const qualifiedCodes = (inst.qualifiedCourseIds || [])
-                          .map(cid => store.courses.find(c => c.id === cid)?.code)
-                          .filter(Boolean);
-
-                        return (
-                          <tr key={inst.id} className="hover:bg-[#F7F6EF]/70 transition-colors">
-                            <td className="py-3 px-4">
-                              <div className="font-semibold text-[#171717]">
-                                {inst.name}
-                                <span className="ml-2 text-[11px] font-medium text-[#57564F]">
-                                  · {isLabEng ? 'Lab Engineer' : 'Faculty'}
-                                </span>
-                                {inst.isActive === false && (
-                                  <span className="ml-2 text-[11px] font-semibold text-[#8B1E1E]">
-                                    · Inactive
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-[11px] text-[#77766F]">
-                                {inst.staffCode ? `${inst.staffCode} · ` : ''}
-                                {inst.title || (isLabEng ? 'Lab Engineer' : 'Faculty')} · {inst.email}
-                              </div>
-                            </td>
-                            <td className="py-3 px-4 text-[#171717]">
-                              <div className="font-mono-tabular font-semibold">
-                                {dept?.code || 'DEPT'}
-                                {inst.subDepartment ? (
-                                  <span className="font-sans font-normal text-[#57564F]">
-                                    {' '}
-                                    · {inst.subDepartment}
-                                  </span>
-                                ) : null}
-                              </div>
-                              <div className="text-[11px] text-[#77766F] hidden sm:block">
-                                {dept?.name}
-                              </div>
-                            </td>
-                            <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
-                              {qualifiedCodes.length > 0 ? (
-                                <span>
-                                  {qualifiedCodes.slice(0, 3).join(', ')}
-                                  {qualifiedCodes.length > 3 ? ` +${qualifiedCodes.length - 3}` : ''}
-                                </span>
-                              ) : (
-                                <span className="font-sans text-[#77766F]">All dept subjects</span>
-                              )}
-                            </td>
-                            <td className="py-3 px-4">
-                              {inst.unavailableSlots.length === 0 ? (
-                                <span className="text-[#171717] font-medium">
-                                  Available ({inst.preferredDays.join(', ')})
-                                </span>
-                              ) : (
-                                <span className="text-[#57564F] font-mono-tabular">
-                                  {inst.unavailableSlots.length} slot(s) blocked
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-3 px-4 text-right font-mono-tabular">
-                              <span className="font-semibold text-[#171717]">
-                                {assignedHours} / {inst.maxWeeklyHours} hrs
-                              </span>
-                              <span className="text-[#77766F] ml-1.5">
-                                ({instSections.length} sec)
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 text-right">
-                              <div className="inline-flex items-center justify-end gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedInstructorForGrid(inst)}
-                                  className="px-2.5 py-1 rounded bg-[#F7F6EF] hover:bg-[#EDEAE0] border border-[#E4E2DA] text-[#171717] font-medium cursor-pointer"
-                                >
-                                  Availability
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenAddInstructor(inst)}
-                                  className="px-2 py-1 rounded hover:bg-[#EDEAE0] text-[#57564F] hover:text-[#171717] font-medium cursor-pointer"
-                                >
-                                  Edit
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={deletingEntityId === inst.id}
-                                  onClick={async () => {
-                                    if (deletingEntityId) return;
-                                    const authUser = requireAuthUser();
-                                    if (!authUser) return;
-                                    setDeletingEntityId(inst.id);
-                                    try {
-                                      await deleteInstructorBackend(authUser, inst.id);
-                                      await syncWorkspaceFromSupabase(authUser);
-                                      showToast(`Removed instructor ${inst.name} from Supabase.`);
-                                    } catch (err) {
-                                      showError(err instanceof Error ? err.message : 'Unable to delete instructor.');
-                                    } finally {
-                                      setDeletingEntityId(null);
-                                    }
-                                  }}
-                                  className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                                  title="Delete instructor"
-                                >
-                                  <InlineButtonLoader loading={deletingEntityId === inst.id} loadingText="">
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </InlineButtonLoader>
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    {filteredInstructors.length === 0 && (
-                      <tr>
-                        <td colSpan={5} className="py-8 text-center text-xs text-[#77766F]">
-                          No instructors match your search or filter criteria.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              {renderPagination(instructorPage, filteredInstructors.length, setInstructorPage)}
-            </div>
-
-            <div className="pt-4 border-t border-[#E4E2DA] flex justify-between">
-              <button onClick={handlePrev} className="btn-secondary text-xs">
-                <ArrowLeft className="w-4 h-4" />
-                <span>Previous</span>
-              </button>
-              <button onClick={handleNext} className="btn-primary text-xs">
-                <span>Continue to Batches &amp; Sections</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* STEP 4: Batches and Sections (Compact Horizontal Data Table) */}
-        {activeStep === 4 && (
-          <div className="sf-card-white p-6 space-y-5">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#E4E2DA] pb-4">
-              <h2 className="font-serif-editorial text-2xl text-[#171717]">
-                Batches, Fields &amp; Sections ({filteredGroups.length})
-              </h2>
-              <div className="flex flex-wrap items-center gap-2">
-                <button onClick={() => handleOpenAddGroup()} className="btn-primary text-xs h-9">
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Batch / Sections</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Search & Compact Filters Bar */}
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="input-group-field h-9 px-3 gap-2 flex-1 max-w-md">
-                <Search className="w-3.5 h-3.5 text-[#77766F] shrink-0" />
-                <input
-                  type="text"
-                  placeholder="Search by batch (2K24), field (BSCS), or section (A, B, C)..."
-                  value={groupSearch}
-                  onChange={e => {
-                    setGroupSearch(e.target.value);
-                    setGroupPage(1);
-                  }}
-                  className="text-xs"
-                />
-                {groupSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setGroupSearch('')}
-                    className="text-[#77766F] hover:text-[#171717] cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={groupBatchFilter}
-                  onChange={e => {
-                    setGroupBatchFilter(e.target.value);
-                    setGroupPage(1);
-                  }}
-                  className="h-8 px-3 rounded-lg border border-[#E4E2DA] bg-[#F7F6EF] text-xs font-medium text-[#171717]"
-                >
-                  <option value="ALL">All Batches</option>
-                  {availableBatchCodes.map(b => (
-                    <option key={b} value={b}>
-                      Batch {b}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  value={groupDeptFilter}
-                  disabled={isDeptAdmin && Boolean(authorizedDeptId)}
-                  onChange={e => {
-                    if (isDeptAdmin && authorizedDeptId) return;
-                    setGroupDeptFilter(e.target.value);
-                    setGroupPage(1);
-                  }}
-                  className="h-8 px-3 rounded-lg border border-[#E4E2DA] bg-[#F7F6EF] text-xs font-medium text-[#171717] disabled:opacity-75"
-                >
-                  {!(isDeptAdmin && authorizedDeptId) && <option value="ALL">All Fields / Depts</option>}
-                  {store.departments
-                    .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
-                    .map(d => (
-                      <option key={d.id} value={d.code}>
-                        {d.code} — {d.name}
-                      </option>
-                    ))}
-                </select>
-
-                <select
-                  value={groupYearFilter}
-                  onChange={e => {
-                    setGroupYearFilter(e.target.value);
-                    setGroupPage(1);
-                  }}
-                  className="h-8 px-3 rounded-lg border border-[#E4E2DA] bg-[#F7F6EF] text-xs font-medium text-[#171717]"
-                >
-                  <option value="ALL">All Cohort Years</option>
-                  <option value="1">Year 1 (Freshman)</option>
-                  <option value="2">Year 2 (Sophomore)</option>
-                  <option value="3">Year 3 (Junior)</option>
-                  <option value="4">Year 4 (Senior)</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Compact Horizontal Batches & Sections Table */}
-            <div className="border border-[#E4E2DA] rounded-xl overflow-hidden bg-white">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-[#F7F6EF] text-[#57564F] border-b border-[#E4E2DA]">
-                      <th className="py-3 px-4 font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (groupSortKey === 'code') setGroupSortAsc(!groupSortAsc);
-                            else {
-                              setGroupSortKey('code');
-                              setGroupSortAsc(true);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 hover:text-[#171717] cursor-pointer"
-                        >
-                          <span>Batch &amp; Year</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-3 px-4 font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (groupSortKey === 'dept') setGroupSortAsc(!groupSortAsc);
-                            else {
-                              setGroupSortKey('dept');
-                              setGroupSortAsc(true);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 hover:text-[#171717] cursor-pointer"
-                        >
-                          <span>Field / Dept</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-3 px-4 font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (groupSortKey === 'semester') setGroupSortAsc(!groupSortAsc);
-                            else {
-                              setGroupSortKey('semester');
-                              setGroupSortAsc(true);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 hover:text-[#171717] cursor-pointer"
-                        >
-                          <span>Semester</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-3 px-4 font-semibold">Section</th>
-                      <th className="py-3 px-4 font-semibold text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (groupSortKey === 'size') setGroupSortAsc(!groupSortAsc);
-                            else {
-                              setGroupSortKey('size');
-                              setGroupSortAsc(false);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 hover:text-[#171717] cursor-pointer"
-                        >
-                          <span>Student Count</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-3 px-4 font-semibold text-right w-40">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E4E2DA]">
-                    {filteredGroups
-                      .slice((groupPage - 1) * PAGE_SIZE, groupPage * PAGE_SIZE)
-                      .map(grp => {
-                        const prog = store.programs.find(p => p.id === grp.programId);
-                        const dept = store.departments.find(d => d.id === prog?.departmentId);
-                        const parts = grp.code.split('-');
-                        const batchPrefix = grp.batchCode || parts[0] || `Year ${grp.year}`;
-                        const deptCode = grp.departmentCode || dept?.code || parts[1] || 'ACAD';
-                        const sectionSuffix = grp.section || parts[2] || 'A';
-                        const semLabel = grp.semester
-                          ? `Semester ${grp.semester}`
-                          : `Semester ${Math.max(1, grp.year * 2 - 1)}`;
-                        const secCount = store.sections.filter(
-                          s => s.studentGroupId === grp.id || s.sharedGroupIds?.includes(grp.id)
-                        ).length;
-                        const enrolledElectives = (grp.sharedCourseIds || [])
-                          .map(cid => store.courses.find(c => c.id === cid)?.code)
-                          .filter(Boolean);
-
-                        return (
-                          <tr key={grp.id} className="hover:bg-[#F7F6EF]/70 transition-colors">
-                            <td className="py-3 px-4">
-                              <div className="font-mono-tabular font-bold text-[#171717]">
-                                {batchPrefix} · Year {grp.year}
-                              </div>
-                              <div className="text-[11px] text-[#77766F]">
-                                {grp.name}
-                                {enrolledElectives.length > 0
-                                  ? ` · Electives: ${enrolledElectives.join(', ')}`
-                                  : ''}
-                              </div>
-                            </td>
-                            <td className="py-3 px-4 text-[#171717]">
-                              <span className="font-mono-tabular font-semibold mr-1.5">
-                                {deptCode}
-                              </span>
-                              <span className="text-[#77766F] hidden md:inline">
-                                {dept?.name}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
-                              {semLabel}
-                            </td>
-                            <td className="py-3 px-4 font-mono-tabular">
-                              <span className="font-bold text-[#171717]">
-                                Section {sectionSuffix}
-                              </span>
-                              <span className="text-[#77766F] ml-1.5">({grp.code})</span>
-                            </td>
-                            <td className="py-3 px-4 text-right font-mono-tabular">
-                              <span className="font-semibold text-[#171717]">
-                                {grp.size}
-                              </span>
-                              <span className="text-[#77766F] ml-1">
-                                ({secCount} sec{enrolledElectives.length > 0 ? ` · ${enrolledElectives.length} elec` : ''})
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 text-right">
-                              <div className="inline-flex items-center justify-end gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => selectStep(5)}
-                                  className="px-2 py-1 rounded hover:bg-[#EDEAE0] text-[#171717] font-medium cursor-pointer"
-                                >
-                                  Sections
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenAddGroup(grp)}
-                                  className="px-2 py-1 rounded hover:bg-[#EDEAE0] text-[#57564F] hover:text-[#171717] font-medium cursor-pointer"
-                                >
-                                  Edit
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={deletingEntityId === grp.id}
-                                  onClick={async () => {
-                                    if (deletingEntityId) return;
-                                    const authUser = requireAuthUser();
-                                    if (!authUser) return;
-                                    setDeletingEntityId(grp.id);
-                                    try {
-                                      await deleteBatchBackend(authUser, grp.id);
-                                      await syncWorkspaceFromSupabase(authUser);
-                                      showToast(`Deleted batch section ${grp.code} from Supabase.`);
-                                    } catch (err) {
-                                      showError(err instanceof Error ? err.message : 'Unable to delete section.');
-                                    } finally {
-                                      setDeletingEntityId(null);
-                                    }
-                                  }}
-                                  className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                                  title="Delete section"
-                                >
-                                  <InlineButtonLoader loading={deletingEntityId === grp.id} loadingText="">
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </InlineButtonLoader>
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    {filteredGroups.length === 0 && (
-                      <tr>
-                        <td colSpan={6} className="py-8 text-center text-xs text-[#77766F]">
-                          No batches or sections match your search filter.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              {renderPagination(groupPage, filteredGroups.length, setGroupPage)}
-            </div>
-
-            {/* Registered Students Directory (GET /api/students) */}
-            <div className="pt-4 border-t border-[#E4E2DA] space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="font-serif-editorial text-lg text-[#171717]">
-                  Enrolled Student &amp; BR Accounts ({registeredStudents.length})
-                </h3>
-                <span className="text-xs text-[#77766F] font-mono-tabular">
-                  {loadingStudents ? 'Loading directory...' : 'Synced from Supabase users'}
-                </span>
-              </div>
-
-              {loadingStudents && registeredStudents.length === 0 ? (
-                <TableSkeleton rows={5} columns={5} showToolbar={false} />
-              ) : registeredStudents.length > 0 && (
-                <div className="border border-[#E4E2DA] rounded-xl overflow-hidden bg-white">
-                  <div className="overflow-x-auto max-h-56">
-                    <table className="w-full text-left text-xs border-collapse">
-                      <thead className="bg-[#F7F6EF] text-[#57564F] border-b border-[#E4E2DA]">
-                        <tr>
-                          <th className="py-2 px-4 font-semibold">Student Name</th>
-                          <th className="py-2 px-4 font-semibold">Email</th>
-                          <th className="py-2 px-4 font-semibold">Reg. Number</th>
-                          <th className="py-2 px-4 font-semibold">Section</th>
-                          <th className="py-2 px-4 font-semibold">Role</th>
+                <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                          <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Slot</th>
+                          <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Time Period</th>
+                          <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Session Window</th>
+                          <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Transition Break</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[#E4E2DA]">
-                        {registeredStudents.slice(0, 12).map(st => (
-                          <tr key={st.id} className="hover:bg-[#F7F6EF]/60">
-                            <td className="py-2 px-4 font-medium text-[#171717]">{st.name}</td>
-                            <td className="py-2 px-4 text-[#57564F]">{st.email}</td>
-                            <td className="py-2 px-4 font-mono-tabular text-[#57564F]">
-                              {st.registration_number || '—'}
+                      <tbody className="divide-y divide-[#062b42]/8">
+                        {computedTiming.slots.map(slot => (
+                          <tr key={slot.slotNumber} className="hover:bg-[#fcf7f1]">
+                            <td className="py-2.5 px-4 font-mono-tabular font-semibold text-[#062b42]">
+                              Slot {slot.slotNumber}
                             </td>
-                            <td className="py-2 px-4 font-mono-tabular text-[#57564F]">
-                              {st.section || '—'}
+                            <td className="py-2.5 px-4 font-mono-tabular text-[#062b42]">
+                              {slot.period}
                             </td>
-                            <td className="py-2 px-4 uppercase font-mono-tabular text-[11px] font-semibold text-[#171717]">
-                              {st.role}
+                            <td className="py-2.5 px-4 text-[#062b42]/75">
+                              {(slot.startMinutes ?? 540) < 780 ? (
+                                <Badge tone="cyan">Morning Session</Badge>
+                              ) : (
+                                <Badge tone="violet">Afternoon Session</Badge>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 font-mono-tabular text-[#062b42]/65">
+                              {computedTiming.shortBreakEnabled && computedTiming.shortBreakMinutes > 0
+                                ? slot.shortBreak
+                                : 'None'}
                             </td>
                           </tr>
                         ))}
@@ -2993,353 +1656,1675 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     </table>
                   </div>
                 </div>
-              )}
+              </div>
             </div>
+          </Card>
+        )}
 
-            <div className="pt-4 border-t border-[#E4E2DA] flex justify-between">
-              <button onClick={handlePrev} className="btn-secondary text-xs">
-                <ArrowLeft className="w-4 h-4" />
-                <span>Previous</span>
-              </button>
-              <button onClick={handleNext} className="btn-primary text-xs">
-                <span>Continue to Course Sections</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
+        {/* STEP 1: Classrooms and Laboratories (Compact Horizontal Data Table) */}
+        {activeStep === 1 && (
+          <Card
+            title={`Classrooms and Laboratories (${filteredRooms.length})`}
+            subtitle="Teaching rooms, laboratory spaces, capacities, and availability telemetry."
+            action={
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => handleDownloadTemplate('rooms')}
+                  leftIcon={<Download className="w-3.5 h-3.5" />}
+                >
+                  CSV Template
+                </Button>
+                {isUniAdmin && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => handleOpenAddRoom()}
+                    leftIcon={<Plus className="w-3.5 h-3.5" />}
+                  >
+                    Add Classroom / Lab
+                  </Button>
+                )}
+              </div>
+            }
+            footer={
+              <div className="flex justify-between">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handlePrev}
+                  leftIcon={<ArrowLeft className="w-4 h-4" />}
+                >
+                  Previous
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={handleNext}
+                  rightIcon={<ArrowRight className="w-4 h-4" />}
+                >
+                  Continue to Courses
+                </Button>
+              </div>
+            }
+          >
+            <div className="space-y-5">
+              {/* Search & Compact Filters Bar */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <SearchInput
+                  size="sm"
+                  placeholder="Search by room code, building, or equipment..."
+                  value={roomSearch}
+                  onValueChange={val => {
+                    setRoomSearch(val);
+                    setRoomPage(1);
+                  }}
+                  className="flex-1 max-w-md"
+                />
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'ALL', label: `All Spaces (${store.rooms.length})` },
+                      {
+                        id: 'lecture',
+                        label: `Classrooms (${store.rooms.filter(r => r.type === 'lecture').length})`
+                      },
+                      {
+                        id: 'lab',
+                        label: `Laboratories (${store.rooms.filter(r => r.type === 'lab').length})`
+                      },
+                      {
+                        id: 'seminar',
+                        label: `Seminar (${store.rooms.filter(r => r.type === 'seminar').length})`
+                      }
+                    ] as const
+                  ).map(f => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => {
+                        setRoomTypeFilter(f.id as 'ALL' | RoomType);
+                        setRoomPage(1);
+                      }}
+                      className={`h-8 px-3.5 rounded-full text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap ${
+                        roomTypeFilter === f.id
+                          ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42] shadow-[0_4px_12px_-6px_rgba(6,43,66,0.45)]'
+                          : 'bg-[#fcf7f1] text-[#062b42]/75 border-[#062b42]/15 hover:border-[#062b42]/35 hover:text-[#062b42]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Compact Horizontal Rooms & Labs Table */}
+              <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (roomSortKey === 'code') setRoomSortAsc(!roomSortAsc);
+                              else {
+                                setRoomSortKey('code');
+                                setRoomSortAsc(true);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 hover:text-[#062b42] cursor-pointer"
+                          >
+                            <span>Room / Laboratory</span>
+                            <ArrowUpDown className="w-3 h-3" />
+                          </button>
+                        </th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (roomSortKey === 'building') setRoomSortAsc(!roomSortAsc);
+                              else {
+                                setRoomSortKey('building');
+                                setRoomSortAsc(true);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 hover:text-[#062b42] cursor-pointer"
+                          >
+                            <span>Building / Location</span>
+                            <ArrowUpDown className="w-3 h-3" />
+                          </button>
+                        </th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (roomSortKey === 'capacity') setRoomSortAsc(!roomSortAsc);
+                              else {
+                                setRoomSortKey('capacity');
+                                setRoomSortAsc(false);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 hover:text-[#062b42] cursor-pointer"
+                          >
+                            <span>Capacity</span>
+                            <ArrowUpDown className="w-3 h-3" />
+                          </button>
+                        </th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (roomSortKey === 'type') setRoomSortAsc(!roomSortAsc);
+                              else {
+                                setRoomSortKey('type');
+                                setRoomSortAsc(true);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 hover:text-[#062b42] cursor-pointer"
+                          >
+                            <span>Room Type</span>
+                            <ArrowUpDown className="w-3 h-3" />
+                          </button>
+                        </th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Availability Status</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-40">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#062b42]/8">
+                      {filteredRooms
+                        .slice((roomPage - 1) * PAGE_SIZE, roomPage * PAGE_SIZE)
+                        .map(room => {
+                          const assignedCount = store.sections.filter(
+                            s => s.assignedSlot?.roomId === room.id
+                          ).length;
+                          const isExpanded = expandedRowId === room.id;
+
+                          return (
+                            <React.Fragment key={room.id}>
+                              <tr className="hover:bg-[#fcf7f1] transition-colors">
+                                <td className="py-3 px-4 font-mono-tabular font-bold text-[#062b42]">
+                                  {room.code}
+                                </td>
+                                <td className="py-3 px-4 text-[#062b42] font-medium">
+                                  {room.name}
+                                </td>
+                                <td className="py-3 px-4 text-right font-mono-tabular font-semibold text-[#062b42]">
+                                  {room.capacity} seats
+                                </td>
+                                <td className="py-3 px-4 capitalize text-[#062b42]/75">
+                                  <div>
+                                    <Badge tone={room.type === 'lab' ? 'violet' : room.type === 'seminar' ? 'cyan' : 'neutral'}>
+                                      {room.type === 'lab'
+                                        ? 'Laboratory'
+                                        : room.type === 'lecture'
+                                        ? 'Classroom / Lecture'
+                                        : room.type}
+                                    </Badge>
+                                  </div>
+                                  {room.type === 'lab' && room.assignedLabEngineerId && (
+                                    <div className="text-[11px] text-[#062b42]/60 normal-case mt-1">
+                                      Eng: {store.instructors.find(i => i.id === room.assignedLabEngineerId)?.name || 'Assigned'}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-3 px-4">
+                                  <Badge tone={room.isAvailable !== false ? 'success' : 'warning'} dot>
+                                    {room.isAvailable !== false ? 'Available' : 'Maintenance'}
+                                  </Badge>
+                                  <span className="text-[#062b42]/60 font-mono-tabular ml-2">
+                                    {assignedCount} {assignedCount === 1 ? 'session' : 'sessions'}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-4 text-right">
+                                  <div className="inline-flex items-center justify-end gap-1.5">
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      onClick={() =>
+                                        setExpandedRowId(isExpanded ? null : room.id)
+                                      }
+                                    >
+                                      {isExpanded ? 'Hide' : 'Details'}
+                                    </Button>
+                                    {isUniAdmin && (
+                                      <>
+                                        <Button
+                                          variant="ghost"
+                                          size="xs"
+                                          onClick={() => handleOpenAddRoom(room)}
+                                        >
+                                          Edit
+                                        </Button>
+                                        <IconButton
+                                          aria-label={`Delete room ${room.code}`}
+                                          variant="destructive"
+                                          size="sm"
+                                          loading={deletingEntityId === room.id}
+                                          onClick={async () => {
+                                            if (deletingEntityId) return;
+                                            const authUser = requireAuthUser();
+                                            if (!authUser) return;
+                                            setDeletingEntityId(room.id);
+                                            try {
+                                              await deleteClassroomBackend(authUser, room.id);
+                                              await syncWorkspaceFromSupabase(authUser);
+                                              showToast(`Deleted room ${room.code} from Supabase.`);
+                                            } catch (err) {
+                                              showError(err instanceof Error ? err.message : 'Unable to delete room.');
+                                            } finally {
+                                              setDeletingEntityId(null);
+                                            }
+                                          }}
+                                          icon={<Trash2 className="w-3.5 h-3.5" />}
+                                          title="Delete room"
+                                        />
+                                      </>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                              {isExpanded && (
+                                <tr className="bg-[#fcf7f1]">
+                                  <td colSpan={6} className="py-2.5 px-4 text-xs text-[#062b42]/75">
+                                    <span className="font-semibold text-[#062b42]">Equipment &amp; Specs:</span>{' '}
+                                    {room.equipment.join(' · ') || 'Standard AV & Whiteboard'} · Accessible:{' '}
+                                    {room.isAccessible ? 'Yes' : 'No'}
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      {filteredRooms.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="p-6">
+                            <EmptyState
+                              icon={<DoorOpen className="w-5 h-5" />}
+                              title="No rooms match your filter"
+                              description="Adjust the space filter or search query to view available classrooms and labs."
+                            />
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {renderPagination(roomPage, filteredRooms.length, setRoomPage)}
+              </div>
             </div>
-          </div>
+          </Card>
+        )}
+
+        {/* STEP 2: Courses (Compact Horizontal Data Table) */}
+        {activeStep === 2 && (
+          <Card
+            title={`Courses (${filteredCourses.length})`}
+            subtitle="Curriculum catalog with 1:1 lecture and 1:3 lab contact-hour ratios."
+            action={
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => handleDownloadTemplate('courses')}
+                  leftIcon={<Download className="w-3.5 h-3.5" />}
+                >
+                  CSV Template
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => handleOpenAddCourse()}
+                  leftIcon={<Plus className="w-3.5 h-3.5" />}
+                >
+                  Add Course
+                </Button>
+              </div>
+            }
+            footer={
+              <div className="flex justify-between">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handlePrev}
+                  leftIcon={<ArrowLeft className="w-4 h-4" />}
+                >
+                  Previous
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={handleNext}
+                  rightIcon={<ArrowRight className="w-4 h-4" />}
+                >
+                  Continue to Instructors
+                </Button>
+              </div>
+            }
+          >
+            <div className="space-y-5">
+              {/* Search & Compact Filters Bar */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <SearchInput
+                  size="sm"
+                  placeholder="Search by course code or title..."
+                  value={courseSearch}
+                  onValueChange={val => {
+                    setCourseSearch(val);
+                    setCoursePage(1);
+                  }}
+                  className="flex-1 max-w-md"
+                />
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select
+                    size="sm"
+                    value={courseDeptFilter}
+                    disabled={isDeptAdmin && Boolean(authorizedDeptId)}
+                    onChange={e => {
+                      if (isDeptAdmin && authorizedDeptId) return;
+                      setCourseDeptFilter(e.target.value);
+                      setCoursePage(1);
+                    }}
+                    className="w-48"
+                  >
+                    {!(isDeptAdmin && authorizedDeptId) && <option value="ALL">All Departments</option>}
+                    {store.departments
+                      .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                      .map(d => (
+                        <option key={d.id} value={d.id}>
+                          {d.code} — {d.name}
+                        </option>
+                      ))}
+                  </Select>
+
+                  <div className="inline-flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'ALL', label: 'All Types' },
+                        { id: 'lecture', label: 'Lectures' },
+                        { id: 'lab', label: 'Labs (3h)' },
+                        { id: 'elective', label: 'Electives' }
+                      ] as const
+                    ).map(t => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => {
+                          setCourseTypeFilter(t.id);
+                          setCoursePage(1);
+                        }}
+                        className={`h-8 px-3.5 rounded-full text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap ${
+                          courseTypeFilter === t.id
+                            ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42] shadow-[0_4px_12px_-6px_rgba(6,43,66,0.45)]'
+                            : 'bg-[#fcf7f1] text-[#062b42]/75 border-[#062b42]/15 hover:border-[#062b42]/35 hover:text-[#062b42]'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Compact Horizontal Courses Table */}
+              <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (courseSortKey === 'code') setCourseSortAsc(!courseSortAsc);
+                              else {
+                                setCourseSortKey('code');
+                                setCourseSortAsc(true);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 hover:text-[#062b42] cursor-pointer"
+                          >
+                            <span>Course Code &amp; Credits (1:1 Lec / 1:3 Lab)</span>
+                            <ArrowUpDown className="w-3 h-3" />
+                          </button>
+                        </th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Eligible Faculty / Lab Eng.</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (courseSortKey === 'sections') setCourseSortAsc(!courseSortAsc);
+                              else {
+                                setCourseSortKey('sections');
+                                setCourseSortAsc(false);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 hover:text-[#062b42] cursor-pointer"
+                          >
+                            <span>Sections / Cohorts</span>
+                            <ArrowUpDown className="w-3 h-3" />
+                          </button>
+                        </th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (courseSortKey === 'type') setCourseSortAsc(!courseSortAsc);
+                              else {
+                                setCourseSortKey('type');
+                                setCourseSortAsc(true);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 hover:text-[#062b42] cursor-pointer"
+                          >
+                            <span>Format</span>
+                            <ArrowUpDown className="w-3 h-3" />
+                          </button>
+                        </th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-32">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#062b42]/8">
+                      {filteredCourses
+                        .slice((coursePage - 1) * PAGE_SIZE, coursePage * PAGE_SIZE)
+                        .map(course => {
+                          const dept = store.departments.find(d => d.id === course.departmentId);
+                          const courseSections = store.sections.filter(s => s.courseId === course.id);
+                          const primaryInst =
+                            store.instructors.find(i => i.id === course.assignedInstructorId) ||
+                            store.instructors.find(
+                              i =>
+                                i.id ===
+                                courseSections.find(s => s.sessionType !== 'Lab')?.instructorId
+                            );
+                          const primaryLabEng =
+                            store.instructors.find(i => i.id === course.assignedLabEngineerId) ||
+                            store.instructors.find(
+                              i =>
+                                i.id ===
+                                courseSections.find(s => s.sessionType === 'Lab')?.labEngineerId
+                            );
+                          const primaryGroup =
+                            store.studentGroups.find(g => g.id === course.assignedBatchId) ||
+                            store.studentGroups.find(g => g.id === courseSections[0]?.studentGroupId);
+                          const isPureLab =
+                            course.courseType === 'lab' ||
+                            course.requiredRoomType === 'lab' ||
+                            course.code.endsWith('-L') ||
+                            ((course.labCredits ?? 0) > 0 && (course.lectureCredits ?? 0) === 0);
+                          const lecCr =
+                            course.lectureCredits ??
+                            (isPureLab ? 0 : Math.max(0, course.creditHours - (course.labCredits || 0)));
+                          const labCr =
+                            course.labCredits ??
+                            (course.labHours && course.labHours > 0
+                              ? Math.max(1, Math.round(course.labHours / 3))
+                              : isPureLab
+                                ? course.creditHours || 1
+                                : 0);
+                          const creditSplitLabel =
+                            lecCr > 0 && labCr > 0
+                              ? `${lecCr} Lec + ${labCr} Lab Cr (${lecCr}h + ${labCr * 3}h Lab)`
+                              : labCr > 0
+                                ? `${labCr} Lab Cr (${labCr * 3}h/wk Lab)`
+                                : `${course.creditHours} Lec Cr (${course.weeklyContactHours}h/wk)`;
+
+                          return (
+                            <tr key={course.id} className="hover:bg-[#fcf7f1] transition-colors">
+                              <td className="py-3 px-4">
+                                <div className="flex items-baseline gap-2">
+                                  <span className="font-mono-tabular font-bold text-[#062b42] shrink-0">
+                                    {course.code}
+                                  </span>
+                                  <span className="font-semibold text-[#062b42]">
+                                    {course.title}
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-[#062b42]/60 mt-0.5">
+                                  {dept?.code || 'DEPT'} · {creditSplitLabel}
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 text-[#062b42]">
+                                {primaryInst ? (
+                                  <div>
+                                    <span>
+                                      {primaryInst.name}
+                                      {course.assignedInstructorId && (
+                                        <span className="text-[10px] text-[#062b42]/60 ml-1">(Assigned)</span>
+                                      )}
+                                    </span>
+                                    {labCr > 0 && primaryLabEng && (
+                                      <div className="text-[11px] text-[#062b42]/60">
+                                        Lab Eng: {primaryLabEng.name}
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : labCr > 0 && primaryLabEng ? (
+                                  <div className="text-xs text-[#062b42]">
+                                    Lab Eng: {primaryLabEng.name}
+                                  </div>
+                                ) : (
+                                  <span className="text-[#062b42]/55">Department Staff</span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 font-mono-tabular text-[#062b42]/75">
+                                {primaryGroup ? (
+                                  <span>
+                                    {primaryGroup.semester
+                                      ? `Sem ${primaryGroup.semester}`
+                                      : `Yr ${primaryGroup.year}`}{' '}
+                                    · {primaryGroup.code}
+                                    {courseSections.length > 1
+                                      ? ` (+${courseSections.length - 1})`
+                                      : ''}
+                                  </span>
+                                ) : (
+                                  <span>{courseSections.length} sections</span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4">
+                                <div className="flex items-center gap-1.5">
+                                  <Badge tone={lecCr > 0 && labCr > 0 ? 'orange' : isPureLab ? 'violet' : 'cyan'}>
+                                    {lecCr > 0 && labCr > 0
+                                      ? 'Lecture + Lab'
+                                      : isPureLab
+                                        ? 'Lab (3h/cr)'
+                                        : 'Lecture (1h/cr)'}
+                                  </Badge>
+                                </div>
+                                <div className="text-[11px] text-[#062b42]/60 mt-1">
+                                  {course.isElective
+                                    ? `Elective${course.electivePoolName ? ` · ${course.electivePoolName}` : ''}`
+                                    : 'Core Curriculum'}
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 text-right">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => handleOpenAddCourse(course)}
+                                  >
+                                    Edit
+                                  </Button>
+                                  <IconButton
+                                    aria-label={`Delete course ${course.code}`}
+                                    variant="destructive"
+                                    size="sm"
+                                    loading={deletingEntityId === course.id}
+                                    onClick={async () => {
+                                      if (deletingEntityId) return;
+                                      const authUser = requireAuthUser();
+                                      if (!authUser) return;
+                                      setDeletingEntityId(course.id);
+                                      try {
+                                        await deleteCourseBackend(authUser, course.id);
+                                        await syncWorkspaceFromSupabase(authUser);
+                                        showToast(`Deleted course ${course.code} from Supabase.`);
+                                      } catch (err) {
+                                        showError(err instanceof Error ? err.message : 'Unable to delete course.');
+                                      } finally {
+                                        setDeletingEntityId(null);
+                                      }
+                                    }}
+                                    icon={<Trash2 className="w-3.5 h-3.5" />}
+                                    title="Delete course"
+                                  />
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      {filteredCourses.length === 0 && (
+                        <tr>
+                          <td colSpan={5} className="p-6">
+                            <EmptyState
+                              icon={<BookOpen className="w-5 h-5" />}
+                              title="No courses match your filter"
+                              description="Try adjusting the department selector, format filter, or search text."
+                            />
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {renderPagination(coursePage, filteredCourses.length, setCoursePage)}
+              </div>
+            </div>
+          </Card>
+        )}
+
+        {/* STEP 3: Instructors (Compact Horizontal Data Table) */}
+        {activeStep === 3 && (
+          <Card
+            title={`Instructors & Lab Engineers (${filteredInstructors.length})`}
+            subtitle="Teaching load quotas, subject qualifications, and slot-level availability matrices."
+            action={
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => handleOpenAddInstructor()}
+                leftIcon={<Plus className="w-3.5 h-3.5" />}
+              >
+                Add Instructor
+              </Button>
+            }
+            footer={
+              <div className="flex justify-between">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handlePrev}
+                  leftIcon={<ArrowLeft className="w-4 h-4" />}
+                >
+                  Previous
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={handleNext}
+                  rightIcon={<ArrowRight className="w-4 h-4" />}
+                >
+                  Continue to Batches & Sections
+                </Button>
+              </div>
+            }
+          >
+            <div className="space-y-5">
+              {/* Search & Compact Filters Bar */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <SearchInput
+                  size="sm"
+                  placeholder="Search instructor name, title, or email..."
+                  value={instSearch}
+                  onValueChange={val => {
+                    setInstSearch(val);
+                    setInstructorPage(1);
+                  }}
+                  className="flex-1 max-w-md"
+                />
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select
+                    size="sm"
+                    value={instDeptFilter}
+                    disabled={isDeptAdmin && Boolean(authorizedDeptId)}
+                    onChange={e => {
+                      if (isDeptAdmin && authorizedDeptId) return;
+                      setInstDeptFilter(e.target.value);
+                      setInstructorPage(1);
+                    }}
+                    className="w-48"
+                  >
+                    {!(isDeptAdmin && authorizedDeptId) && <option value="ALL">All Departments</option>}
+                    {store.departments
+                      .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                      .map(d => (
+                        <option key={d.id} value={d.id}>
+                          {d.code} — {d.name}
+                        </option>
+                      ))}
+                  </Select>
+
+                  <div className="inline-flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'ALL', label: 'All Staff' },
+                        { id: 'faculty', label: 'Faculty' },
+                        { id: 'lab_engineer', label: 'Lab Engineers' }
+                      ] as const
+                    ).map(r => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => {
+                          setInstRoleFilter(r.id);
+                          setInstructorPage(1);
+                        }}
+                        className={`h-8 px-3.5 rounded-full text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap ${
+                          instRoleFilter === r.id
+                            ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42] shadow-[0_4px_12px_-6px_rgba(6,43,66,0.45)]'
+                            : 'bg-[#fcf7f1] text-[#062b42]/75 border-[#062b42]/15 hover:border-[#062b42]/35 hover:text-[#062b42]'
+                        }`}
+                      >
+                        {r.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="inline-flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'ALL', label: 'All Statuses' },
+                        { id: 'available', label: 'Available' },
+                        { id: 'restricted', label: 'Blocked Slots' }
+                      ] as const
+                    ).map(st => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => {
+                          setInstStatusFilter(st.id);
+                          setInstructorPage(1);
+                        }}
+                        className={`h-8 px-3.5 rounded-full text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap ${
+                          instStatusFilter === st.id
+                            ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42] shadow-[0_4px_12px_-6px_rgba(6,43,66,0.45)]'
+                            : 'bg-[#fcf7f1] text-[#062b42]/75 border-[#062b42]/15 hover:border-[#062b42]/35 hover:text-[#062b42]'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Compact Horizontal Instructors Table */}
+              <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (instSortKey === 'name') setInstSortAsc(!instSortAsc);
+                              else {
+                                setInstSortKey('name');
+                                setInstSortAsc(true);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 hover:text-[#062b42] cursor-pointer"
+                          >
+                            <span>Staff Name &amp; Role</span>
+                            <ArrowUpDown className="w-3 h-3" />
+                          </button>
+                        </th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (instSortKey === 'dept') setInstSortAsc(!instSortAsc);
+                              else {
+                                setInstSortKey('dept');
+                                setInstSortAsc(true);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 hover:text-[#062b42] cursor-pointer"
+                          >
+                            <span>Dept &amp; Sub-Dept</span>
+                            <ArrowUpDown className="w-3 h-3" />
+                          </button>
+                        </th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Qualified Subjects</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Availability</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (instSortKey === 'load') setInstSortAsc(!instSortAsc);
+                              else {
+                                setInstSortKey('load');
+                                setInstSortAsc(false);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 hover:text-[#062b42] cursor-pointer"
+                          >
+                            <span>Assigned Load</span>
+                            <ArrowUpDown className="w-3 h-3" />
+                          </button>
+                        </th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-52">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#062b42]/8">
+                      {filteredInstructors
+                        .slice((instructorPage - 1) * PAGE_SIZE, instructorPage * PAGE_SIZE)
+                        .map(inst => {
+                          const dept = store.departments.find(d => d.id === inst.departmentId);
+                          const instSections = store.sections.filter(
+                            s => s.instructorId === inst.id || s.labEngineerId === inst.id
+                          );
+                          const assignedHours = instSections.reduce(
+                            (acc, s) =>
+                              acc + (s.sessionType === 'Lab' || (s.spanSlots && s.spanSlots > 1) ? 3 : 1),
+                            0
+                          );
+                          const isLabEng = inst.staffRole === 'lab_engineer';
+                          const qualifiedCodes = (inst.qualifiedCourseIds || [])
+                            .map(cid => store.courses.find(c => c.id === cid)?.code)
+                            .filter(Boolean);
+
+                          return (
+                            <tr key={inst.id} className="hover:bg-[#fcf7f1] transition-colors">
+                              <td className="py-3 px-4">
+                                <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[#062b42]">
+                                  <span>{inst.name}</span>
+                                  <Badge tone={isLabEng ? 'violet' : 'cyan'}>
+                                    {isLabEng ? 'Lab Engineer' : 'Faculty'}
+                                  </Badge>
+                                  {inst.isActive === false && (
+                                    <Badge tone="error">Inactive</Badge>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-[#062b42]/60 mt-0.5">
+                                  {inst.staffCode ? `${inst.staffCode} · ` : ''}
+                                  {inst.title || (isLabEng ? 'Lab Engineer' : 'Faculty')} · {inst.email}
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 text-[#062b42]">
+                                <div className="font-mono-tabular font-semibold">
+                                  {dept?.code || 'DEPT'}
+                                  {inst.subDepartment ? (
+                                    <span className="font-sans font-normal text-[#062b42]/70">
+                                      {' '}
+                                      · {inst.subDepartment}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <div className="text-[11px] text-[#062b42]/60 hidden sm:block">
+                                  {dept?.name}
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 font-mono-tabular text-[#062b42]/75">
+                                {qualifiedCodes.length > 0 ? (
+                                  <span>
+                                    {qualifiedCodes.slice(0, 3).join(', ')}
+                                    {qualifiedCodes.length > 3 ? ` +${qualifiedCodes.length - 3}` : ''}
+                                  </span>
+                                ) : (
+                                  <span className="font-sans text-[#062b42]/55">All dept subjects</span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4">
+                                {inst.unavailableSlots.length === 0 ? (
+                                  <Badge tone="success" dot>
+                                    Available ({inst.preferredDays.join(', ')})
+                                  </Badge>
+                                ) : (
+                                  <Badge tone="warning" dot>
+                                    {inst.unavailableSlots.length} slot(s) blocked
+                                  </Badge>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono-tabular">
+                                <span className="font-semibold text-[#062b42]">
+                                  {assignedHours} / {inst.maxWeeklyHours} hrs
+                                </span>
+                                <span className="text-[#062b42]/60 ml-1.5">
+                                  ({instSections.length} sec)
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-right">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <Button
+                                    variant="tertiary"
+                                    size="xs"
+                                    onClick={() => setSelectedInstructorForGrid(inst)}
+                                  >
+                                    Availability
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => handleOpenAddInstructor(inst)}
+                                  >
+                                    Edit
+                                  </Button>
+                                  <IconButton
+                                    aria-label={`Delete instructor ${inst.name}`}
+                                    variant="destructive"
+                                    size="sm"
+                                    loading={deletingEntityId === inst.id}
+                                    onClick={async () => {
+                                      if (deletingEntityId) return;
+                                      const authUser = requireAuthUser();
+                                      if (!authUser) return;
+                                      setDeletingEntityId(inst.id);
+                                      try {
+                                        await deleteInstructorBackend(authUser, inst.id);
+                                        await syncWorkspaceFromSupabase(authUser);
+                                        showToast(`Removed instructor ${inst.name} from Supabase.`);
+                                      } catch (err) {
+                                        showError(err instanceof Error ? err.message : 'Unable to delete instructor.');
+                                      } finally {
+                                        setDeletingEntityId(null);
+                                      }
+                                    }}
+                                    icon={<Trash2 className="w-3.5 h-3.5" />}
+                                    title="Delete instructor"
+                                  />
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      {filteredInstructors.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="p-6">
+                            <EmptyState
+                              icon={<Users className="w-5 h-5" />}
+                              title="No instructors match your filter"
+                              description="Update the department, role, or status filters to locate teaching staff."
+                            />
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {renderPagination(instructorPage, filteredInstructors.length, setInstructorPage)}
+              </div>
+            </div>
+          </Card>
+        )}
+
+        {/* STEP 4: Batches and Sections (Compact Horizontal Data Table) */}
+        {activeStep === 4 && (
+          <Card
+            title={`Batches, Fields & Sections (${filteredGroups.length})`}
+            subtitle="Degree cohorts, section capacities, elective enrollments, and verified student directory."
+            action={
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => handleOpenAddGroup()}
+                leftIcon={<Plus className="w-3.5 h-3.5" />}
+              >
+                Add Batch / Sections
+              </Button>
+            }
+            footer={
+              <div className="flex justify-between">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handlePrev}
+                  leftIcon={<ArrowLeft className="w-4 h-4" />}
+                >
+                  Previous
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={handleNext}
+                  rightIcon={<ArrowRight className="w-4 h-4" />}
+                >
+                  Continue to Course Sections
+                </Button>
+              </div>
+            }
+          >
+            <div className="space-y-5">
+              {/* Search & Compact Filters Bar */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <SearchInput
+                  size="sm"
+                  placeholder="Search by batch (2K24), field (BSCS), or section (A, B, C)..."
+                  value={groupSearch}
+                  onValueChange={val => {
+                    setGroupSearch(val);
+                    setGroupPage(1);
+                  }}
+                  className="flex-1 max-w-md"
+                />
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select
+                    size="sm"
+                    value={groupBatchFilter}
+                    onChange={e => {
+                      setGroupBatchFilter(e.target.value);
+                      setGroupPage(1);
+                    }}
+                    className="w-36"
+                  >
+                    <option value="ALL">All Batches</option>
+                    {availableBatchCodes.map(b => (
+                      <option key={b} value={b}>
+                        Batch {b}
+                      </option>
+                    ))}
+                  </Select>
+
+                  <Select
+                    size="sm"
+                    value={groupDeptFilter}
+                    disabled={isDeptAdmin && Boolean(authorizedDeptId)}
+                    onChange={e => {
+                      if (isDeptAdmin && authorizedDeptId) return;
+                      setGroupDeptFilter(e.target.value);
+                      setGroupPage(1);
+                    }}
+                    className="w-48"
+                  >
+                    {!(isDeptAdmin && authorizedDeptId) && <option value="ALL">All Fields / Depts</option>}
+                    {store.departments
+                      .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                      .map(d => (
+                        <option key={d.id} value={d.code}>
+                          {d.code} — {d.name}
+                        </option>
+                      ))}
+                  </Select>
+
+                  <Select
+                    size="sm"
+                    value={groupYearFilter}
+                    onChange={e => {
+                      setGroupYearFilter(e.target.value);
+                      setGroupPage(1);
+                    }}
+                    className="w-44"
+                  >
+                    <option value="ALL">All Cohort Years</option>
+                    <option value="1">Year 1 (Freshman)</option>
+                    <option value="2">Year 2 (Sophomore)</option>
+                    <option value="3">Year 3 (Junior)</option>
+                    <option value="4">Year 4 (Senior)</option>
+                  </Select>
+                </div>
+              </div>
+
+              {/* Compact Horizontal Batches & Sections Table */}
+              <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (groupSortKey === 'code') setGroupSortAsc(!groupSortAsc);
+                              else {
+                                setGroupSortKey('code');
+                                setGroupSortAsc(true);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 hover:text-[#062b42] cursor-pointer"
+                          >
+                            <span>Batch &amp; Year</span>
+                            <ArrowUpDown className="w-3 h-3" />
+                          </button>
+                        </th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (groupSortKey === 'dept') setGroupSortAsc(!groupSortAsc);
+                              else {
+                                setGroupSortKey('dept');
+                                setGroupSortAsc(true);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 hover:text-[#062b42] cursor-pointer"
+                          >
+                            <span>Field / Dept</span>
+                            <ArrowUpDown className="w-3 h-3" />
+                          </button>
+                        </th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (groupSortKey === 'semester') setGroupSortAsc(!groupSortAsc);
+                              else {
+                                setGroupSortKey('semester');
+                                setGroupSortAsc(true);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 hover:text-[#062b42] cursor-pointer"
+                          >
+                            <span>Semester</span>
+                            <ArrowUpDown className="w-3 h-3" />
+                          </button>
+                        </th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Section</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (groupSortKey === 'size') setGroupSortAsc(!groupSortAsc);
+                              else {
+                                setGroupSortKey('size');
+                                setGroupSortAsc(false);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 hover:text-[#062b42] cursor-pointer"
+                          >
+                            <span>Student Count</span>
+                            <ArrowUpDown className="w-3 h-3" />
+                          </button>
+                        </th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-44">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#062b42]/8">
+                      {filteredGroups
+                        .slice((groupPage - 1) * PAGE_SIZE, groupPage * PAGE_SIZE)
+                        .map(grp => {
+                          const prog = store.programs.find(p => p.id === grp.programId);
+                          const dept = store.departments.find(d => d.id === prog?.departmentId);
+                          const parts = grp.code.split('-');
+                          const batchPrefix = grp.batchCode || parts[0] || `Year ${grp.year}`;
+                          const deptCode = grp.departmentCode || dept?.code || parts[1] || 'ACAD';
+                          const sectionSuffix = grp.section || parts[2] || 'A';
+                          const semLabel = grp.semester
+                            ? `Semester ${grp.semester}`
+                            : `Semester ${Math.max(1, grp.year * 2 - 1)}`;
+                          const secCount = store.sections.filter(
+                            s => s.studentGroupId === grp.id || s.sharedGroupIds?.includes(grp.id)
+                          ).length;
+                          const enrolledElectives = (grp.sharedCourseIds || [])
+                            .map(cid => store.courses.find(c => c.id === cid)?.code)
+                            .filter(Boolean);
+
+                          return (
+                            <tr key={grp.id} className="hover:bg-[#fcf7f1] transition-colors">
+                              <td className="py-3 px-4">
+                                <div className="font-mono-tabular font-bold text-[#062b42]">
+                                  {batchPrefix} · Year {grp.year}
+                                </div>
+                                <div className="text-[11px] text-[#062b42]/60">
+                                  {grp.name}
+                                  {enrolledElectives.length > 0
+                                    ? ` · Electives: ${enrolledElectives.join(', ')}`
+                                    : ''}
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 text-[#062b42]">
+                                <Badge tone="navy" className="font-mono-tabular font-semibold mr-1.5">
+                                  {deptCode}
+                                </Badge>
+                                <span className="text-[#062b42]/65 hidden md:inline">
+                                  {dept?.name}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 font-mono-tabular text-[#062b42]/75">
+                                {semLabel}
+                              </td>
+                              <td className="py-3 px-4 font-mono-tabular">
+                                <span className="font-bold text-[#062b42]">
+                                  Section {sectionSuffix}
+                                </span>
+                                <span className="text-[#062b42]/55 ml-1.5">({grp.code})</span>
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono-tabular">
+                                <span className="font-semibold text-[#062b42]">
+                                  {grp.size}
+                                </span>
+                                <span className="text-[#062b42]/60 ml-1">
+                                  ({secCount} sec{enrolledElectives.length > 0 ? ` · ${enrolledElectives.length} elec` : ''})
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-right">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <Button
+                                    variant="tertiary"
+                                    size="xs"
+                                    onClick={() => selectStep(5)}
+                                  >
+                                    Sections
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => handleOpenAddGroup(grp)}
+                                  >
+                                    Edit
+                                  </Button>
+                                  <IconButton
+                                    aria-label={`Delete batch section ${grp.code}`}
+                                    variant="destructive"
+                                    size="sm"
+                                    loading={deletingEntityId === grp.id}
+                                    onClick={async () => {
+                                      if (deletingEntityId) return;
+                                      const authUser = requireAuthUser();
+                                      if (!authUser) return;
+                                      setDeletingEntityId(grp.id);
+                                      try {
+                                        await deleteBatchBackend(authUser, grp.id);
+                                        await syncWorkspaceFromSupabase(authUser);
+                                        showToast(`Deleted batch section ${grp.code} from Supabase.`);
+                                      } catch (err) {
+                                        showError(err instanceof Error ? err.message : 'Unable to delete section.');
+                                      } finally {
+                                        setDeletingEntityId(null);
+                                      }
+                                    }}
+                                    icon={<Trash2 className="w-3.5 h-3.5" />}
+                                    title="Delete section"
+                                  />
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      {filteredGroups.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="p-6">
+                            <EmptyState
+                              icon={<Layers className="w-5 h-5" />}
+                              title="No batches or sections match your filter"
+                              description="Adjust the batch, field, or year filters to view student cohorts."
+                            />
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {renderPagination(groupPage, filteredGroups.length, setGroupPage)}
+              </div>
+
+              {/* Registered Students Directory (GET /api/students) */}
+              <div className="pt-4 border-t border-[#062b42]/10 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-serif-editorial text-lg text-[#062b42]">
+                    Enrolled Student &amp; BR Accounts ({registeredStudents.length})
+                  </h3>
+                  <span className="text-xs text-[#062b42]/60 font-mono-tabular">
+                    {loadingStudents ? 'Loading directory...' : 'Synced from Supabase users'}
+                  </span>
+                </div>
+
+                {loadingStudents && registeredStudents.length === 0 ? (
+                  <TableSkeleton rows={5} columns={5} showToolbar={false} />
+                ) : registeredStudents.length > 0 && (
+                  <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
+                    <div className="overflow-x-auto max-h-56">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                          <tr>
+                            <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Student Name</th>
+                            <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Email</th>
+                            <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Reg. Number</th>
+                            <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Section</th>
+                            <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Role</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#062b42]/8">
+                          {registeredStudents.slice(0, 12).map(st => (
+                            <tr key={st.id} className="hover:bg-[#fcf7f1]">
+                              <td className="py-2.5 px-4 font-medium text-[#062b42]">{st.name}</td>
+                              <td className="py-2.5 px-4 text-[#062b42]/70">{st.email}</td>
+                              <td className="py-2.5 px-4 font-mono-tabular text-[#062b42]/75">
+                                {st.registration_number || '—'}
+                              </td>
+                              <td className="py-2.5 px-4 font-mono-tabular text-[#062b42]/75">
+                                {st.section || '—'}
+                              </td>
+                              <td className="py-2.5 px-4">
+                                <Badge tone={String(st.role).toLowerCase() === 'br' ? 'orange' : 'neutral'} className="uppercase font-mono-tabular">
+                                  {st.role}
+                                </Badge>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </Card>
         )}
 
         {/* STEP 5: Course Sections (Compact Horizontal Data Table) */}
         {activeStep === 5 && (
-          <div className="sf-card-white p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#E4E2DA] pb-4">
-              <h2 className="font-serif-editorial text-2xl text-[#171717]">
-                Course Section Mappings ({filteredSections.length})
-              </h2>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={isMutating || isAutoGeneratingSections}
-                  onClick={async () => {
-                    if (isAutoGeneratingSections) return;
-                    const authUser = requireAuthUser();
-                    if (!authUser) return;
-                    const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
-                    setIsAutoGeneratingSections(true);
-                    try {
-                      const res = await autoGenerateSectionsBackend(authUser, {
-                        universityId: uniId,
-                        termId: activeTerm?.id
-                      });
-                      await syncWorkspaceFromSupabase(authUser, uniId);
-                      showToast(
-                        res.createdCount > 0
-                          ? `Auto-generated ${res.createdCount} curriculum sections in Supabase.`
-                          : 'All catalog courses already have active sections.'
-                      );
-                    } catch (err) {
-                      showError(err instanceof Error ? err.message : 'Unable to auto-generate sections.');
-                    } finally {
-                      setIsAutoGeneratingSections(false);
-                    }
-                  }}
-                  className="btn-secondary text-xs h-9 disabled:opacity-60 disabled:cursor-not-allowed"
+          <Card
+            title={`Course Section Mappings (${filteredSections.length})`}
+            subtitle="Bind courses, instructors, and degree cohorts into scheduled lecture and 3-hour lab blocks."
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={isAutoGeneratingSections}
+                loadingText="Mapping Sections..."
+                disabled={isMutating || isAutoGeneratingSections}
+                onClick={async () => {
+                  if (isAutoGeneratingSections) return;
+                  const authUser = requireAuthUser();
+                  if (!authUser) return;
+                  const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
+                  setIsAutoGeneratingSections(true);
+                  try {
+                    const res = await autoGenerateSectionsBackend(authUser, {
+                      universityId: uniId,
+                      termId: activeTerm?.id
+                    });
+                    await syncWorkspaceFromSupabase(authUser, uniId);
+                    showToast(
+                      res.createdCount > 0
+                        ? `Auto-generated ${res.createdCount} curriculum sections in Supabase.`
+                        : 'All catalog courses already have active sections.'
+                    );
+                  } catch (err) {
+                    showError(err instanceof Error ? err.message : 'Unable to auto-generate sections.');
+                  } finally {
+                    setIsAutoGeneratingSections(false);
+                  }
+                }}
+                leftIcon={<Layers className="w-3.5 h-3.5" />}
+              >
+                Auto-Map Missing Sections
+              </Button>
+            }
+            footer={
+              <div className="flex justify-between">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handlePrev}
+                  leftIcon={<ArrowLeft className="w-4 h-4" />}
                 >
-                  <InlineButtonLoader loading={isAutoGeneratingSections} loadingText="Mapping Sections...">
-                    <Layers className="w-3.5 h-3.5" />
-                    <span>Auto-Map Missing Sections</span>
-                  </InlineButtonLoader>
-                </button>
+                  Previous
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={handleNext}
+                  rightIcon={<ArrowRight className="w-4 h-4" />}
+                >
+                  Continue to Preferences
+                </Button>
               </div>
-            </div>
-
-            {/* Quick Section Creator */}
-            <form
-              onSubmit={handleAddSectionInline}
-              className="pb-4 border-b border-[#E4E2DA] space-y-3"
-            >
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
-                <div>
-                  <label className="block text-[11px] font-medium text-[#77766F] mb-1">Course</label>
-                  <select
-                    value={sectionForm.courseId || store.courses[0]?.id || ''}
-                    onChange={e => {
-                      const cid = e.target.value;
-                      const pickedCourse = store.courses.find(c => c.id === cid);
-                      const prefersLab =
-                        pickedCourse?.requiredRoomType === 'lab' ||
-                        ((pickedCourse?.labCredits ?? 0) > 0 && (pickedCourse?.lectureCredits ?? 0) === 0);
-                      setSectionForm({
-                        ...sectionForm,
-                        courseId: cid,
-                        sessionType: prefersLab ? 'Lab' : 'Lecture'
-                      });
-                    }}
-                    className="input-field text-xs h-9"
-                  >
-                    {store.courses.map(c => (
-                      <option key={c.id} value={c.id}>
-                        {c.code} — {c.title}{c.isElective ? ' (Elective)' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-[#77766F] mb-1">Session Type</label>
-                  <select
-                    value={sectionForm.sessionType}
-                    onChange={e =>
-                      setSectionForm({
-                        ...sectionForm,
-                        sessionType: e.target.value as 'Lecture' | 'Lab'
-                      })
-                    }
-                    className="input-field text-xs h-9"
-                  >
-                    <option value="Lecture">Lecture (1h slot · Faculty)</option>
-                    <option value="Lab">Lab (3h continuous · Lab Eng.)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-[#77766F] mb-1">
-                    {sectionForm.sessionType === 'Lab' ? 'Lab Engineer / Staff' : 'Faculty Instructor'}
-                  </label>
-                  <select
-                    value={sectionForm.instructorId || store.instructors[0]?.id || ''}
-                    onChange={e => setSectionForm({ ...sectionForm, instructorId: e.target.value })}
-                    className="input-field text-xs h-9"
-                  >
-                    {store.instructors.map(i => {
-                      const activeCourseId = sectionForm.courseId || store.courses[0]?.id;
-                      const isQualified = activeCourseId ? i.qualifiedCourseIds?.includes(activeCourseId) : false;
-                      const roleTag = i.staffRole === 'lab_engineer' ? 'Lab Eng.' : 'Faculty';
-                      return (
-                        <option key={i.id} value={i.id}>
-                          {i.name} ({roleTag}{isQualified ? ' · Qualified' : ''})
+            }
+          >
+            <div className="space-y-5">
+              {/* Quick Section Creator */}
+              <form
+                onSubmit={handleAddSectionInline}
+                className="p-4 rounded-[18px] bg-[#fcf7f1] border border-[#062b42]/12 space-y-3"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#062b42]/75 mb-1">Course</label>
+                    <Select
+                      size="sm"
+                      value={sectionForm.courseId || store.courses[0]?.id || ''}
+                      onChange={e => {
+                        const cid = e.target.value;
+                        const pickedCourse = store.courses.find(c => c.id === cid);
+                        const prefersLab =
+                          pickedCourse?.requiredRoomType === 'lab' ||
+                          ((pickedCourse?.labCredits ?? 0) > 0 && (pickedCourse?.lectureCredits ?? 0) === 0);
+                        setSectionForm({
+                          ...sectionForm,
+                          courseId: cid,
+                          sessionType: prefersLab ? 'Lab' : 'Lecture'
+                        });
+                      }}
+                    >
+                      {store.courses.map(c => (
+                        <option key={c.id} value={c.id}>
+                          {c.code} — {c.title}{c.isElective ? ' (Elective)' : ''}
                         </option>
-                      );
-                    })}
-                  </select>
+                      ))}
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#062b42]/75 mb-1">Session Type</label>
+                    <Select
+                      size="sm"
+                      value={sectionForm.sessionType}
+                      onChange={e =>
+                        setSectionForm({
+                          ...sectionForm,
+                          sessionType: e.target.value as 'Lecture' | 'Lab'
+                        })
+                      }
+                    >
+                      <option value="Lecture">Lecture (1h slot · Faculty)</option>
+                      <option value="Lab">Lab (3h continuous · Lab Eng.)</option>
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#062b42]/75 mb-1">
+                      {sectionForm.sessionType === 'Lab' ? 'Lab Engineer / Staff' : 'Faculty Instructor'}
+                    </label>
+                    <Select
+                      size="sm"
+                      value={sectionForm.instructorId || store.instructors[0]?.id || ''}
+                      onChange={e => setSectionForm({ ...sectionForm, instructorId: e.target.value })}
+                    >
+                      {store.instructors.map(i => {
+                        const activeCourseId = sectionForm.courseId || store.courses[0]?.id;
+                        const isQualified = activeCourseId ? i.qualifiedCourseIds?.includes(activeCourseId) : false;
+                        const roleTag = i.staffRole === 'lab_engineer' ? 'Lab Eng.' : 'Faculty';
+                        return (
+                          <option key={i.id} value={i.id}>
+                            {i.name} ({roleTag}{isQualified ? ' · Qualified' : ''})
+                          </option>
+                        );
+                      })}
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#062b42]/75 mb-1">Primary Cohort</label>
+                    <Select
+                      size="sm"
+                      value={sectionForm.studentGroupId || store.studentGroups[0]?.id || ''}
+                      onChange={e => setSectionForm({ ...sectionForm, studentGroupId: e.target.value })}
+                    >
+                      {store.studentGroups.map(g => (
+                        <option key={g.id} value={g.id}>
+                          {g.code} ({g.size} students)
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div>
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="sm"
+                      fullWidth
+                      loading={isAddingSection}
+                      loadingText="Adding..."
+                      leftIcon={<Plus className="w-3.5 h-3.5" />}
+                    >
+                      Add Section
+                    </Button>
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-[#77766F] mb-1">Primary Cohort</label>
-                  <select
-                    value={sectionForm.studentGroupId || store.studentGroups[0]?.id || ''}
-                    onChange={e => setSectionForm({ ...sectionForm, studentGroupId: e.target.value })}
-                    className="input-field text-xs h-9"
-                  >
-                    {store.studentGroups.map(g => (
-                      <option key={g.id} value={g.id}>
-                        {g.code} ({g.size} students)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <button
-                    type="submit"
-                    disabled={isAddingSection}
-                    className="w-full btn-primary h-9 text-xs disabled:opacity-60 disabled:cursor-not-allowed"
-                  >
-                    <InlineButtonLoader loading={isAddingSection} loadingText="Adding...">
-                      <span>+ Add Section</span>
-                    </InlineButtonLoader>
-                  </button>
-                </div>
-              </div>
 
-              {store.studentGroups.length > 1 && (
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[#57564F]">
-                  <span className="font-medium text-[#77766F]">
-                    Combine additional cohorts (optional, for shared electives):
-                  </span>
-                  {store.studentGroups
-                    .filter(g => g.id !== (sectionForm.studentGroupId || store.studentGroups[0]?.id))
-                    .map(g => {
-                      const checked = sectionForm.sharedGroupIds.includes(g.id);
-                      return (
-                        <label key={g.id} className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
+                {store.studentGroups.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px] text-[#062b42]/75 pt-1">
+                    <span className="font-semibold text-[#062b42]/70">
+                      Combine additional cohorts (optional, for shared electives):
+                    </span>
+                    {store.studentGroups
+                      .filter(g => g.id !== (sectionForm.studentGroupId || store.studentGroups[0]?.id))
+                      .map(g => {
+                        const checked = sectionForm.sharedGroupIds.includes(g.id);
+                        return (
+                          <Checkbox
+                            key={g.id}
                             checked={checked}
-                            onChange={e => {
+                            onChange={nextChecked => {
                               setSectionForm(prev => ({
                                 ...prev,
-                                sharedGroupIds: e.target.checked
+                                sharedGroupIds: nextChecked
                                   ? [...prev.sharedGroupIds, g.id]
                                   : prev.sharedGroupIds.filter(id => id !== g.id)
                               }));
                             }}
-                            className="accent-[#171717]"
+                            label={<span className="font-mono-tabular text-[11px]">{g.code}</span>}
                           />
-                          <span className="font-mono-tabular">{g.code}</span>
-                        </label>
-                      );
-                    })}
-                </div>
-              )}
-            </form>
-
-            {/* Search & Filter */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="input-group-field h-9 px-3 gap-2 flex-1 max-w-md">
-                <Search className="w-3.5 h-3.5 text-[#77766F] shrink-0" />
-                <input
-                  type="text"
-                  placeholder="Search by course, instructor, or section code..."
-                  value={sectionSearch}
-                  onChange={e => {
-                    setSectionSearch(e.target.value);
-                    setSectionPage(1);
-                  }}
-                  className="text-xs"
-                />
-              </div>
-
-              <div className="inline-flex items-center gap-1">
-                {(['ALL', 'Lecture', 'Lab'] as const).map(t => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => {
-                      setSectionTypeFilter(t);
-                      setSectionPage(1);
-                    }}
-                    className={`h-8 px-3 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                      sectionTypeFilter === t
-                        ? 'bg-[#171717] text-white border-[#171717]'
-                        : 'bg-[#F7F6EF] text-[#57564F] border-[#E4E2DA] hover:text-[#171717]'
-                    }`}
-                  >
-                    {t === 'ALL' ? 'All Sessions' : `${t}s`}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Sections Horizontal Table */}
-            <div className="border border-[#E4E2DA] rounded-xl overflow-hidden bg-white">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead className="bg-[#F7F6EF] text-[#57564F] border-b border-[#E4E2DA]">
-                    <tr>
-                      <th className="py-3 px-4 font-semibold">Course Code &amp; Title</th>
-                      <th className="py-3 px-4 font-semibold">Assigned Staff</th>
-                      <th className="py-3 px-4 font-semibold">Batch &amp; Section</th>
-                      <th className="py-3 px-4 font-semibold">Type</th>
-                      <th className="py-3 px-4 font-semibold">Assigned Timetable Slot</th>
-                      <th className="py-3 px-4 font-semibold text-right w-20">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E4E2DA]">
-                    {filteredSections
-                      .slice((sectionPage - 1) * PAGE_SIZE, sectionPage * PAGE_SIZE)
-                      .map(sec => {
-                        const course = store.courses.find(c => c.id === sec.courseId);
-                        const inst = store.instructors.find(i => i.id === sec.instructorId);
-                        const grp = store.studentGroups.find(g => g.id === sec.studentGroupId);
-                        const extraCohortCodes = (sec.sharedGroupIds || [])
-                          .map(gid => store.studentGroups.find(g => g.id === gid)?.code)
-                          .filter(Boolean);
-                        const room = store.rooms.find(r => r.id === sec.assignedSlot?.roomId);
-                        const isLab = sec.sessionType === 'Lab' || (sec.spanSlots && sec.spanSlots > 1);
-                        return (
-                          <tr key={sec.id} className="hover:bg-[#F7F6EF]/70 transition-colors">
-                            <td className="py-2.5 px-4 font-semibold text-[#171717]">
-                              <span className="font-mono-tabular font-bold mr-2">
-                                {course?.code}
-                              </span>
-                              <span>{course?.title}</span>
-                              {course?.isElective ? (
-                                <span className="ml-2 text-[11px] font-normal text-[#77766F]">
-                                  · Elective
-                                </span>
-                              ) : null}
-                            </td>
-                            <td className="py-2.5 px-4 text-[#171717]">
-                              <div>{inst?.name}</div>
-                              <div className="text-[11px] text-[#77766F]">
-                                {inst?.staffRole === 'lab_engineer' ? 'Lab Engineer' : 'Faculty'}
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-4 font-mono-tabular text-[#171717]">
-                              {grp?.code}
-                              {extraCohortCodes.length > 0 ? (
-                                <span className="text-[#57564F]"> + {extraCohortCodes.join(', ')}</span>
-                              ) : null}
-                            </td>
-                            <td className="py-2.5 px-4 text-[#57564F]">
-                              {isLab ? 'Lab (3h continuous)' : 'Lecture (1h)'}
-                            </td>
-                            <td className="py-2.5 px-4 font-mono-tabular text-xs">
-                              {sec.assignedSlot ? (
-                                <span className="text-[#171717] font-medium">
-                                  {sec.assignedSlot.day} · {sec.assignedSlot.timeSlot} ({room?.code || 'Room'})
-                                </span>
-                              ) : (
-                                <span className="text-[#77766F]">Pending solver</span>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-4 text-right">
-                              <button
-                                type="button"
-                                disabled={deletingEntityId === sec.id}
-                                onClick={async () => {
-                                  if (deletingEntityId) return;
-                                  const authUser = requireAuthUser();
-                                  if (!authUser) return;
-                                  setDeletingEntityId(sec.id);
-                                  try {
-                                    await deleteSectionBackend(authUser, sec.id);
-                                    await syncWorkspaceFromSupabase(authUser);
-                                    showToast('Deleted course section from Supabase.');
-                                  } catch (err) {
-                                    showError(err instanceof Error ? err.message : 'Unable to delete section.');
-                                  } finally {
-                                    setDeletingEntityId(null);
-                                  }
-                                }}
-                                className="p-1 rounded hover:bg-[#FDE8E8] text-[#77766F] hover:text-[#8B1E1E] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                                title="Delete section"
-                              >
-                                <InlineButtonLoader loading={deletingEntityId === sec.id} loadingText="">
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </InlineButtonLoader>
-                              </button>
-                            </td>
-                          </tr>
                         );
                       })}
-                  </tbody>
-                </table>
-              </div>
-              {renderPagination(sectionPage, filteredSections.length, setSectionPage)}
-            </div>
+                  </div>
+                )}
+              </form>
 
-            <div className="pt-4 border-t border-[#E4E2DA] flex justify-between">
-              <button onClick={handlePrev} className="btn-secondary text-xs">
-                <ArrowLeft className="w-4 h-4" />
-                <span>Previous</span>
-              </button>
-              <button onClick={handleNext} className="btn-primary text-xs">
-                <span>Continue to Preferences</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
+              {/* Search & Filter */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <SearchInput
+                  size="sm"
+                  placeholder="Search by course, instructor, or section code..."
+                  value={sectionSearch}
+                  onValueChange={val => {
+                    setSectionSearch(val);
+                    setSectionPage(1);
+                  }}
+                  className="flex-1 max-w-md"
+                />
+
+                <div className="inline-flex flex-wrap items-center gap-1.5">
+                  {(['ALL', 'Lecture', 'Lab'] as const).map(t => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => {
+                        setSectionTypeFilter(t);
+                        setSectionPage(1);
+                      }}
+                      className={`h-8 px-3.5 rounded-full text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap ${
+                        sectionTypeFilter === t
+                          ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42] shadow-[0_4px_12px_-6px_rgba(6,43,66,0.45)]'
+                          : 'bg-[#fcf7f1] text-[#062b42]/75 border-[#062b42]/15 hover:border-[#062b42]/35 hover:text-[#062b42]'
+                      }`}
+                    >
+                      {t === 'ALL' ? 'All Sessions' : `${t}s`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Sections Horizontal Table */}
+              <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                      <tr>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Course Code &amp; Title</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Assigned Staff</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Batch &amp; Section</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Type</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Assigned Timetable Slot</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-20">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#062b42]/8">
+                      {filteredSections
+                        .slice((sectionPage - 1) * PAGE_SIZE, sectionPage * PAGE_SIZE)
+                        .map(sec => {
+                          const course = store.courses.find(c => c.id === sec.courseId);
+                          const inst = store.instructors.find(i => i.id === sec.instructorId);
+                          const grp = store.studentGroups.find(g => g.id === sec.studentGroupId);
+                          const extraCohortCodes = (sec.sharedGroupIds || [])
+                            .map(gid => store.studentGroups.find(g => g.id === gid)?.code)
+                            .filter(Boolean);
+                          const room = store.rooms.find(r => r.id === sec.assignedSlot?.roomId);
+                          const isLab = sec.sessionType === 'Lab' || (sec.spanSlots && sec.spanSlots > 1);
+                          return (
+                            <tr key={sec.id} className="hover:bg-[#fcf7f1] transition-colors">
+                              <td className="py-2.5 px-4 font-semibold text-[#062b42]">
+                                <span className="font-mono-tabular font-bold mr-2">
+                                  {course?.code}
+                                </span>
+                                <span>{course?.title}</span>
+                                {course?.isElective ? (
+                                  <Badge tone="orange" className="ml-2">Elective</Badge>
+                                ) : null}
+                              </td>
+                              <td className="py-2.5 px-4 text-[#062b42]">
+                                <div>{inst?.name}</div>
+                                <div className="text-[11px] text-[#062b42]/60">
+                                  {inst?.staffRole === 'lab_engineer' ? 'Lab Engineer' : 'Faculty'}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-4 font-mono-tabular text-[#062b42]">
+                                {grp?.code}
+                                {extraCohortCodes.length > 0 ? (
+                                  <span className="text-[#062b42]/65"> + {extraCohortCodes.join(', ')}</span>
+                                ) : null}
+                              </td>
+                              <td className="py-2.5 px-4">
+                                <Badge tone={isLab ? 'violet' : 'cyan'}>
+                                  {isLab ? 'Lab (3h continuous)' : 'Lecture (1h)'}
+                                </Badge>
+                              </td>
+                              <td className="py-2.5 px-4 font-mono-tabular text-xs">
+                                {sec.assignedSlot ? (
+                                  <Badge tone="success" dot>
+                                    {sec.assignedSlot.day} · {sec.assignedSlot.timeSlot} ({room?.code || 'Room'})
+                                  </Badge>
+                                ) : (
+                                  <Badge tone="neutral">Pending solver</Badge>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-4 text-right">
+                                <IconButton
+                                  aria-label={`Delete section ${course?.code || ''}`}
+                                  variant="destructive"
+                                  size="sm"
+                                  loading={deletingEntityId === sec.id}
+                                  onClick={async () => {
+                                    if (deletingEntityId) return;
+                                    const authUser = requireAuthUser();
+                                    if (!authUser) return;
+                                    setDeletingEntityId(sec.id);
+                                    try {
+                                      await deleteSectionBackend(authUser, sec.id);
+                                      await syncWorkspaceFromSupabase(authUser);
+                                      showToast('Deleted course section from Supabase.');
+                                    } catch (err) {
+                                      showError(err instanceof Error ? err.message : 'Unable to delete section.');
+                                    } finally {
+                                      setDeletingEntityId(null);
+                                    }
+                                  }}
+                                  icon={<Trash2 className="w-3.5 h-3.5" />}
+                                  title="Delete section"
+                                />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      {filteredSections.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="p-6">
+                            <EmptyState
+                              icon={<Calendar className="w-5 h-5" />}
+                              title="No course sections match your filter"
+                              description="Use the quick section creator above or auto-map curriculum courses."
+                            />
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {renderPagination(sectionPage, filteredSections.length, setSectionPage)}
+              </div>
             </div>
-          </div>
+          </Card>
         )}
 
         {/* STEP 6: MY PREFERENCES & INSTITUTIONAL RULES (Horizontal Rows) */}
         {activeStep === 6 && (
           <div className="space-y-6">
-            <div className="sf-card-white p-6 space-y-6">
-              <div className="border-b border-[#E4E2DA] pb-4 flex items-center justify-between">
-                <h2 className="font-serif-editorial text-2xl text-[#171717]">
-                  Personal Schedule Preferences
-                </h2>
-                <button
-                  type="button"
-                  disabled={isSavingPreferences}
+            <Card
+              title="Personal Schedule Preferences"
+              subtitle="Preferred class windows, blocked study days, and daily workload boundaries."
+              action={
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={isSavingPreferences}
+                  loadingText="Saving..."
                   onClick={async () => {
                     if (isSavingPreferences) return;
                     const authUser = requireAuthUser();
@@ -3387,176 +3372,199 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       setIsSavingPreferences(false);
                     }
                   }}
-                  className="btn-primary text-xs h-9 disabled:opacity-60 disabled:cursor-not-allowed"
+                  leftIcon={<Check className="w-3.5 h-3.5" />}
                 >
-                  <InlineButtonLoader loading={isSavingPreferences} loadingText="Saving...">
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Save Preferences</span>
-                  </InlineButtonLoader>
-                </button>
-              </div>
-
-              {/* Preferred Timings */}
-              <div className="space-y-2.5">
-                <label className="block text-xs font-semibold text-[#171717]">
-                  Preferred Daily Class Window
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {[
-                    {
-                      id: 'morning' as const,
-                      title: 'Morning Session',
-                      window: '9:00 AM – 1:00 PM'
-                    },
-                    {
-                      id: 'midday' as const,
-                      title: 'Balanced Day',
-                      window: '10:00 AM – 4:00 PM'
-                    },
-                    {
-                      id: 'afternoon' as const,
-                      title: 'Afternoon Session',
-                      window: '2:00 PM – 5:00 PM'
-                    }
-                  ].map(opt => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setPreferredTiming(opt.id)}
-                      className={`p-3.5 rounded-xl text-left transition-all cursor-pointer border ${
-                        preferredTiming === opt.id
-                          ? 'bg-[#171717] text-white border-[#171717]'
-                          : 'bg-white text-[#171717] border-[#E4E2DA] hover:border-[#171717]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-serif-editorial text-base">{opt.title}</span>
-                        {preferredTiming === opt.id && <Check className="w-4 h-4 text-[#B7F77C]" />}
-                      </div>
-                      <div className={`text-xs font-mono-tabular mt-0.5 ${preferredTiming === opt.id ? 'text-white/75' : 'text-[#77766F]'}`}>
-                        {opt.window}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Unavailable Days */}
-              <div className="space-y-2.5 pt-4 border-t border-[#E4E2DA]">
-                <label className="block text-xs font-semibold text-[#171717]">
-                  Unavailable / Study-Only Days
-                </label>
-                <div className="flex flex-wrap gap-2">
-                  {(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'] as DayOfWeek[]).map(day => {
-                    const isBlocked = unavailableDays.includes(day);
-                    return (
-                      <button
-                        key={day}
-                        type="button"
-                        onClick={() => {
-                          setUnavailableDays(prev =>
-                            prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day]
-                          );
-                        }}
-                        className={`px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                          isBlocked
-                            ? 'bg-[#E8D36B] text-[#171717] border-[#171717]'
-                            : 'bg-white text-[#57564F] border-[#E4E2DA] hover:border-[#171717] hover:text-[#171717]'
-                        }`}
-                      >
-                        {day}{isBlocked ? ' · Blocked' : ''}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Break Preferences, Consecutive Classes & Max Daily Workload */}
-              <div className="border border-[#E4E2DA] rounded-xl grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[#E4E2DA]">
-                <div className="p-4 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-[#171717]">Midday Break Buffer</span>
-                    <span className="font-mono-tabular font-bold text-[#171717]">
-                      {breakDurationMins} mins
-                    </span>
+                  Save Preferences
+                </Button>
+              }
+            >
+              <div className="space-y-6">
+                {/* Preferred Timings */}
+                <div className="space-y-2.5">
+                  <label className="block text-xs font-semibold text-[#062b42]">
+                    Preferred Daily Class Window
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {[
+                      {
+                        id: 'morning' as const,
+                        title: 'Morning Session',
+                        window: '9:00 AM – 1:00 PM'
+                      },
+                      {
+                        id: 'midday' as const,
+                        title: 'Balanced Day',
+                        window: '10:00 AM – 4:00 PM'
+                      },
+                      {
+                        id: 'afternoon' as const,
+                        title: 'Afternoon Session',
+                        window: '2:00 PM – 5:00 PM'
+                      }
+                    ].map(opt => {
+                      const active = preferredTiming === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setPreferredTiming(opt.id)}
+                          className={`p-4 rounded-[18px] text-left transition-all cursor-pointer border ${
+                            active
+                              ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42] shadow-[0_12px_28px_-14px_rgba(6,43,66,0.5)]'
+                              : 'bg-[#fcf7f1] text-[#062b42] border-[#062b42]/14 hover:border-[#062b42]/40'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-serif-editorial text-base">{opt.title}</span>
+                            {active && <Check className="w-4 h-4 text-[#c9fcff]" />}
+                          </div>
+                          <div className={`text-xs font-mono-tabular mt-0.5 ${active ? 'text-[#c9fcff]' : 'text-[#062b42]/65'}`}>
+                            {opt.window}
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <input
-                    type="range"
-                    min="30"
-                    max="120"
-                    step="15"
-                    value={breakDurationMins}
-                    onChange={e => setBreakDurationMins(Number(e.target.value))}
-                    className="w-full accent-[#171717]"
-                  />
                 </div>
 
-                <div className="p-4 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-[#171717]">Max Consecutive Classes</span>
-                    <span className="font-mono-tabular font-bold text-[#171717]">
-                      {maxConsecutiveClasses} back-to-back
-                    </span>
+                {/* Unavailable Days */}
+                <div className="space-y-2.5 pt-4 border-t border-[#062b42]/10">
+                  <label className="block text-xs font-semibold text-[#062b42]">
+                    Unavailable / Study-Only Days
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'] as DayOfWeek[]).map(day => {
+                      const isBlocked = unavailableDays.includes(day);
+                      return (
+                        <button
+                          key={day}
+                          type="button"
+                          onClick={() => {
+                            setUnavailableDays(prev =>
+                              prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day]
+                            );
+                          }}
+                          className={`px-4 py-2 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                            isBlocked
+                              ? 'bg-[#ff4a22] text-[#f9f0e5] border-[#ff4a22] shadow-[0_4px_12px_-6px_rgba(255,74,34,0.45)]'
+                              : 'bg-[#fcf7f1] text-[#062b42]/75 border-[#062b42]/16 hover:border-[#062b42]/40 hover:text-[#062b42]'
+                          }`}
+                        >
+                          {day}{isBlocked ? ' · Blocked' : ''}
+                        </button>
+                      );
+                    })}
                   </div>
-                  <input
-                    type="range"
-                    min="1"
-                    max="5"
-                    step="1"
-                    value={maxConsecutiveClasses}
-                    onChange={e => setMaxConsecutiveClasses(Number(e.target.value))}
-                    className="w-full accent-[#171717]"
-                  />
                 </div>
 
-                <div className="p-4 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-[#171717]">Maximum Daily Workload</span>
-                    <span className="font-mono-tabular font-bold text-[#171717]">
-                      {maxDailyWorkloadHours} hrs / day
-                    </span>
+                {/* Break Preferences, Consecutive Classes & Max Daily Workload */}
+                <div className="border border-[#062b42]/12 rounded-[18px] bg-[#fcf7f1]/70 grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[#062b42]/10">
+                  <div className="p-4 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-[#062b42]">Midday Break Buffer</span>
+                      <span className="font-mono-tabular font-bold text-[#ff4a22]">
+                        {breakDurationMins} mins
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="30"
+                      max="120"
+                      step="15"
+                      value={breakDurationMins}
+                      onChange={e => setBreakDurationMins(Number(e.target.value))}
+                      className="w-full accent-[#ff4a22]"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min="3"
-                    max="8"
-                    step="1"
-                    value={maxDailyWorkloadHours}
-                    onChange={e => setMaxDailyWorkloadHours(Number(e.target.value))}
-                    className="w-full accent-[#171717]"
-                  />
+
+                  <div className="p-4 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-[#062b42]">Max Consecutive Classes</span>
+                      <span className="font-mono-tabular font-bold text-[#ff4a22]">
+                        {maxConsecutiveClasses} back-to-back
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="1"
+                      max="5"
+                      step="1"
+                      value={maxConsecutiveClasses}
+                      onChange={e => setMaxConsecutiveClasses(Number(e.target.value))}
+                      className="w-full accent-[#ff4a22]"
+                    />
+                  </div>
+
+                  <div className="p-4 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-[#062b42]">Maximum Daily Workload</span>
+                      <span className="font-mono-tabular font-bold text-[#ff4a22]">
+                        {maxDailyWorkloadHours} hrs / day
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="3"
+                      max="8"
+                      step="1"
+                      value={maxDailyWorkloadHours}
+                      onChange={e => setMaxDailyWorkloadHours(Number(e.target.value))}
+                      className="w-full accent-[#ff4a22]"
+                    />
+                  </div>
                 </div>
               </div>
-            </div>
+            </Card>
 
             {/* Hard & Soft Solver Rules — Compact Horizontal Table */}
-            <div className="sf-card-white p-6 space-y-4">
-              <h2 className="font-serif-editorial text-2xl text-[#171717]">
-                Institutional Feasibility &amp; Optimization Rules
-              </h2>
-
-              <div className="border border-[#E4E2DA] rounded-xl overflow-hidden bg-white">
+            <Card
+              title="Institutional Feasibility & Optimization Rules"
+              subtitle="Hard constraints act as strict invariants; soft constraints guide evolutionary optimization weights."
+              footer={
+                <div className="flex justify-between">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handlePrev}
+                    leftIcon={<ArrowLeft className="w-4 h-4" />}
+                  >
+                    Back to Sections
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => onNavigate('generate')}
+                    rightIcon={<ArrowRight className="w-4 h-4" />}
+                  >
+                    Apply Preferences & Generate Schedule
+                  </Button>
+                </div>
+              }
+            >
+              <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
-                      <tr className="bg-[#F7F6EF] text-[#57564F] border-b border-[#E4E2DA]">
-                        <th className="py-3 px-4 font-semibold">Constraint Rule &amp; Description</th>
-                        <th className="py-3 px-4 font-semibold w-28">Type</th>
-                        <th className="py-3 px-4 font-semibold w-56">Optimization Weight</th>
-                        <th className="py-3 px-4 font-semibold text-right w-24">Enabled</th>
+                      <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Constraint Rule &amp; Description</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] w-28">Type</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] w-56">Optimization Weight</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-24">Enabled</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#E4E2DA]">
+                    <tbody className="divide-y divide-[#062b42]/8">
                       {store.constraints.map(rule => (
-                        <tr key={rule.id} className="hover:bg-[#F7F6EF]/70 transition-colors">
+                        <tr key={rule.id} className="hover:bg-[#fcf7f1] transition-colors">
                           <td className="py-3 px-4">
-                            <div className="font-semibold text-[#171717]">{rule.name}</div>
-                            <div className="text-[11px] text-[#77766F] mt-0.5">
+                            <div className="font-semibold text-[#062b42]">{rule.name}</div>
+                            <div className="text-[11px] text-[#062b42]/60 mt-0.5">
                               {rule.description}
                             </div>
                           </td>
-                          <td className="py-3 px-4 font-mono-tabular uppercase font-semibold text-[#171717]">
-                            {rule.kind}
+                          <td className="py-3 px-4">
+                            <Badge tone={rule.kind === 'hard' ? 'navy' : 'violet'} className="uppercase font-mono-tabular">
+                              {rule.kind}
+                            </Badge>
                           </td>
                           <td className="py-3 px-4">
                             {rule.kind === 'soft' ? (
@@ -3570,35 +3578,26 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                   onChange={e =>
                                     handleConstraintWeightChange(rule.id, Number(e.target.value))
                                   }
-                                  className="w-28 accent-[#171717] disabled:opacity-50"
+                                  className="w-28 accent-[#ff4a22] disabled:opacity-50"
                                 />
-                                <span className="font-mono-tabular font-semibold text-[#171717]">
+                                <span className="font-mono-tabular font-semibold text-[#062b42]">
                                   {rule.weight}%
                                 </span>
                               </div>
                             ) : (
-                              <span className="text-[#77766F] font-mono-tabular">
+                              <span className="text-[#062b42]/60 font-mono-tabular">
                                 Strict Invariant (100%)
                               </span>
                             )}
                           </td>
                           <td className="py-3 px-4 text-right">
-                            <button
-                              type="button"
-                              disabled={!isUniAdmin}
-                              onClick={() =>
-                                void handleConstraintToggle(rule.id, !rule.enabled)
-                              }
-                              className={`inline-flex w-10 h-6 items-center rounded-full p-1 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                                rule.enabled ? 'bg-[#171717]' : 'bg-[#D6D3C9]'
-                              }`}
-                            >
-                              <div
-                                className={`bg-white w-4 h-4 rounded-full transition-transform ${
-                                  rule.enabled ? 'translate-x-4' : 'translate-x-0'
-                                }`}
+                            <div className="inline-flex justify-end">
+                              <Switch
+                                checked={rule.enabled}
+                                disabled={!isUniAdmin}
+                                onChange={nextChecked => void handleConstraintToggle(rule.id, nextChecked)}
                               />
-                            </button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -3606,18 +3605,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   </table>
                 </div>
               </div>
-
-              <div className="pt-4 border-t border-[#E4E2DA] flex justify-between">
-                <button onClick={handlePrev} className="btn-secondary text-xs">
-                  <ArrowLeft className="w-4 h-4" />
-                  <span>Back to Sections</span>
-                </button>
-                <button onClick={() => onNavigate('generate')} className="btn-primary text-xs">
-                  <span>Apply Preferences &amp; Generate Schedule</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
+            </Card>
           </div>
         )}
         </>
@@ -3626,32 +3614,44 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
 
       {/* Contextual Slide-Out Drawer for Creating/Editing Records */}
       {sideDrawerOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white h-full shadow-2xl flex flex-col justify-between p-6 overflow-y-auto border-l border-[#E4E2DA]">
-            <div>
-              <div className="flex items-center justify-between pb-4 border-b border-[#E4E2DA]">
-                <h3 className="font-serif-editorial text-2xl text-[#171717]">
+        <div
+          className="fixed inset-0 z-[80] flex justify-end bg-[#062b42]/45 backdrop-blur-[3px]"
+          onClick={() => !isMutating && setSideDrawerOpen(false)}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md bg-white h-full shadow-[-24px_0_64px_-20px_rgba(6,43,66,0.35)] flex flex-col justify-between overflow-hidden border-l border-[#062b42]/14"
+          >
+            <div className="px-6 pt-5 pb-4 border-b border-[#062b42]/10 bg-[#fcf7f1] flex items-center justify-between gap-4 shrink-0">
+              <div>
+                <h3 className="font-serif-editorial text-[24px] font-normal text-[#062b42] tracking-[-0.02em]">
                   {editingItem ? 'Edit Record' : 'Add Record'}
                 </h3>
-                <button
-                  onClick={() => setSideDrawerOpen(false)}
-                  className="text-[#77766F] hover:text-[#171717] cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+                <p className="text-[11.5px] text-[#062b42]/65">
+                  Changes synchronize immediately with Supabase institutional storage.
+                </p>
               </div>
+              <button
+                type="button"
+                onClick={() => setSideDrawerOpen(false)}
+                aria-label="Close record drawer"
+                className="p-2 rounded-full text-[#062b42]/60 hover:text-[#062b42] hover:bg-white transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
+            <div className="flex-1 overflow-y-auto px-6 py-5">
               {validationError && (
-                <div className="mt-4 p-3 bg-[#E8D36B] rounded-xl text-xs text-[#171717] flex items-center gap-2 font-medium">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{validationError}</span>
-                </div>
+                <Alert variant="error" className="mb-4">
+                  {validationError}
+                </Alert>
               )}
 
               {activeStep === 0 && (
-                <form id="drawerForm" onSubmit={handleSaveDept} className="space-y-4 pt-4">
+                <form id="drawerForm" onSubmit={handleSaveDept} className="space-y-4">
                   <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1.5">Department Code</label>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Department Code</label>
                     <input
                       type="text"
                       required
@@ -3662,7 +3662,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1.5">Department Name</label>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Department Name</label>
                     <input
                       type="text"
                       required
@@ -3673,7 +3673,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1.5">Academic School</label>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Academic School</label>
                     <input
                       type="text"
                       value={deptForm.school}
@@ -3683,8 +3683,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   </div>
 
                   {/* Internal Sub-Departments inside this Department (Teachers Only) */}
-                  <div className="pt-2 border-t border-[#E4E2DA] space-y-2">
-                    <label className="block text-xs font-semibold text-[#171717]">
+                  <div className="pt-3 border-t border-[#062b42]/10 space-y-2.5">
+                    <label className="block text-xs font-semibold text-[#062b42]">
                       Teacher Sub-Departments / Wings (Staff Only)
                     </label>
                     <div className="flex gap-2">
@@ -3708,8 +3708,10 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         }}
                         className="input-field text-xs flex-1"
                       />
-                      <button
+                      <Button
                         type="button"
+                        variant="secondary"
+                        size="sm"
                         onClick={() => {
                           const val = newSubDeptInput.trim();
                           if (val && !deptForm.subDepartments.includes(val)) {
@@ -3720,16 +3722,15 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                             setNewSubDeptInput('');
                           }
                         }}
-                        className="btn-secondary text-xs h-9 px-3 shrink-0"
                       >
                         Add
-                      </button>
+                      </Button>
                     </div>
                     {deptForm.subDepartments.length > 0 && (
-                      <div className="border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] bg-[#F7F6EF]/50">
+                      <div className="border border-[#062b42]/12 rounded-2xl divide-y divide-[#062b42]/8 bg-[#fcf7f1]">
                         {deptForm.subDepartments.map(sub => (
-                          <div key={sub} className="flex items-center justify-between px-3 py-2 text-xs">
-                            <span className="font-medium text-[#171717]">{sub}</span>
+                          <div key={sub} className="flex items-center justify-between px-3.5 py-2 text-xs">
+                            <span className="font-medium text-[#062b42]">{sub}</span>
                             <button
                               type="button"
                               onClick={() =>
@@ -3738,7 +3739,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                   subDepartments: prev.subDepartments.filter(s => s !== sub)
                                 }))
                               }
-                              className="text-[#77766F] hover:text-[#8B1E1E] cursor-pointer"
+                              className="text-[#062b42]/55 hover:text-[#dc2626] cursor-pointer"
                             >
                               <X className="w-3.5 h-3.5" />
                             </button>
@@ -3751,9 +3752,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               )}
 
               {activeStep === 1 && (
-                <form id="drawerForm" onSubmit={handleSaveRoom} className="space-y-4 pt-4">
+                <form id="drawerForm" onSubmit={handleSaveRoom} className="space-y-4">
                   <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1.5">Room Code</label>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Room Code</label>
                     <input
                       type="text"
                       required
@@ -3764,7 +3765,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1.5">Building / Wing Name</label>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Building / Wing Name</label>
                     <input
                       type="text"
                       required
@@ -3774,7 +3775,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1.5">Seating Capacity</label>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Seating Capacity</label>
                     <input
                       type="number"
                       required
@@ -3785,20 +3786,20 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1.5">Space Type</label>
-                    <select
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Space Type</label>
+                    <Select
+                      size="md"
                       value={roomForm.type}
                       onChange={e => setRoomForm({ ...roomForm, type: e.target.value as RoomType })}
-                      className="input-field"
                     >
                       <option value="lecture">Lecture Hall</option>
                       <option value="lab">Laboratory</option>
                       <option value="seminar">Seminar Room</option>
                       <option value="studio">Design Studio</option>
-                    </select>
+                    </Select>
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1.5">Equipment</label>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Equipment</label>
                     <input
                       type="text"
                       value={roomForm.equipment}
@@ -3808,13 +3809,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   </div>
                   {roomForm.type === 'lab' && (
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                         Assigned Lab Engineer (Optional)
                       </label>
-                      <select
+                      <Select
+                        size="md"
                         value={roomForm.assignedLabEngineerId}
                         onChange={e => setRoomForm({ ...roomForm, assignedLabEngineerId: e.target.value })}
-                        className="input-field"
                       >
                         <option value="">Any Department Lab Engineer</option>
                         {store.instructors
@@ -3824,16 +3825,16 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                               {eng.name} ({eng.title})
                             </option>
                           ))}
-                      </select>
+                      </Select>
                     </div>
                   )}
                 </form>
               )}
 
               {activeStep === 2 && (
-                <form id="drawerForm" onSubmit={handleSaveCourse} className="space-y-4 pt-4">
+                <form id="drawerForm" onSubmit={handleSaveCourse} className="space-y-4">
                   <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1.5">Course Code</label>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Course Code</label>
                     <input
                       type="text"
                       required
@@ -3844,7 +3845,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1.5">Course Title</label>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Course Title</label>
                     <input
                       type="text"
                       required
@@ -3856,14 +3857,14 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">Department</label>
-                      <select
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Department</label>
+                      <Select
+                        size="md"
                         value={courseForm.departmentId}
                         disabled={isDeptAdmin && Boolean(authorizedDeptId)}
                         onChange={e =>
                           setCourseForm({ ...courseForm, departmentId: e.target.value })
                         }
-                        className="input-field disabled:opacity-75"
                       >
                         {store.departments
                           .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
@@ -3872,11 +3873,12 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                               {d.code} — {d.name}
                             </option>
                           ))}
-                      </select>
+                      </Select>
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">Course Type</label>
-                      <select
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Course Type</label>
+                      <Select
+                        size="md"
                         value={courseForm.courseType}
                         onChange={e => {
                           const nextType = e.target.value as CourseType;
@@ -3888,20 +3890,19 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                             requiredRoomType: nextType === 'lab' ? 'lab' : prev.requiredRoomType === 'lab' ? 'lecture' : prev.requiredRoomType
                           }));
                         }}
-                        className="input-field"
                       >
                         <option value="lecture">Lecture Only (1 CR = 1h/wk)</option>
                         <option value="lab">Laboratory Only (1 CR = 3h/wk)</option>
                         <option value="lecture_lab">Lecture + Laboratory</option>
-                      </select>
+                      </Select>
                     </div>
                   </div>
 
                   {/* Lecture Credits (1:1) & Lab Credits (1:3 continuous) */}
-                  <div className="p-3.5 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] space-y-3">
+                  <div className="p-3.5 rounded-2xl bg-[#fcf7f1] border border-[#062b42]/12 space-y-3">
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-xs font-semibold text-[#171717] mb-1">
+                        <label className="block text-xs font-semibold text-[#062b42] mb-1">
                           Lecture Credits (1 cr = 1h)
                         </label>
                         <input
@@ -3922,7 +3923,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-semibold text-[#171717] mb-1">
+                        <label className="block text-xs font-semibold text-[#062b42] mb-1">
                           Lab Credits (1 cr = 3h Lab)
                         </label>
                         <input
@@ -3943,10 +3944,10 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         />
                       </div>
                     </div>
-                    <div className="text-[11px] font-mono-tabular text-[#57564F] flex items-center justify-between pt-1 border-t border-[#E4E2DA]">
+                    <div className="text-[11px] font-mono-tabular text-[#062b42]/70 flex items-center justify-between pt-1 border-t border-[#062b42]/10">
                       <span>
                         Total Credits:{' '}
-                        <strong className="text-[#171717]">
+                        <strong className="text-[#062b42]">
                           {(courseForm.courseType === 'lab' ? 0 : courseForm.lectureCredits) +
                             (courseForm.courseType === 'lecture' ? 0 : courseForm.labCredits)}{' '}
                           Cr
@@ -3954,7 +3955,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       </span>
                       <span>
                         Weekly Hours:{' '}
-                        <strong className="text-[#171717]">
+                        <strong className="text-[#062b42]">
                           {(courseForm.courseType === 'lab' ? 0 : courseForm.lectureCredits) * 1 +
                             (courseForm.courseType === 'lecture' ? 0 : courseForm.labCredits) * 3}
                           h/wk
@@ -3967,15 +3968,15 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {courseForm.courseType !== 'lab' && (
                       <div>
-                        <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                        <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                           Assigned Lecture Instructor
                         </label>
-                        <select
+                        <Select
+                          size="md"
                           value={courseForm.assignedInstructorId}
                           onChange={e =>
                             setCourseForm({ ...courseForm, assignedInstructorId: e.target.value })
                           }
-                          className="input-field"
                         >
                           <option value="">Auto-match qualified faculty</option>
                           {store.instructors
@@ -3985,21 +3986,21 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                 {inst.name} ({inst.title})
                               </option>
                             ))}
-                        </select>
+                        </Select>
                       </div>
                     )}
 
                     {courseForm.courseType !== 'lecture' && (
                       <div>
-                        <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                        <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                           Assigned Lab Engineer
                         </label>
-                        <select
+                        <Select
+                          size="md"
                           value={courseForm.assignedLabEngineerId}
                           onChange={e =>
                             setCourseForm({ ...courseForm, assignedLabEngineerId: e.target.value })
                           }
-                          className="input-field"
                         >
                           <option value="">Auto-match lab engineer</option>
                           {store.instructors
@@ -4009,20 +4010,20 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                 {eng.name} ({eng.title})
                               </option>
                             ))}
-                        </select>
+                        </Select>
                       </div>
                     )}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                         Target Batch (Optional)
                       </label>
-                      <select
+                      <Select
+                        size="md"
                         value={courseForm.assignedBatchId}
                         onChange={e => setCourseForm({ ...courseForm, assignedBatchId: e.target.value })}
-                        className="input-field"
                       >
                         <option value="">All Batches</option>
                         {store.studentGroups.map(g => (
@@ -4030,10 +4031,10 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                             {g.code}
                           </option>
                         ))}
-                      </select>
+                      </Select>
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">Semester</label>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Semester</label>
                       <input
                         type="number"
                         min="1"
@@ -4046,54 +4047,50 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                         Primary Space
                       </label>
-                      <select
+                      <Select
+                        size="md"
                         value={courseForm.requiredRoomType}
                         onChange={e => setCourseForm({ ...courseForm, requiredRoomType: e.target.value as RoomType })}
-                        className="input-field"
                       >
                         <option value="lecture">Lecture Hall</option>
                         <option value="lab">Laboratory Only</option>
                         <option value="seminar">Seminar Room</option>
                         <option value="studio">Design Studio</option>
-                      </select>
+                      </Select>
                     </div>
                   </div>
 
                   {courseForm.courseType !== 'lecture' && (
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                         Lab Scheduling Policy
                       </label>
-                      <select
+                      <Select
+                        size="md"
                         value={courseForm.labSessionMode}
                         onChange={e =>
                           setCourseForm({ ...courseForm, labSessionMode: e.target.value as LabSessionMode })
                         }
-                        className="input-field"
                       >
                         <option value="continuous">Continuous 3h Block (Default Academic Standard)</option>
                         <option value="split_allowed">Allow Split (e.g. 1.5h + 1.5h if campus split enabled)</option>
-                      </select>
+                      </Select>
                     </div>
                   )}
 
                   {/* Core vs Elective */}
-                  <div className="pt-2 border-t border-[#E4E2DA] space-y-2.5">
-                    <label className="flex items-center gap-2.5 text-xs font-semibold text-[#171717] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={courseForm.isElective}
-                        onChange={e => setCourseForm({ ...courseForm, isElective: e.target.checked })}
-                        className="accent-[#171717]"
-                      />
-                      <span>Elective Subject (only scheduled for enrolled student cohorts)</span>
-                    </label>
+                  <div className="pt-2 border-t border-[#062b42]/10 space-y-2.5">
+                    <Checkbox
+                      checked={courseForm.isElective}
+                      onChange={checked => setCourseForm({ ...courseForm, isElective: checked })}
+                      label="Elective Subject (only scheduled for enrolled student cohorts)"
+                    />
                     {courseForm.isElective && (
                       <div>
-                        <label className="block text-[11px] font-medium text-[#77766F] mb-1">
+                        <label className="block text-[11px] font-semibold text-[#062b42]/70 mb-1">
                           Elective Track / Pool Name (Optional)
                         </label>
                         <input
@@ -4112,7 +4109,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               {activeStep === 3 && (
                 <form id="drawerForm" onSubmit={handleSaveInstructor} className="space-y-4 pt-4">
                   <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1.5">Staff Full Name</label>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Staff Full Name</label>
                     <input
                       type="text"
                       required
@@ -4123,8 +4120,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">Staff Role</label>
-                      <select
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Staff Role</label>
+                      <Select
+                        size="sm"
                         value={instructorForm.staffRole}
                         onChange={e => {
                           const role = e.target.value as StaffRole;
@@ -4139,14 +4137,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                   : prev.title
                           }));
                         }}
-                        className="input-field"
                       >
                         <option value="faculty">Faculty (Lectures)</option>
                         <option value="lab_engineer">Lab Engineer (3h Labs)</option>
-                      </select>
+                      </Select>
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">Academic Title</label>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Academic Title</label>
                       <input
                         type="text"
                         value={instructorForm.title}
@@ -4157,14 +4154,14 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">Department</label>
-                      <select
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Department</label>
+                      <Select
+                        size="sm"
                         value={instructorForm.departmentId}
                         disabled={isDeptAdmin && Boolean(authorizedDeptId)}
                         onChange={e =>
                           setInstructorForm({ ...instructorForm, departmentId: e.target.value, subDepartment: '' })
                         }
-                        className="input-field disabled:opacity-75"
                       >
                         {store.departments
                           .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
@@ -4173,20 +4170,20 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                               {d.code} — {d.name}
                             </option>
                           ))}
-                      </select>
+                      </Select>
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                         Teacher Sub-Dept (Staff Only)
                       </label>
                       {(() => {
                         const deptSubs =
                           store.departments.find(d => d.id === instructorForm.departmentId)?.subDepartments || [];
                         return deptSubs.length > 0 ? (
-                          <select
+                          <Select
+                            size="sm"
                             value={instructorForm.subDepartment}
                             onChange={e => setInstructorForm({ ...instructorForm, subDepartment: e.target.value })}
-                            className="input-field"
                           >
                             <option value="">General Department</option>
                             {deptSubs.map(sub => (
@@ -4194,7 +4191,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                 {sub}
                               </option>
                             ))}
-                          </select>
+                          </Select>
                         ) : (
                           <input
                             type="text"
@@ -4209,7 +4206,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">Max Weekly Hours</label>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Max Weekly Hours</label>
                       <input
                         type="number"
                         min="1"
@@ -4219,7 +4216,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">Staff / Employee Code</label>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Staff / Employee Code</label>
                       <input
                         type="text"
                         placeholder="e.g. FAC-104"
@@ -4229,66 +4226,69 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       />
                     </div>
                   </div>
-                  <label className="flex items-center gap-2 text-xs text-[#171717] cursor-pointer pt-1">
-                    <input
-                      type="checkbox"
+                  <div className="pt-1">
+                    <Checkbox
                       checked={instructorForm.isActive}
-                      onChange={e => setInstructorForm({ ...instructorForm, isActive: e.target.checked })}
-                      className="rounded border-[#D5D3CB] text-[#171717]"
+                      onChange={checked => setInstructorForm({ ...instructorForm, isActive: checked })}
+                      label="Active staff member (eligible for course & lab assignments)"
                     />
-                    <span>Active staff member (eligible for course &amp; lab assignments)</span>
-                  </label>
+                  </div>
 
                   {/* Qualified / Eligible Subjects Picker */}
-                  <div className="pt-2 border-t border-[#E4E2DA] space-y-2">
+                  <div className="pt-2 border-t border-[#062b42]/10 space-y-2">
                     <div className="flex items-center justify-between">
-                      <label className="text-xs font-semibold text-[#171717]">
+                      <label className="text-xs font-semibold text-[#062b42]">
                         Qualified Subjects ({instructorForm.qualifiedCourseIds.length})
                       </label>
                       {instructorForm.qualifiedCourseIds.length > 0 && (
                         <button
                           type="button"
                           onClick={() => setInstructorForm(prev => ({ ...prev, qualifiedCourseIds: [] }))}
-                          className="text-[11px] text-[#77766F] hover:text-[#171717] cursor-pointer"
+                          className="text-[11px] font-medium text-[#062b42]/60 hover:text-[#ff4a22] cursor-pointer transition-colors"
                         >
                           Clear all
                         </button>
                       )}
                     </div>
-                    <div className="max-h-48 overflow-y-auto border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] bg-[#F7F6EF]/40">
+                    <div className="max-h-48 overflow-y-auto border border-[#062b42]/14 rounded-2xl divide-y divide-[#062b42]/10 bg-[#fcf7f1]/55">
                       {store.courses
-                        .filter(c => !instructorForm.departmentId || c.departmentId === instructorForm.departmentId || instructorForm.qualifiedCourseIds.includes(c.id))
+                        .filter(
+                          c =>
+                            !instructorForm.departmentId ||
+                            c.departmentId === instructorForm.departmentId ||
+                            instructorForm.qualifiedCourseIds.includes(c.id)
+                        )
                         .map(c => {
                           const checked = instructorForm.qualifiedCourseIds.includes(c.id);
                           return (
-                            <label
+                            <div
                               key={c.id}
-                              className="flex items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-white cursor-pointer"
+                              className="px-3 py-2 hover:bg-white transition-colors"
                             >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={e => {
-                                    setInstructorForm(prev => ({
-                                      ...prev,
-                                      qualifiedCourseIds: e.target.checked
-                                        ? [...prev.qualifiedCourseIds, c.id]
-                                        : prev.qualifiedCourseIds.filter(id => id !== c.id)
-                                    }));
-                                  }}
-                                  className="accent-[#171717] shrink-0"
-                                />
-                                <span className="font-mono-tabular font-semibold text-[#171717] shrink-0">
-                                  {c.code}
-                                </span>
-                                <span className="text-[#57564F] truncate">{c.title}</span>
-                              </div>
-                            </label>
+                              <Checkbox
+                                checked={checked}
+                                onChange={nextChecked => {
+                                  setInstructorForm(prev => ({
+                                    ...prev,
+                                    qualifiedCourseIds: nextChecked
+                                      ? [...prev.qualifiedCourseIds, c.id]
+                                      : prev.qualifiedCourseIds.filter(id => id !== c.id)
+                                  }));
+                                }}
+                                label={
+                                  <span className="flex items-center gap-2 min-w-0 text-xs">
+                                    <span className="font-mono-tabular font-semibold text-[#062b42] shrink-0">
+                                      {c.code}
+                                    </span>
+                                    <span className="text-[#062b42]/70 truncate">{c.title}</span>
+                                  </span>
+                                }
+                              />
+                            </div>
                           );
                         })}
                       {store.courses.length === 0 && (
-                        <div className="p-3 text-[11px] text-[#77766F] text-center">
+                        <div className="p-3 text-[11px] text-[#062b42]/60 text-center">
                           Add courses in Step 2 first to assign qualifications.
                         </div>
                       )}
@@ -4301,7 +4301,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 <form id="drawerForm" onSubmit={handleSaveGroup} className="space-y-4 pt-4">
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                         Batch (e.g. 2K24)
                       </label>
                       <input
@@ -4323,10 +4323,11 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                         Field / Department
                       </label>
-                      <select
+                      <Select
+                        size="sm"
                         value={groupForm.departmentCode}
                         disabled={isDeptAdmin && Boolean(authorizedDeptCode)}
                         onChange={e => {
@@ -4339,7 +4340,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                               : prev.code
                           }));
                         }}
-                        className="input-field disabled:opacity-75"
                       >
                         {store.departments.length === 0 && (
                           <option value={groupForm.departmentCode || 'GEN'}>
@@ -4362,14 +4362,14 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                               {d.code} — {d.name}
                             </option>
                           ))}
-                      </select>
+                      </Select>
                     </div>
                   </div>
 
                   {!editingItem ? (
-                    <div className="p-3.5 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <label className="text-xs font-semibold text-[#171717]">
+                    <div className="p-3.5 rounded-2xl bg-[#fcf7f1] border border-[#062b42]/14 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-semibold text-[#062b42]">
                           Sections to Create (e.g. A, B, C)
                         </label>
                         <div className="inline-flex items-center gap-1">
@@ -4392,10 +4392,10 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                     sectionsInput: next.join(', ')
                                   }));
                                 }}
-                                className={`w-6 h-6 rounded text-[11px] font-mono-tabular font-bold border transition-colors cursor-pointer ${
+                                className={`w-6 h-6 rounded-lg text-[11px] font-mono-tabular font-bold border transition-colors cursor-pointer ${
                                   isActive
-                                    ? 'bg-[#171717] text-white border-[#171717]'
-                                    : 'bg-white text-[#57564F] border-[#E4E2DA] hover:text-[#171717]'
+                                    ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42]'
+                                    : 'bg-white text-[#062b42]/70 border-[#062b42]/16 hover:border-[#062b42]/40 hover:text-[#062b42]'
                                 }`}
                               >
                                 {letter}
@@ -4412,7 +4412,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         onChange={e => setGroupForm({ ...groupForm, sectionsInput: e.target.value.toUpperCase() })}
                         className="input-field font-mono-tabular bg-white text-xs uppercase"
                       />
-                      <p className="text-[11px] text-[#77766F] font-mono-tabular">
+                      <p className="text-[11px] text-[#062b42]/65 font-mono-tabular">
                         Will create:{' '}
                         {(groupForm.sectionsInput || 'A')
                           .split(/[,;\s/]+/)
@@ -4425,7 +4425,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   ) : (
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-xs font-semibold text-[#171717] mb-1.5">Section</label>
+                        <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Section</label>
                         <input
                           type="text"
                           required
@@ -4442,7 +4442,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-semibold text-[#171717] mb-1.5">Full Code</label>
+                        <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Full Code</label>
                         <input
                           type="text"
                           required
@@ -4455,7 +4455,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   )}
 
                   <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1.5">
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                       Display Name (Optional)
                     </label>
                     <input
@@ -4468,7 +4468,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   </div>
                   <div className="grid grid-cols-3 gap-3">
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">Semester</label>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Semester</label>
                       <input
                         type="number"
                         min="1"
@@ -4479,7 +4479,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">Year Level</label>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Year Level</label>
                       <input
                         type="number"
                         min="1"
@@ -4490,7 +4490,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-[#171717] mb-1.5">Students / Sec</label>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Students / Sec</label>
                       <input
                         type="number"
                         min="1"
@@ -4502,17 +4502,17 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   </div>
 
                   {/* Student Cohort Elective Enrollment */}
-                  <div className="pt-2 border-t border-[#E4E2DA] space-y-2">
-                    <label className="block text-xs font-semibold text-[#171717]">
+                  <div className="pt-2 border-t border-[#062b42]/10 space-y-2">
+                    <label className="block text-xs font-semibold text-[#062b42]">
                       Enrolled Elective Courses ({groupForm.sharedCourseIds.length})
                     </label>
-                    <div className="max-h-44 overflow-y-auto border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] bg-[#F7F6EF]/40">
+                    <div className="max-h-44 overflow-y-auto border border-[#062b42]/14 rounded-2xl divide-y divide-[#062b42]/10 bg-[#fcf7f1]/55">
                       {(() => {
                         const electiveCourses = store.courses.filter(c => c.isElective);
                         const displayCourses = electiveCourses.length > 0 ? electiveCourses : store.courses;
                         if (displayCourses.length === 0) {
                           return (
-                            <div className="p-3 text-[11px] text-[#77766F] text-center">
+                            <div className="p-3 text-[11px] text-[#062b42]/60 text-center">
                               No courses configured yet.
                             </div>
                           );
@@ -4520,33 +4520,33 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         return displayCourses.map(c => {
                           const checked = groupForm.sharedCourseIds.includes(c.id);
                           return (
-                            <label
+                            <div
                               key={c.id}
-                              className="flex items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-white cursor-pointer"
+                              className="flex items-center justify-between gap-2 px-3 py-2 hover:bg-white transition-colors"
                             >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={e => {
-                                    setGroupForm(prev => ({
-                                      ...prev,
-                                      sharedCourseIds: e.target.checked
-                                        ? [...prev.sharedCourseIds, c.id]
-                                        : prev.sharedCourseIds.filter(id => id !== c.id)
-                                    }));
-                                  }}
-                                  className="accent-[#171717] shrink-0"
-                                />
-                                <span className="font-mono-tabular font-semibold text-[#171717] shrink-0">
-                                  {c.code}
-                                </span>
-                                <span className="text-[#57564F] truncate">{c.title}</span>
-                              </div>
-                              <span className="text-[11px] text-[#77766F] shrink-0">
+                              <Checkbox
+                                checked={checked}
+                                onChange={nextChecked => {
+                                  setGroupForm(prev => ({
+                                    ...prev,
+                                    sharedCourseIds: nextChecked
+                                      ? [...prev.sharedCourseIds, c.id]
+                                      : prev.sharedCourseIds.filter(id => id !== c.id)
+                                  }));
+                                }}
+                                label={
+                                  <span className="flex items-center gap-2 min-w-0 text-xs">
+                                    <span className="font-mono-tabular font-semibold text-[#062b42] shrink-0">
+                                      {c.code}
+                                    </span>
+                                    <span className="text-[#062b42]/70 truncate">{c.title}</span>
+                                  </span>
+                                }
+                              />
+                              <span className="text-[11px] text-[#062b42]/55 shrink-0 font-mono-tabular">
                                 {c.isElective ? c.electivePoolName || 'Elective' : 'Course'}
                               </span>
-                            </label>
+                            </div>
                           );
                         });
                       })()}
@@ -4556,120 +4556,58 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               )}
             </div>
 
-            <div className="pt-4 border-t border-[#E4E2DA] flex items-center justify-end gap-2.5">
-              <button
+            <div className="pt-4 border-t border-[#062b42]/12 flex items-center justify-end gap-2.5">
+              <Button
                 type="button"
+                variant="secondary"
+                size="sm"
                 disabled={isMutating}
                 onClick={() => setSideDrawerOpen(false)}
-                className="btn-secondary text-xs h-9 disabled:opacity-60"
               >
                 Cancel
-              </button>
-              <button
+              </Button>
+              <Button
                 type="submit"
                 form="drawerForm"
-                disabled={isMutating}
-                className="btn-primary text-xs h-9 disabled:opacity-60 disabled:cursor-not-allowed"
+                variant="primary"
+                fillStyle="filled"
+                size="sm"
+                loading={isMutating}
+                loadingText="Saving..."
               >
-                <InlineButtonLoader loading={isMutating} loadingText="Saving...">
-                  <span>Save Changes</span>
-                </InlineButtonLoader>
-              </button>
+                Save Changes
+              </Button>
             </div>
           </div>
         </div>
       )}
 
       {/* Faculty Availability Matrix Modal */}
-      {selectedInstructorForGrid && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl border border-[#E4E2DA] max-w-2xl w-full p-6 space-y-5 shadow-xl">
-            <div className="flex items-center justify-between pb-3 border-b border-[#E4E2DA]">
-              <h3 className="font-serif-editorial text-2xl text-[#171717]">
-                Availability Grid · {selectedInstructorForGrid.name}
-              </h3>
-              <button
-                onClick={() => setSelectedInstructorForGrid(null)}
-                className="text-[#77766F] hover:text-[#171717] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="border border-[#E4E2DA] rounded-xl overflow-hidden">
-              <div className="grid grid-cols-6 bg-[#F7F6EF] border-b border-[#E4E2DA] text-xs font-semibold text-[#77766F] text-center py-2.5">
-                <div>Period</div>
-                {store.timeStructure.workingDays.slice(0, 5).map(d => (
-                  <div key={d}>{d}</div>
-                ))}
-              </div>
-
-              <div className="divide-y divide-[#E4E2DA]">
-                {store.timeStructure.periods.map(period => (
-                  <div key={period} className="grid grid-cols-6 text-center text-xs">
-                    <div className="p-2.5 font-mono-tabular text-[#171717] font-semibold bg-[#F7F6EF] flex items-center justify-center border-r border-[#E4E2DA]">
-                      {period}
-                    </div>
-                    {store.timeStructure.workingDays.slice(0, 5).map(day => {
-                      const isUnavailable = selectedInstructorForGrid.unavailableSlots.some(
-                        s => s.day === day && s.timeSlot === period
-                      );
-                      return (
-                        <div
-                          key={day}
-                          onClick={async () => {
-                            const authUser = requireAuthUser();
-                            if (!authUser) return;
-                            const currentSlots = selectedInstructorForGrid.unavailableSlots || [];
-                            const exists = currentSlots.some(
-                              s => s.day === day && s.timeSlot === period
-                            );
-                            const nextSlots = exists
-                              ? currentSlots.filter(s => !(s.day === day && s.timeSlot === period))
-                              : [...currentSlots, { day, timeSlot: period, reason: 'Blocked by Admin' }];
-                            institutionalStore.updateInstructor(selectedInstructorForGrid.id, {
-                              unavailableSlots: nextSlots
-                            });
-                            setSelectedInstructorForGrid({
-                              ...selectedInstructorForGrid,
-                              unavailableSlots: nextSlots
-                            });
-                            try {
-                              await updateInstructorAvailabilityBackend(
-                                authUser,
-                                selectedInstructorForGrid.id,
-                                nextSlots
-                              );
-                            } catch (err) {
-                              showError(
-                                err instanceof Error
-                                  ? err.message
-                                  : 'Unable to save instructor availability to Supabase.'
-                              );
-                            }
-                          }}
-                          className={`p-3 border-r border-[#E4E2DA] cursor-pointer transition-colors font-semibold flex items-center justify-center select-none ${
-                            isUnavailable
-                              ? 'bg-[#E8D36B] text-[#171717]'
-                              : 'bg-[#B7F77C]/55 text-[#171717] hover:bg-[#B7F77C]'
-                          }`}
-                        >
-                          {isUnavailable ? 'Unavailable' : 'Available'}
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex justify-between items-center pt-2">
-              <span className="text-xs font-mono-tabular text-[#77766F]">
+      <Modal
+        open={Boolean(selectedInstructorForGrid)}
+        onClose={() => {
+          if (!isSavingAvailability) setSelectedInstructorForGrid(null);
+        }}
+        title={
+          selectedInstructorForGrid
+            ? `Availability Grid · ${selectedInstructorForGrid.name}`
+            : 'Availability Grid'
+        }
+        subtitle="Click any period cell to toggle faculty availability. Changes sync directly with the timetable constraint solver."
+        size="lg"
+        footer={
+          selectedInstructorForGrid && (
+            <div className="w-full flex items-center justify-between gap-3">
+              <span className="text-xs font-mono-tabular text-[#062b42]/68">
                 {selectedInstructorForGrid.unavailableSlots.length} unavailable slots marked
               </span>
-              <button
+              <Button
                 type="button"
-                disabled={isSavingAvailability}
+                variant="primary"
+                fillStyle="filled"
+                size="sm"
+                loading={isSavingAvailability}
+                loadingText="Saving..."
                 onClick={async () => {
                   if (isSavingAvailability) return;
                   const instToSave = selectedInstructorForGrid;
@@ -4694,16 +4632,83 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     setSelectedInstructorForGrid(null);
                   }
                 }}
-                className="btn-primary text-xs h-9 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <InlineButtonLoader loading={isSavingAvailability} loadingText="Saving...">
-                  <span>Done</span>
-                </InlineButtonLoader>
-              </button>
+                Done
+              </Button>
+            </div>
+          )
+        }
+      >
+        {selectedInstructorForGrid && (
+          <div className="border border-[#062b42]/14 rounded-2xl overflow-hidden bg-white">
+            <div className="grid grid-cols-6 bg-[#f9f0e5] border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#062b42]/68 text-center py-2.5">
+              <div>Period</div>
+              {store.timeStructure.workingDays.slice(0, 5).map(d => (
+                <div key={d}>{d}</div>
+              ))}
+            </div>
+
+            <div className="divide-y divide-[#062b42]/10">
+              {store.timeStructure.periods.map(period => (
+                <div key={period} className="grid grid-cols-6 text-center text-xs">
+                  <div className="p-2.5 font-mono-tabular text-[#062b42] font-semibold bg-[#fcf7f1] flex items-center justify-center border-r border-[#062b42]/10">
+                    {period}
+                  </div>
+                  {store.timeStructure.workingDays.slice(0, 5).map(day => {
+                    const isUnavailable = selectedInstructorForGrid.unavailableSlots.some(
+                      s => s.day === day && s.timeSlot === period
+                    );
+                    return (
+                      <button
+                        key={day}
+                        type="button"
+                        onClick={async () => {
+                          const authUser = requireAuthUser();
+                          if (!authUser) return;
+                          const currentSlots = selectedInstructorForGrid.unavailableSlots || [];
+                          const exists = currentSlots.some(
+                            s => s.day === day && s.timeSlot === period
+                          );
+                          const nextSlots = exists
+                            ? currentSlots.filter(s => !(s.day === day && s.timeSlot === period))
+                            : [...currentSlots, { day, timeSlot: period, reason: 'Blocked by Admin' }];
+                          institutionalStore.updateInstructor(selectedInstructorForGrid.id, {
+                            unavailableSlots: nextSlots
+                          });
+                          setSelectedInstructorForGrid({
+                            ...selectedInstructorForGrid,
+                            unavailableSlots: nextSlots
+                          });
+                          try {
+                            await updateInstructorAvailabilityBackend(
+                              authUser,
+                              selectedInstructorForGrid.id,
+                              nextSlots
+                            );
+                          } catch (err) {
+                            showError(
+                              err instanceof Error
+                                ? err.message
+                                : 'Unable to save instructor availability to Supabase.'
+                            );
+                          }
+                        }}
+                        className={`p-3 border-r border-[#062b42]/10 last:border-r-0 cursor-pointer transition-colors font-semibold flex items-center justify-center select-none ${
+                          isUnavailable
+                            ? 'bg-[#fef3c7] text-[#92400e] hover:bg-[#fde68a]/80'
+                            : 'bg-[#dcfce7]/75 text-[#14532d] hover:bg-[#dcfce7]'
+                        }`}
+                      >
+                        {isUnavailable ? 'Unavailable' : 'Available'}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </div>
   );
 };

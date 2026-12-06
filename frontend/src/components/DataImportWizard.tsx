@@ -24,7 +24,18 @@ import {
 } from 'lucide-react';
 import { institutionalStore } from '../data/store';
 import { getStoredUser, fetchInstitutionWorkspace } from '../services/votingApi';
-import { InlineButtonLoader, TableSkeleton } from './loading';
+import { TableSkeleton } from './loading';
+import {
+  Alert,
+  Badge,
+  Button,
+  Checkbox,
+  FormField,
+  IconButton,
+  ProgressBar,
+  Select,
+  Textarea
+} from './ui';
 import {
   commitImportBackendApi,
   fetchImportHistoryBackendApi,
@@ -838,7 +849,7 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
   return (
     <MotionConfig reducedMotion="user">
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[#171717]/45 backdrop-blur-xs"
+        className="fixed inset-0 z-[95] flex items-center justify-center p-3 sm:p-5 bg-[#062b42]/45 backdrop-blur-[3px]"
         role="dialog"
         aria-modal="true"
         aria-label="Academic CSV Data Import System"
@@ -847,24 +858,24 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
           initial={{ opacity: 0, scale: 0.97, y: 12 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           transition={{ duration: 0.28, ease: CALM_EASE }}
-          className="w-full max-w-6xl h-[min(90vh,780px)] flex flex-col lg:flex-row bg-white border border-[#E4E2DA] rounded-2xl shadow-2xl overflow-hidden text-[#171717]"
+          className="w-full max-w-6xl h-[min(90vh,780px)] flex flex-col lg:flex-row bg-white border border-[#062b42]/14 rounded-[26px] shadow-[0_32px_80px_-24px_rgba(6,43,66,0.42)] overflow-hidden text-[#062b42]"
         >
           {/* =========================================================
               LEFT CALM GUIDED STEP RAIL (Desktop, matches Academic Setup Dialog)
              ========================================================= */}
-          <aside className="hidden lg:flex lg:w-[272px] shrink-0 flex-col justify-between bg-[#F7F6EF] border-r border-[#E4E2DA] p-6">
+          <aside className="hidden lg:flex lg:w-[272px] shrink-0 flex-col justify-between bg-[#fcf7f1] border-r border-[#062b42]/10 p-6">
             <div className="space-y-6">
               {/* Workspace Header */}
-              <div className="space-y-1.5 pb-5 border-b border-[#E4E2DA]">
+              <div className="space-y-1.5 pb-5 border-b border-[#062b42]/10">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-[#171717] text-white flex items-center justify-center shrink-0">
+                  <div className="w-8 h-8 rounded-xl bg-[#062b42] text-[#f9f0e5] flex items-center justify-center shrink-0">
                     <FileSpreadsheet className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-[#77766F]">
+                    <div className="text-[10.5px] font-mono-tabular uppercase tracking-[0.08em] text-[#ff4a22] font-semibold">
                       Bulk CSV Import
                     </div>
-                    <div className="text-sm font-semibold text-[#171717] truncate">
+                    <div className="text-sm font-semibold text-[#062b42] truncate">
                       {institutionName}
                     </div>
                   </div>
@@ -903,7 +914,7 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                           setStep(item.id);
                         }
                       }}
-                      className={`relative w-full text-left px-3 py-2.5 rounded-xl flex items-center gap-3 transition-colors group ${
+                      className={`relative w-full text-left px-3 py-2.5 rounded-2xl flex items-center gap-3 transition-colors group ${
                         canJumpBack || isCurrent ? 'cursor-pointer' : 'cursor-default opacity-75'
                       }`}
                     >
@@ -911,17 +922,17 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                         <motion.div
                           layoutId="csv-import-rail-active"
                           transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-                          className="absolute inset-0 bg-white border border-[#E4E2DA] rounded-xl shadow-2xs"
+                          className="absolute inset-0 bg-white border border-[#062b42]/14 rounded-2xl shadow-[0_4px_14px_-6px_rgba(6,43,66,0.12)]"
                         />
                       )}
 
                       <div
-                        className={`relative z-10 w-7 h-7 rounded-lg flex items-center justify-center text-xs font-mono-tabular transition-colors shrink-0 ${
+                        className={`relative z-10 w-7 h-7 rounded-xl flex items-center justify-center text-xs font-mono-tabular transition-colors shrink-0 ${
                           isCurrent
-                            ? 'bg-[#171717] text-white'
+                            ? 'bg-[#062b42] text-[#f9f0e5]'
                             : isDone
-                            ? 'bg-[#B8F2E6] text-[#171717]'
-                            : 'bg-[#EDEAE0] text-[#57564F]'
+                            ? 'bg-[#c9fcff] text-[#062b42]'
+                            : 'bg-[#f3e6d6] text-[#062b42]/68'
                         }`}
                       >
                         {isDone && !isCurrent ? (
@@ -934,7 +945,7 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                       <div className="relative z-10 min-w-0">
                         <div
                           className={`text-xs font-semibold truncate ${
-                            isCurrent || isDone ? 'text-[#171717]' : 'text-[#57564F]'
+                            isCurrent || isDone ? 'text-[#062b42]' : 'text-[#062b42]/65'
                           }`}
                         >
                           {item.label}
@@ -946,30 +957,30 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
               </motion.nav>
 
               {/* History Quick Access */}
-              <div className="pt-4 border-t border-[#E4E2DA]">
+              <div className="pt-4 border-t border-[#062b42]/10">
                 <button
                   type="button"
                   onClick={() =>
                     setActiveTab(prev => (prev === 'history' ? 'wizard' : 'history'))
                   }
-                  className={`w-full px-3 py-2.5 rounded-xl flex items-center justify-between text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`w-full px-3 py-2.5 rounded-2xl flex items-center justify-between text-xs font-semibold transition-colors cursor-pointer ${
                     activeTab === 'history'
-                      ? 'bg-white text-[#171717] border border-[#E4E2DA] shadow-2xs'
-                      : 'text-[#57564F] hover:text-[#171717] hover:bg-white/60'
+                      ? 'bg-white text-[#062b42] border border-[#062b42]/14 shadow-[0_4px_14px_-6px_rgba(6,43,66,0.12)]'
+                      : 'text-[#062b42]/72 hover:text-[#062b42] hover:bg-white/70'
                   }`}
                 >
                   <span className="flex items-center gap-2.5">
                     <History className="w-4 h-4 shrink-0" />
                     <span>Import History</span>
                   </span>
-                  <ArrowRight className="w-3.5 h-3.5 text-[#77766F]" />
+                  <ArrowRight className="w-3.5 h-3.5 text-[#062b42]/50" />
                 </button>
               </div>
             </div>
 
             {/* Bottom Progress & Selection Status */}
-            <div className="pt-5 border-t border-[#E4E2DA] space-y-2.5">
-              <div className="flex items-center justify-between text-[11px] font-mono-tabular text-[#57564F]">
+            <div className="pt-5 border-t border-[#062b42]/10 space-y-2.5">
+              <div className="flex items-center justify-between text-[11px] font-mono-tabular text-[#062b42]/68">
                 <span>
                   {activeTab === 'history'
                     ? 'Audit History'
@@ -983,16 +994,13 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                     : `${Math.round(progressFraction * 100)}%`}
                 </span>
               </div>
-              <div className="h-1.5 w-full bg-[#E4E2DA] rounded-sm overflow-hidden">
-                <motion.div
-                  className="h-full bg-[#171717] origin-left"
-                  initial={false}
-                  animate={{ scaleX: activeTab === 'history' ? 1 : progressFraction }}
-                  transition={{ duration: 0.32, ease: CALM_EASE }}
-                />
-              </div>
-              <p className="text-[11px] text-[#57564F] leading-relaxed truncate">
-                Dataset: <span className="font-semibold text-[#171717]">{currentSchema.title}</span>
+              <ProgressBar
+                value={activeTab === 'history' ? 100 : progressFraction * 100}
+                size="sm"
+                tone="navy"
+              />
+              <p className="text-[11px] text-[#062b42]/68 leading-relaxed truncate">
+                Dataset: <span className="font-semibold text-[#062b42]">{currentSchema.title}</span>
               </p>
             </div>
           </aside>
@@ -1000,17 +1008,17 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
           {/* =========================================================
               MOBILE TOP STEP STRIP (Below lg)
              ========================================================= */}
-          <div className="lg:hidden bg-[#F7F6EF] border-b border-[#E4E2DA] px-4 py-3 space-y-2.5 shrink-0">
+          <div className="lg:hidden bg-[#fcf7f1] border-b border-[#062b42]/12 px-4 py-3 space-y-2.5 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-7 h-7 rounded-lg bg-[#171717] text-white flex items-center justify-center shrink-0">
+                <div className="w-7 h-7 rounded-xl bg-[#062b42] text-[#f9f0e5] flex items-center justify-center shrink-0">
                   <FileSpreadsheet className="w-3.5 h-3.5" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[#171717] truncate">
+                  <div className="text-xs font-semibold text-[#062b42] truncate">
                     {institutionName} · Bulk Import
                   </div>
-                  <div className="text-[11px] font-mono-tabular text-[#57564F]">
+                  <div className="text-[11px] font-mono-tabular text-[#062b42]/65">
                     {activeTab === 'history'
                       ? 'Import Audit History'
                       : `Step ${activeStepIdx + 1} of ${STEP_LABELS.length} · ${currentStepMeta.label}`}
@@ -1018,24 +1026,23 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="xs"
                   onClick={() =>
                     setActiveTab(prev => (prev === 'history' ? 'wizard' : 'history'))
                   }
-                  className="px-2.5 py-1 rounded-lg border border-[#E4E2DA] bg-white text-[11px] font-semibold text-[#171717] cursor-pointer"
                 >
                   {activeTab === 'history' ? 'Wizard' : 'History'}
-                </button>
+                </Button>
                 {onClose && (
-                  <button
-                    type="button"
-                    onClick={onClose}
+                  <IconButton
                     aria-label="Close import modal"
-                    className="p-1.5 rounded-lg text-[#57564F] hover:text-[#171717] hover:bg-black/5 cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+                    variant="outline"
+                    size="sm"
+                    onClick={onClose}
+                    icon={<X className="w-4 h-4" />}
+                  />
                 )}
               </div>
             </div>
@@ -1053,12 +1060,12 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                       onClick={() => {
                         if (idx < activeStepIdx && step !== 'results') setStep(item.id);
                       }}
-                      className={`h-7 rounded-lg text-[11px] font-mono-tabular font-semibold transition-colors ${
+                      className={`h-7 rounded-xl text-[11px] font-mono-tabular font-semibold transition-colors ${
                         isCurrent
-                          ? 'bg-[#171717] text-white'
+                          ? 'bg-[#062b42] text-[#f9f0e5]'
                           : isDone
-                          ? 'bg-[#B8F2E6] text-[#171717] cursor-pointer'
-                          : 'bg-white text-[#77766F] border border-[#E4E2DA]'
+                          ? 'bg-[#c9fcff] text-[#062b42] cursor-pointer'
+                          : 'bg-white text-[#062b42]/55 border border-[#062b42]/12'
                       }`}
                     >
                       {isDone && !isCurrent ? '✓' : item.num}
@@ -1074,28 +1081,27 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
              ========================================================= */}
           <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-white">
             {/* Desktop Step Header */}
-            <header className="hidden lg:flex items-start justify-between gap-4 px-8 pt-6 pb-4 border-b border-[#E4E2DA] shrink-0">
+            <header className="hidden lg:flex items-start justify-between gap-4 px-8 pt-6 pb-4 border-b border-[#062b42]/10 shrink-0">
               <div className="min-w-0 flex-1">
-                <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-[#77766F]">
+                <div className="text-[11px] font-mono-tabular uppercase tracking-[0.08em] text-[#ff4a22] font-semibold">
                   {activeTab === 'history'
                     ? 'Audit Trail'
                     : `Step ${activeStepIdx + 1} of ${STEP_LABELS.length} · ${currentStepMeta.eyebrow}`}
                 </div>
-                <h2 className="font-serif-editorial text-2xl text-[#171717] font-semibold mt-0.5">
+                <h2 className="font-serif-editorial text-2xl text-[#062b42] font-normal mt-0.5">
                   {activeTab === 'history'
                     ? 'Import History'
                     : currentStepMeta.heading}
                 </h2>
               </div>
               {onClose && (
-                <button
-                  type="button"
-                  onClick={onClose}
+                <IconButton
                   aria-label="Close import modal"
-                  className="p-2 rounded-lg text-[#57564F] hover:text-[#171717] hover:bg-[#F7F6EF] transition-colors cursor-pointer shrink-0"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                  variant="outline"
+                  size="sm"
+                  onClick={onClose}
+                  icon={<X className="w-4 h-4" />}
+                />
               )}
             </header>
 
@@ -1115,43 +1121,38 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                     className="space-y-4"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <span className="text-xs font-mono-tabular text-[#57564F]">
+                      <span className="text-xs font-mono-tabular text-[#062b42]/68">
                         {historyEntries.length} recorded import batch
                         {historyEntries.length === 1 ? '' : 'es'}
                       </span>
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        loading={historyLoading}
+                        loadingText="Refreshing..."
+                        leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
                         onClick={() => void loadImportHistory()}
-                        className="btn-secondary h-8 text-xs disabled:opacity-60 disabled:cursor-not-allowed"
-                        disabled={historyLoading}
                       >
-                        <InlineButtonLoader loading={historyLoading} loadingText="Refreshing...">
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          <span>Refresh</span>
-                        </InlineButtonLoader>
-                      </button>
+                        Refresh
+                      </Button>
                     </div>
 
-                    {historyError && (
-                      <div className="px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950">
-                        {historyError}
-                      </div>
-                    )}
+                    {historyError && <Alert variant="warning">{historyError}</Alert>}
 
                     {historyLoading ? (
                       <TableSkeleton rows={5} columns={5} showToolbar={false} />
                     ) : historyEntries.length === 0 ? (
-                      <div className="border border-[#E4E2DA] rounded-xl p-10 text-center space-y-2">
-                        <History className="w-7 h-7 text-[#57564F] mx-auto" />
-                        <p className="text-sm font-semibold text-[#171717]">
+                      <div className="border border-dashed border-[#062b42]/20 rounded-2xl p-10 text-center space-y-2 bg-[#fcf7f1]">
+                        <History className="w-7 h-7 text-[#ff4a22] mx-auto" />
+                        <p className="text-sm font-semibold text-[#062b42]">
                           No imports recorded yet
                         </p>
                       </div>
                     ) : (
-                      <div className="border border-[#E4E2DA] rounded-xl overflow-x-auto bg-white">
+                      <div className="border border-[#062b42]/12 rounded-2xl overflow-x-auto bg-white">
                         <table className="w-full text-left border-collapse text-xs">
                           <thead>
-                            <tr className="border-b border-[#E4E2DA] bg-[#F7F6EF] text-[#57564F]">
+                            <tr className="border-b border-[#062b42]/12 bg-[#f9f0e5]/85 text-[#062b42]/72 text-[11px] uppercase tracking-[0.05em]">
                               <th className="py-2.5 px-3.5 font-semibold">Timestamp</th>
                               <th className="py-2.5 px-3.5 font-semibold">File</th>
                               <th className="py-2.5 px-3.5 font-semibold">Category</th>
@@ -1165,49 +1166,49 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                               <th className="py-2.5 px-3.5 font-semibold text-right">Duration</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-[#E4E2DA]">
+                          <tbody className="divide-y divide-[#062b42]/8">
                             {historyEntries.map(item => (
-                              <tr key={item.id} className="hover:bg-[#F7F6EF]/50 transition-colors">
-                                <td className="py-2.5 px-3.5 font-mono-tabular whitespace-nowrap text-[#57564F]">
+                              <tr key={item.id} className="hover:bg-[#fcf7f1] transition-colors">
+                                <td className="py-2.5 px-3.5 font-mono-tabular whitespace-nowrap text-[#062b42]/68">
                                   {new Date(item.createdAt).toLocaleString()}
                                 </td>
-                                <td className="py-2.5 px-3.5 font-medium text-[#171717]">
+                                <td className="py-2.5 px-3.5 font-medium text-[#062b42]">
                                   {item.fileName}
                                 </td>
-                                <td className="py-2.5 px-3.5 text-[#171717]">
+                                <td className="py-2.5 px-3.5 text-[#062b42]">
                                   {CATEGORY_SCHEMAS[item.category as ImportCategory]?.shortLabel ||
                                     item.category}
                                 </td>
-                                <td className="py-2.5 px-3.5 text-[#57564F]">{item.userName}</td>
-                                <td className="py-2.5 px-3.5 capitalize text-[#57564F]">
+                                <td className="py-2.5 px-3.5 text-[#062b42]/70">{item.userName}</td>
+                                <td className="py-2.5 px-3.5 capitalize text-[#062b42]/70">
                                   {item.duplicateMode}
                                 </td>
                                 <td className="py-2.5 px-3.5 font-medium">
-                                  <span
-                                    className={
+                                  <Badge
+                                    tone={
                                       item.status === 'completed'
-                                        ? 'text-emerald-800'
+                                        ? 'success'
                                         : item.status === 'partial'
-                                        ? 'text-amber-800'
-                                        : 'text-rose-700'
+                                        ? 'warning'
+                                        : 'error'
                                     }
                                   >
                                     {item.status}
-                                  </span>
+                                  </Badge>
                                 </td>
-                                <td className="py-2.5 px-3.5 text-right font-mono-tabular text-emerald-800 font-semibold">
+                                <td className="py-2.5 px-3.5 text-right font-mono-tabular text-[#14532d] font-semibold">
                                   {item.createdCount}
                                 </td>
-                                <td className="py-2.5 px-3.5 text-right font-mono-tabular text-sky-800">
+                                <td className="py-2.5 px-3.5 text-right font-mono-tabular text-[#062b42]">
                                   {item.updatedCount}
                                 </td>
-                                <td className="py-2.5 px-3.5 text-right font-mono-tabular text-[#57564F]">
+                                <td className="py-2.5 px-3.5 text-right font-mono-tabular text-[#062b42]/68">
                                   {item.skippedCount}
                                 </td>
-                                <td className="py-2.5 px-3.5 text-right font-mono-tabular text-rose-700">
+                                <td className="py-2.5 px-3.5 text-right font-mono-tabular text-[#991b1b]">
                                   {item.failedCount}
                                 </td>
-                                <td className="py-2.5 px-3.5 text-right font-mono-tabular text-[#57564F]">
+                                <td className="py-2.5 px-3.5 text-right font-mono-tabular text-[#062b42]/68">
                                   {item.durationMs}ms
                                 </td>
                               </tr>
@@ -1228,21 +1229,21 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                   >
                     {/* Toolbar above clean list */}
                     <div className="flex flex-wrap items-center justify-end gap-3">
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        leftIcon={<Download className="w-3.5 h-3.5" />}
                         onClick={() => void handleDownloadTemplate(category)}
-                        className="btn-secondary h-8 text-xs whitespace-nowrap shrink-0"
                       >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>Download {currentSchema.shortLabel} Template</span>
-                      </button>
+                        Download {currentSchema.shortLabel} Template
+                      </Button>
                     </div>
 
                     {/* Clean Single-Column Hairline Radio List */}
                     <div
                       role="radiogroup"
                       aria-label="Academic Data Category"
-                      className="border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] bg-white overflow-hidden"
+                      className="border border-[#062b42]/12 rounded-2xl divide-y divide-[#062b42]/10 bg-white overflow-hidden"
                     >
                       {CATEGORY_ORDER.map(catId => {
                         const schema = CATEGORY_SCHEMAS[catId];
@@ -1256,7 +1257,7 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                             aria-checked={selected}
                             onClick={() => handleSelectCategory(catId)}
                             className={`w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-4 text-left transition-colors cursor-pointer ${
-                              selected ? 'bg-[#F7F6EF]' : 'bg-white hover:bg-[#F7F6EF]/55'
+                              selected ? 'bg-[#fcf7f1]' : 'bg-white hover:bg-[#fcf7f1]/60'
                             }`}
                           >
                             <div className="flex items-center gap-3.5 min-w-0 flex-1">
@@ -1265,28 +1266,28 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                                 aria-hidden="true"
                                 className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
                                   selected
-                                    ? 'border-[#171717] bg-white'
-                                    : 'border-[#CFCBC0] bg-white'
+                                    ? 'border-[#ff4a22] bg-white'
+                                    : 'border-[#062b42]/28 bg-white'
                                 }`}
                               >
                                 {selected && (
-                                  <span className="w-2 h-2 rounded-full bg-[#171717]" />
+                                  <span className="w-2 h-2 rounded-full bg-[#ff4a22]" />
                                 )}
                               </span>
 
-                              <span className="text-sm font-semibold text-[#171717] truncate">
+                              <span className="text-sm font-semibold text-[#062b42] truncate">
                                 {schema.title}
                               </span>
                             </div>
 
                             <div className="hidden sm:flex items-center gap-6 shrink-0 text-xs font-mono-tabular text-right">
-                              <div className="text-[#57564F]">
+                              <div className="text-[#062b42]/68">
                                 Key:{' '}
-                                <span className="text-[#171717] font-medium">
+                                <span className="text-[#062b42] font-medium">
                                   {schema.stableKeyLabel}
                                 </span>
                               </div>
-                              <div className="w-24 text-[#57564F]">
+                              <div className="w-24 text-[#062b42]/68">
                                 {reqFields.length > 0
                                   ? `${reqFields.length} required`
                                   : 'Multi-entity'}
@@ -1307,33 +1308,29 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                     className="space-y-5"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <p className="text-xs text-[#57564F]">
+                      <p className="text-xs text-[#062b42]/70">
                         Required fields:{' '}
-                        <span className="font-semibold text-[#171717]">
+                        <span className="font-semibold text-[#062b42]">
                           {currentSchema.fields
                             .filter(f => f.required)
                             .map(f => f.label)
                             .join(', ') || 'At least one entity identifier per row'}
                         </span>
                       </p>
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        leftIcon={<Download className="w-3.5 h-3.5" />}
                         onClick={() => void handleDownloadTemplate(category)}
-                        className="btn-secondary h-8 text-xs whitespace-nowrap shrink-0"
                       >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>Download CSV Template</span>
-                      </button>
+                        Download CSV Template
+                      </Button>
                     </div>
 
                     {parseError && (
-                      <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-950">
-                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                        <div>
-                          <p className="font-semibold">File Could Not Be Parsed</p>
-                          <p className="mt-0.5">{parseError}</p>
-                        </div>
-                      </div>
+                      <Alert variant="error" title="File Could Not Be Parsed">
+                        {parseError}
+                      </Alert>
                     )}
 
                     {/* File Reading & Parsing Status */}
@@ -1341,36 +1338,32 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                       <div
                         role="status"
                         aria-live="polite"
-                        className="rounded-xl border border-[#E4E2DA] bg-[#F7F6EF]/55 p-8 sm:p-10 space-y-4"
+                        className="rounded-2xl border border-[#062b42]/12 bg-[#fcf7f1] p-8 sm:p-10 space-y-4"
                       >
                         <div className="flex items-center justify-between gap-4">
                           <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-10 h-10 rounded-xl bg-[#171717] text-white flex items-center justify-center shrink-0">
+                            <div className="w-10 h-10 rounded-2xl bg-[#062b42] text-[#f9f0e5] flex items-center justify-center shrink-0">
                               <Upload className="w-4 h-4" />
                             </div>
                             <div className="min-w-0">
-                              <div className="text-sm font-semibold text-[#171717] truncate">
+                              <div className="text-sm font-semibold text-[#062b42] truncate">
                                 {uploadProgress.stage}
                               </div>
-                              <div className="text-xs font-mono-tabular text-[#57564F] truncate">
+                              <div className="text-xs font-mono-tabular text-[#062b42]/68 truncate">
                                 {uploadProgress.fileName}
                               </div>
                             </div>
                           </div>
-                          <span className="text-xs font-mono-tabular font-semibold text-[#171717] shrink-0">
+                          <span className="text-xs font-mono-tabular font-semibold text-[#062b42] shrink-0">
                             {uploadProgress.readPct !== null ? `${uploadProgress.readPct}%` : 'Processing'}
                           </span>
                         </div>
-                        <div className="h-2 w-full rounded-full bg-[#E4E2DA] overflow-hidden">
-                          {uploadProgress.readPct !== null ? (
-                            <div
-                              className="h-full bg-[#171717] transition-all duration-200 rounded-full"
-                              style={{ width: `${uploadProgress.readPct}%` }}
-                            />
-                          ) : (
-                            <div className="h-full bg-[#171717] rounded-full sg-indeterminate-bar" />
-                          )}
-                        </div>
+                        <ProgressBar
+                          value={uploadProgress.readPct ?? 0}
+                          indeterminate={uploadProgress.readPct === null}
+                          size="md"
+                          tone="navy"
+                        />
                       </div>
                     ) : (
                       /* Clean Dropzone */
@@ -1386,10 +1379,10 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                           const file = e.dataTransfer.files?.[0];
                           if (file) void handleFileUpload(file);
                         }}
-                        className={`rounded-xl p-8 text-center border-2 border-dashed transition-colors ${
+                        className={`rounded-2xl p-8 text-center border-2 border-dashed transition-colors ${
                           isDragging
-                            ? 'border-[#171717] bg-[#F7F6EF]'
-                            : 'border-[#CFCBC0] bg-[#F7F6EF]/35 hover:border-[#171717]/60'
+                            ? 'border-[#ff4a22] bg-[#fcf7f1]'
+                            : 'border-[#062b42]/22 bg-[#fcf7f1]/55 hover:border-[#062b42]/45'
                         }`}
                       >
                         <input
@@ -1403,68 +1396,67 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                             e.target.value = '';
                           }}
                         />
-                        <div className="w-11 h-11 rounded-xl bg-white border border-[#E4E2DA] flex items-center justify-center mx-auto mb-3">
-                          <Upload className="w-5 h-5 text-[#171717]" />
+                        <div className="w-11 h-11 rounded-2xl bg-white border border-[#062b42]/12 flex items-center justify-center mx-auto mb-3 text-[#ff4a22]">
+                          <Upload className="w-5 h-5" />
                         </div>
-                        <p className="text-sm font-semibold text-[#171717]">
+                        <p className="text-sm font-semibold text-[#062b42]">
                           {fileName
                             ? `Loaded "${fileName}" (${rows.length} rows, ${headers.length} columns)`
                             : 'Drop CSV or Excel (.xlsx) file here'}
                         </p>
-                        <p className="text-xs font-mono-tabular text-[#57564F] mt-1">
+                        <p className="text-xs font-mono-tabular text-[#062b42]/65 mt-1">
                           .csv · .tsv · .xlsx · Max 5 MB
                         </p>
                         <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-                          <button
-                            type="button"
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            fillStyle="filled"
+                            leftIcon={<Upload className="w-3.5 h-3.5" />}
                             onClick={() => fileInputRef.current?.click()}
-                            className="btn-primary h-9 text-xs"
                           >
-                            <Upload className="w-3.5 h-3.5" />
-                            <span>{fileName ? 'Replace File' : 'Select File'}</span>
-                          </button>
-                          <button
-                            type="button"
+                            {fileName ? 'Replace File' : 'Select File'}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
                             onClick={() => setShowPasteBox(prev => !prev)}
-                            className="btn-secondary h-9 text-xs"
                           >
-                            <span>
-                              {showPasteBox ? 'Hide Paste Box' : 'Paste CSV'}
-                            </span>
-                          </button>
+                            {showPasteBox ? 'Hide Paste Box' : 'Paste CSV'}
+                          </Button>
                         </div>
                       </div>
                     )}
 
                     {showPasteBox && !uploadProgress?.active && (
-                      <div className="border border-[#E4E2DA] rounded-xl p-4 space-y-3 bg-[#F7F6EF]/40">
-                        <label className="block text-xs font-semibold text-[#171717]">
-                          Paste CSV Content
-                        </label>
-                        <textarea
-                          value={pasteInput}
-                          onChange={e => setPasteInput(e.target.value)}
-                          rows={6}
-                          placeholder={generateTemplateCsv(category)}
-                          className="w-full p-3 rounded-xl border border-[#E4E2DA] bg-white font-mono-tabular text-xs focus:outline-none focus:border-[#171717]"
-                        />
+                      <div className="border border-[#062b42]/12 rounded-2xl p-4 space-y-3 bg-[#fcf7f1]">
+                        <FormField label="Paste CSV Content">
+                          <Textarea
+                            value={pasteInput}
+                            onChange={e => setPasteInput(e.target.value)}
+                            rows={6}
+                            placeholder={generateTemplateCsv(category)}
+                            className="font-mono-tabular text-xs"
+                          />
+                        </FormField>
                         <div className="flex justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => void handleParsePastedText()}
+                          <Button
+                            variant="primary"
+                            size="xs"
+                            fillStyle="filled"
                             disabled={!pasteInput.trim()}
-                            className="btn-primary h-8 text-xs"
+                            onClick={() => void handleParsePastedText()}
                           >
                             Upload Pasted Rows
-                          </button>
+                          </Button>
                         </div>
                       </div>
                     )}
 
                     {/* Expected Columns Structured Table */}
-                    <div className="border border-[#E4E2DA] rounded-xl overflow-hidden bg-white">
-                      <div className="px-4 py-3 bg-[#F7F6EF] border-b border-[#E4E2DA] flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-[#171717]">
+                    <div className="border border-[#062b42]/12 rounded-2xl overflow-hidden bg-white">
+                      <div className="px-4 py-3 bg-[#f9f0e5]/85 border-b border-[#062b42]/12 flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#062b42]">
                           Expected Columns · {currentSchema.shortLabel}
                         </span>
                       </div>
@@ -1472,17 +1464,17 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                         {currentSchema.fields.map((field, idx) => (
                           <div
                             key={field.key}
-                            className={`px-4 py-2.5 flex items-center justify-between gap-3 text-xs border-[#E4E2DA] ${
+                            className={`px-4 py-2.5 flex items-center justify-between gap-3 text-xs border-[#062b42]/10 ${
                               idx > 0 ? 'border-t' : ''
                             } ${idx === 1 ? 'md:border-t-0' : ''} ${
                               idx % 2 === 0 ? 'md:border-r' : ''
                             }`}
                           >
-                            <span className="font-medium text-[#171717] truncate">
+                            <span className="font-medium text-[#062b42] truncate">
                               {field.label}
-                              {field.required && <span className="text-rose-600 ml-1">*</span>}
+                              {field.required && <span className="text-[#dc2626] ml-1">*</span>}
                             </span>
-                            <span className="font-mono-tabular text-[#57564F] shrink-0">
+                            <span className="font-mono-tabular text-[#062b42]/65 shrink-0">
                               {field.sample}
                             </span>
                           </div>
@@ -1500,30 +1492,30 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                     className="space-y-4"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <p className="text-xs text-[#57564F]">
+                      <p className="text-xs text-[#062b42]/72">
                         Source file:{' '}
-                        <span className="font-semibold text-[#171717]">{fileName}</span> ·{' '}
+                        <span className="font-semibold text-[#062b42]">{fileName}</span> ·{' '}
                         <span className="font-mono-tabular">{rows.length} data rows</span>
                       </p>
                       <div className="flex items-center gap-2">
-                        <button
-                          type="button"
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          leftIcon={<Sparkles className="w-3.5 h-3.5" />}
                           onClick={() => {
                             const redetected = detectImportColumnMappings(headers, category);
                             setColumnMappings(redetected.mapping);
                           }}
-                          className="btn-secondary h-8 text-xs"
                         >
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>Re-Detect Columns</span>
-                        </button>
-                        <button
-                          type="button"
+                          Re-Detect Columns
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="xs"
                           onClick={() => fileInputRef.current?.click()}
-                          className="btn-secondary h-8 text-xs"
                         >
-                          <span>Replace File</span>
-                        </button>
+                          Replace File
+                        </Button>
                         <input
                           ref={fileInputRef}
                           type="file"
@@ -1540,17 +1532,17 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
 
                     {Object.keys(sheetTables).length > 1 && (
                       <div className="flex flex-wrap items-center gap-2 text-xs pb-1">
-                        <span className="font-semibold text-[#57564F]">Excel Worksheet:</span>
-                        <div className="inline-flex flex-wrap p-1 rounded-xl bg-[#EDEAE0] border border-[#E4E2DA] gap-1">
+                        <span className="font-semibold text-[#062b42]/72">Excel Worksheet:</span>
+                        <div className="inline-flex flex-wrap p-1 rounded-2xl bg-[#f3e6d6]/85 border border-[#062b42]/12 gap-1">
                           {Object.keys(sheetTables).map(sName => (
                             <button
                               key={sName}
                               type="button"
                               onClick={() => handleSwitchExcelSheet(sName)}
-                              className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                              className={`px-3 py-1 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
                                 activeSheetName === sName
-                                  ? 'bg-[#171717] text-white'
-                                  : 'text-[#57564F] hover:text-[#171717]'
+                                  ? 'bg-[#062b42] text-[#f9f0e5]'
+                                  : 'text-[#062b42]/70 hover:text-[#062b42]'
                               }`}
                             >
                               {sName} ({sheetTables[sName].rows.length})
@@ -1561,47 +1553,35 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                     )}
 
                     {mappingResult && mappingResult.conflictingMappings.length > 0 && (
-                      <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-950">
-                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                        <div>
-                          <p className="font-semibold">Conflicting Target Field Mapping Detected</p>
-                          <p className="mt-0.5">
-                            Multiple CSV columns map to the same field:{' '}
-                            {mappingResult.conflictingMappings
-                              .map(c => `${c.targetField} (${c.headers.join(', ')})`)
-                              .join('; ')}
-                            . Assign each column to a distinct SmartGrid field or ignore duplicates.
-                          </p>
-                        </div>
-                      </div>
+                      <Alert variant="error" title="Conflicting Target Field Mapping Detected">
+                        Multiple CSV columns map to the same field:{' '}
+                        {mappingResult.conflictingMappings
+                          .map(c => `${c.targetField} (${c.headers.join(', ')})`)
+                          .join('; ')}
+                        . Assign each column to a distinct SmartGrid field or ignore duplicates.
+                      </Alert>
                     )}
 
                     {mappingResult && mappingResult.missingRequiredFields.length > 0 && (
-                      <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-950">
-                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                        <div>
-                          <p className="font-semibold">Missing Required Column Mappings</p>
-                          <p className="mt-0.5">
-                            Map the following required fields before running validation:{' '}
-                            <span className="font-semibold">
-                              {mappingResult.missingRequiredFields.map(f => f.label).join(', ')}
-                            </span>
-                          </p>
-                        </div>
-                      </div>
+                      <Alert variant="error" title="Missing Required Column Mappings">
+                        Map the following required fields before running validation:{' '}
+                        <span className="font-semibold">
+                          {mappingResult.missingRequiredFields.map(f => f.label).join(', ')}
+                        </span>
+                      </Alert>
                     )}
 
-                    <div className="border border-[#E4E2DA] rounded-xl overflow-x-auto bg-white">
+                    <div className="border border-[#062b42]/12 rounded-2xl overflow-x-auto bg-white">
                       <table className="w-full text-left border-collapse text-xs">
                         <thead>
-                          <tr className="border-b border-[#E4E2DA] bg-[#F7F6EF] text-[#57564F]">
+                          <tr className="border-b border-[#062b42]/12 bg-[#f9f0e5]/85 text-[#062b42]/72 text-[11px] uppercase tracking-[0.05em]">
                             <th className="py-2.5 px-3.5 font-semibold">Uploaded Header</th>
                             <th className="py-2.5 px-3.5 font-semibold">Sample Values</th>
                             <th className="py-2.5 px-3.5 font-semibold">Detection</th>
                             <th className="py-2.5 px-3.5 font-semibold">Target SmartGrid Field</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-[#E4E2DA]">
+                        <tbody className="divide-y divide-[#062b42]/8">
                           {(mappingResult?.details || []).map((detail: ColumnMappingDetail, colIdx) => {
                             const sampleVals = rows
                               .slice(0, 2)
@@ -1622,37 +1602,36 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                               : detail.confidence === 'uncertain'
                               ? 'Needs Review'
                               : 'Unmapped';
-                            const statusColor = isConflict
-                              ? 'text-rose-700 font-semibold'
+                            const statusTone = isConflict
+                              ? 'error'
                               : detail.confidence === 'exact' ||
                                 detail.confidence === 'synonym' ||
                                 detail.confidence === 'manual'
-                              ? 'text-emerald-800 font-medium'
+                              ? 'success'
                               : detail.confidence === 'uncertain'
-                              ? 'text-amber-800 font-medium'
-                              : 'text-[#77766F]';
+                              ? 'warning'
+                              : 'neutral';
 
                             return (
-                              <tr key={detail.header} className="hover:bg-[#F7F6EF]/45">
-                                <td className="py-2.5 px-3.5 font-mono-tabular font-medium text-[#171717]">
+                              <tr key={detail.header} className="hover:bg-[#fcf7f1]/75">
+                                <td className="py-2.5 px-3.5 font-mono-tabular font-medium text-[#062b42]">
                                   {detail.header}
                                 </td>
-                                <td className="py-2.5 px-3.5 text-[#57564F] max-w-[220px] truncate">
+                                <td className="py-2.5 px-3.5 text-[#062b42]/68 max-w-[220px] truncate">
                                   {sampleVals || <span className="italic">empty</span>}
                                 </td>
-                                <td className={`py-2.5 px-3.5 whitespace-nowrap ${statusColor}`} title={detail.reason}>
-                                  {statusLabel}
+                                <td className="py-2.5 px-3.5 whitespace-nowrap" title={detail.reason}>
+                                  <Badge tone={statusTone}>{statusLabel}</Badge>
                                 </td>
                                 <td className="py-2 px-3.5">
-                                  <select
+                                  <Select
+                                    size="sm"
                                     aria-label={`Map column ${detail.header}`}
                                     value={detail.targetField}
                                     onChange={e =>
                                       handleManualColumnChange(detail.header, e.target.value)
                                     }
-                                    className={`input-field h-8 text-xs py-1 ${
-                                      isConflict ? 'border-rose-400' : ''
-                                    }`}
+                                    className={isConflict ? 'border-[#dc2626]' : ''}
                                   >
                                     <option value="">-- Ignore / Do Not Import --</option>
                                     {(() => {
@@ -1680,7 +1659,7 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                                         </optgroup>
                                       ));
                                     })()}
-                                  </select>
+                                  </Select>
                                 </td>
                               </tr>
                             );
@@ -1702,19 +1681,18 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                       (validationReport && validationReport.summary.errorRows > 0)) && (
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         {validationModeNote && (
-                          <p className="text-xs text-[#57564F]">{validationModeNote}</p>
+                          <p className="text-xs text-[#062b42]/70">{validationModeNote}</p>
                         )}
                         {validationReport && validationReport.summary.errorRows > 0 && (
-                          <button
-                            type="button"
+                          <Button
+                            variant="destructive"
+                            size="xs"
+                            leftIcon={<Download className="w-3.5 h-3.5" />}
                             onClick={handleDownloadErrors}
-                            className="btn-secondary h-8 text-xs border-rose-300 text-rose-900 ml-auto"
+                            className="ml-auto"
                           >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>
-                              Download Error CSV ({validationReport.summary.errorRows})
-                            </span>
-                          </button>
+                            Download Error CSV ({validationReport.summary.errorRows})
+                          </Button>
                         )}
                       </div>
                     )}
@@ -1723,55 +1701,53 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                       <div
                         role="status"
                         aria-live="polite"
-                        className="border border-[#E4E2DA] rounded-xl p-6 space-y-3 bg-[#F7F6EF]/45"
+                        className="border border-[#062b42]/12 rounded-2xl p-6 space-y-3 bg-[#fcf7f1]"
                       >
-                        <div className="flex items-center justify-between text-xs font-semibold text-[#171717]">
+                        <div className="flex items-center justify-between text-xs font-semibold text-[#062b42]">
                           <span>Validating {rows.length} rows &amp; database references...</span>
-                          <span className="font-mono-tabular text-[#57564F]">Validating</span>
+                          <span className="font-mono-tabular text-[#062b42]/68">Validating</span>
                         </div>
-                        <div className="h-1.5 w-full rounded-full bg-[#E4E2DA] overflow-hidden">
-                          <div className="h-full bg-[#171717] sg-indeterminate-bar rounded-full" />
-                        </div>
+                        <ProgressBar indeterminate size="sm" tone="navy" />
                       </div>
                     )}
 
                     {!isValidating && validationReport && (
                       <>
                         {/* Unified Hairline Summary Metrics Strip */}
-                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 border border-[#E4E2DA] rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA] bg-white overflow-hidden">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 border border-[#062b42]/12 rounded-2xl divide-y sm:divide-y-0 sm:divide-x divide-[#062b42]/10 bg-white overflow-hidden">
                           <div className="px-4 py-3">
-                            <p className="text-[11px] font-medium text-[#57564F]">Total Rows</p>
-                            <p className="text-xl font-semibold font-mono-tabular text-[#171717] mt-0.5">
+                            <p className="text-[11px] font-medium text-[#062b42]/65">Total Rows</p>
+                            <p className="text-xl font-semibold font-mono-tabular text-[#062b42] mt-0.5">
                               {validationReport.summary.totalRows}
                             </p>
                           </div>
                           <div className="px-4 py-3">
-                            <p className="text-[11px] font-medium text-emerald-800">Ready</p>
-                            <p className="text-xl font-semibold font-mono-tabular text-emerald-900 mt-0.5">
+                            <p className="text-[11px] font-medium text-[#14532d]">Ready</p>
+                            <p className="text-xl font-semibold font-mono-tabular text-[#14532d] mt-0.5">
                               {validationReport.summary.validRows}
                             </p>
                           </div>
                           <div className="px-4 py-3">
-                            <p className="text-[11px] font-medium text-amber-800">Warnings</p>
-                            <p className="text-xl font-semibold font-mono-tabular text-amber-900 mt-0.5">
+                            <p className="text-[11px] font-medium text-[#92400e]">Warnings</p>
+                            <p className="text-xl font-semibold font-mono-tabular text-[#92400e] mt-0.5">
                               {validationReport.summary.warningRows}
                             </p>
                           </div>
                           <div className="px-4 py-3">
-                            <p className="text-[11px] font-medium text-rose-700">Errors</p>
-                            <p className="text-xl font-semibold font-mono-tabular text-rose-700 mt-0.5">
+                            <p className="text-[11px] font-medium text-[#991b1b]">Errors</p>
+                            <p className="text-xl font-semibold font-mono-tabular text-[#991b1b] mt-0.5">
                               {validationReport.summary.errorRows}
                             </p>
                           </div>
                           <div className="px-4 py-3">
-                            <p className="text-[11px] font-medium text-[#57564F]">Duplicates</p>
-                            <p className="text-xl font-semibold font-mono-tabular text-[#171717] mt-0.5">
+                            <p className="text-[11px] font-medium text-[#062b42]/65">Duplicates</p>
+                            <p className="text-xl font-semibold font-mono-tabular text-[#062b42] mt-0.5">
                               {validationReport.summary.duplicateRows}
                             </p>
                           </div>
                           <div className="px-4 py-3">
-                            <p className="text-[11px] font-medium text-[#57564F]">Breakdown</p>
-                            <p className="text-[11px] font-mono-tabular text-[#171717] mt-1.5">
+                            <p className="text-[11px] font-medium text-[#062b42]/65">Breakdown</p>
+                            <p className="text-[11px] font-mono-tabular text-[#062b42] mt-1.5">
                               Req {validationReport.summary.missingRequiredCount} · Type{' '}
                               {validationReport.summary.invalidTypeCount} · FK{' '}
                               {validationReport.summary.invalidFkCount}
@@ -1782,24 +1758,20 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                         {/* Duplicate Strategy — Clean Radio List */}
                         <div className="space-y-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <h3 className="text-sm font-semibold text-[#171717]">
+                            <h3 className="text-sm font-semibold text-[#062b42]">
                               Duplicate Record Handling
                             </h3>
-                            <label className="inline-flex items-center gap-2 text-xs font-medium text-[#171717] cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={atomicMode}
-                                onChange={e => setAtomicMode(e.target.checked)}
-                                className="w-4 h-4 accent-[#171717] rounded border-[#CFCBC0]"
-                              />
-                              <span>Strict Atomic Import</span>
-                            </label>
+                            <Checkbox
+                              checked={atomicMode}
+                              onChange={setAtomicMode}
+                              label="Strict Atomic Import"
+                            />
                           </div>
 
                           <div
                             role="radiogroup"
                             aria-label="Duplicate Record Handling Strategy"
-                            className="border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] bg-white overflow-hidden"
+                            className="border border-[#062b42]/12 rounded-2xl divide-y divide-[#062b42]/10 bg-white overflow-hidden"
                           >
                             {[
                               {
@@ -1825,22 +1797,22 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                                   disabled={isValidating || isCommitting}
                                   onClick={() => void handleChangeDuplicateMode(opt.mode)}
                                   className={`w-full px-4 sm:px-5 py-3 flex items-center gap-3.5 text-left transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
-                                    selected ? 'bg-[#F7F6EF]' : 'bg-white hover:bg-[#F7F6EF]/55'
+                                    selected ? 'bg-[#fcf7f1]' : 'bg-white hover:bg-[#fcf7f1]/60'
                                   }`}
                                 >
                                   <span
                                     aria-hidden="true"
                                     className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
                                       selected
-                                        ? 'border-[#171717] bg-white'
-                                        : 'border-[#CFCBC0] bg-white'
+                                        ? 'border-[#ff4a22] bg-white'
+                                        : 'border-[#062b42]/28 bg-white'
                                     }`}
                                   >
                                     {selected && (
-                                      <span className="w-2 h-2 rounded-full bg-[#171717]" />
+                                      <span className="w-2 h-2 rounded-full bg-[#ff4a22]" />
                                     )}
                                   </span>
-                                  <span className="text-[13px] font-semibold text-[#171717]">
+                                  <span className="text-[13px] font-semibold text-[#062b42]">
                                     {opt.title}
                                   </span>
                                 </button>
@@ -1850,31 +1822,31 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
 
                           {/* Field-Level Diff Confirmation for Update Mode */}
                           {duplicateMode === 'update' && validationReport.summary.updateCount > 0 && (
-                            <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2.5">
-                              <p className="text-xs font-semibold text-amber-950">
+                            <div className="p-4 rounded-2xl bg-[#fef3c7]/65 border border-[#d97706]/35 space-y-2.5">
+                              <p className="text-xs font-semibold text-[#92400e]">
                                 Field-Level Diff Preview ({validationReport.summary.updateCount}{' '}
                                 record{validationReport.summary.updateCount === 1 ? '' : 's'} will be
                                 updated)
                               </p>
                               {validationReport.fieldDiffs.length > 0 && (
-                                <div className="max-h-36 overflow-y-auto bg-white rounded-lg border border-amber-200 divide-y divide-amber-100 text-xs">
+                                <div className="max-h-36 overflow-y-auto bg-white rounded-xl border border-[#d97706]/25 divide-y divide-[#062b42]/8 text-xs">
                                   {validationReport.fieldDiffs.slice(0, 25).map(entry => (
                                     <div
                                       key={`${entry.row}-${entry.identifier}`}
                                       className="px-3 py-2 flex flex-wrap items-center gap-2"
                                     >
-                                      <span className="font-mono-tabular font-semibold text-[#171717]">
+                                      <span className="font-mono-tabular font-semibold text-[#062b42]">
                                         Row {entry.row} ({entry.identifier})
                                       </span>
                                       {entry.diffs.length === 0 ? (
-                                        <span className="text-[#57564F]">
+                                        <span className="text-[#062b42]/68">
                                           Matching record values unchanged
                                         </span>
                                       ) : (
                                         entry.diffs.map(d => (
                                           <span
                                             key={d.field}
-                                            className="px-1.5 py-0.5 rounded bg-[#F7F6EF] border border-[#E4E2DA] font-mono-tabular text-[11px]"
+                                            className="px-1.5 py-0.5 rounded bg-[#fcf7f1] border border-[#062b42]/12 font-mono-tabular text-[11px]"
                                           >
                                             {d.label}: &ldquo;{String(d.before ?? '')}&rdquo; &rarr;
                                             &ldquo;{String(d.after ?? '')}&rdquo;
@@ -1885,61 +1857,40 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                                   ))}
                                 </div>
                               )}
-                              <label className="flex items-center gap-2.5 text-xs font-medium text-amber-950 cursor-pointer pt-0.5">
-                                <input
-                                  type="checkbox"
-                                  checked={confirmUpdates}
-                                  onChange={e => setConfirmUpdates(e.target.checked)}
-                                  className="w-4 h-4 accent-[#171717]"
-                                />
-                                <span>
-                                  I confirm overwriting {validationReport.summary.updateCount}{' '}
-                                  existing university record(s) with these updated CSV values.
-                                </span>
-                              </label>
+                              <Checkbox
+                                checked={confirmUpdates}
+                                onChange={setConfirmUpdates}
+                                label={`I confirm overwriting ${validationReport.summary.updateCount} existing university record(s) with these updated CSV values.`}
+                              />
                             </div>
                           )}
                         </div>
 
                         {/* Blocking Banners */}
                         {validationReport.blockingReason && (
-                          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-950">
-                            <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                            <div>
-                              <p className="font-semibold">Import Blocked Before Execution</p>
-                              <p className="mt-0.5">{validationReport.blockingReason}</p>
-                            </div>
-                          </div>
+                          <Alert variant="error" title="Import Blocked Before Execution">
+                            {validationReport.blockingReason}
+                          </Alert>
                         )}
 
                         {atomicMode && validationReport.summary.errorRows > 0 && (
-                          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-950">
-                            <FileWarning className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                            <div>
-                              <p className="font-semibold">Strict Atomic Mode Active</p>
-                              <p className="mt-0.5">
-                                Resolve all {validationReport.summary.errorRows} failing row(s) or
-                                uncheck Strict Atomic Import to import only the{' '}
-                                {validationReport.summary.validRows} valid row(s).
-                              </p>
-                            </div>
-                          </div>
+                          <Alert variant="error" title="Strict Atomic Mode Active">
+                            Resolve all {validationReport.summary.errorRows} failing row(s) or
+                            uncheck Strict Atomic Import to import only the{' '}
+                            {validationReport.summary.validRows} valid row(s).
+                          </Alert>
                         )}
 
                         {commitError && (
-                          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-950">
-                            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                            <div>
-                              <p className="font-semibold">Commit Aborted</p>
-                              <p className="mt-0.5">{commitError}</p>
-                            </div>
-                          </div>
+                          <Alert variant="error" title="Commit Aborted">
+                            {commitError}
+                          </Alert>
                         )}
 
                         {/* Row Filter Segmented Control + Detailed Row Table */}
                         <div className="space-y-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="inline-flex flex-wrap p-1 rounded-xl bg-[#EDEAE0] border border-[#E4E2DA] gap-1">
+                            <div className="inline-flex flex-wrap p-1 rounded-2xl bg-[#f3e6d6]/85 border border-[#062b42]/12 gap-1">
                               {[
                                 {
                                   id: 'all' as RowFilter,
@@ -1966,25 +1917,25 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                                   key={tab.id}
                                   type="button"
                                   onClick={() => setRowFilter(tab.id)}
-                                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                                  className={`px-3 py-1 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                                     rowFilter === tab.id
-                                      ? 'bg-[#171717] text-white'
-                                      : 'text-[#57564F] hover:text-[#171717]'
+                                      ? 'bg-[#062b42] text-[#f9f0e5]'
+                                      : 'text-[#062b42]/70 hover:text-[#062b42]'
                                   }`}
                                 >
                                   {tab.label}
                                 </button>
                               ))}
                             </div>
-                            <span className="text-xs font-mono-tabular text-[#57564F]">
+                            <span className="text-xs font-mono-tabular text-[#062b42]/68">
                               Showing {Math.min(filteredRows.length, 150)} of {filteredRows.length}{' '}
                               rows
                             </span>
                           </div>
 
-                          <div className="border border-[#E4E2DA] rounded-xl overflow-x-auto max-h-72 overflow-y-auto bg-white">
+                          <div className="border border-[#062b42]/12 rounded-2xl overflow-x-auto max-h-72 overflow-y-auto bg-white">
                             <table className="w-full text-left border-collapse text-xs">
-                              <thead className="sticky top-0 bg-[#F7F6EF] border-b border-[#E4E2DA] text-[#57564F]">
+                              <thead className="sticky top-0 bg-[#f9f0e5] border-b border-[#062b42]/12 text-[#062b42]/72 text-[11px] uppercase tracking-[0.05em]">
                                 <tr>
                                   <th className="py-2.5 px-3 font-semibold">Row</th>
                                   <th className="py-2.5 px-3 font-semibold">Identifier</th>
@@ -1995,57 +1946,57 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                                   </th>
                                 </tr>
                               </thead>
-                              <tbody className="divide-y divide-[#E4E2DA]">
+                              <tbody className="divide-y divide-[#062b42]/8">
                                 {filteredRows.slice(0, 150).map(r => (
                                   <tr
                                     key={r.rowNumber}
                                     className={
                                       r.status === 'error'
-                                        ? 'bg-rose-50/40'
+                                        ? 'bg-[#fee2e2]/35'
                                         : r.status === 'warning' || r.status === 'duplicate_skip'
-                                        ? 'bg-amber-50/30'
-                                        : 'hover:bg-[#F7F6EF]/45'
+                                        ? 'bg-[#fef3c7]/35'
+                                        : 'hover:bg-[#fcf7f1]'
                                     }
                                   >
-                                    <td className="py-2 px-3 font-mono-tabular text-[#57564F]">
+                                    <td className="py-2 px-3 font-mono-tabular text-[#062b42]/68">
                                       {r.rowNumber}
                                     </td>
-                                    <td className="py-2 px-3 font-mono-tabular font-medium text-[#171717]">
+                                    <td className="py-2 px-3 font-mono-tabular font-medium text-[#062b42]">
                                       {r.identifier}
                                     </td>
                                     <td className="py-2 px-3 font-medium whitespace-nowrap">
-                                      <span
-                                        className={
+                                      <Badge
+                                        tone={
                                           r.status === 'ready'
-                                            ? 'text-emerald-800'
+                                            ? 'success'
                                             : r.status === 'duplicate_update'
-                                            ? 'text-sky-800'
+                                            ? 'cyan'
                                             : r.status === 'duplicate_skip' ||
                                               r.status === 'warning'
-                                            ? 'text-amber-800'
-                                            : 'text-rose-700'
+                                            ? 'warning'
+                                            : 'error'
                                         }
                                       >
                                         {r.status}
-                                      </span>
+                                      </Badge>
                                     </td>
-                                    <td className="py-2 px-3 capitalize text-[#57564F]">
+                                    <td className="py-2 px-3 capitalize text-[#062b42]/70">
                                       {r.action}
                                     </td>
                                     <td className="py-2 px-3 space-y-1">
                                       {r.errors.map((err, eIdx) => (
-                                        <div key={eIdx} className="text-rose-900">
+                                        <div key={eIdx} className="text-[#991b1b]">
                                           <span className="font-mono-tabular font-semibold">
                                             [{err.column}]
                                           </span>{' '}
                                           {err.message}{' '}
-                                          <span className="text-[#57564F]">
+                                          <span className="text-[#062b42]/68">
                                             — Fix: {err.suggestion}
                                           </span>
                                         </div>
                                       ))}
                                       {r.warnings.map((w, wIdx) => (
-                                        <div key={wIdx} className="text-amber-900">
+                                        <div key={wIdx} className="text-[#92400e]">
                                           <span className="font-mono-tabular font-semibold">
                                             [{w.column}]
                                           </span>{' '}
@@ -2053,7 +2004,7 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                                         </div>
                                       ))}
                                       {r.errors.length === 0 && r.warnings.length === 0 && (
-                                        <span className="text-[#57564F]">
+                                        <span className="text-[#062b42]/65">
                                           Passed all validation checks
                                         </span>
                                       )}
@@ -2069,35 +2020,33 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                           <div
                             role="status"
                             aria-live="polite"
-                            className="border border-[#E4E2DA] rounded-xl p-4 space-y-3 bg-[#F7F6EF]/50"
+                            className="border border-[#062b42]/12 rounded-2xl p-4 space-y-3 bg-[#fcf7f1]"
                           >
-                            <div className="flex items-center justify-between text-xs font-semibold text-[#171717]">
+                            <div className="flex items-center justify-between text-xs font-semibold text-[#062b42]">
                               <span>
                                 {commitStage === 'confirming'
                                   ? 'Confirming import & synchronizing workspace...'
                                   : `Importing ${validationReport.summary.validRows} verified row(s)...`}
                               </span>
-                              <span className="font-mono-tabular text-[#57564F]">
+                              <span className="font-mono-tabular text-[#062b42]/68">
                                 {commitStage === 'confirming' ? 'Syncing' : 'Writing'}
                               </span>
                             </div>
-                            <div className="h-1.5 rounded-full bg-[#E4E2DA] overflow-hidden">
-                              <div className="h-full bg-[#171717] sg-indeterminate-bar rounded-full" />
-                            </div>
-                            <div className="flex flex-wrap items-center gap-4 text-[11px] font-mono-tabular text-[#57564F]">
-                              <span className="text-[#1B5E20] font-semibold">✓ Validation</span>
+                            <ProgressBar indeterminate size="sm" tone="navy" />
+                            <div className="flex flex-wrap items-center gap-4 text-[11px] font-mono-tabular text-[#062b42]/68">
+                              <span className="text-[#14532d] font-semibold">✓ Validation</span>
                               <span
                                 className={
                                   commitStage === 'confirming'
-                                    ? 'text-[#1B5E20] font-semibold'
-                                    : 'text-[#171717] font-semibold'
+                                    ? 'text-[#14532d] font-semibold'
+                                    : 'text-[#062b42] font-semibold'
                                 }
                               >
                                 {commitStage === 'confirming' ? '✓ Import execution' : '• Import execution'}
                               </span>
                               <span
                                 className={
-                                  commitStage === 'confirming' ? 'text-[#171717] font-semibold' : ''
+                                  commitStage === 'confirming' ? 'text-[#062b42] font-semibold' : ''
                                 }
                               >
                                 {commitStage === 'confirming'
@@ -2122,38 +2071,38 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                       className="space-y-6"
                     >
                       <div
-                        className={`p-6 rounded-xl border flex flex-wrap items-start justify-between gap-4 ${
+                        className={`p-6 rounded-2xl border flex flex-wrap items-start justify-between gap-4 ${
                           commitResult.status === 'completed'
-                            ? 'bg-[#B8F2E6]/30 border-[#8FDCC9]'
-                            : 'bg-amber-50 border-amber-200'
+                            ? 'bg-[#dcfce7]/55 border-[#16a34a]/35'
+                            : 'bg-[#fef3c7]/75 border-[#d97706]/35'
                         }`}
                       >
                         <div className="flex items-start gap-3.5">
                           <div
-                            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                            className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
                               commitResult.status === 'completed'
-                                ? 'bg-[#B8F2E6] text-[#171717]'
-                                : 'bg-amber-100 text-amber-900'
+                                ? 'bg-[#16a34a] text-white'
+                                : 'bg-[#d97706] text-white'
                             }`}
                           >
                             <CheckCircle2 className="w-5 h-5" />
                           </div>
                           <div>
                             <div className="flex flex-wrap items-center gap-2">
-                              <h3 className="font-serif-editorial text-xl font-semibold text-[#171717]">
+                              <h3 className="font-serif-editorial text-xl font-normal text-[#062b42]">
                                 Import{' '}
                                 {commitResult.status === 'completed'
                                   ? 'Completed'
                                   : 'Finished with Skipped Errors'}
                               </h3>
                               {commitResult.idempotentReplay && (
-                                <span className="text-xs font-mono-tabular text-[#57564F]">
+                                <span className="text-xs font-mono-tabular text-[#062b42]/68">
                                   · Idempotent Replay
                                 </span>
                               )}
                             </div>
-                            <p className="text-[13px] text-[#171717] mt-1">{commitResult.message}</p>
-                            <p className="text-xs text-[#57564F] mt-1.5 flex items-center gap-1.5 font-mono-tabular">
+                            <p className="text-[13px] text-[#062b42] mt-1">{commitResult.message}</p>
+                            <p className="text-xs text-[#062b42]/68 mt-1.5 flex items-center gap-1.5 font-mono-tabular">
                               <Clock className="w-3.5 h-3.5" />
                               <span>
                                 Processed in {commitResult.durationMs}ms · Persistence: Supabase
@@ -2164,8 +2113,10 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                         </div>
 
                         {commitResult.counts.failed > 0 && commitResult.errorCsv && (
-                          <button
-                            type="button"
+                          <Button
+                            variant="destructive"
+                            size="sm"
+                            leftIcon={<Download className="w-3.5 h-3.5" />}
                             onClick={() => {
                               const cleanBase = (fileName || category).replace(/\.[^.]+$/, '');
                               triggerCsvDownload(
@@ -2173,42 +2124,40 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                                 commitResult.errorCsv
                               );
                             }}
-                            className="btn-secondary h-9 text-xs border-rose-300 text-rose-900"
                           >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Download Error CSV ({commitResult.counts.failed} rows)</span>
-                          </button>
+                            Download Error CSV ({commitResult.counts.failed} rows)
+                          </Button>
                         )}
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-5 border border-[#E4E2DA] rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA] bg-white overflow-hidden">
+                      <div className="grid grid-cols-2 sm:grid-cols-5 border border-[#062b42]/12 rounded-2xl divide-y sm:divide-y-0 sm:divide-x divide-[#062b42]/10 bg-white overflow-hidden">
                         <div className="px-4 py-4">
-                          <p className="text-xs text-[#57564F]">Total Processed</p>
-                          <p className="text-2xl font-semibold font-mono-tabular text-[#171717] mt-1">
+                          <p className="text-xs text-[#062b42]/65">Total Processed</p>
+                          <p className="text-2xl font-semibold font-mono-tabular text-[#062b42] mt-1">
                             {commitResult.counts.totalRows}
                           </p>
                         </div>
                         <div className="px-4 py-4">
-                          <p className="text-xs text-emerald-800">Created</p>
-                          <p className="text-2xl font-semibold font-mono-tabular text-emerald-900 mt-1">
+                          <p className="text-xs text-[#14532d]">Created</p>
+                          <p className="text-2xl font-semibold font-mono-tabular text-[#14532d] mt-1">
                             {commitResult.counts.created}
                           </p>
                         </div>
                         <div className="px-4 py-4">
-                          <p className="text-xs text-sky-800">Updated</p>
-                          <p className="text-2xl font-semibold font-mono-tabular text-sky-900 mt-1">
+                          <p className="text-xs text-[#062b42]">Updated</p>
+                          <p className="text-2xl font-semibold font-mono-tabular text-[#062b42] mt-1">
                             {commitResult.counts.updated}
                           </p>
                         </div>
                         <div className="px-4 py-4">
-                          <p className="text-xs text-amber-800">Skipped</p>
-                          <p className="text-2xl font-semibold font-mono-tabular text-amber-900 mt-1">
+                          <p className="text-xs text-[#92400e]">Skipped</p>
+                          <p className="text-2xl font-semibold font-mono-tabular text-[#92400e] mt-1">
                             {commitResult.counts.skipped}
                           </p>
                         </div>
                         <div className="px-4 py-4">
-                          <p className="text-xs text-rose-700">Failed</p>
-                          <p className="text-2xl font-semibold font-mono-tabular text-rose-700 mt-1">
+                          <p className="text-xs text-[#991b1b]">Failed</p>
+                          <p className="text-2xl font-semibold font-mono-tabular text-[#991b1b] mt-1">
                             {commitResult.counts.failed}
                           </p>
                         </div>
@@ -2219,158 +2168,148 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
               </AnimatePresence>
             </div>
 
-            {/* Sticky Footer (Matches Academic Setup Dialogue Panel) */}
-            <footer className="flex flex-wrap items-center justify-between gap-3 px-6 sm:px-8 py-4 border-t border-[#E4E2DA] bg-[#F7F6EF]/60 shrink-0">
+            {/* Sticky Footer */}
+            <footer className="flex flex-wrap items-center justify-between gap-3 px-6 sm:px-8 py-4 border-t border-[#062b42]/10 bg-[#fcf7f1] shrink-0">
               {activeTab === 'history' ? (
                 <>
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    leftIcon={<ArrowLeft className="w-3.5 h-3.5" />}
                     onClick={() => setActiveTab('wizard')}
-                    className="btn-secondary h-10 px-4 text-xs"
                   >
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>Back to Import Wizard</span>
-                  </button>
+                    Back to Import Wizard
+                  </Button>
                   {onClose && (
-                    <button
-                      type="button"
-                      onClick={onClose}
-                      className="btn-primary h-10 px-5 text-xs"
-                    >
-                      <span>Close</span>
-                    </button>
+                    <Button variant="primary" size="sm" fillStyle="filled" onClick={onClose}>
+                      Close
+                    </Button>
                   )}
                 </>
               ) : step === 'category' ? (
                 <>
-                  <div className="text-xs text-[#57564F] flex items-center gap-1.5">
-                    <Layers className="w-3.5 h-3.5" />
+                  <div className="text-xs text-[#062b42]/70 flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-[#ff4a22]" />
                     <span>
-                      Selected: <strong className="text-[#171717]">{currentSchema.title}</strong>
+                      Selected: <strong className="text-[#062b42]">{currentSchema.title}</strong>
                     </span>
                   </div>
                   <div className="flex items-center gap-2.5">
                     {onClose && (
-                      <button
-                        type="button"
-                        onClick={onClose}
-                        className="btn-secondary h-10 px-4 text-xs"
-                      >
+                      <Button variant="secondary" size="sm" onClick={onClose}>
                         Cancel
-                      </button>
+                      </Button>
                     )}
-                    <button
-                      type="button"
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      fillStyle="filled"
+                      rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
                       onClick={() => setStep('upload')}
-                      className="btn-primary h-10 px-5 text-xs"
                     >
-                      <span>Next: Upload CSV / Excel</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
+                      Next: Upload CSV / Excel
+                    </Button>
                   </div>
                 </>
               ) : step === 'upload' ? (
                 <>
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    leftIcon={<ArrowLeft className="w-3.5 h-3.5" />}
                     onClick={() => setStep('category')}
-                    className="btn-secondary h-10 px-4 text-xs"
                   >
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>Back</span>
-                  </button>
+                    Back
+                  </Button>
                   <div className="flex items-center gap-2.5">
                     {headers.length > 0 && rows.length > 0 && (
-                      <button
-                        type="button"
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        fillStyle="filled"
+                        rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
                         onClick={() => setStep('mapping')}
-                        className="btn-primary h-10 px-5 text-xs"
                       >
-                        <span>Continue to Column Mapping ({rows.length} rows)</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
+                        Continue to Column Mapping ({rows.length} rows)
+                      </Button>
                     )}
                   </div>
                 </>
               ) : step === 'mapping' ? (
                 <>
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    leftIcon={<ArrowLeft className="w-3.5 h-3.5" />}
                     onClick={() => setStep('upload')}
-                    className="btn-secondary h-10 px-4 text-xs"
                   >
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>Back to Upload</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!canAdvanceFromMapping || isValidating}
+                    Back to Upload
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    fillStyle="filled"
+                    disabled={!canAdvanceFromMapping}
+                    loading={isValidating}
+                    loadingText="Validating..."
+                    rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
                     onClick={() => void handleProceedToValidation()}
-                    className="btn-primary h-10 px-5 text-xs disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    <InlineButtonLoader loading={isValidating} loadingText="Validating...">
-                      <span>Next: Validate &amp; Preview</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </InlineButtonLoader>
-                  </button>
+                    Next: Validate &amp; Preview
+                  </Button>
                 </>
               ) : step === 'preview' ? (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => setStep('mapping')}
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     disabled={isCommitting || isValidating}
-                    className="btn-secondary h-10 px-4 text-xs disabled:opacity-50"
+                    leftIcon={<ArrowLeft className="w-3.5 h-3.5" />}
+                    onClick={() => setStep('mapping')}
                   >
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>Adjust Column Mapping</span>
-                  </button>
-                  <button
-                    type="button"
+                    Adjust Column Mapping
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    fillStyle="filled"
                     disabled={!canExecuteCommit}
+                    loading={isCommitting}
+                    loadingText="Importing..."
+                    leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
                     onClick={() => void handleCommitImport()}
-                    className="btn-primary h-10 px-5 text-xs disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    <InlineButtonLoader loading={isCommitting} loadingText="Importing...">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>
-                        {validationReport
-                          ? `Import ${validationReport.summary.validRows} Verified Row${
-                              validationReport.summary.validRows === 1 ? '' : 's'
-                            }`
-                          : 'Run Import'}
-                      </span>
-                    </InlineButtonLoader>
-                  </button>
+                    {validationReport
+                      ? `Import ${validationReport.summary.validRows} Verified Row${
+                          validationReport.summary.validRows === 1 ? '' : 's'
+                        }`
+                      : 'Run Import'}
+                  </Button>
                 </>
               ) : (
                 <>
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leftIcon={<Upload className="w-3.5 h-3.5" />}
                       onClick={resetForAnotherImport}
-                      className="btn-secondary h-10 px-4 text-xs"
                     >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>Import Another File</span>
-                    </button>
-                    <button
-                      type="button"
+                      Import Another File
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leftIcon={<History className="w-3.5 h-3.5" />}
                       onClick={() => setActiveTab('history')}
-                      className="btn-secondary h-10 px-4 text-xs"
                     >
-                      <History className="w-3.5 h-3.5" />
-                      <span>View Import History</span>
-                    </button>
+                      View Import History
+                    </Button>
                   </div>
                   {onClose && (
-                    <button
-                      type="button"
-                      onClick={onClose}
-                      className="btn-primary h-10 px-5 text-xs"
-                    >
-                      <span>Done</span>
-                    </button>
+                    <Button variant="primary" size="sm" fillStyle="filled" onClick={onClose}>
+                      Done
+                    </Button>
                   )}
                 </>
               )}

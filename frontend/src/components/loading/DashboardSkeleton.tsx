@@ -47,7 +47,7 @@ export const DashboardSkeleton: React.FC<DashboardSkeletonProps> = ({
       )}
 
       {/* KPI Strip */}
-      <div className="sf-card-white overflow-hidden">
+      <div className="bg-white border border-[#062b42]/12 rounded-[22px] shadow-[0_6px_22px_-12px_rgba(6,43,66,0.10)] overflow-hidden">
         <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#062b42]/10">
           {Array.from({ length: metricCount }).map((_, idx) => (
             <div key={idx} className="p-4 sm:px-5 space-y-2">
@@ -61,7 +61,7 @@ export const DashboardSkeleton: React.FC<DashboardSkeletonProps> = ({
       {/* Grid Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {Array.from({ length: cardCount }).map((_, idx) => (
-          <div key={idx} className="sf-card-white p-5 space-y-4">
+          <div key={idx} className="bg-white border border-[#062b42]/12 rounded-[22px] shadow-[0_6px_22px_-12px_rgba(6,43,66,0.10)] p-5 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-[#062b42]/10">
               <SkeletonBlock className="h-5 w-40 rounded-md" />
               <SkeletonBlock className="h-4 w-20 rounded-md" />

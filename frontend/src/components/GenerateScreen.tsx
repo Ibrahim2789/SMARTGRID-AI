@@ -53,12 +53,20 @@ import {
 } from 'lucide-react';
 import {
   DashboardSkeleton,
-  InlineButtonLoader,
   GenerationProgressScreen,
   GENERATION_STAGE_LABELS,
   type GenerationStageItem,
   type GenerationResultSummary
 } from './loading';
+import {
+  Badge,
+  Button,
+  Card,
+  MetricCard,
+  PageHeader,
+  StatusCard,
+  FlowerMark
+} from './ui';
 
 interface GenerateScreenProps {
   onNavigate: (route: RouteType) => void;
@@ -974,89 +982,97 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     );
   }
 
+  const activeDeptObj = store.departments.find(d => d.id === selectedDeptId);
+  const targetRunLabel =
+    scopeMode === 'whole_university'
+      ? `Generate Whole-University (${scopedGroups.length} Sections)`
+      : scopeMode === 'department_wise'
+      ? `Generate ${activeDeptObj?.code || 'Department'} (${scopedGroups.length} Sections)`
+      : `Generate Selected (${scopedGroups.length} Sections)`;
+
   return (
     <div className="space-y-6">
-      {/* PAGE HEADER */}
-      <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-[#E4E2DA]">
-        <div>
-          <h1 className="font-serif-editorial text-3xl sm:text-4xl text-[#171717] tracking-tight">
-            Generate Timetable
-          </h1>
-          <p className="text-xs sm:text-sm text-[#77766F] mt-1">
-            {scopedDepartments.length} departments · {scopedGroups.length} sections · {activeTimingSummary(computedTiming)}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          {isUniAdmin && (
-            <button
-              type="button"
-              onClick={() => onNavigate('academic-config')}
-              className="btn-secondary text-xs h-9 px-3.5"
+      <PageHeader
+        kicker={
+          isDeptAdmin && activeDeptObj
+            ? `Department Solver Pipeline · ${activeDeptObj.code}`
+            : 'Hybrid DSatur · GA · SA Optimization Engine'
+        }
+        title="Generate Timetable"
+        subtitle={`${scopedDepartments.length} departments · ${scopedGroups.length} sections · ${activeTimingSummary(computedTiming)}`}
+        actions={
+          <div className="flex flex-wrap items-center gap-2.5">
+            {isUniAdmin && (
+              <Button
+                variant="secondary"
+                size="sm"
+                leftIcon={<Clock className="w-3.5 h-3.5" />}
+                onClick={() => onNavigate('academic-config')}
+              >
+                Calendar &amp; Policy
+              </Button>
+            )}
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<Calendar className="w-3.5 h-3.5" />}
+              onClick={() => onNavigate('timetables')}
             >
-              <Clock className="w-3.5 h-3.5" />
-              <span>Calendar &amp; Policy</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => onNavigate('timetables')}
-            className="btn-secondary text-xs h-9 px-3.5"
-          >
-            <Calendar className="w-3.5 h-3.5" />
-            <span>View Timetable ({totalScheduled}/{store.sections.length})</span>
-          </button>
-        </div>
-      </header>
-
-      {/* 1. ACADEMIC SEMESTERS */}
-      <section className="sf-card-white p-5 sm:p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E4E2DA]">
-          <div className="flex items-baseline gap-3">
-            <h2 className="font-serif-editorial text-xl text-[#171717]">
-              Academic Semesters
-            </h2>
-            <span className="text-xs font-mono-tabular text-[#77766F]">
-              {selectedTermIds.length} of {store.terms.length} selected
-            </span>
+              View Timetable ({totalScheduled}/{store.sections.length})
+            </Button>
           </div>
+        }
+      />
 
-          <button
-            type="button"
+      {/* STAGE 01: ACADEMIC SEMESTERS */}
+      <Card
+        title={
+          <span className="inline-flex items-center gap-2.5">
+            <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#f9f0e5] border border-[#062b42]/14 font-mono-tabular text-[11px] font-semibold text-[#ff4a22]">
+              01
+            </span>
+            <span>Academic Semesters</span>
+          </span>
+        }
+        subtitle={`${selectedTermIds.length} of ${store.terms.length} configured semesters included in optimization scope`}
+        action={
+          <Button
+            variant="tertiary"
+            size="xs"
             onClick={() => setSelectedTermIds(store.terms.map(t => t.id))}
-            className="text-xs font-semibold text-[#171717] hover:underline cursor-pointer shrink-0"
           >
             Select All Configured
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 items-stretch">
+          </Button>
+        }
+      >
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 items-stretch">
           {store.terms.map(term => {
             const isSelected = selectedTermIds.includes(term.id);
             const isActiveStatus = term.status === 'active';
             return (
-              <div
+              <button
                 key={term.id}
+                type="button"
                 onClick={() => toggleTermSelection(term.id)}
-                className={`p-4 rounded-xl border transition-colors cursor-pointer flex flex-col justify-between ${
+                className={`p-4 rounded-[18px] border text-left transition-all duration-200 cursor-pointer flex flex-col justify-between ${
                   isSelected
-                    ? 'bg-[#171717] text-white border-[#171717]'
-                    : 'bg-white text-[#171717] border-[#E4E2DA] hover:bg-[#F7F6EF]'
+                    ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42] shadow-[0_14px_32px_-16px_rgba(6,43,66,0.42)]'
+                    : 'bg-[#fcf7f1] text-[#062b42] border-[#062b42]/14 hover:bg-white hover:border-[#062b42]/30'
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start justify-between gap-2.5 w-full">
                   <div className="space-y-1 min-w-0">
                     <div
                       className={`text-[11px] font-mono-tabular ${
-                        isSelected ? 'text-[#B8EEEE]' : 'text-[#77766F]'
+                        isSelected ? 'text-[#c9fcff]' : 'text-[#062b42]/60'
                       }`}
                     >
                       {term.code}
                       {isActiveStatus ? ' · Active' : ''}
                     </div>
                     <h3
-                      className={`font-serif-editorial text-base leading-snug truncate ${
-                        isSelected ? 'text-white' : 'text-[#171717]'
+                      className={`font-serif-editorial text-lg leading-snug truncate ${
+                        isSelected ? 'text-[#f9f0e5]' : 'text-[#062b42]'
                       }`}
                     >
                       {term.name}
@@ -1064,278 +1080,292 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                   </div>
 
                   <div
-                    className={`w-4.5 h-4.5 rounded flex items-center justify-center border shrink-0 mt-0.5 ${
+                    className={`w-5 h-5 rounded-full flex items-center justify-center border shrink-0 mt-0.5 transition-colors ${
                       isSelected
-                        ? 'bg-[#B7F77C] border-[#B7F77C] text-[#171717]'
-                        : 'bg-white border-[#D5D3CB]'
+                        ? 'bg-[#ff4a22] border-[#ff4a22] text-[#f9f0e5]'
+                        : 'bg-white border-[#062b42]/24'
                     }`}
                   >
-                    {isSelected && <Check className="w-3 h-3 stroke-[2.5]" />}
+                    {isSelected && <Check className="w-3 h-3 stroke-[2.75]" />}
                   </div>
                 </div>
 
                 <div
-                  className={`pt-2.5 mt-2.5 border-t text-[11px] font-mono-tabular ${
+                  className={`pt-2.5 mt-3 border-t text-[11px] font-mono-tabular w-full ${
                     isSelected
-                      ? 'border-white/15 text-white/75'
-                      : 'border-[#E4E2DA] text-[#77766F]'
+                      ? 'border-white/14 text-[#f9f0e5]/78'
+                      : 'border-[#062b42]/10 text-[#062b42]/62'
                   }`}
                 >
                   {term.startDate} → {term.endDate}
                 </div>
-              </div>
+              </button>
             );
           })}
         </div>
-      </section>
+      </Card>
 
-      {/* 2. SCHEDULING SCOPE */}
-      <section className="sf-card-white p-5 sm:p-6 space-y-4">
-        <div className="pb-3 border-b border-[#E4E2DA]">
-          <h2 className="font-serif-editorial text-xl text-[#171717]">
-            Scheduling Scope
-          </h2>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {[
-            {
-              id: 'whole_university' as const,
-              title: 'Whole-University'
-            },
-            {
-              id: 'department_wise' as const,
-              title: 'Department-Wise'
-            },
-            {
-              id: 'custom_cohorts' as const,
-              title: 'Custom Cohort Scope'
-            }
-          ]
-            .filter(opt => !isDeptAdmin || opt.id === 'department_wise')
-            .map(opt => {
-              const active = scopeMode === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => {
-                    if (!isDeptAdmin) setScopeMode(opt.id);
-                  }}
-                  className={`p-4 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between ${
-                    active
-                      ? 'bg-[#171717] text-white border-[#171717]'
-                      : 'bg-white text-[#171717] border-[#E4E2DA] hover:bg-[#F7F6EF]'
-                  }`}
-                >
-                  <span className="font-serif-editorial text-base font-medium block">
-                    {opt.title}
-                  </span>
-                  {active && <Check className="w-4 h-4 text-[#B7F77C] shrink-0" />}
-                </button>
-              );
-            })}
-        </div>
-
-        {/* Context Selector Bar */}
-        <div className="pt-3 border-t border-[#E4E2DA] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          {scopeMode === 'whole_university' && (
-            <>
-              <div className="flex items-center gap-2 text-xs text-[#57564F] min-w-0">
-                <Building2 className="w-4 h-4 text-[#171717] shrink-0" />
-                <span className="truncate">
-                  <strong className="text-[#171717]">{store.departments.length} Departments:</strong>{' '}
-                  {store.departments.map(d => d.code).join(', ')}
-                </span>
-              </div>
-              <span className="text-xs font-mono-tabular font-semibold text-[#171717] shrink-0">
-                {store.studentGroups.length} Sections · {store.sections.length} Sessions
-              </span>
-            </>
-          )}
-
-          {scopeMode === 'department_wise' && (
-            <>
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <span className="text-xs font-semibold text-[#171717] shrink-0">
-                  {isDeptAdmin ? 'Authorized Department:' : 'Department:'}
-                </span>
-                <div className="inline-flex flex-wrap items-center gap-1.5">
-                  {store.departments
-                    .filter(dept => !isDeptAdmin || !authorizedDeptId || dept.id === authorizedDeptId)
-                    .map(dept => {
-                      const isDeptSelected = selectedDeptId === dept.id;
-                      const count = store.studentGroups.filter(g =>
-                        doesGroupMatchDepartment(g, dept, store.programs, store.departments)
-                      ).length;
-                      return (
-                        <button
-                          key={dept.id}
-                          type="button"
-                          onClick={() => handleSelectDepartmentQuick(dept.id)}
-                          className={`h-8 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                            isDeptSelected
-                              ? 'bg-[#171717] text-white border-[#171717]'
-                              : 'bg-white text-[#57564F] border-[#E4E2DA] hover:text-[#171717]'
-                          }`}
-                        >
-                          {dept.code} ({count})
-                        </button>
-                      );
-                    })}
-                </div>
-              </div>
-              <div className="flex items-center gap-3 shrink-0">
-                <span className="text-xs font-mono-tabular font-semibold text-[#171717]">
-                  {scopedGroups.length} Sections · {scopedSections.length} Sessions
-                </span>
-                {!isDeptAdmin && scopedGroups.length === 0 && store.studentGroups.length > 0 && (
+      {/* STAGE 02: SCHEDULING SCOPE */}
+      <Card
+        title={
+          <span className="inline-flex items-center gap-2.5">
+            <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#f9f0e5] border border-[#062b42]/14 font-mono-tabular text-[11px] font-semibold text-[#ff4a22]">
+              02
+            </span>
+            <span>Scheduling Scope</span>
+          </span>
+        }
+        subtitle={
+          isDeptAdmin
+            ? `Department-scoped solver locked to ${activeDeptObj?.name || 'your department'}`
+            : 'Choose whole-campus unified optimization, department isolation, or custom cohort subsets'
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {[
+              {
+                id: 'whole_university' as const,
+                title: 'Whole-University',
+                detail: 'All departments & shared rooms unified'
+              },
+              {
+                id: 'department_wise' as const,
+                title: 'Department-Wise',
+                detail: 'Single academic unit cohorts & courses'
+              },
+              {
+                id: 'custom_cohorts' as const,
+                title: 'Custom Cohort Scope',
+                detail: 'Cherry-pick specific batch sections'
+              }
+            ]
+              .filter(opt => !isDeptAdmin || opt.id === 'department_wise')
+              .map(opt => {
+                const active = scopeMode === opt.id;
+                return (
                   <button
+                    key={opt.id}
                     type="button"
-                    onClick={() => setScopeMode('whole_university')}
-                    className="text-xs font-semibold text-[#171717] underline cursor-pointer"
+                    onClick={() => {
+                      if (!isDeptAdmin) setScopeMode(opt.id);
+                    }}
+                    className={`p-4 rounded-[18px] border text-left transition-all duration-200 cursor-pointer flex items-start justify-between gap-3 ${
+                      active
+                        ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42] shadow-[0_12px_28px_-14px_rgba(6,43,66,0.42)]'
+                        : 'bg-[#fcf7f1] text-[#062b42] border-[#062b42]/14 hover:bg-white hover:border-[#062b42]/28'
+                    }`}
                   >
-                    Switch to All ({store.studentGroups.length})
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-
-          {scopeMode === 'custom_cohorts' && (
-            <div className="w-full space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-[#171717]">
-                  Sections ({selectedGroupIds.length} of {store.studentGroups.length})
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedGroupIds(store.studentGroups.map(g => g.id))}
-                  className="text-xs font-semibold text-[#171717] underline cursor-pointer"
-                >
-                  Select All
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
-                {store.studentGroups.map(group => {
-                  const selected = selectedGroupIds.includes(group.id);
-                  return (
-                    <button
-                      key={group.id}
-                      type="button"
-                      onClick={() => toggleGroupSelection(group.id)}
-                      className={`h-7 px-2.5 rounded-lg text-xs font-mono-tabular border transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
-                        selected
-                          ? 'bg-[#171717] text-white border-[#171717] font-semibold'
-                          : 'bg-white text-[#77766F] border-[#E4E2DA] hover:text-[#171717]'
+                    <div className="space-y-0.5">
+                      <span className="font-serif-editorial text-base font-normal block">
+                        {opt.title}
+                      </span>
+                      <span
+                        className={`text-[11.5px] block ${
+                          active ? 'text-[#c9fcff]/85' : 'text-[#062b42]/65'
+                        }`}
+                      >
+                        {opt.detail}
+                      </span>
+                    </div>
+                    <span
+                      className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
+                        active
+                          ? 'bg-[#ff4a22] text-[#f9f0e5]'
+                          : 'border border-[#062b42]/22 bg-white'
                       }`}
                     >
-                      <span>{group.code}</span>
-                      {selected && <Check className="w-3 h-3 text-[#B7F77C]" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      </section>
+                      {active && <Check className="w-3 h-3 stroke-[2.75]" />}
+                    </span>
+                  </button>
+                );
+              })}
+          </div>
 
-      {/* 3. RESOURCE SUMMARY STRIP */}
-      <section className="sf-card-white p-5 sm:p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E4E2DA]">
-          <h2 className="font-serif-editorial text-xl text-[#171717]">
-            Resource Scope
-          </h2>
-
-          <button
-            type="button"
-            onClick={() => setShowHierarchyDrawer(prev => !prev)}
-            className="btn-secondary text-xs h-8 px-3 shrink-0"
-          >
-            <Layers className="w-3.5 h-3.5" />
-            <span>{showHierarchyDrawer ? 'Hide Breakdown' : 'Inspect Breakdown'}</span>
-            {showHierarchyDrawer ? (
-              <ChevronUp className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5" />
+          <div className="pt-3.5 border-t border-[#062b42]/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            {scopeMode === 'whole_university' && (
+              <>
+                <div className="flex items-center gap-2 text-xs text-[#062b42]/75 min-w-0">
+                  <Building2 className="w-4 h-4 text-[#ff4a22] shrink-0" />
+                  <span className="truncate">
+                    <strong className="text-[#062b42]">{store.departments.length} Departments:</strong>{' '}
+                    {store.departments.map(d => d.code).join(', ')}
+                  </span>
+                </div>
+                <Badge tone="navy" className="font-mono-tabular shrink-0">
+                  {store.studentGroups.length} Sections · {store.sections.length} Sessions
+                </Badge>
+              </>
             )}
-          </button>
-        </div>
 
-        {/* Flat Hairline-Divided Metric Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DA] border border-[#E4E2DA] rounded-xl bg-[#F7F6EF]/40">
-          <div className="p-4">
-            <div className="text-[11px] font-medium text-[#77766F]">Departments</div>
-            <div className="font-serif-editorial text-2xl text-[#171717] mt-0.5 font-mono-tabular">
-              {scopedDepartments.length}
-            </div>
-            <div className="text-[11px] text-[#77766F] truncate mt-0.5">
-              {scopedDepartments.map(d => d.code).join(', ') || 'All'}
-            </div>
-          </div>
+            {scopeMode === 'department_wise' && (
+              <>
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="text-xs font-semibold text-[#062b42] shrink-0">
+                    {isDeptAdmin ? 'Authorized Department:' : 'Department:'}
+                  </span>
+                  <div className="inline-flex flex-wrap items-center gap-1.5">
+                    {store.departments
+                      .filter(dept => !isDeptAdmin || !authorizedDeptId || dept.id === authorizedDeptId)
+                      .map(dept => {
+                        const isDeptSelected = selectedDeptId === dept.id;
+                        const count = store.studentGroups.filter(g =>
+                          doesGroupMatchDepartment(g, dept, store.programs, store.departments)
+                        ).length;
+                        return (
+                          <button
+                            key={dept.id}
+                            type="button"
+                            onClick={() => handleSelectDepartmentQuick(dept.id)}
+                            className={`h-8 px-3 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                              isDeptSelected
+                                ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42]'
+                                : 'bg-white text-[#062b42]/75 border-[#062b42]/16 hover:border-[#062b42]/38 hover:text-[#062b42]'
+                            }`}
+                          >
+                            {dept.code} ({count})
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  <Badge tone="cyan" className="font-mono-tabular">
+                    {scopedGroups.length} Sections · {scopedSections.length} Sessions
+                  </Badge>
+                  {!isDeptAdmin && scopedGroups.length === 0 && store.studentGroups.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setScopeMode('whole_university')}
+                      className="text-xs font-semibold text-[#ff4a22] hover:underline cursor-pointer"
+                    >
+                      Switch to All ({store.studentGroups.length})
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
 
-          <div className="p-4">
-            <div className="text-[11px] font-medium text-[#77766F]">Batches</div>
-            <div className="font-serif-editorial text-2xl text-[#171717] mt-0.5 font-mono-tabular">
-              {distinctBatches.length}
-            </div>
-            <div className="text-[11px] text-[#77766F] truncate mt-0.5">
-              {distinctAcademicSemesters.length > 0
-                ? distinctAcademicSemesters.join(', ')
-                : distinctBatches.join(', ')}
-            </div>
-          </div>
-
-          <div className="p-4">
-            <div className="text-[11px] font-medium text-[#77766F]">Sections &amp; Courses</div>
-            <div className="font-serif-editorial text-2xl text-[#171717] mt-0.5 font-mono-tabular">
-              {scopedGroups.length}
-            </div>
-            <div className="text-[11px] text-[#77766F] truncate mt-0.5">
-              {scopedCourses.length} Courses · {scopedSections.length} Sessions
-            </div>
-          </div>
-
-          <div className="p-4">
-            <div className="text-[11px] font-medium text-[#77766F]">Faculty &amp; Rooms</div>
-            <div className="font-serif-editorial text-2xl text-[#171717] mt-0.5 font-mono-tabular">
-              {scopedInstructors.length} · {store.rooms.length}
-            </div>
-            <div className="text-[11px] text-[#77766F] truncate mt-0.5">
-              {store.rooms.filter(r => r.type === 'lecture').length} Lecture · {store.rooms.filter(r => r.type === 'lab').length} Labs
-            </div>
-          </div>
-        </div>
-
-        {/* Progressive Disclosure: Full Department -> Semester -> Batch -> Section Tree */}
-        <AnimatePresence initial={false}>
-          {showHierarchyDrawer && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              exit={{ opacity: 0, height: 0 }}
-              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-              className="overflow-hidden"
-            >
-              <div className="pt-2 space-y-3">
+            {scopeMode === 'custom_cohorts' && (
+              <div className="w-full space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#171717]">
-                    Department Hierarchy
+                  <span className="text-xs font-semibold text-[#062b42]">
+                    Sections ({selectedGroupIds.length} of {store.studentGroups.length})
                   </span>
                   <button
                     type="button"
-                    onClick={() => onNavigate('setup')}
-                    className="text-xs font-semibold text-[#171717] underline cursor-pointer"
+                    onClick={() => setSelectedGroupIds(store.studentGroups.map(g => g.id))}
+                    className="text-xs font-semibold text-[#ff4a22] hover:underline cursor-pointer"
                   >
-                    Edit Entities →
+                    Select All
                   </button>
                 </div>
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
+                  {store.studentGroups.map(group => {
+                    const selected = selectedGroupIds.includes(group.id);
+                    return (
+                      <button
+                        key={group.id}
+                        type="button"
+                        onClick={() => toggleGroupSelection(group.id)}
+                        className={`h-7 px-3 rounded-full text-xs font-mono-tabular border transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                          selected
+                            ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42] font-semibold'
+                            : 'bg-[#fcf7f1] text-[#062b42]/72 border-[#062b42]/14 hover:text-[#062b42]'
+                        }`}
+                      >
+                        <span>{group.code}</span>
+                        {selected && <Check className="w-3 h-3 text-[#c9fcff]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </Card>
 
-                <div className="overflow-x-auto rounded-xl border border-[#E4E2DA]">
+      {/* STAGE 03: RESOURCE INVENTORY METRICS & HIERARCHY */}
+      <div className="space-y-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <MetricCard
+            label="Departments"
+            value={scopedDepartments.length}
+            sublabel={scopedDepartments.map(d => d.code).join(', ') || 'All units'}
+            accentTone="navy"
+          />
+          <MetricCard
+            label="Active Batches"
+            value={distinctBatches.length}
+            sublabel={
+              distinctAcademicSemesters.length > 0
+                ? distinctAcademicSemesters.join(', ')
+                : distinctBatches.join(', ') || 'Configured cohorts'
+            }
+            accentTone="violet"
+          />
+          <MetricCard
+            label="Sections & Courses"
+            value={scopedGroups.length}
+            sublabel={`${scopedCourses.length} Courses · ${scopedSections.length} Sessions`}
+            accentTone="orange"
+          />
+          <MetricCard
+            label="Faculty & Rooms"
+            value={`${scopedInstructors.length} · ${store.rooms.length}`}
+            sublabel={`${store.rooms.filter(r => r.type === 'lecture').length} Lecture · ${
+              store.rooms.filter(r => r.type === 'lab').length
+            } Labs`}
+            accentTone="cyan"
+          />
+        </div>
+
+        <Card padding="sm">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs text-[#062b42]/75">
+              <Layers className="w-4 h-4 text-[#ff4a22]" />
+              <span className="font-semibold text-[#062b42]">Scoped Department Breakdown</span>
+              <span>· {scopedDepartments.length} unit(s) included in this solver run</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="tertiary"
+                size="xs"
+                onClick={() => onNavigate('setup')}
+              >
+                Edit Entities
+              </Button>
+              <Button
+                variant="secondary"
+                size="xs"
+                rightIcon={
+                  showHierarchyDrawer ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )
+                }
+                onClick={() => setShowHierarchyDrawer(prev => !prev)}
+              >
+                {showHierarchyDrawer ? 'Hide Breakdown' : 'Inspect Breakdown'}
+              </Button>
+            </div>
+          </div>
+
+          <AnimatePresence initial={false}>
+            {showHierarchyDrawer && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                className="overflow-hidden"
+              >
+                <div className="mt-4 overflow-x-auto rounded-2xl border border-[#062b42]/12">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
+                      <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#062b42]/70">
                         <th className="py-2.5 px-4">Department</th>
                         <th className="py-2.5 px-4">Programs</th>
                         <th className="py-2.5 px-4">Courses</th>
@@ -1343,7 +1373,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                         <th className="py-2.5 px-4">Batches &amp; Sections</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#E4E2DA] bg-white text-xs">
+                    <tbody className="divide-y divide-[#062b42]/8 bg-white text-xs">
                       {scopedDepartments.map(dept => {
                         const deptPrograms = store.programs.filter(p => p.departmentId === dept.id);
                         const deptGroups = scopedGroups.filter(g =>
@@ -1355,23 +1385,23 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                         const deptFaculty = store.instructors.filter(i => i.departmentId === dept.id);
 
                         return (
-                          <tr key={dept.id} className="hover:bg-[#F7F6EF]/60 transition-colors">
+                          <tr key={dept.id} className="hover:bg-[#fcf7f1] transition-colors">
                             <td className="py-3 px-4 whitespace-nowrap">
-                              <span className="font-mono-tabular font-bold text-[#171717] mr-2">
+                              <span className="font-mono-tabular font-bold text-[#062b42] mr-2">
                                 {dept.code}
                               </span>
-                              <span className="font-medium text-[#57564F]">{dept.name}</span>
+                              <span className="font-medium text-[#062b42]/75">{dept.name}</span>
                             </td>
-                            <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
+                            <td className="py-3 px-4 font-mono-tabular text-[#062b42]/75">
                               {deptPrograms.length}
                             </td>
-                            <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
+                            <td className="py-3 px-4 font-mono-tabular text-[#062b42]/75">
                               {deptCourses.length}
                             </td>
-                            <td className="py-3 px-4 font-mono-tabular text-[#57564F]">
+                            <td className="py-3 px-4 font-mono-tabular text-[#062b42]/75">
                               {deptFaculty.length}
                             </td>
-                            <td className="py-3 px-4 font-mono-tabular text-[11px] text-[#57564F]">
+                            <td className="py-3 px-4 font-mono-tabular text-[11px] text-[#062b42]/72">
                               {deptGroups.map(g => g.code).join(' · ') || '—'}
                             </td>
                           </tr>
@@ -1380,602 +1410,655 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                     </tbody>
                   </table>
                 </div>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </section>
-
-      {/* 4. CONSTRAINTS & EXECUTION */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left 7 Cols: Rules & Preferences */}
-        <section className="lg:col-span-7 sf-card-white p-5 sm:p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E4E2DA]">
-            <h2 className="font-serif-editorial text-xl text-[#171717]">
-              Constraints &amp; Preferences
-            </h2>
-
-            <button
-              type="button"
-              onClick={() => setShowAdvancedDrawer(prev => !prev)}
-              className="btn-secondary text-xs h-8 px-3 shrink-0"
-            >
-              <Sliders className="w-3.5 h-3.5" />
-              <span>{showAdvancedDrawer ? 'Hide Advanced' : 'Advanced Weights'}</span>
-              {showAdvancedDrawer ? (
-                <ChevronUp className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
-              )}
-            </button>
-          </div>
-
-          {/* Core Invariants — Clean Hairline Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 border border-[#E4E2DA] rounded-xl overflow-hidden text-xs">
-            <div className="p-3.5 flex items-center gap-2.5 sm:border-r sm:border-b border-[#E4E2DA]">
-              <CheckCircle2 className="w-4 h-4 text-[#1B5E20] shrink-0" />
-              <span className="font-medium text-[#171717]">Zero Entity Overlaps</span>
-            </div>
-
-            <div className="p-3.5 flex items-center gap-2.5 sm:border-b border-[#E4E2DA]">
-              <FlaskConical className="w-4 h-4 text-[#171717] shrink-0" />
-              <span className="font-medium text-[#171717]">
-                Continuous {computedTiming.labDurationHoursLabel} Labs
-              </span>
-            </div>
-
-            <div className="p-3.5 flex items-center gap-2.5 sm:border-r border-[#E4E2DA]">
-              <Coffee className="w-4 h-4 text-[#171717] shrink-0" />
-              <span className="font-medium text-[#171717]">
-                Midday Break ({computedTiming.middayBreak.timeRangeLabel})
-              </span>
-            </div>
-
-            <div className="p-3.5 flex items-center gap-2.5">
-              <Clock className="w-4 h-4 text-[#171717] shrink-0" />
-              <span className="font-medium text-[#171717]">
-                {computedTiming.periodLengthMinutes}m Lecture Blocks
-              </span>
-            </div>
-          </div>
-
-          {/* Progressive Disclosure: Advanced Solver Engine & Soft Constraint Weights */}
-          <AnimatePresence initial={false}>
-            {showAdvancedDrawer && (
-              <motion.div
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
-                className="overflow-hidden"
-              >
-                <div className="pt-4 border-t border-[#E4E2DA] space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                    Scenario Label (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    placeholder={`${selectedSemestersLabel} Run`}
-                    value={scenarioName}
-                    onChange={e => setScenarioName(e.target.value)}
-                    className="input-field h-9 text-xs"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                    Existing Slot Locks
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setForceRescheduleAll(!forceRescheduleAll)}
-                    className="w-full h-9 px-3 rounded-xl bg-white border border-[#E4E2DA] flex items-center justify-between text-xs font-medium text-[#171717] cursor-pointer hover:bg-[#F7F6EF]"
-                  >
-                    <span className="truncate">
-                      {forceRescheduleAll
-                        ? 'Re-optimize all sections'
-                        : 'Preserve manually locked slots'}
-                    </span>
-                    <Lock className="w-3.5 h-3.5 text-[#77766F] shrink-0" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Hybrid Solver Hyperparameters (GA + SA) */}
-              <div className="pt-3 border-t border-[#E4E2DA] space-y-2.5">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                  Hybrid Solver Hyperparameters (GA &amp; SA)
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
-                  <div>
-                    <label className="block text-[11px] text-[#57564F] mb-1">GA Population</label>
-                    <input
-                      type="number"
-                      min={2}
-                      max={40}
-                      value={populationSize}
-                      onChange={e => setPopulationSize(Math.max(2, Math.min(40, Number(e.target.value) || 12)))}
-                      className="input-field h-8 text-xs font-mono-tabular"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-[#57564F] mb-1">GA Generations</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={40}
-                      value={gaGenerations}
-                      onChange={e => setGaGenerations(Math.max(1, Math.min(40, Number(e.target.value) || 12)))}
-                      className="input-field h-8 text-xs font-mono-tabular"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-[#57564F] mb-1">GA Elitism</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={10}
-                      value={elitismCount}
-                      onChange={e => setElitismCount(Math.max(1, Math.min(10, Number(e.target.value) || 2)))}
-                      className="input-field h-8 text-xs font-mono-tabular"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-[#57564F] mb-1">Crossover Rate</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={crossoverRate}
-                      onChange={e => setCrossoverRate(Math.max(0, Math.min(1, Number(e.target.value) || 0.7)))}
-                      className="input-field h-8 text-xs font-mono-tabular"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-[#57564F] mb-1">Mutation Rate</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={mutationRate}
-                      onChange={e => setMutationRate(Math.max(0, Math.min(1, Number(e.target.value) || 0.22)))}
-                      className="input-field h-8 text-xs font-mono-tabular"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-[#57564F] mb-1">SA Iterations</label>
-                    <input
-                      type="number"
-                      min={5}
-                      max={300}
-                      step={5}
-                      value={saIterations}
-                      onChange={e => setSaIterations(Math.max(5, Math.min(300, Number(e.target.value) || 70)))}
-                      className="input-field h-8 text-xs font-mono-tabular"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-[#57564F] mb-1">SA Cooling Rate</label>
-                    <input
-                      type="number"
-                      min={0.80}
-                      max={0.995}
-                      step={0.01}
-                      value={coolingRate}
-                      onChange={e => setCoolingRate(Math.max(0.80, Math.min(0.995, Number(e.target.value) || 0.94)))}
-                      className="input-field h-8 text-xs font-mono-tabular"
-                    />
-                  </div>
-                </div>
-              </div>
-
-
-
-              {/* Soft Constraint Sliders */}
-              <div className="divide-y divide-[#E4E2DA] border-t border-[#E4E2DA]">
-                {softConstraints.map(rule => (
-                  <div key={rule.id} className="py-3 space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <label className="font-medium text-[#171717] flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={rule.enabled}
-                          onChange={async e => {
-                            const nextEnabled = e.target.checked;
-                            institutionalStore.toggleConstraint(rule.id, nextEnabled);
-                            if (currentUser?.token) {
-                              try {
-                                await updateConstraintBackend(currentUser, rule.id, {
-                                  enabled: nextEnabled,
-                                  isEnabled: nextEnabled
-                                });
-                              } catch (err) {
-                                institutionalStore.toggleConstraint(rule.id, !nextEnabled);
-                                showAppPopup({
-                                  title: 'Constraint Save Failed',
-                                  message:
-                                    err instanceof Error
-                                      ? err.message
-                                      : 'Could not save constraint state to Supabase.',
-                                  variant: 'error'
-                                });
-                              }
-                            }
-                          }}
-                          className="rounded border-[#D5D3CB] text-[#171717]"
-                        />
-                        <span>{rule.name}</span>
-                      </label>
-                      <span className="font-mono-tabular font-semibold text-[#171717]">
-                        {rule.weight}%
-                      </span>
-                    </div>
-                    {rule.enabled && (
-                      <input
-                        type="range"
-                        min={10}
-                        max={100}
-                        step={5}
-                        value={rule.weight}
-                        onChange={async e => {
-                          const nextWeight = parseInt(e.target.value, 10);
-                          institutionalStore.updateConstraintWeight(rule.id, nextWeight);
-                          if (currentUser?.token) {
-                            try {
-                              await updateConstraintBackend(currentUser, rule.id, {
-                                weight: nextWeight
-                              });
-                            } catch (err) {
-                              showAppPopup({
-                                title: 'Constraint Save Failed',
-                                message:
-                                  err instanceof Error
-                                    ? err.message
-                                    : 'Could not save constraint weight to Supabase.',
-                                variant: 'error'
-                              });
-                            }
-                          }
-                        }}
-                        className="w-full accent-[#171717] cursor-pointer"
-                      />
-                    )}
-                  </div>
-                ))}
-              </div>
-                </div>
               </motion.div>
             )}
           </AnimatePresence>
-        </section>
+        </Card>
+      </div>
 
-        {/* Right 5 Cols: Execution & Conflict Analysis */}
-        <section className="lg:col-span-5 sf-card-white p-5 sm:p-6 space-y-5">
-          <div className="pb-3 border-b border-[#E4E2DA]">
-            <h2 className="font-serif-editorial text-xl text-[#171717]">
-              Run Solver
-            </h2>
-          </div>
-
-          {/* Pre-Run Summary — Hairline Key-Value List */}
-          <div className="divide-y divide-[#E4E2DA] border-y border-[#E4E2DA] text-xs">
-            <div className="py-2.5 flex items-center justify-between gap-2">
-              <span className="text-[#77766F]">Semesters</span>
-              <span className="font-semibold text-[#171717] text-right truncate max-w-[220px]">
-                {selectedSemestersLabel}
+      {/* STAGE 04: CONSTRAINTS & EXECUTION PIPELINE */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <Card
+          className="lg:col-span-7"
+          title={
+            <span className="inline-flex items-center gap-2.5">
+              <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#f9f0e5] border border-[#062b42]/14 font-mono-tabular text-[11px] font-semibold text-[#ff4a22]">
+                03
               </span>
-            </div>
-            <div className="py-2.5 flex items-center justify-between gap-2">
-              <span className="text-[#77766F]">Scope</span>
-              <span className="font-semibold text-[#171717]">
-                {scopeMode === 'whole_university'
-                  ? `Whole University (${store.departments.length} Depts)`
-                  : scopeMode === 'department_wise'
-                  ? `Dept: ${
-                      store.departments.find(d => d.id === selectedDeptId)?.code || 'Selected'
-                    }`
-                  : `Custom (${scopedGroups.length} Sections)`}
-              </span>
-            </div>
-            <div className="py-2.5 flex items-center justify-between gap-2">
-              <span className="text-[#77766F]">Workload</span>
-              <span className="font-mono-tabular font-semibold text-[#171717]">
-                {scopedGroups.length} Sections · {scopedSections.length} Sessions
-              </span>
-            </div>
-            <div className="py-2.5 flex items-center justify-between gap-2">
-              <span className="text-[#77766F]">Hours</span>
-              <span className="font-mono-tabular text-[#171717]">
-                {computedTiming.operatingHoursLabel}
-              </span>
-            </div>
-          </div>
-
-          {/* Pre-Generation Staff & Laboratory Readiness Check */}
-          <div
-            className={`p-3.5 rounded-xl border text-xs space-y-2 ${
-              effectiveBlockers.length > 0
-                ? 'bg-[#FFF6D6] border-[#E8D36B]'
-                : 'bg-[#F7F6EF] border-[#E4E2DA]'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-[#171717] inline-flex items-center gap-1.5">
-                {effectiveBlockers.length > 0 ? (
-                  <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+              <span>Constraints &amp; Preferences</span>
+            </span>
+          }
+          subtitle="Hard university invariants enforced strictly alongside tunable soft quality preferences"
+          action={
+            <Button
+              variant="secondary"
+              size="xs"
+              leftIcon={<Sliders className="w-3.5 h-3.5" />}
+              rightIcon={
+                showAdvancedDrawer ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
                 ) : (
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[#1B5E20] shrink-0" />
-                )}
-                <span>Staff &amp; Lab Assignment Readiness</span>
-              </span>
-              {loadingReadiness ? (
-                <span className="font-mono-tabular text-[11px] text-[#77766F]">
-                  Checking...
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )
+              }
+              onClick={() => setShowAdvancedDrawer(prev => !prev)}
+            >
+              {showAdvancedDrawer ? 'Hide Advanced' : 'Advanced Weights'}
+            </Button>
+          }
+        >
+          <div className="space-y-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="p-3.5 rounded-2xl bg-[#fcf7f1] border border-[#062b42]/12 flex items-center gap-2.5">
+                <CheckCircle2 className="w-4 h-4 text-[#16a34a] shrink-0" />
+                <span className="font-semibold text-[#062b42]">Zero Entity Overlaps</span>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-[#fcf7f1] border border-[#062b42]/12 flex items-center gap-2.5">
+                <FlaskConical className="w-4 h-4 text-[#5300ff] shrink-0" />
+                <span className="font-semibold text-[#062b42]">
+                  Continuous {computedTiming.labDurationHoursLabel} Labs
                 </span>
-              ) : assignmentSummary ? (
-                <span className="font-mono-tabular text-[11px] font-semibold text-[#57564F]">
-                  {assignmentSummary.generationReadyCount}/{assignmentSummary.totalOfferings} Ready
+              </div>
+              <div className="p-3.5 rounded-2xl bg-[#fcf7f1] border border-[#062b42]/12 flex items-center gap-2.5">
+                <Coffee className="w-4 h-4 text-[#ff4a22] shrink-0" />
+                <span className="font-semibold text-[#062b42]">
+                  Midday Break ({computedTiming.middayBreak.timeRangeLabel})
                 </span>
-              ) : null}
+              </div>
+              <div className="p-3.5 rounded-2xl bg-[#fcf7f1] border border-[#062b42]/12 flex items-center gap-2.5">
+                <Clock className="w-4 h-4 text-[#062b42] shrink-0" />
+                <span className="font-semibold text-[#062b42]">
+                  {computedTiming.periodLengthMinutes}m Lecture Blocks
+                </span>
+              </div>
             </div>
 
+            <AnimatePresence initial={false}>
+              {showAdvancedDrawer && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+                  className="overflow-hidden"
+                >
+                  <div className="pt-4 border-t border-[#062b42]/12 space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                          Scenario Label (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder={`${selectedSemestersLabel} Run`}
+                          value={scenarioName}
+                          onChange={e => setScenarioName(e.target.value)}
+                          className="input-field h-9 text-xs"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                          Existing Slot Locks
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setForceRescheduleAll(!forceRescheduleAll)}
+                          className="w-full h-9 px-3 rounded-2xl bg-[#fcf7f1] border border-[#062b42]/18 flex items-center justify-between text-xs font-medium text-[#062b42] cursor-pointer hover:bg-white transition-colors"
+                        >
+                          <span className="truncate">
+                            {forceRescheduleAll
+                              ? 'Re-optimize all sections'
+                              : 'Preserve manually locked slots'}
+                          </span>
+                          <Lock className="w-3.5 h-3.5 text-[#062b42]/60 shrink-0" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="pt-3 border-t border-[#062b42]/10 space-y-2.5">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/60">
+                        Hybrid Solver Hyperparameters (GA &amp; SA)
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+                        <div>
+                          <label className="block text-[11px] text-[#062b42]/70 mb-1">GA Population</label>
+                          <input
+                            type="number"
+                            min={2}
+                            max={40}
+                            value={populationSize}
+                            onChange={e =>
+                              setPopulationSize(Math.max(2, Math.min(40, Number(e.target.value) || 12)))
+                            }
+                            className="input-field h-8 text-xs font-mono-tabular"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#062b42]/70 mb-1">GA Generations</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={40}
+                            value={gaGenerations}
+                            onChange={e =>
+                              setGaGenerations(Math.max(1, Math.min(40, Number(e.target.value) || 12)))
+                            }
+                            className="input-field h-8 text-xs font-mono-tabular"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#062b42]/70 mb-1">GA Elitism</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={10}
+                            value={elitismCount}
+                            onChange={e =>
+                              setElitismCount(Math.max(1, Math.min(10, Number(e.target.value) || 2)))
+                            }
+                            className="input-field h-8 text-xs font-mono-tabular"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#062b42]/70 mb-1">Crossover Rate</label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={crossoverRate}
+                            onChange={e =>
+                              setCrossoverRate(Math.max(0, Math.min(1, Number(e.target.value) || 0.7)))
+                            }
+                            className="input-field h-8 text-xs font-mono-tabular"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#062b42]/70 mb-1">Mutation Rate</label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={mutationRate}
+                            onChange={e =>
+                              setMutationRate(Math.max(0, Math.min(1, Number(e.target.value) || 0.22)))
+                            }
+                            className="input-field h-8 text-xs font-mono-tabular"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#062b42]/70 mb-1">SA Iterations</label>
+                          <input
+                            type="number"
+                            min={5}
+                            max={300}
+                            step={5}
+                            value={saIterations}
+                            onChange={e =>
+                              setSaIterations(Math.max(5, Math.min(300, Number(e.target.value) || 70)))
+                            }
+                            className="input-field h-8 text-xs font-mono-tabular"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#062b42]/70 mb-1">SA Cooling Rate</label>
+                          <input
+                            type="number"
+                            min={0.8}
+                            max={0.995}
+                            step={0.01}
+                            value={coolingRate}
+                            onChange={e =>
+                              setCoolingRate(Math.max(0.8, Math.min(0.995, Number(e.target.value) || 0.94)))
+                            }
+                            className="input-field h-8 text-xs font-mono-tabular"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="divide-y divide-[#062b42]/10 border-t border-[#062b42]/10">
+                      {softConstraints.map(rule => (
+                        <div key={rule.id} className="py-3 space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <label className="font-medium text-[#062b42] flex items-center gap-2 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={rule.enabled}
+                                onChange={async e => {
+                                  const nextEnabled = e.target.checked;
+                                  institutionalStore.toggleConstraint(rule.id, nextEnabled);
+                                  if (currentUser?.token) {
+                                    try {
+                                      await updateConstraintBackend(currentUser, rule.id, {
+                                        enabled: nextEnabled,
+                                        isEnabled: nextEnabled
+                                      });
+                                    } catch (err) {
+                                      institutionalStore.toggleConstraint(rule.id, !nextEnabled);
+                                      showAppPopup({
+                                        title: 'Constraint Save Failed',
+                                        message:
+                                          err instanceof Error
+                                            ? err.message
+                                            : 'Could not save constraint state to Supabase.',
+                                        variant: 'error'
+                                      });
+                                    }
+                                  }
+                                }}
+                                className="rounded border-[#062b42]/30 accent-[#ff4a22]"
+                              />
+                              <span>{rule.name}</span>
+                            </label>
+                            <span className="font-mono-tabular font-semibold text-[#062b42]">
+                              {rule.weight}%
+                            </span>
+                          </div>
+                          {rule.enabled && (
+                            <input
+                              type="range"
+                              min={10}
+                              max={100}
+                              step={5}
+                              value={rule.weight}
+                              onChange={async e => {
+                                const nextWeight = parseInt(e.target.value, 10);
+                                institutionalStore.updateConstraintWeight(rule.id, nextWeight);
+                                if (currentUser?.token) {
+                                  try {
+                                    await updateConstraintBackend(currentUser, rule.id, {
+                                      weight: nextWeight
+                                    });
+                                  } catch (err) {
+                                    showAppPopup({
+                                      title: 'Constraint Save Failed',
+                                      message:
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'Could not save constraint weight to Supabase.',
+                                      variant: 'error'
+                                    });
+                                  }
+                                }
+                              }}
+                              className="w-full accent-[#ff4a22] cursor-pointer"
+                            />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        </Card>
+
+        {/* Right 5 Cols: Execution Command & Readiness */}
+        <Card className="lg:col-span-5" padding="none" elevated>
+          {/* Dark Navy Editorial Execution Readout Header */}
+          <div className="bg-[#062b42] text-[#f9f0e5] px-5 sm:px-6 pt-5 pb-5 rounded-t-[22px] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.09em] text-[#c9fcff]">
+                <FlowerMark className="w-3 h-3" color="#ff4a22" />
+                <span>Execution Readiness</span>
+              </div>
+              <span className="font-mono-tabular text-[11px] px-2 py-0.5 rounded-full bg-white/10 text-[#c9fcff]">
+                DSatur · GA · SA
+              </span>
+            </div>
+
+            <div className="font-serif-editorial text-[22px] font-light tracking-[-0.02em]">
+              Run Solver Pipeline
+            </div>
+
+            <div className="divide-y divide-white/12 border-t border-white/12 text-xs">
+              <div className="py-2 flex items-center justify-between gap-2">
+                <span className="text-[#f9f0e5]/65">Semesters</span>
+                <span className="font-semibold text-[#f9f0e5] text-right truncate max-w-[210px]">
+                  {selectedSemestersLabel}
+                </span>
+              </div>
+              <div className="py-2 flex items-center justify-between gap-2">
+                <span className="text-[#f9f0e5]/65">Scope</span>
+                <span className="font-semibold text-[#c9fcff]">
+                  {scopeMode === 'whole_university'
+                    ? `Whole University (${store.departments.length} Depts)`
+                    : scopeMode === 'department_wise'
+                    ? `Dept: ${activeDeptObj?.code || 'Selected'}`
+                    : `Custom (${scopedGroups.length} Sections)`}
+                </span>
+              </div>
+              <div className="py-2 flex items-center justify-between gap-2">
+                <span className="text-[#f9f0e5]/65">Workload</span>
+                <span className="font-mono-tabular font-semibold text-[#f9f0e5]">
+                  {scopedGroups.length} Sections · {scopedSections.length} Sessions
+                </span>
+              </div>
+              <div className="pt-2 flex items-center justify-between gap-2">
+                <span className="text-[#f9f0e5]/65">Hours</span>
+                <span className="font-mono-tabular text-[#f9f0e5]/90">
+                  {computedTiming.operatingHoursLabel}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="p-5 sm:p-6 space-y-4">
+            {/* Staff & Lab Readiness Check */}
             {effectiveBlockers.length > 0 ? (
-              <>
-                <p className="text-[11.5px] text-[#57564F] leading-snug">
-                  <strong className="text-[#171717]">{effectiveBlockers.length}</strong> session blocker(s) must be resolved before generating:
+              <div className="rounded-[18px] bg-[#fef3c7]/75 border border-[#d97706]/35 p-4 space-y-2.5 text-xs text-[#92400e]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold inline-flex items-center gap-1.5 text-[#92400e]">
+                    <AlertTriangle className="w-4 h-4 text-[#d97706] shrink-0" />
+                    <span>Staff &amp; Lab Assignment Readiness</span>
+                  </span>
+                  {assignmentSummary && (
+                    <Badge tone="warning" className="font-mono-tabular">
+                      {assignmentSummary.generationReadyCount}/{assignmentSummary.totalOfferings} Ready
+                    </Badge>
+                  )}
+                </div>
+                <p className="text-[12px] leading-snug">
+                  <strong>{effectiveBlockers.length}</strong> session blocker(s) must be resolved before generating:
                 </p>
-                <ul className="space-y-1 max-h-28 overflow-y-auto text-[11px] text-[#171717] font-mono-tabular">
+                <ul className="space-y-1 max-h-28 overflow-y-auto text-[11px] font-mono-tabular text-[#062b42]">
                   {effectiveBlockers.slice(0, 6).map((b, i) => (
                     <li key={i} className="truncate">
-                      • {b.courseCode} ({b.sectionCode}): <span className="font-sans text-[#57564F]">{b.reason}</span>
+                      • {b.courseCode} ({b.sectionCode}):{' '}
+                      <span className="font-sans text-[#92400e]">{b.reason}</span>
                     </li>
                   ))}
                   {effectiveBlockers.length > 6 && (
-                    <li className="text-[#57564F] font-sans">
+                    <li className="font-sans text-[#92400e]">
                       + {effectiveBlockers.length - 6} more offering blocker(s)
                     </li>
                   )}
                 </ul>
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  fullWidth
+                  leftIcon={<UserCheck className="w-3.5 h-3.5" />}
                   onClick={() => onNavigate('assignments')}
-                  className="w-full py-2 px-3 rounded-lg bg-[#171717] hover:bg-black text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  <UserCheck className="w-3.5 h-3.5" />
-                  <span>Course Assignments</span>
-                </button>
-              </>
+                  Resolve Course Assignments
+                </Button>
+              </div>
             ) : (
-              <div className="flex items-center justify-between gap-2 text-[11px] text-[#57564F]">
-                <span>All assignments ready</span>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('assignments')}
-                  className="text-[#171717] font-semibold hover:underline shrink-0 cursor-pointer"
-                >
-                  Review
-                </button>
-              </div>
+              <StatusCard
+                status="success"
+                title="Staff & Lab Assignments Ready"
+                description={
+                  loadingReadiness
+                    ? 'Verifying offering assignments...'
+                    : assignmentSummary
+                    ? `${assignmentSummary.generationReadyCount}/${assignmentSummary.totalOfferings} offerings ready for solver`
+                    : 'All scoped offerings have valid instructors & labs'
+                }
+                action={
+                  <Button variant="tertiary" size="xs" onClick={() => onNavigate('assignments')}>
+                    Review
+                  </Button>
+                }
+              />
             )}
-          </div>
 
-          <button
-            type="button"
-            onClick={() => void handleStartGeneration()}
-            disabled={isGenerating || effectiveBlockers.length > 0}
-            className="btn-primary w-full h-11 text-sm font-semibold justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-          >
-            <InlineButtonLoader loading={isGenerating} loadingText="Generating timetable...">
-              <Play className="w-4 h-4 fill-current" />
-              <span>
-                {scopeMode === 'whole_university'
-                  ? `Generate Whole-University (${scopedGroups.length} Sections)`
-                  : scopeMode === 'department_wise'
-                  ? `Generate ${
-                      store.departments.find(d => d.id === selectedDeptId)?.code || 'Department'
-                    } (${scopedGroups.length} Sections)`
-                  : `Generate Selected (${scopedGroups.length} Sections)`}
-              </span>
-            </InlineButtonLoader>
-          </button>
+            <Button
+              variant="primary"
+              size="lg"
+              fullWidth
+              loading={isGenerating}
+              loadingText="Generating timetable..."
+              disabled={isGenerating || effectiveBlockers.length > 0}
+              leftIcon={<Play className="w-4 h-4 fill-current" />}
+              onClick={() => void handleStartGeneration()}
+            >
+              {targetRunLabel}
+            </Button>
 
-          {/* Conflict Analysis & Results */}
-          <AnimatePresence>
-            {solverCompleted && lastSolverStats && (
-              <motion.div
-                initial={{ opacity: 0, y: 10, scale: 0.985 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -6, scale: 0.985 }}
-                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-                className={`p-4 rounded-xl space-y-3.5 border ${
-                  lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0
-                    ? 'bg-[#FFF6D6] border-[#E8D36B]'
-                    : 'sf-pastel-lime border-transparent'
-                }`}
-              >
-              <div className="flex items-center gap-2.5">
-                <div className="w-6 h-6 rounded-full bg-[#171717] text-white flex items-center justify-center shrink-0">
-                  {lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0 ? (
-                    <AlertTriangle className="w-3.5 h-3.5 text-[#E8D36B]" />
-                  ) : (
-                    <Check className="w-3.5 h-3.5" />
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-[#171717]">
-                    {lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0
-                      ? 'Draft Saved (Needs Review)'
-                      : 'Draft Saved (Ready to Publish)'}
-                  </div>
-                  <div className="text-[11px] text-[#171717]/75 truncate">
-                    {lastSolverStats.scheduledSemestersLabel} · {lastSolverStats.engineLabel || 'SmartGrid Solver'}
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 divide-x divide-black/10 border border-black/10 rounded-lg bg-white/60 text-center">
-                <div className="py-2 px-1">
-                  <div className="text-[10px] uppercase font-semibold text-[#57564F]">
-                    Placed
-                  </div>
-                  <div className="font-serif-editorial text-lg font-bold text-[#171717] font-mono-tabular">
-                    {lastSolverStats.placedCount}
-                    {lastSolverStats.unplacedCount > 0 ? ` (${lastSolverStats.unplacedCount} unplaced)` : ''}
-                  </div>
-                </div>
-                <div className="py-2 px-1">
-                  <div className="text-[10px] uppercase font-semibold text-[#57564F]">
-                    Clashes
-                  </div>
-                  <div className="font-serif-editorial text-lg font-bold text-[#171717] font-mono-tabular">
-                    {lastSolverStats.conflictCount}
-                  </div>
-                </div>
-                <div className="py-2 px-1">
-                  <div className="text-[10px] uppercase font-semibold text-[#57564F]">
-                    Utilization
-                  </div>
-                  <div className="font-serif-editorial text-lg font-bold text-[#171717] font-mono-tabular">
-                    {lastSolverStats.roomUtilization}%
-                  </div>
-                </div>
-              </div>
-
-              {(lastSolverStats.fitnessScore !== undefined ||
-                lastSolverStats.studentSatisfaction !== undefined ||
-                lastSolverStats.fairnessScore !== undefined ||
-                lastSolverStats.executionTimeMs !== undefined) && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-black/10 border border-black/10 rounded-lg bg-white/55 text-center text-[11px] font-mono-tabular">
-                  <div className="py-1.5 px-1">
-                    <span className="text-[#57564F] block text-[9.5px] uppercase font-sans font-semibold">Fitness</span>
-                    <strong className="text-[#171717]">
-                      {lastSolverStats.fitnessScore !== undefined ? `${Number(lastSolverStats.fitnessScore).toFixed(1)}%` : '—'}
-                    </strong>
-                  </div>
-                  <div className="py-1.5 px-1">
-                    <span className="text-[#57564F] block text-[9.5px] uppercase font-sans font-semibold">Satisfaction</span>
-                    <strong className="text-[#171717]">
-                      {lastSolverStats.studentSatisfaction !== undefined ? `${Number(lastSolverStats.studentSatisfaction).toFixed(1)}%` : '—'}
-                    </strong>
-                  </div>
-                  <div className="py-1.5 px-1">
-                    <span className="text-[#57564F] block text-[9.5px] uppercase font-sans font-semibold">Fairness</span>
-                    <strong className="text-[#171717]">
-                      {lastSolverStats.fairnessScore !== undefined ? `${Number(lastSolverStats.fairnessScore).toFixed(1)}%` : '—'}
-                    </strong>
-                  </div>
-                  <div className="py-1.5 px-1">
-                    <span className="text-[#57564F] block text-[9.5px] uppercase font-sans font-semibold">Runtime</span>
-                    <strong className="text-[#171717]">
-                      {lastSolverStats.executionTimeMs !== undefined
-                        ? lastSolverStats.executionTimeMs >= 1000
-                          ? `${(lastSolverStats.executionTimeMs / 1000).toFixed(2)}s`
-                          : `${Math.round(lastSolverStats.executionTimeMs)}ms`
-                        : '—'}
-                    </strong>
-                  </div>
-                </div>
-              )}
-
-              {(lastSolverStats.compactnessScore !== undefined ||
-                lastSolverStats.studentGapMinutesAvg !== undefined ||
-                lastSolverStats.worstBatchSatisfaction !== undefined) && (
-                <div className="grid grid-cols-3 divide-x divide-black/10 border border-black/10 rounded-lg bg-white/45 text-center text-[11px] font-mono-tabular">
-                  <div className="py-1.5 px-1">
-                    <span className="text-[#57564F] block text-[9.5px] uppercase font-sans font-semibold">Compactness</span>
-                    <strong className="text-[#171717]">
-                      {lastSolverStats.compactnessScore !== undefined ? `${Number(lastSolverStats.compactnessScore).toFixed(1)}%` : '—'}
-                    </strong>
-                  </div>
-                  <div className="py-1.5 px-1">
-                    <span className="text-[#57564F] block text-[9.5px] uppercase font-sans font-semibold">Avg Gap</span>
-                    <strong className="text-[#171717]">
-                      {lastSolverStats.studentGapMinutesAvg !== undefined ? `${Number(lastSolverStats.studentGapMinutesAvg).toFixed(1)}m` : '—'}
-                    </strong>
-                  </div>
-                  <div className="py-1.5 px-1">
-                    <span className="text-[#57564F] block text-[9.5px] uppercase font-sans font-semibold">Worst Batch</span>
-                    <strong className="text-[#171717]">
-                      {lastSolverStats.worstBatchSatisfaction !== undefined ? `${Number(lastSolverStats.worstBatchSatisfaction).toFixed(1)}%` : '—'}
-                    </strong>
-                  </div>
-                </div>
-              )}
-
-              {lastSolverStats.algorithmSummary && (
-                <div className="text-[11px] font-mono-tabular text-[#171717]/80 bg-white/60 rounded-lg px-2.5 py-1.5 border border-black/10">
-                  {lastSolverStats.algorithmSummary}
-                </div>
-              )}
-
-              {lastSolverStats.unplacedDiagnostics && lastSolverStats.unplacedDiagnostics.length > 0 && (
-                <div className="text-[11px] text-[#8B1E1E] bg-[#FDE8E8]/80 rounded-lg p-2.5 border border-[#F5B5B5] space-y-1">
-                  <div className="font-semibold">Unplaced Session Diagnostics:</div>
-                  {lastSolverStats.unplacedDiagnostics.slice(0, 4).map((d, idx) => (
-                    <div key={idx}>
-                      • {d.courseCode || 'Course'} ({d.batchCode || d.sectionCode || 'Batch'}): {d.message || d.reasonCode}
+            {/* Post-Run Conflict & Solver Telemetry */}
+            <AnimatePresence>
+              {solverCompleted && lastSolverStats && (
+                <motion.div
+                  initial={{ opacity: 0, y: 10, scale: 0.985 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -6, scale: 0.985 }}
+                  transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                  className={`p-4 rounded-[18px] space-y-3.5 border ${
+                    lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0
+                      ? 'bg-[#fef3c7]/65 border-[#d97706]/35'
+                      : 'bg-[#f9f0e5] border-[#062b42]/14'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div
+                      className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${
+                        lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0
+                          ? 'bg-[#d97706] text-white'
+                          : 'bg-[#062b42] text-[#c9fcff]'
+                      }`}
+                    >
+                      {lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0 ? (
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5" />
+                      )}
                     </div>
-                  ))}
-                </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#062b42]">
+                        {lastSolverStats.conflictCount > 0 || lastSolverStats.unplacedCount > 0
+                          ? 'Draft Saved (Needs Review)'
+                          : 'Draft Saved (Ready to Publish)'}
+                      </div>
+                      <div className="text-[11px] text-[#062b42]/68 truncate">
+                        {lastSolverStats.scheduledSemestersLabel} ·{' '}
+                        {lastSolverStats.engineLabel || 'SmartGrid Solver'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 divide-x divide-[#062b42]/12 border border-[#062b42]/12 rounded-xl bg-white text-center">
+                    <div className="py-2 px-1">
+                      <div className="text-[10px] uppercase font-semibold text-[#062b42]/58">
+                        Placed
+                      </div>
+                      <div className="font-serif-editorial text-lg font-normal text-[#062b42] font-mono-tabular">
+                        {lastSolverStats.placedCount}
+                        {lastSolverStats.unplacedCount > 0
+                          ? ` (${lastSolverStats.unplacedCount} unplaced)`
+                          : ''}
+                      </div>
+                    </div>
+                    <div className="py-2 px-1">
+                      <div className="text-[10px] uppercase font-semibold text-[#062b42]/58">
+                        Clashes
+                      </div>
+                      <div
+                        className={`font-serif-editorial text-lg font-normal font-mono-tabular ${
+                          lastSolverStats.conflictCount > 0 ? 'text-[#dc2626]' : 'text-[#16a34a]'
+                        }`}
+                      >
+                        {lastSolverStats.conflictCount}
+                      </div>
+                    </div>
+                    <div className="py-2 px-1">
+                      <div className="text-[10px] uppercase font-semibold text-[#062b42]/58">
+                        Utilization
+                      </div>
+                      <div className="font-serif-editorial text-lg font-normal text-[#062b42] font-mono-tabular">
+                        {lastSolverStats.roomUtilization}%
+                      </div>
+                    </div>
+                  </div>
+
+                  {(lastSolverStats.fitnessScore !== undefined ||
+                    lastSolverStats.studentSatisfaction !== undefined ||
+                    lastSolverStats.fairnessScore !== undefined ||
+                    lastSolverStats.executionTimeMs !== undefined) && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-[#062b42]/12 border border-[#062b42]/12 rounded-xl bg-white text-center text-[11px] font-mono-tabular">
+                      <div className="py-1.5 px-1">
+                        <span className="text-[#062b42]/58 block text-[9.5px] uppercase font-sans font-semibold">
+                          Fitness
+                        </span>
+                        <strong className="text-[#062b42]">
+                          {lastSolverStats.fitnessScore !== undefined
+                            ? `${Number(lastSolverStats.fitnessScore).toFixed(1)}%`
+                            : '—'}
+                        </strong>
+                      </div>
+                      <div className="py-1.5 px-1">
+                        <span className="text-[#062b42]/58 block text-[9.5px] uppercase font-sans font-semibold">
+                          Satisfaction
+                        </span>
+                        <strong className="text-[#062b42]">
+                          {lastSolverStats.studentSatisfaction !== undefined
+                            ? `${Number(lastSolverStats.studentSatisfaction).toFixed(1)}%`
+                            : '—'}
+                        </strong>
+                      </div>
+                      <div className="py-1.5 px-1">
+                        <span className="text-[#062b42]/58 block text-[9.5px] uppercase font-sans font-semibold">
+                          Fairness
+                        </span>
+                        <strong className="text-[#062b42]">
+                          {lastSolverStats.fairnessScore !== undefined
+                            ? `${Number(lastSolverStats.fairnessScore).toFixed(1)}%`
+                            : '—'}
+                        </strong>
+                      </div>
+                      <div className="py-1.5 px-1">
+                        <span className="text-[#062b42]/58 block text-[9.5px] uppercase font-sans font-semibold">
+                          Runtime
+                        </span>
+                        <strong className="text-[#062b42]">
+                          {lastSolverStats.executionTimeMs !== undefined
+                            ? lastSolverStats.executionTimeMs >= 1000
+                              ? `${(lastSolverStats.executionTimeMs / 1000).toFixed(2)}s`
+                              : `${Math.round(lastSolverStats.executionTimeMs)}ms`
+                            : '—'}
+                        </strong>
+                      </div>
+                    </div>
+                  )}
+
+                  {(lastSolverStats.compactnessScore !== undefined ||
+                    lastSolverStats.studentGapMinutesAvg !== undefined ||
+                    lastSolverStats.worstBatchSatisfaction !== undefined) && (
+                    <div className="grid grid-cols-3 divide-x divide-[#062b42]/12 border border-[#062b42]/12 rounded-xl bg-white text-center text-[11px] font-mono-tabular">
+                      <div className="py-1.5 px-1">
+                        <span className="text-[#062b42]/58 block text-[9.5px] uppercase font-sans font-semibold">
+                          Compactness
+                        </span>
+                        <strong className="text-[#062b42]">
+                          {lastSolverStats.compactnessScore !== undefined
+                            ? `${Number(lastSolverStats.compactnessScore).toFixed(1)}%`
+                            : '—'}
+                        </strong>
+                      </div>
+                      <div className="py-1.5 px-1">
+                        <span className="text-[#062b42]/58 block text-[9.5px] uppercase font-sans font-semibold">
+                          Avg Gap
+                        </span>
+                        <strong className="text-[#062b42]">
+                          {lastSolverStats.studentGapMinutesAvg !== undefined
+                            ? `${Number(lastSolverStats.studentGapMinutesAvg).toFixed(1)}m`
+                            : '—'}
+                        </strong>
+                      </div>
+                      <div className="py-1.5 px-1">
+                        <span className="text-[#062b42]/58 block text-[9.5px] uppercase font-sans font-semibold">
+                          Worst Batch
+                        </span>
+                        <strong className="text-[#062b42]">
+                          {lastSolverStats.worstBatchSatisfaction !== undefined
+                            ? `${Number(lastSolverStats.worstBatchSatisfaction).toFixed(1)}%`
+                            : '—'}
+                        </strong>
+                      </div>
+                    </div>
+                  )}
+
+                  {lastSolverStats.algorithmSummary && (
+                    <div className="text-[11px] font-mono-tabular text-[#062b42]/80 bg-white rounded-xl px-3 py-2 border border-[#062b42]/12">
+                      {lastSolverStats.algorithmSummary}
+                    </div>
+                  )}
+
+                  {lastSolverStats.unplacedDiagnostics &&
+                    lastSolverStats.unplacedDiagnostics.length > 0 && (
+                      <div className="text-[11px] text-[#991b1b] bg-[#fee2e2] rounded-xl p-2.5 border border-[#dc2626]/25 space-y-1">
+                        <div className="font-semibold">Unplaced Session Diagnostics:</div>
+                        {lastSolverStats.unplacedDiagnostics.slice(0, 4).map((d, idx) => (
+                          <div key={idx}>
+                            • {d.courseCode || 'Course'} ({d.batchCode || d.sectionCode || 'Batch'}):{' '}
+                            {d.message || d.reasonCode}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                  {lastSolverStats.warnings && lastSolverStats.warnings.length > 0 && (
+                    <div className="text-[11px] text-[#062b42]/75 bg-white rounded-xl p-2.5 border border-[#062b42]/12 space-y-1">
+                      {lastSolverStats.warnings.slice(0, 3).map((w, wIdx) => (
+                        <div key={wIdx}>• {w}</div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="space-y-2 pt-1">
+                    <Button
+                      variant="secondary"
+                      fillStyle="filled"
+                      size="sm"
+                      fullWidth
+                      rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
+                      onClick={() => onNavigate('timetables')}
+                    >
+                      View Draft Timetable
+                    </Button>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        fullWidth
+                        leftIcon={<FileCheck2 className="w-3.5 h-3.5" />}
+                        onClick={() => onNavigate('validation-reports')}
+                      >
+                        View Report
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        fullWidth
+                        leftIcon={<History className="w-3.5 h-3.5" />}
+                        onClick={() => handleOpenScheduleHistory(lastSolverStats.timetableVersionId)}
+                      >
+                        History
+                      </Button>
+                    </div>
+
+                    <Button
+                      variant="tertiary"
+                      size="xs"
+                      fullWidth
+                      loading={isExportingSheets}
+                      loadingText="Exporting (.xlsx)..."
+                      leftIcon={<FileSpreadsheet className="w-3.5 h-3.5" />}
+                      onClick={handleQuickExportGoogleSheets}
+                    >
+                      Export (.xlsx)
+                    </Button>
+                  </div>
+                </motion.div>
               )}
-
-              {lastSolverStats.warnings && lastSolverStats.warnings.length > 0 && (
-                <div className="text-[11px] text-[#57564F] bg-white/70 rounded-lg p-2.5 border border-black/10 space-y-1">
-                  {lastSolverStats.warnings.slice(0, 3).map((w, wIdx) => (
-                    <div key={wIdx}>• {w}</div>
-                  ))}
-                </div>
-              )}
-
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('timetables')}
-                  className="w-full h-9 rounded-xl bg-[#171717] text-white text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-black transition-all active:scale-[0.98] cursor-pointer"
-                >
-                  <span>View Timetable</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('validation-reports')}
-                    className="h-9 rounded-xl bg-white hover:bg-[#F7F6EF] text-[#171717] border border-[#171717]/25 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] cursor-pointer"
-                  >
-                    <FileCheck2 className="w-3.5 h-3.5 text-[#171717]" />
-                    <span>View Report</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleOpenScheduleHistory(lastSolverStats.timetableVersionId)}
-                    className="h-9 rounded-xl bg-white hover:bg-[#F7F6EF] text-[#171717] border border-[#171717]/25 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] cursor-pointer"
-                  >
-                    <History className="w-3.5 h-3.5 text-[#171717]" />
-                    <span>History</span>
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleQuickExportGoogleSheets}
-                  disabled={isExportingSheets}
-                  className="w-full h-9 rounded-xl bg-white hover:bg-[#F7F6EF] text-[#171717] border border-[#171717]/20 text-xs font-semibold flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-                >
-                  <InlineButtonLoader loading={isExportingSheets} loadingText="Exporting (.xlsx)...">
-                    <FileSpreadsheet className="w-4 h-4 text-[#171717]" />
-                    <span>Export (.xlsx)</span>
-                  </InlineButtonLoader>
-                </button>
-              </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </section>
+            </AnimatePresence>
+          </div>
+        </Card>
       </div>
     </div>
   );

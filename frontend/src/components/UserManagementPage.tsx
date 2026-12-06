@@ -2,7 +2,6 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Users,
   UserPlus,
-  Search,
   RefreshCw,
   KeyRound,
   PauseCircle,
@@ -10,8 +9,7 @@ import {
   Pencil,
   Copy,
   Check,
-  X,
-  Building2
+  X
 } from 'lucide-react';
 import { useInstitutionalData } from '../data/store';
 import {
@@ -23,7 +21,18 @@ import {
   updateInstitutionUserApi
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
-import { InlineButtonLoader, TableSkeleton } from './loading';
+import { TableSkeleton } from './loading';
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  MetricCard,
+  Modal,
+  PageHeader,
+  SearchInput,
+  Select
+} from './ui';
 
 interface UserManagementPageProps {
   currentUser: AuthenticatedVotingUser;
@@ -302,51 +311,44 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
 
   return (
     <div className="space-y-6 pb-16">
-      <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-[#E4E2DA]">
-        <div className="space-y-1">
-          <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-[#77766F] flex items-center gap-1.5">
-            <Building2 className="w-3.5 h-3.5" />
-            <span>{store.institutionProfile?.name || currentUser.institution || 'University'}</span>
+      <PageHeader
+        kicker={store.institutionProfile?.name || currentUser.institution || 'University'}
+        title="Users, Roles & Department Access"
+        subtitle="Assign Department Administrators, Timetable Managers, Faculty, Batch Representatives, and manage active credentials securely."
+        actions={
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={refreshing}
+              onClick={() => void loadUsers()}
+              leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />}
+            >
+              Refresh
+            </Button>
+            <Button
+              variant="primary"
+              fillStyle="filled"
+              size="sm"
+              onClick={() => setShowCreateModal(true)}
+              leftIcon={<UserPlus className="w-3.5 h-3.5" />}
+            >
+              Add / Invite User
+            </Button>
           </div>
-          <h1 className="font-serif-editorial text-3xl sm:text-4xl text-[#171717] tracking-tight">
-            Users, Roles &amp; Department Access
-          </h1>
-          <p className="text-xs sm:text-sm text-[#57564F]">
-            Assign Department Administrators, Timetable Managers, Faculty, Batch Representatives, and manage active credentials securely.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            disabled={refreshing}
-            onClick={() => void loadUsers()}
-            className="btn-secondary h-9 px-3.5 text-xs"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowCreateModal(true)}
-            className="btn-primary h-9 px-4 text-xs font-semibold"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            <span>Add / Invite User</span>
-          </button>
-        </div>
-      </header>
+        }
+      />
 
       {setupBanner && (
-        <div className="bg-[#171717] text-white rounded-2xl p-5 border border-[#383838] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="text-xs font-semibold text-[#B7F77C]">
+        <div className="bg-[#062b42] text-[#f9f0e5] rounded-[22px] p-5 border border-[#062b42]/20 shadow-[0_14px_32px_-18px_rgba(6,43,66,0.4)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1 min-w-0">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#c9fcff]">
               Single-Use Password Setup Link Ready
             </div>
             <div className="text-sm font-semibold">
               {setupBanner.name} ({setupBanner.email})
             </div>
-            <div className="text-[11px] font-mono-tabular text-white/75 break-all">
+            <div className="text-[11px] font-mono-tabular text-[#f9f0e5]/75 break-all">
               {buildResetUrl(setupBanner.setup.token)}
             </div>
           </div>
@@ -358,16 +360,16 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
                 setCopiedLink(true);
                 setTimeout(() => setCopiedLink(false), 2000);
               }}
-              className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              className="px-3.5 py-2 rounded-full bg-white/12 hover:bg-white/20 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
-              {copiedLink ? <Check className="w-3.5 h-3.5 text-[#B7F77C]" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedLink ? <Check className="w-3.5 h-3.5 text-[#c9fcff]" /> : <Copy className="w-3.5 h-3.5" />}
               <span>{copiedLink ? 'Copied Link' : 'Copy Reset Link'}</span>
             </button>
             <button
               type="button"
               onClick={() => setSetupBanner(null)}
               aria-label="Close setup banner"
-              className="p-2 rounded-lg text-white/70 hover:text-white cursor-pointer"
+              className="p-2 rounded-full text-[#f9f0e5]/70 hover:text-white hover:bg-white/10 cursor-pointer transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
@@ -378,42 +380,36 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
       {/* Role Summary Bar */}
       <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         {[
-          { label: 'Total Users', value: counts.total },
-          { label: 'Active', value: counts.active },
-          { label: 'Department Admins', value: counts.deptAdmins },
-          { label: 'Faculty', value: counts.faculty },
-          { label: 'Batch Reps', value: counts.brs },
-          { label: 'Students', value: counts.students }
+          { label: 'Total Users', value: counts.total, tone: 'navy' as const },
+          { label: 'Active', value: counts.active, tone: 'cyan' as const },
+          { label: 'Dept Admins', value: counts.deptAdmins, tone: 'violet' as const },
+          { label: 'Faculty', value: counts.faculty, tone: 'orange' as const },
+          { label: 'Batch Reps', value: counts.brs, tone: 'cream' as const },
+          { label: 'Students', value: counts.students, tone: 'cream' as const }
         ].map(c => (
-          <div key={c.label} className="bg-white border border-[#E4E2DA] rounded-2xl p-4">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-              {c.label}
-            </div>
-            <div className="font-mono-tabular text-2xl font-bold text-[#171717] mt-1">
-              {c.value}
-            </div>
-          </div>
+          <MetricCard
+            key={c.label}
+            label={c.label}
+            value={c.value}
+            accentTone={c.tone}
+          />
         ))}
       </section>
 
       {/* Search & Filters */}
       <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
-        <div className="input-group-field h-10 px-3 flex-1 max-w-md bg-white">
-          <Search className="w-4 h-4 text-[#77766F] shrink-0" />
-          <input
-            type="text"
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            placeholder="Search by name, email, department, or batch..."
-            className="text-xs w-full"
-          />
-        </div>
+        <SearchInput
+          value={search}
+          onValueChange={setSearch}
+          placeholder="Search by name, email, department, or batch..."
+          className="flex-1 max-w-md"
+        />
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
+          <Select
             value={roleFilter}
             onChange={e => setRoleFilter(e.target.value)}
-            className="input-field h-10 text-xs bg-white w-44"
+            className="w-48"
           >
             <option value="all">All Roles</option>
             <option value="university_admin">University Admin</option>
@@ -423,12 +419,12 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
             <option value="faculty">Faculty</option>
             <option value="br">Batch Representative</option>
             <option value="student">Student</option>
-          </select>
+          </Select>
 
-          <select
+          <Select
             value={deptFilter}
             onChange={e => setDeptFilter(e.target.value)}
-            className="input-field h-10 text-xs bg-white w-48"
+            className="w-52"
           >
             <option value="all">All Departments</option>
             {store.departments.map(d => (
@@ -436,7 +432,7 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
                 {d.code} — {d.name}
               </option>
             ))}
-          </select>
+          </Select>
         </div>
       </div>
 
@@ -444,54 +440,57 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
       {loading ? (
         <TableSkeleton rows={6} />
       ) : filteredUsers.length === 0 ? (
-        <div className="bg-white border border-[#E4E2DA] rounded-2xl p-10 text-center space-y-2">
-          <Users className="w-8 h-8 text-[#77766F] mx-auto" />
-          <h3 className="font-serif-editorial text-xl text-[#171717]">No users matched</h3>
-          <p className="text-xs text-[#57564F]">
-            Adjust your filters or add an administrator, department admin, or faculty account.
-          </p>
-        </div>
+        <EmptyState
+          icon={<Users className="w-6 h-6" />}
+          title="No users matched"
+          description="Adjust your filters or add an administrator, department admin, or faculty account."
+          action={
+            <Button
+              variant="primary"
+              fillStyle="filled"
+              size="sm"
+              onClick={() => setShowCreateModal(true)}
+              leftIcon={<UserPlus className="w-3.5 h-3.5" />}
+            >
+              Add / Invite User
+            </Button>
+          }
+        />
       ) : (
-        <div className="bg-white border border-[#E4E2DA] rounded-2xl overflow-hidden shadow-xs">
+        <Card padding="none">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-[#F7F6EF] border-b border-[#E4E2DA] text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                  <th className="py-3 px-4">Account</th>
+                <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/68">
+                  <th className="py-3 px-5">Account</th>
                   <th className="py-3 px-3">Role</th>
                   <th className="py-3 px-3">Department / Cohort Scope</th>
                   <th className="py-3 px-3">Status</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
+                  <th className="py-3 px-5 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E4E2DA] text-xs">
+              <tbody className="divide-y divide-[#062b42]/10 text-xs">
                 {filteredUsers.map(u => {
                   const isSelf = u.id === currentUser.id;
                   return (
-                    <tr key={u.id} className="hover:bg-[#F7F6EF]/50 transition-colors">
-                      <td className="py-3.5 px-4">
-                        <div className="font-semibold text-[#171717] flex items-center gap-2">
+                    <tr key={u.id} className="bg-white hover:bg-[#fcf7f1] transition-colors">
+                      <td className="py-3.5 px-5">
+                        <div className="font-semibold text-[#062b42] flex items-center gap-2">
                           <span>{u.name}</span>
-                          {isSelf && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#B8F2E6] text-[#171717] font-semibold">
-                              You
-                            </span>
-                          )}
+                          {isSelf && <Badge tone="cyan">You</Badge>}
                         </div>
-                        <div className="text-[11px] font-mono-tabular text-[#57564F] mt-0.5">
+                        <div className="text-[11px] font-mono-tabular text-[#062b42]/65 mt-0.5">
                           {u.email}
                         </div>
                       </td>
 
                       <td className="py-3.5 px-3">
-                        <span className="px-2.5 py-1 rounded-lg bg-[#F7F6EF] border border-[#E4E2DA] text-[11px] font-semibold text-[#171717]">
-                          {ROLE_LABELS[u.systemRole] || u.role}
-                        </span>
+                        <Badge tone="neutral">{ROLE_LABELS[u.systemRole] || u.role}</Badge>
                       </td>
 
-                      <td className="py-3.5 px-3 text-[11px] text-[#57564F]">
+                      <td className="py-3.5 px-3 text-[11px] text-[#062b42]/70">
                         {u.departmentName ? (
-                          <span className="font-semibold text-[#171717]">{u.departmentName}</span>
+                          <span className="font-semibold text-[#062b42]">{u.departmentName}</span>
                         ) : u.batchCode ? (
                           <span className="font-mono-tabular">
                             Batch {u.batchCode}
@@ -503,67 +502,53 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
                       </td>
 
                       <td className="py-3.5 px-3">
-                        <div className="space-y-0.5">
-                          <span
-                            className={`inline-flex items-center gap-1.5 text-[11px] font-semibold ${
-                              u.isActive ? 'text-[#1B5E20]' : 'text-[#8B1E1E]'
-                            }`}
-                          >
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full ${
-                                u.isActive ? 'bg-[#1B5E20]' : 'bg-[#8B1E1E]'
-                              }`}
-                            />
+                        <div className="space-y-1">
+                          <Badge tone={u.isActive ? 'success' : 'error'} dot>
                             {u.isActive ? 'Active' : 'Deactivated'}
-                          </span>
+                          </Badge>
                           {u.mustResetPassword && (
-                            <div className="text-[10px] text-[#8B5E00]">Password setup pending</div>
+                            <div className="text-[10px] font-medium text-[#92400e]">
+                              Password setup pending
+                            </div>
                           )}
                         </div>
                       </td>
 
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                      <td className="py-3.5 px-5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
+                          <Button
+                            variant="secondary"
+                            size="xs"
                             onClick={() => openEditModal(u)}
-                            className="px-2.5 py-1 rounded-lg bg-[#F7F6EF] border border-[#E4E2DA] text-[11px] font-semibold text-[#171717] hover:bg-[#EDEAE0] cursor-pointer inline-flex items-center gap-1"
+                            leftIcon={<Pencil className="w-3 h-3" />}
                           >
-                            <Pencil className="w-3 h-3" />
-                            <span>Edit</span>
-                          </button>
-                          <button
-                            type="button"
+                            Edit
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="xs"
                             disabled={busyUserId === u.id}
                             onClick={() => void handleIssueResetLink(u)}
-                            className="px-2.5 py-1 rounded-lg bg-[#F7F6EF] border border-[#E4E2DA] text-[11px] font-semibold text-[#171717] hover:bg-[#EDEAE0] cursor-pointer inline-flex items-center gap-1"
+                            leftIcon={<KeyRound className="w-3 h-3" />}
                           >
-                            <KeyRound className="w-3 h-3" />
-                            <span>Reset Link</span>
-                          </button>
+                            Reset Link
+                          </Button>
                           {!isSelf && u.systemRole !== 'super_admin' && (
-                            <button
-                              type="button"
+                            <Button
+                              variant={u.isActive ? 'destructive' : 'secondary'}
+                              size="xs"
                               disabled={busyUserId === u.id}
                               onClick={() => void handleToggleActive(u)}
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1 ${
-                                u.isActive
-                                  ? 'bg-[#FDE8E8] text-[#8B1E1E]'
-                                  : 'bg-[#E8F8E0] text-[#1B5E20]'
-                              }`}
-                            >
-                              {u.isActive ? (
-                                <>
+                              leftIcon={
+                                u.isActive ? (
                                   <PauseCircle className="w-3 h-3" />
-                                  <span>Deactivate</span>
-                                </>
-                              ) : (
-                                <>
+                                ) : (
                                   <PlayCircle className="w-3 h-3" />
-                                  <span>Activate</span>
-                                </>
-                              )}
-                            </button>
+                                )
+                              }
+                            >
+                              {u.isActive ? 'Deactivate' : 'Activate'}
+                            </Button>
                           )}
                         </div>
                       </td>
@@ -573,197 +558,207 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
               </tbody>
             </table>
           </div>
-        </div>
+        </Card>
       )}
 
       {/* CREATE / INVITE USER MODAL */}
-      {showCreateModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          onClick={() => setShowCreateModal(false)}
-        >
-          <form
-            onClick={e => e.stopPropagation()}
-            onSubmit={handleCreateUser}
-            className="bg-white border border-[#E4E2DA] rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto"
-          >
-            <div className="flex items-center justify-between border-b border-[#E4E2DA] pb-3">
-              <h3 className="font-serif-editorial text-2xl text-[#171717]">
-                Provision University Account
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(false)}
-                className="p-1.5 rounded-lg text-[#77766F] hover:text-[#171717] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">Full Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={newName}
-                  onChange={e => setNewName(e.target.value)}
-                  placeholder="Dr. Ayesha Khan"
-                  className="input-field h-10 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">Institutional Email *</label>
-                <input
-                  type="email"
-                  required
-                  value={newEmail}
-                  onChange={e => setNewEmail(e.target.value)}
-                  placeholder="ayesha.cs@university.edu"
-                  className="input-field h-10 text-xs font-mono-tabular"
-                />
-              </div>
-            </div>
-
+      <Modal
+        open={showCreateModal}
+        onClose={() => {
+          if (!creatingUser) setShowCreateModal(false);
+        }}
+        title="Provision University Account"
+        subtitle="Create a new institutional account or generate a single-use password setup link."
+        size="md"
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={creatingUser}
+              onClick={() => setShowCreateModal(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="create-user-form"
+              variant="primary"
+              fillStyle="filled"
+              size="sm"
+              loading={creatingUser}
+              loadingText="Creating..."
+            >
+              Create Account
+            </Button>
+          </>
+        }
+      >
+        <form id="create-user-form" onSubmit={handleCreateUser} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-[#171717] mb-1">Role *</label>
-              <select
-                value={newRole}
-                onChange={e => setNewRole(e.target.value)}
-                className="input-field h-10 text-xs bg-white"
-              >
-                <option value="department_admin">Department Administrator</option>
-                <option value="timetable_manager">Timetable Manager</option>
-                <option value="university_admin">University Administrator</option>
-                <option value="faculty">Faculty / Instructor</option>
-                <option value="br">Batch Representative (BR)</option>
-                <option value="student">Student</option>
-              </select>
-            </div>
-
-            {(newRole === 'department_admin' || newRole === 'faculty') && (
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">
-                  Authorized Department {newRole === 'department_admin' ? '*' : '(Optional)'}
-                </label>
-                <select
-                  value={newDeptId}
-                  onChange={e => setNewDeptId(e.target.value)}
-                  required={newRole === 'department_admin'}
-                  className="input-field h-10 text-xs bg-white"
-                >
-                  <option value="">Select department...</option>
-                  {store.departments.map(d => (
-                    <option key={d.id} value={d.id}>
-                      {d.code} — {d.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {(newRole === 'br' || newRole === 'student') && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[#171717] mb-1">Batch *</label>
-                  <select
-                    value={newBatchId}
-                    onChange={e => setNewBatchId(e.target.value)}
-                    required
-                    className="input-field h-10 text-xs bg-white"
-                  >
-                    <option value="">Select batch...</option>
-                    {store.studentGroups.map(g => (
-                      <option key={g.id} value={g.id}>
-                        {g.code} — {g.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                {newRole === 'br' ? (
-                  <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1">Representative Role *</label>
-                    <select
-                      value={newGender}
-                      onChange={e => setNewGender(e.target.value as 'male' | 'female')}
-                      className="input-field h-10 text-xs bg-white"
-                    >
-                      <option value="male">Male Representative</option>
-                      <option value="female">Female Representative</option>
-                    </select>
-                  </div>
-                ) : (
-                  <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1">Registration No.</label>
-                    <input
-                      type="text"
-                      value={newRegNo}
-                      onChange={e => setNewRegNo(e.target.value)}
-                      placeholder="2026-CS-001"
-                      className="input-field h-10 text-xs font-mono-tabular"
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-
-            {newRole === 'student' && (
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">Section</label>
-                <input
-                  type="text"
-                  value={newSection}
-                  onChange={e => setNewSection(e.target.value)}
-                  className="input-field h-10 text-xs"
-                />
-              </div>
-            )}
-
-            <div>
-              <label className="block text-xs font-semibold text-[#171717] mb-1">
-                Initial Password (Leave blank to generate a one-time setup link)
-              </label>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1">Full Name *</label>
               <input
-                type="password"
-                value={newPassword}
-                onChange={e => setNewPassword(e.target.value)}
-                placeholder="Optional — min 6 characters"
+                type="text"
+                required
+                value={newName}
+                onChange={e => setNewName(e.target.value)}
+                placeholder="Dr. Ayesha Khan"
+                className="input-field h-10 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1">Institutional Email *</label>
+              <input
+                type="email"
+                required
+                value={newEmail}
+                onChange={e => setNewEmail(e.target.value)}
+                placeholder="ayesha.cs@university.edu"
                 className="input-field h-10 text-xs font-mono-tabular"
               />
             </div>
+          </div>
 
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E4E2DA]">
-              <button type="button" onClick={() => setShowCreateModal(false)} className="btn-secondary py-2 px-4 text-xs">
-                Cancel
-              </button>
-              <button type="submit" disabled={creatingUser} className="btn-primary py-2 px-5 text-xs font-semibold">
-                <InlineButtonLoader loading={creatingUser} loadingText="Creating...">
-                  <span>Create Account</span>
-                </InlineButtonLoader>
-              </button>
+          <div>
+            <label className="block text-xs font-semibold text-[#062b42] mb-1">Role *</label>
+            <Select value={newRole} onChange={e => setNewRole(e.target.value)}>
+              <option value="department_admin">Department Administrator</option>
+              <option value="timetable_manager">Timetable Manager</option>
+              <option value="university_admin">University Administrator</option>
+              <option value="faculty">Faculty / Instructor</option>
+              <option value="br">Batch Representative (BR)</option>
+              <option value="student">Student</option>
+            </Select>
+          </div>
+
+          {(newRole === 'department_admin' || newRole === 'faculty') && (
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1">
+                Authorized Department {newRole === 'department_admin' ? '*' : '(Optional)'}
+              </label>
+              <Select
+                value={newDeptId}
+                onChange={e => setNewDeptId(e.target.value)}
+                required={newRole === 'department_admin'}
+              >
+                <option value="">Select department...</option>
+                {store.departments.map(d => (
+                  <option key={d.id} value={d.id}>
+                    {d.code} — {d.name}
+                  </option>
+                ))}
+              </Select>
             </div>
-          </form>
-        </div>
-      )}
+          )}
+
+          {(newRole === 'br' || newRole === 'student') && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#062b42] mb-1">Batch *</label>
+                <Select
+                  value={newBatchId}
+                  onChange={e => setNewBatchId(e.target.value)}
+                  required
+                >
+                  <option value="">Select batch...</option>
+                  {store.studentGroups.map(g => (
+                    <option key={g.id} value={g.id}>
+                      {g.code} — {g.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              {newRole === 'br' ? (
+                <div>
+                  <label className="block text-xs font-semibold text-[#062b42] mb-1">Representative Role *</label>
+                  <Select
+                    value={newGender}
+                    onChange={e => setNewGender(e.target.value as 'male' | 'female')}
+                  >
+                    <option value="male">Male Representative</option>
+                    <option value="female">Female Representative</option>
+                  </Select>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-semibold text-[#062b42] mb-1">Registration No.</label>
+                  <input
+                    type="text"
+                    value={newRegNo}
+                    onChange={e => setNewRegNo(e.target.value)}
+                    placeholder="2026-CS-001"
+                    className="input-field h-10 text-xs font-mono-tabular"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {newRole === 'student' && (
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1">Section</label>
+              <input
+                type="text"
+                value={newSection}
+                onChange={e => setNewSection(e.target.value)}
+                className="input-field h-10 text-xs"
+              />
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-semibold text-[#062b42] mb-1">
+              Initial Password (Leave blank to generate a one-time setup link)
+            </label>
+            <input
+              type="password"
+              value={newPassword}
+              onChange={e => setNewPassword(e.target.value)}
+              placeholder="Optional — min 6 characters"
+              className="input-field h-10 text-xs font-mono-tabular"
+            />
+          </div>
+        </form>
+      </Modal>
 
       {/* EDIT USER MODAL */}
-      {editingUser && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          onClick={() => setEditingUser(null)}
-        >
-          <form
-            onClick={e => e.stopPropagation()}
-            onSubmit={handleSaveEditUser}
-            className="bg-white border border-[#E4E2DA] rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4"
-          >
-            <h3 className="font-serif-editorial text-2xl text-[#171717]">
-              Edit Account &amp; Scope
-            </h3>
-            <div className="text-xs font-mono-tabular text-[#57564F]">{editingUser.email}</div>
-
+      <Modal
+        open={Boolean(editingUser)}
+        onClose={() => {
+          if (!editSaving) setEditingUser(null);
+        }}
+        title="Edit Account & Scope"
+        subtitle={editingUser ? editingUser.email : undefined}
+        size="sm"
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={editSaving}
+              onClick={() => setEditingUser(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="edit-user-form"
+              variant="primary"
+              fillStyle="filled"
+              size="sm"
+              loading={editSaving}
+              loadingText="Saving..."
+            >
+              Save Changes
+            </Button>
+          </>
+        }
+      >
+        {editingUser && (
+          <form id="edit-user-form" onSubmit={handleSaveEditUser} className="space-y-4">
             <div>
-              <label className="block text-xs font-semibold text-[#171717] mb-1">Full Name</label>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1">Full Name</label>
               <input
                 type="text"
                 required
@@ -775,12 +770,11 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
 
             {editingUser.systemRole !== 'super_admin' && (
               <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">Role</label>
-                <select
+                <label className="block text-xs font-semibold text-[#062b42] mb-1">Role</label>
+                <Select
                   value={editRole}
                   disabled={editingUser.id === currentUser.id}
                   onChange={e => setEditRole(e.target.value)}
-                  className="input-field h-10 text-xs bg-white disabled:opacity-60"
                 >
                   <option value="university_admin">University Administrator</option>
                   <option value="admin">Registrar / Admin</option>
@@ -789,20 +783,19 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
                   <option value="faculty">Faculty</option>
                   <option value="br">Batch Representative</option>
                   <option value="student">Student</option>
-                </select>
+                </Select>
               </div>
             )}
 
             {(editRole === 'department_admin' || editRole === 'faculty') && (
               <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1">
+                <label className="block text-xs font-semibold text-[#062b42] mb-1">
                   Authorized Department {editRole === 'department_admin' ? '*' : ''}
                 </label>
-                <select
+                <Select
                   value={editDeptId}
                   onChange={e => setEditDeptId(e.target.value)}
                   required={editRole === 'department_admin'}
-                  className="input-field h-10 text-xs bg-white"
                 >
                   <option value="">Select department...</option>
                   {store.departments.map(d => (
@@ -810,18 +803,17 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
                       {d.code} — {d.name}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             )}
 
             {(editRole === 'br' || editRole === 'student') && (
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-[#171717] mb-1">Batch</label>
-                  <select
+                  <label className="block text-xs font-semibold text-[#062b42] mb-1">Batch</label>
+                  <Select
                     value={editBatchId}
                     onChange={e => setEditBatchId(e.target.value)}
-                    className="input-field h-10 text-xs bg-white"
                   >
                     <option value="">None</option>
                     {store.studentGroups.map(g => (
@@ -829,10 +821,10 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
                         {g.code}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#171717] mb-1">Section</label>
+                  <label className="block text-xs font-semibold text-[#062b42] mb-1">Section</label>
                   <input
                     type="text"
                     value={editSection}
@@ -842,20 +834,9 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
                 </div>
               </div>
             )}
-
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E4E2DA]">
-              <button type="button" onClick={() => setEditingUser(null)} className="btn-secondary py-2 px-4 text-xs">
-                Cancel
-              </button>
-              <button type="submit" disabled={editSaving} className="btn-primary py-2 px-5 text-xs font-semibold">
-                <InlineButtonLoader loading={editSaving} loadingText="Saving...">
-                  <span>Save Changes</span>
-                </InlineButtonLoader>
-              </button>
-            </div>
           </form>
-        </div>
-      )}
+        )}
+      </Modal>
     </div>
   );
 };

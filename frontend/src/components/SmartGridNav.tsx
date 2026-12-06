@@ -16,12 +16,14 @@ import {
 } from 'lucide-react';
 import { useInstitutionalData, institutionalStore } from '../data/store';
 import { SmartGridLogo } from './SmartGridLogo';
+import { Button } from './ui';
 
 export type RouteType =
   | 'home'
   | 'setup'
   | 'assignments'
   | 'generate'
+  | 'rescheduling'
   | 'timetables'
   | 'feedback'
   | 'academic-config'
@@ -232,18 +234,17 @@ export const SmartGridNav: React.FC<SmartGridNavProps> = ({
             </>
           ) : (
             <div className="flex items-center gap-2.5">
-              <button
-                onClick={() => onOpenAuth?.('signin')}
-                className="btn-secondary h-9 px-4 text-xs"
-              >
-                <span>Sign In</span>
-              </button>
-              <button
+              <Button variant="secondary" size="sm" onClick={() => onOpenAuth?.('signin')}>
+                Sign In
+              </Button>
+              <Button
+                variant="primary"
+                fillStyle="filled"
+                size="sm"
                 onClick={() => onOpenAuth?.('signup')}
-                className="btn-primary h-9 px-4 text-xs"
               >
-                <span>Open Workspace</span>
-              </button>
+                Open Workspace
+              </Button>
             </div>
           )}
         </div>

@@ -38,7 +38,7 @@ export const TableSkeleton: React.FC<TableSkeletonProps> = ({
         </div>
       )}
 
-      <div className="sf-card-white overflow-hidden">
+      <div className="bg-white border border-[#062b42]/12 rounded-[22px] shadow-[0_6px_22px_-12px_rgba(6,43,66,0.10)] overflow-hidden">
         {showToolbar && (
           <div className="px-4 py-3.5 border-b border-[#062b42]/12 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">

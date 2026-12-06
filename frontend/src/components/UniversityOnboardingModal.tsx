@@ -43,7 +43,17 @@ import {
   fetchInstitutionWorkspace
 } from '../services/votingApi';
 import { DataImportWizard } from './DataImportWizard';
-import { InlineButtonLoader } from './loading';
+import {
+  Alert,
+  Badge,
+  Button,
+  Checkbox,
+  EmptyState,
+  IconButton,
+  Input,
+  ProgressBar,
+  Select
+} from './ui';
 
 interface UniversityOnboardingModalProps {
   onClose: () => void;
@@ -850,7 +860,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
         transition={{ duration: 0.22, ease: CALM_EASE }}
-        className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[#171717]/45 backdrop-blur-xs"
+        className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[#062b42]/45 backdrop-blur-xs"
       >
         {showImportWizard && (
           <DataImportWizard
@@ -869,20 +879,20 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
           role="dialog"
           aria-modal="true"
           aria-label="University Onboarding Wizard"
-          className="w-full max-w-5xl h-[min(90vh,760px)] flex flex-col lg:flex-row bg-white border border-[#E4E2DA] rounded-2xl shadow-2xl overflow-hidden"
+          className="w-full max-w-5xl h-[min(90vh,760px)] flex flex-col lg:flex-row bg-white border border-[#062b42]/14 rounded-[26px] shadow-[0_32px_90px_-28px_rgba(6,43,66,0.45)] overflow-hidden"
         >
           {/* Left 10-Stage Guided Rail */}
-          <aside className="hidden lg:flex lg:w-[272px] shrink-0 flex-col justify-between bg-[#F7F6EF] border-r border-[#E4E2DA] p-5 overflow-y-auto">
+          <aside className="hidden lg:flex lg:w-[276px] shrink-0 flex-col justify-between bg-[#fcf7f1] border-r border-[#062b42]/12 p-5 overflow-y-auto">
             <div className="space-y-4">
-              <div className="flex items-center gap-2.5 pb-4 border-b border-[#E4E2DA]">
-                <div className="w-8 h-8 rounded-lg bg-[#171717] text-white flex items-center justify-center shrink-0">
+              <div className="flex items-center gap-2.5 pb-4 border-b border-[#062b42]/12">
+                <div className="w-9 h-9 rounded-xl bg-[#062b42] text-[#f9f0e5] flex items-center justify-center shrink-0">
                   <Building2 className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-[#77766F]">
+                  <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#ff4a22]">
                     10-Stage Setup
                   </div>
-                  <div className="text-sm font-semibold text-[#171717] truncate">
+                  <div className="text-sm font-semibold text-[#062b42] truncate">
                     {universityCode
                       ? `${universityCode} · ${universityName || 'University'}`
                       : universityName || 'University Setup'}
@@ -903,25 +913,25 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                       type="button"
                       onClick={() => goToStep(idx)}
                       disabled={isCompleted}
-                      className={`w-full text-left px-3 py-2 rounded-xl flex items-center gap-2.5 cursor-pointer transition-colors ${
+                      className={`w-full text-left px-3 py-2 rounded-xl flex items-center gap-2.5 cursor-pointer transition-colors border ${
                         isActive
-                          ? 'bg-white border border-[#E4E2DA] shadow-2xs'
-                          : 'hover:bg-white/60'
+                          ? 'bg-white border-[#062b42]/14 shadow-[0_4px_14px_-8px_rgba(6,43,66,0.22)]'
+                          : 'border-transparent hover:bg-white/70'
                       }`}
                     >
                       <div
                         className={`w-6 h-6 rounded-lg flex items-center justify-center text-[11px] font-mono-tabular shrink-0 ${
                           isActive
-                            ? 'bg-[#171717] text-white'
+                            ? 'bg-[#062b42] text-[#f9f0e5]'
                             : isDone
-                            ? 'bg-[#B8F2E6] text-[#171717]'
-                            : 'bg-[#EDEAE0] text-[#77766F]'
+                            ? 'bg-[#dcfce7] text-[#14532d]'
+                            : 'bg-[#f3e6d6] text-[#062b42]/60'
                         }`}
                       >
                         {isDone ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : <Icon className="w-3.5 h-3.5" />}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-semibold text-[#171717] truncate">
+                        <div className="text-xs font-semibold text-[#062b42] truncate">
                           {idx + 1}. {st.title}
                         </div>
                       </div>
@@ -931,39 +941,37 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
               </nav>
             </div>
 
-            <div className="pt-4 border-t border-[#E4E2DA] space-y-2">
-              <div className="flex items-center justify-between text-[11px] font-mono-tabular text-[#57564F]">
+            <div className="pt-4 border-t border-[#062b42]/12 space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-mono-tabular text-[#062b42]/68">
                 <span>{isCompleted ? 'Completed' : `${completedStagesCount} of ${STEP_META.length} Ready`}</span>
-                <span>{Math.round(progressFraction * 100)}%</span>
+                <span className="font-semibold text-[#062b42]">{Math.round(progressFraction * 100)}%</span>
               </div>
-              <div className="h-1.5 w-full bg-[#E4E2DA] rounded-sm overflow-hidden">
-                <div
-                  className="h-full bg-[#171717] transition-all duration-300"
-                  style={{ width: `${Math.round((isCompleted ? 1 : progressFraction) * 100)}%` }}
-                />
-              </div>
+              <ProgressBar
+                value={Math.round((isCompleted ? 1 : progressFraction) * 100)}
+                tone={isCompleted ? 'success' : 'orange'}
+                size="sm"
+              />
             </div>
           </aside>
 
           {/* Mobile Top Strip */}
-          <div className="lg:hidden bg-[#F7F6EF] border-b border-[#E4E2DA] px-4 py-3 space-y-2 shrink-0">
+          <div className="lg:hidden bg-[#fcf7f1] border-b border-[#062b42]/12 px-4 py-3 space-y-2.5 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-[#171717] truncate">
+                <div className="text-xs font-semibold text-[#062b42] truncate">
                   {universityCode ? `${universityCode} · ${universityName}` : universityName || 'University Setup'}
                 </div>
-                <div className="text-[11px] font-mono-tabular text-[#77766F]">
+                <div className="text-[11px] font-mono-tabular text-[#062b42]/62">
                   Stage {activeStep + 1} of {STEP_META.length} · {currentMeta.title}
                 </div>
               </div>
-              <button
-                type="button"
+              <IconButton
                 onClick={onClose}
                 aria-label="Close setup wizard"
-                className="p-1.5 rounded-lg text-[#77766F] hover:text-[#171717] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+                icon={<X className="w-4 h-4" />}
+                variant="subtle"
+                size="sm"
+              />
             </div>
             <div className="grid grid-cols-10 gap-1">
               {STEP_META.map((st, idx) => {
@@ -975,12 +983,12 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                     key={st.key}
                     type="button"
                     onClick={() => goToStep(idx)}
-                    className={`h-6 rounded text-[10px] font-mono-tabular font-semibold cursor-pointer ${
+                    className={`h-6 rounded-lg text-[10px] font-mono-tabular font-semibold cursor-pointer transition-colors ${
                       isActive
-                        ? 'bg-[#171717] text-white'
+                        ? 'bg-[#062b42] text-[#f9f0e5]'
                         : isDone
-                        ? 'bg-[#B8F2E6] text-[#171717]'
-                        : 'bg-white border border-[#E4E2DA] text-[#77766F]'
+                        ? 'bg-[#dcfce7] text-[#14532d]'
+                        : 'bg-white border border-[#062b42]/14 text-[#062b42]/60'
                     }`}
                   >
                     {idx + 1}
@@ -994,66 +1002,66 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
           <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-white">
             {isCompleted ? (
               <div className="flex-1 flex flex-col items-center justify-center text-center p-8 sm:p-12 space-y-5">
-                <div className="w-16 h-16 rounded-2xl bg-[#B8F2E6] border border-[#8FDCC9] flex items-center justify-center">
-                  <Check className="w-8 h-8 text-[#171717] stroke-[2.5]" />
+                <div className="w-16 h-16 rounded-2xl bg-[#c9fcff]/75 border border-[#062b42]/14 flex items-center justify-center">
+                  <Check className="w-8 h-8 text-[#062b42] stroke-[2.5]" />
                 </div>
                 <div className="space-y-2 max-w-md">
-                  <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-[#77766F]">
+                  <div className="text-[11px] font-semibold uppercase tracking-[0.09em] text-[#ff4a22]">
                     Onboarding Complete
                   </div>
-                  <h2 className="font-serif-editorial text-2xl sm:text-3xl text-[#171717] font-semibold">
+                  <h2 className="font-serif-editorial text-2xl sm:text-3xl text-[#062b42] font-semibold">
                     {universityName || 'University'} is operational
                   </h2>
-                  <p className="text-xs sm:text-sm text-[#57564F] leading-relaxed">
+                  <p className="text-xs sm:text-sm text-[#062b42]/68 leading-relaxed">
                     All 10 setup stages verified. Scheduling, optimization, voting, and timetable publishing are now unlocked.
                   </p>
                 </div>
-                <button
+                <Button
                   type="button"
+                  variant="primary"
+                  fillStyle="filled"
+                  size="md"
+                  rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
                   onClick={finishImmediately}
-                  className="btn-primary h-10 px-6 text-xs font-semibold"
                 >
-                  <span>Enter Workspace</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
+                  Enter Workspace
+                </Button>
               </div>
             ) : (
               <>
-                <header className="hidden lg:flex items-start justify-between gap-4 px-8 pt-6 pb-4 border-b border-[#E4E2DA] shrink-0">
+                <header className="hidden lg:flex items-start justify-between gap-4 px-8 pt-6 pb-4 border-b border-[#062b42]/12 shrink-0">
                   <div className="min-w-0 flex-1">
-                    <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-[#77766F]">
+                    <div className="text-[10.5px] font-semibold uppercase tracking-[0.09em] text-[#ff4a22]">
                       {currentMeta.eyebrow}
                     </div>
-                    <h2 className="font-serif-editorial text-2xl text-[#171717] font-semibold mt-0.5">
+                    <h2 className="font-serif-editorial text-2xl text-[#062b42] font-semibold mt-0.5">
                       {currentMeta.heading}
                     </h2>
                   </div>
-                  <button
-                    type="button"
+                  <IconButton
                     onClick={onClose}
                     aria-label="Close setup wizard"
-                    className="p-2 rounded-xl text-[#77766F] hover:text-[#171717] hover:bg-[#F7F6EF] cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+                    icon={<X className="w-4 h-4" />}
+                    variant="subtle"
+                    size="sm"
+                  />
                 </header>
 
                 <div ref={bodyScrollRef} className="flex-1 overflow-y-auto px-5 sm:px-8 py-6 space-y-5">
                   {onboardingError && (
-                    <div className="p-3.5 rounded-xl bg-[#FDE8E8] border border-[#F5B5B5] text-[#8B1E1E] text-xs flex items-start gap-2.5">
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span>{onboardingError}</span>
-                    </div>
+                    <Alert variant="error" title="Onboarding Step Validation">
+                      {onboardingError}
+                    </Alert>
                   )}
 
                   {stepSavedToast && (
-                    <div className="p-3 rounded-xl bg-[#E8F8E0] border border-[#B7F77C] text-[#1B5E20] text-xs font-medium">
+                    <Alert variant="success">
                       {stepSavedToast}
-                    </div>
+                    </Alert>
                   )}
 
                   {loadingRemote ? (
-                    <div className="py-12 text-center text-xs text-[#77766F]">
+                    <div className="py-12 text-center text-xs text-[#062b42]/62">
                       Loading saved institutional onboarding progress...
                     </div>
                   ) : (
@@ -1071,62 +1079,59 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                         {activeStep === 0 && (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                             <div className="sm:col-span-2">
-                              <label className="block text-xs font-semibold text-[#171717] mb-1">
+                              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                                 Official University Name *
                               </label>
-                              <input
+                              <Input
                                 type="text"
                                 value={universityName}
                                 onChange={e => setUniversityName(e.target.value)}
                                 placeholder="e.g., Horizon Institute of Technology"
-                                className="input-field h-10 text-xs"
                               />
                             </div>
                             <div>
-                              <label className="block text-xs font-semibold text-[#171717] mb-1">
+                              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                                 University Short Code *
                               </label>
-                              <input
+                              <Input
                                 type="text"
                                 value={universityCode}
                                 onChange={e => setUniversityCode(e.target.value.toUpperCase())}
                                 placeholder="e.g., HIT"
-                                className="input-field h-10 text-xs font-mono-tabular uppercase"
+                                className="font-mono-tabular uppercase"
                               />
                             </div>
                             <div>
-                              <label className="block text-xs font-semibold text-[#171717] mb-1">
+                              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                                 Primary Campus Name
                               </label>
-                              <input
+                              <Input
                                 type="text"
                                 value={campusName}
                                 onChange={e => setCampusName(e.target.value)}
                                 placeholder="Main Campus"
-                                className="input-field h-10 text-xs"
                               />
                             </div>
                             <div>
-                              <label className="block text-xs font-semibold text-[#171717] mb-1">
+                              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                                 Academic Year
                               </label>
-                              <input
+                              <Input
                                 type="text"
                                 value={academicYear}
                                 onChange={e => setAcademicYear(e.target.value)}
                                 placeholder="2026–2027"
-                                className="input-field h-10 text-xs font-mono-tabular"
+                                className="font-mono-tabular"
                               />
                             </div>
                             <div>
-                              <label className="block text-xs font-semibold text-[#171717] mb-1">
+                              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                                 Accreditation Body
                               </label>
-                              <input
+                              <Input
                                 type="text"
                                 value={accreditation}
                                 onChange={e => setAccreditation(e.target.value)}
-                                className="input-field h-10 text-xs"
                               />
                             </div>
                           </div>
@@ -1135,12 +1140,12 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                         {/* STAGE 2: UNIVERSITY ADMINISTRATOR ASSIGNMENT */}
                         {activeStep === 1 && (
                           <div className="space-y-5">
-                            <div className="rounded-xl border border-[#E4E2DA] bg-[#F7F6EF]/60 p-4 space-y-2.5">
-                              <div className="text-xs font-semibold text-[#171717]">
+                            <div className="rounded-2xl border border-[#062b42]/12 bg-[#fcf7f1] p-4 space-y-2.5">
+                              <div className="text-xs font-semibold text-[#062b42]">
                                 Active Institutional Administrators ({administrators.length})
                               </div>
                               {administrators.length === 0 ? (
-                                <p className="text-xs text-[#77766F]">
+                                <p className="text-xs text-[#062b42]/60">
                                   No active administrator assigned yet. Add one below.
                                 </p>
                               ) : (
@@ -1148,62 +1153,62 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                   {administrators.map(adm => (
                                     <div
                                       key={adm.id}
-                                      className="flex items-center justify-between gap-3 bg-white border border-[#E4E2DA] rounded-xl px-3.5 py-2.5 text-xs"
+                                      className="flex items-center justify-between gap-3 bg-white border border-[#062b42]/12 rounded-xl px-3.5 py-2.5 text-xs"
                                     >
                                       <div>
-                                        <div className="font-semibold text-[#171717]">{adm.name}</div>
-                                        <div className="text-[11px] font-mono-tabular text-[#57564F]">
+                                        <div className="font-semibold text-[#062b42]">{adm.name}</div>
+                                        <div className="text-[11px] font-mono-tabular text-[#062b42]/62">
                                           {adm.email}
                                         </div>
                                       </div>
-                                      <span className="px-2.5 py-0.5 rounded-full bg-[#E8F8E0] text-[#1B5E20] text-[10.5px] font-semibold">
+                                      <Badge tone="success" dot>
                                         {adm.systemRole}
-                                      </span>
+                                      </Badge>
                                     </div>
                                   ))}
                                 </div>
                               )}
                             </div>
 
-                            <div className="border border-[#E4E2DA] rounded-xl p-4 space-y-4">
-                              <div className="text-xs font-semibold text-[#171717]">
+                            <div className="border border-[#062b42]/12 rounded-2xl p-4 space-y-4 bg-white">
+                              <div className="text-xs font-semibold text-[#062b42]">
                                 Assign or Update Primary University Administrator
                               </div>
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                                 <div>
-                                  <label className="block text-xs font-semibold text-[#171717] mb-1">
+                                  <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                                     Administrator Name
                                   </label>
-                                  <input
+                                  <Input
                                     type="text"
                                     value={adminName}
                                     onChange={e => setAdminName(e.target.value)}
                                     placeholder="e.g., Dr. Nadia Qureshi"
-                                    className="input-field h-10 text-xs"
                                   />
                                 </div>
                                 <div>
-                                  <label className="block text-xs font-semibold text-[#171717] mb-1">
+                                  <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                                     Official Email
                                   </label>
-                                  <input
+                                  <Input
                                     type="email"
                                     value={adminEmail}
                                     onChange={e => setAdminEmail(e.target.value)}
                                     placeholder="registrar@university.edu"
-                                    className="input-field h-10 text-xs font-mono-tabular"
+                                    className="font-mono-tabular"
                                   />
                                 </div>
                                 <div className="sm:col-span-2">
-                                  <label className="block text-xs font-semibold text-[#171717] mb-1">
+                                  <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                                     Initial Password (Optional — leave blank if already active)
                                   </label>
-                                  <input
+                                  <Input
                                     type="password"
+                                    allowPasswordToggle
                                     value={adminPassword}
                                     onChange={e => setAdminPassword(e.target.value)}
                                     placeholder="Min. 6 characters for new administrator accounts"
-                                    className="input-field h-10 text-xs font-mono-tabular"
+                                    className="font-mono-tabular"
                                   />
                                 </div>
                               </div>
@@ -1215,7 +1220,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                         {activeStep === 2 && (
                           <div className="space-y-5">
                             <div>
-                              <label className="block text-xs font-semibold text-[#171717] mb-2">
+                              <label className="block text-xs font-semibold text-[#062b42] mb-2">
                                 Working Days *
                               </label>
                               <div className="flex flex-wrap gap-2">
@@ -1228,8 +1233,8 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                       onClick={() => toggleDay(day)}
                                       className={`px-3.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
                                         selected
-                                          ? 'bg-[#171717] text-white border-[#171717]'
-                                          : 'bg-white text-[#57564F] border-[#E4E2DA]'
+                                          ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42]'
+                                          : 'bg-[#fcf7f1] text-[#062b42]/72 border-[#062b42]/16 hover:border-[#062b42]/35'
                                       }`}
                                     >
                                       {day}
@@ -1241,137 +1246,132 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
 
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                               <div>
-                                <label className="block text-xs font-semibold text-[#171717] mb-1">
+                                <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                                   Day Start Time
                                 </label>
-                                <input
+                                <Input
                                   type="time"
                                   value={dayStartTime}
                                   onChange={e => setDayStartTime(e.target.value)}
-                                  className="input-field h-10 text-xs font-mono-tabular"
+                                  className="font-mono-tabular"
                                 />
                               </div>
                               <div>
-                                <label className="block text-xs font-semibold text-[#171717] mb-1">
+                                <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                                   Day End Time
                                 </label>
-                                <input
+                                <Input
                                   type="time"
                                   value={dayEndTime}
                                   onChange={e => setDayEndTime(e.target.value)}
-                                  className="input-field h-10 text-xs font-mono-tabular"
+                                  className="font-mono-tabular"
                                 />
                               </div>
                               <div>
-                                <label className="block text-xs font-semibold text-[#171717] mb-1">
+                                <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                                   Management Policy
                                 </label>
-                                <select
+                                <Select
                                   value={timetableManagementPolicy}
                                   onChange={e =>
                                     setTimetableManagementPolicy(e.target.value as TimetableManagementPolicy)
                                   }
-                                  className="input-field h-10 text-xs"
                                 >
                                   <option value="whole_university">Whole University</option>
                                   <option value="department_wise">Department-Wise</option>
-                                </select>
+                                </Select>
                               </div>
                             </div>
 
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                               <div>
-                                <label className="block text-xs font-semibold text-[#171717] mb-1">
+                                <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                                   Lecture Duration (min)
                                 </label>
-                                <input
+                                <Input
                                   type="number"
                                   min={20}
                                   max={180}
                                   value={periodLengthMinutes}
                                   onChange={e => setPeriodLengthMinutes(Number(e.target.value))}
-                                  className="input-field h-10 text-xs font-mono-tabular"
+                                  className="font-mono-tabular"
                                 />
                               </div>
                               <div>
-                                <label className="block text-xs font-semibold text-[#171717] mb-1">
+                                <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                                   Short Break (min)
                                 </label>
-                                <input
+                                <Input
                                   type="number"
                                   min={0}
                                   max={30}
                                   value={shortBreakMinutes}
                                   onChange={e => setShortBreakMinutes(Number(e.target.value))}
-                                  className="input-field h-10 text-xs font-mono-tabular"
+                                  className="font-mono-tabular"
                                 />
                               </div>
                               <div>
-                                <label className="block text-xs font-semibold text-[#171717] mb-1">
+                                <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                                   Lab Block Duration (min)
                                 </label>
-                                <input
+                                <Input
                                   type="number"
                                   min={60}
                                   max={240}
                                   step={10}
                                   value={labDurationMinutes}
                                   onChange={e => setLabDurationMinutes(Number(e.target.value))}
-                                  className="input-field h-10 text-xs font-mono-tabular"
+                                  className="font-mono-tabular"
                                 />
                               </div>
                             </div>
 
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 items-end">
                               <div>
-                                <label className="block text-xs font-semibold text-[#171717] mb-1">
+                                <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                                   Friday Scheduling Mode
                                 </label>
-                                <select
+                                <Select
                                   value={fridayMode}
                                   onChange={e => setFridayMode(e.target.value as FridayMode)}
-                                  className="input-field h-10 text-xs"
                                 >
                                   <option value="jummah_break">Jummah Break Interval</option>
                                   <option value="half_day">Friday Half-Day</option>
                                   <option value="compressed_slots">Compressed Friday Slots</option>
                                   <option value="standard">Standard Working Day</option>
-                                </select>
+                                </Select>
                               </div>
-                              <div>
-                                <label className="flex items-center gap-2 text-xs font-semibold text-[#171717] pb-2 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={middayBreakEnabled}
-                                    onChange={e => setMiddayBreakEnabled(e.target.checked)}
-                                  />
-                                  <span>Midday / Lunch Break</span>
-                                </label>
+                              <div className="pb-2">
+                                <Checkbox
+                                  checked={middayBreakEnabled}
+                                  onChange={setMiddayBreakEnabled}
+                                  label="Midday / Lunch Break"
+                                />
                               </div>
                               {middayBreakEnabled && (
                                 <div className="grid grid-cols-2 gap-2">
-                                  <input
+                                  <Input
                                     type="time"
                                     value={middayBreakStartTime}
                                     onChange={e => setMiddayBreakStartTime(e.target.value)}
-                                    className="input-field h-10 text-xs font-mono-tabular"
+                                    className="font-mono-tabular"
                                   />
-                                  <input
+                                  <Input
                                     type="number"
                                     min={15}
                                     max={120}
                                     value={middayBreakDurationMinutes}
                                     onChange={e => setMiddayBreakDurationMinutes(Number(e.target.value))}
-                                    className="input-field h-10 text-xs font-mono-tabular"
+                                    className="font-mono-tabular"
                                   />
                                 </div>
                               )}
                             </div>
 
-                            <div className="p-4 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] space-y-2">
+                            <div className="p-4 rounded-2xl bg-[#fcf7f1] border border-[#062b42]/12 space-y-2.5">
                               <div className="flex items-center justify-between text-xs">
-                                <span className="font-semibold text-[#171717]">Computed Daily Slots</span>
-                                <span className="font-mono-tabular text-[#57564F]">
+                                <span className="font-semibold text-[#062b42]">Computed Daily Slots</span>
+                                <span className="font-mono-tabular text-[#062b42]/68">
                                   {computedPreview.slots.length} lecture slots ·{' '}
                                   {computedPreview.continuousLabBlocks.length} lab blocks
                                 </span>
@@ -1380,7 +1380,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                 {computedPreview.slots.map(slot => (
                                   <span
                                     key={slot.slotNumber}
-                                    className="px-2.5 py-1 rounded-lg bg-white border border-[#E4E2DA] text-[11px] font-mono-tabular"
+                                    className="px-2.5 py-1 rounded-lg bg-white border border-[#062b42]/14 text-[11px] font-mono-tabular text-[#062b42]"
                                   >
                                     P{slot.slotNumber} · {slot.period}
                                   </span>
@@ -1394,29 +1394,36 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                         {activeStep === 3 && (
                           <div className="space-y-4">
                             <div className="flex flex-wrap items-center gap-2">
-                              <input
+                              <Input
+                                size="sm"
                                 type="text"
                                 placeholder="Code (CS)"
                                 value={newDeptCode}
                                 onChange={e => setNewDeptCode(e.target.value.toUpperCase())}
-                                className="input-field h-9 text-xs w-28 font-mono-tabular uppercase"
+                                className="w-28 font-mono-tabular uppercase"
                               />
-                              <input
+                              <Input
+                                size="sm"
                                 type="text"
                                 placeholder="Department Name (e.g., Computer Science)"
                                 value={newDeptName}
                                 onChange={e => setNewDeptName(e.target.value)}
-                                className="input-field h-9 text-xs flex-1 min-w-[180px]"
+                                className="flex-1 min-w-[180px]"
                               />
-                              <input
+                              <Input
+                                size="sm"
                                 type="text"
                                 placeholder="Chair / HOD (Optional)"
                                 value={newDeptHead}
                                 onChange={e => setNewDeptHead(e.target.value)}
-                                className="input-field h-9 text-xs w-44"
+                                className="w-44"
                               />
-                              <button
+                              <Button
                                 type="button"
+                                size="sm"
+                                variant="primary"
+                                fillStyle="filled"
+                                leftIcon={<Plus className="w-3.5 h-3.5" />}
                                 onClick={() => {
                                   const code = newDeptCode.trim().toUpperCase();
                                   const name = newDeptName.trim();
@@ -1430,40 +1437,40 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                   setNewDeptHead('');
                                 }}
                                 disabled={!newDeptCode.trim() || !newDeptName.trim()}
-                                className="btn-primary h-9 px-3.5 text-xs"
                               >
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>Add Department</span>
-                              </button>
+                                Add Department
+                              </Button>
                             </div>
 
                             {departments.length === 0 ? (
-                              <div className="p-6 text-center rounded-xl border border-dashed border-[#D6D3C9] text-xs text-[#77766F]">
-                                No departments added yet. Add at least one department to organize programs and courses.
-                              </div>
+                              <EmptyState
+                                icon={<Layers className="w-5 h-5" />}
+                                title="No departments added yet"
+                                description="Add at least one department to organize academic programs and courses."
+                              />
                             ) : (
-                              <div className="divide-y divide-[#E4E2DA] border border-[#E4E2DA] rounded-xl">
+                              <div className="divide-y divide-[#062b42]/10 border border-[#062b42]/12 rounded-2xl bg-white overflow-hidden">
                                 {departments.map(d => (
                                   <div
                                     key={d.code}
-                                    className="px-4 py-2.5 flex items-center justify-between text-xs"
+                                    className="px-4 py-2.5 flex items-center justify-between text-xs hover:bg-[#fcf7f1]/70 transition-colors"
                                   >
                                     <div>
-                                      <span className="font-mono-tabular font-bold mr-2">{d.code}</span>
-                                      <span className="font-medium text-[#171717]">{d.name}</span>
+                                      <span className="font-mono-tabular font-bold text-[#062b42] mr-2">{d.code}</span>
+                                      <span className="font-medium text-[#062b42]">{d.name}</span>
                                       {d.headName && (
-                                        <span className="text-[#77766F] ml-2">· Chair: {d.headName}</span>
+                                        <span className="text-[#062b42]/60 ml-2">· Chair: {d.headName}</span>
                                       )}
                                     </div>
-                                    <button
-                                      type="button"
+                                    <IconButton
                                       onClick={() =>
                                         setDepartments(prev => prev.filter(item => item.code !== d.code))
                                       }
-                                      className="text-[#77766F] hover:text-red-600 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
+                                      aria-label={`Remove department ${d.code}`}
+                                      icon={<Trash2 className="w-3.5 h-3.5" />}
+                                      variant="destructive"
+                                      size="sm"
+                                    />
                                   </div>
                                 ))}
                               </div>
@@ -1475,46 +1482,53 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                         {activeStep === 4 && (
                           <div className="space-y-6">
                             <div className="space-y-3">
-                              <div className="text-xs font-semibold text-[#171717]">
+                              <div className="text-xs font-semibold text-[#062b42]">
                                 Academic Programs (Optional)
                               </div>
                               <div className="flex flex-wrap items-center gap-2">
-                                <input
+                                <Input
+                                  size="sm"
                                   type="text"
                                   placeholder="Code (BSCS)"
                                   value={newProgCode}
                                   onChange={e => setNewProgCode(e.target.value.toUpperCase())}
-                                  className="input-field h-9 text-xs w-28 font-mono-tabular uppercase"
+                                  className="w-28 font-mono-tabular uppercase"
                                 />
-                                <input
+                                <Input
+                                  size="sm"
                                   type="text"
                                   placeholder="Program Name (BS Computer Science)"
                                   value={newProgName}
                                   onChange={e => setNewProgName(e.target.value)}
-                                  className="input-field h-9 text-xs flex-1 min-w-[180px]"
+                                  className="flex-1 min-w-[180px]"
                                 />
-                                <select
+                                <Select
+                                  size="sm"
                                   value={newProgDeptCode || departments[0]?.code || ''}
                                   onChange={e => setNewProgDeptCode(e.target.value)}
-                                  className="input-field h-9 text-xs w-28"
+                                  className="w-28"
                                 >
                                   {departments.map(d => (
                                     <option key={d.code} value={d.code}>
                                       {d.code}
                                     </option>
                                   ))}
-                                </select>
-                                <select
+                                </Select>
+                                <Select
+                                  size="sm"
                                   value={newProgDegree}
                                   onChange={e => setNewProgDegree(e.target.value)}
-                                  className="input-field h-9 text-xs w-24"
+                                  className="w-24"
                                 >
                                   <option value="BS">BS</option>
                                   <option value="MS">MS</option>
                                   <option value="PhD">PhD</option>
-                                </select>
-                                <button
+                                </Select>
+                                <Button
                                   type="button"
+                                  size="sm"
+                                  variant="secondary"
+                                  leftIcon={<Plus className="w-3.5 h-3.5" />}
                                   onClick={() => {
                                     const code = newProgCode.trim().toUpperCase();
                                     const name = newProgName.trim();
@@ -1528,25 +1542,24 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                     setNewProgCode('');
                                     setNewProgName('');
                                   }}
-                                  className="btn-secondary h-9 px-3 text-xs"
                                 >
-                                  <Plus className="w-3.5 h-3.5" />
-                                  <span>Add Program</span>
-                                </button>
+                                  Add Program
+                                </Button>
                               </div>
                               {programs.length > 0 && (
                                 <div className="flex flex-wrap gap-2">
                                   {programs.map(p => (
                                     <span
                                       key={p.code}
-                                      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#F7F6EF] border border-[#E4E2DA] text-xs"
+                                      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#fcf7f1] border border-[#062b42]/14 text-xs text-[#062b42]"
                                     >
                                       <strong className="font-mono-tabular">{p.code}</strong>
                                       <span>{p.name}</span>
                                       <button
                                         type="button"
                                         onClick={() => setPrograms(prev => prev.filter(x => x.code !== p.code))}
-                                        className="text-[#77766F] hover:text-red-600 cursor-pointer"
+                                        className="text-[#062b42]/55 hover:text-[#dc2626] cursor-pointer"
+                                        aria-label={`Remove program ${p.code}`}
                                       >
                                         <X className="w-3 h-3" />
                                       </button>
@@ -1556,68 +1569,74 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                               )}
                             </div>
 
-                            <div className="space-y-3 pt-4 border-t border-[#E4E2DA]">
-                              <div className="text-xs font-semibold text-[#171717]">
+                            <div className="space-y-3 pt-4 border-t border-[#062b42]/12">
+                              <div className="text-xs font-semibold text-[#062b42]">
                                 Student Cohorts / Batches *
                               </div>
                               <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
-                                <input
+                                <Input
+                                  size="sm"
                                   type="text"
                                   placeholder="Batch Code (2K25-CS-A)"
                                   value={newBatchCode}
                                   onChange={e => setNewBatchCode(e.target.value.toUpperCase())}
-                                  className="input-field h-9 text-xs font-mono-tabular uppercase col-span-2"
+                                  className="font-mono-tabular uppercase col-span-2"
                                 />
-                                <input
+                                <Input
+                                  size="sm"
                                   type="text"
                                   placeholder="Cohort Title"
                                   value={newBatchName}
                                   onChange={e => setNewBatchName(e.target.value)}
-                                  className="input-field h-9 text-xs col-span-2"
+                                  className="col-span-2"
                                 />
-                                <select
+                                <Select
+                                  size="sm"
                                   value={newBatchDeptCode || departments[0]?.code || ''}
                                   onChange={e => setNewBatchDeptCode(e.target.value)}
-                                  className="input-field h-9 text-xs"
                                 >
                                   {departments.map(d => (
                                     <option key={d.code} value={d.code}>
                                       {d.code}
                                     </option>
                                   ))}
-                                </select>
-                                <input
+                                </Select>
+                                <Input
+                                  size="sm"
                                   type="number"
                                   min={5}
                                   max={500}
                                   value={newBatchSize}
                                   onChange={e => setNewBatchSize(Number(e.target.value))}
                                   title="Student count"
-                                  className="input-field h-9 text-xs font-mono-tabular"
+                                  className="font-mono-tabular"
                                 />
                               </div>
                               <div className="flex flex-wrap items-center gap-2">
-                                <label className="text-[11px] text-[#57564F]">Semester:</label>
-                                <input
+                                <label className="text-[11px] font-semibold text-[#062b42]/68">Semester:</label>
+                                <Input
+                                  size="sm"
                                   type="number"
                                   min={1}
                                   max={10}
                                   value={newBatchSemester}
                                   onChange={e => setNewBatchSemester(Number(e.target.value))}
-                                  className="input-field h-9 text-xs w-20 font-mono-tabular"
+                                  className="w-20 font-mono-tabular"
                                 />
-                                <label className="text-[11px] text-[#57564F]">Section:</label>
-                                <input
+                                <label className="text-[11px] font-semibold text-[#062b42]/68">Section:</label>
+                                <Input
+                                  size="sm"
                                   type="text"
                                   value={newBatchSection}
                                   onChange={e => setNewBatchSection(e.target.value.toUpperCase())}
-                                  className="input-field h-9 text-xs w-20 font-mono-tabular uppercase"
+                                  className="w-20 font-mono-tabular uppercase"
                                 />
                                 {programs.length > 0 && (
-                                  <select
+                                  <Select
+                                    size="sm"
                                     value={newBatchProgramCode}
                                     onChange={e => setNewBatchProgramCode(e.target.value)}
-                                    className="input-field h-9 text-xs w-36"
+                                    className="w-36"
                                   >
                                     <option value="">Any Program</option>
                                     {programs.map(p => (
@@ -1625,10 +1644,14 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                         {p.code}
                                       </option>
                                     ))}
-                                  </select>
+                                  </Select>
                                 )}
-                                <button
+                                <Button
                                   type="button"
+                                  size="sm"
+                                  variant="primary"
+                                  fillStyle="filled"
+                                  leftIcon={<Plus className="w-3.5 h-3.5" />}
                                   onClick={() => {
                                     const code = newBatchCode.trim().toUpperCase();
                                     if (!code) return;
@@ -1651,41 +1674,42 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                     setNewBatchName('');
                                   }}
                                   disabled={!newBatchCode.trim()}
-                                  className="btn-primary h-9 px-3.5 text-xs ml-auto"
+                                  className="ml-auto"
                                 >
-                                  <Plus className="w-3.5 h-3.5" />
-                                  <span>Add Cohort</span>
-                                </button>
+                                  Add Cohort
+                                </Button>
                               </div>
 
                               {batches.length === 0 ? (
-                                <div className="p-5 text-center rounded-xl border border-dashed border-[#D6D3C9] text-xs text-[#77766F]">
-                                  No student cohorts added yet.
-                                </div>
+                                <EmptyState
+                                  icon={<GraduationCap className="w-5 h-5" />}
+                                  title="No student cohorts added yet"
+                                  description="Define at least one batch/section cohort for timetable scheduling."
+                                />
                               ) : (
-                                <div className="divide-y divide-[#E4E2DA] border border-[#E4E2DA] rounded-xl">
+                                <div className="divide-y divide-[#062b42]/10 border border-[#062b42]/12 rounded-2xl bg-white overflow-hidden">
                                   {batches.map(b => (
                                     <div
                                       key={b.code}
-                                      className="px-4 py-2.5 flex items-center justify-between text-xs"
+                                      className="px-4 py-2.5 flex items-center justify-between text-xs hover:bg-[#fcf7f1]/70 transition-colors"
                                     >
-                                      <div>
+                                      <div className="text-[#062b42]">
                                         <span className="font-mono-tabular font-bold mr-2">{b.code}</span>
                                         <span>{b.name}</span>
-                                        <span className="text-[#77766F] ml-2">
+                                        <span className="text-[#062b42]/60 ml-2">
                                           · {b.departmentCode} · Sem {b.semester} · Sec {b.section} ·{' '}
                                           {b.studentCount} students
                                         </span>
                                       </div>
-                                      <button
-                                        type="button"
+                                      <IconButton
                                         onClick={() =>
                                           setBatches(prev => prev.filter(item => item.code !== b.code))
                                         }
-                                        className="text-[#77766F] hover:text-red-600 cursor-pointer"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
+                                        aria-label={`Remove cohort ${b.code}`}
+                                        icon={<Trash2 className="w-3.5 h-3.5" />}
+                                        variant="destructive"
+                                        size="sm"
+                                      />
                                     </div>
                                   ))}
                                 </div>
@@ -1698,38 +1722,46 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                         {activeStep === 5 && (
                           <div className="space-y-4">
                             <div className="flex flex-wrap items-center gap-2">
-                              <input
+                              <Input
+                                size="sm"
                                 type="text"
                                 placeholder="Code (HALL-101)"
                                 value={newRoomCode}
                                 onChange={e => setNewRoomCode(e.target.value.toUpperCase())}
-                                className="input-field h-9 text-xs w-32 font-mono-tabular uppercase"
+                                className="w-32 font-mono-tabular uppercase"
                               />
-                              <input
+                              <Input
+                                size="sm"
                                 type="text"
                                 placeholder="Room / Lab Name (Optional)"
                                 value={newRoomName}
                                 onChange={e => setNewRoomName(e.target.value)}
-                                className="input-field h-9 text-xs flex-1 min-w-[160px]"
+                                className="flex-1 min-w-[160px]"
                               />
-                              <input
+                              <Input
+                                size="sm"
                                 type="number"
                                 min={5}
                                 max={500}
                                 value={newRoomCapacity}
                                 onChange={e => setNewRoomCapacity(Number(e.target.value))}
-                                className="input-field h-9 text-xs w-20 font-mono-tabular"
+                                className="w-20 font-mono-tabular"
                               />
-                              <select
+                              <Select
+                                size="sm"
                                 value={newRoomType}
                                 onChange={e => setNewRoomType(e.target.value as 'lecture' | 'lab')}
-                                className="input-field h-9 text-xs w-32"
+                                className="w-36"
                               >
                                 <option value="lecture">Lecture Room</option>
                                 <option value="lab">Laboratory</option>
-                              </select>
-                              <button
+                              </Select>
+                              <Button
                                 type="button"
+                                size="sm"
+                                variant="primary"
+                                fillStyle="filled"
+                                leftIcon={<Plus className="w-3.5 h-3.5" />}
                                 onClick={() => {
                                   const code = newRoomCode.trim().toUpperCase();
                                   if (!code) return;
@@ -1746,40 +1778,40 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                   setNewRoomName('');
                                 }}
                                 disabled={!newRoomCode.trim()}
-                                className="btn-primary h-9 px-3.5 text-xs"
                               >
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>Add Room / Lab</span>
-                              </button>
+                                Add Room / Lab
+                              </Button>
                             </div>
 
                             {rooms.length === 0 ? (
-                              <div className="p-6 text-center rounded-xl border border-dashed border-[#D6D3C9] text-xs text-[#77766F]">
-                                Add at least one classroom or laboratory.
-                              </div>
+                              <EmptyState
+                                icon={<DoorOpen className="w-5 h-5" />}
+                                title="No rooms or laboratories yet"
+                                description="Add at least one classroom or laboratory."
+                              />
                             ) : (
-                              <div className="divide-y divide-[#E4E2DA] border border-[#E4E2DA] rounded-xl">
+                              <div className="divide-y divide-[#062b42]/10 border border-[#062b42]/12 rounded-2xl bg-white overflow-hidden">
                                 {rooms.map(r => (
                                   <div
                                     key={r.code}
-                                    className="px-4 py-2.5 flex items-center justify-between text-xs"
+                                    className="px-4 py-2.5 flex items-center justify-between text-xs hover:bg-[#fcf7f1]/70 transition-colors"
                                   >
-                                    <div>
+                                    <div className="text-[#062b42]">
                                       <span className="font-mono-tabular font-bold mr-2">{r.code}</span>
                                       <span>{r.name}</span>
-                                      <span className="text-[#77766F] ml-2">
+                                      <span className="text-[#062b42]/60 ml-2">
                                         · {r.type === 'lab' ? 'Laboratory' : 'Lecture'} · {r.capacity} seats
                                       </span>
                                     </div>
-                                    <button
-                                      type="button"
+                                    <IconButton
                                       onClick={() =>
                                         setRooms(prev => prev.filter(item => item.code !== r.code))
                                       }
-                                      className="text-[#77766F] hover:text-red-600 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
+                                      aria-label={`Remove room ${r.code}`}
+                                      icon={<Trash2 className="w-3.5 h-3.5" />}
+                                      variant="destructive"
+                                      size="sm"
+                                    />
                                   </div>
                                 ))}
                               </div>
@@ -1791,36 +1823,44 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                         {activeStep === 6 && (
                           <div className="space-y-4">
                             <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
-                              <input
+                              <Input
+                                size="sm"
                                 type="text"
                                 placeholder="Term Code (FALL-2026)"
                                 value={newTermCode}
                                 onChange={e => setNewTermCode(e.target.value.toUpperCase())}
-                                className="input-field h-9 text-xs font-mono-tabular uppercase"
+                                className="font-mono-tabular uppercase"
                               />
-                              <input
+                              <Input
+                                size="sm"
                                 type="text"
                                 placeholder="Term Name (Fall Semester 2026)"
                                 value={newTermName}
                                 onChange={e => setNewTermName(e.target.value)}
-                                className="input-field h-9 text-xs sm:col-span-2"
+                                className="sm:col-span-2"
                               />
-                              <input
+                              <Input
+                                size="sm"
                                 type="date"
                                 value={newTermStart}
                                 onChange={e => setNewTermStart(e.target.value)}
-                                className="input-field h-9 text-xs font-mono-tabular"
+                                className="font-mono-tabular"
                               />
-                              <input
+                              <Input
+                                size="sm"
                                 type="date"
                                 value={newTermEnd}
                                 onChange={e => setNewTermEnd(e.target.value)}
-                                className="input-field h-9 text-xs font-mono-tabular"
+                                className="font-mono-tabular"
                               />
                             </div>
                             <div className="flex justify-end">
-                              <button
+                              <Button
                                 type="button"
+                                size="sm"
+                                variant="primary"
+                                fillStyle="filled"
+                                leftIcon={<Plus className="w-3.5 h-3.5" />}
                                 onClick={() => {
                                   const code = newTermCode.trim().toUpperCase();
                                   const name = newTermName.trim();
@@ -1842,23 +1882,21 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                   setNewTermName('');
                                 }}
                                 disabled={!newTermCode.trim() || !newTermName.trim()}
-                                className="btn-primary h-9 px-3.5 text-xs"
                               >
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>Add Term</span>
-                              </button>
+                                Add Term
+                              </Button>
                             </div>
 
-                            <div className="divide-y divide-[#E4E2DA] border border-[#E4E2DA] rounded-xl">
+                            <div className="divide-y divide-[#062b42]/10 border border-[#062b42]/12 rounded-2xl bg-white overflow-hidden">
                               {terms.map(t => (
                                 <div
                                   key={t.code}
-                                  className="px-4 py-2.5 flex items-center justify-between text-xs"
+                                  className="px-4 py-2.5 flex items-center justify-between text-xs hover:bg-[#fcf7f1]/70 transition-colors"
                                 >
-                                  <div>
+                                  <div className="text-[#062b42]">
                                     <span className="font-mono-tabular font-bold mr-2">{t.code}</span>
                                     <span className="font-medium">{t.name}</span>
-                                    <span className="text-[#77766F] ml-2 font-mono-tabular">
+                                    <span className="text-[#062b42]/60 ml-2 font-mono-tabular">
                                       ({t.startDate} → {t.endDate})
                                     </span>
                                   </div>
@@ -1876,13 +1914,11 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                         )
                                       )
                                     }
-                                    className={`px-2.5 py-1 rounded-full text-[10.5px] font-semibold cursor-pointer ${
-                                      t.status === 'active'
-                                        ? 'bg-[#E8F8E0] text-[#1B5E20]'
-                                        : 'bg-[#EDEAE0] text-[#57564F]'
-                                    }`}
+                                    className="cursor-pointer"
                                   >
-                                    {t.status === 'active' ? 'Active' : 'Draft'}
+                                    <Badge tone={t.status === 'active' ? 'success' : 'neutral'} dot>
+                                      {t.status === 'active' ? 'Active' : 'Draft'}
+                                    </Badge>
                                   </button>
                                 </div>
                               ))}
@@ -1894,43 +1930,49 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                         {activeStep === 7 && (
                           <div className="space-y-4">
                             <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
-                              <input
+                              <Input
+                                size="sm"
                                 type="text"
                                 placeholder="Full Name (Dr. Ayesha Khan)"
                                 value={newStaffName}
                                 onChange={e => setNewStaffName(e.target.value)}
-                                className="input-field h-9 text-xs sm:col-span-2"
+                                className="sm:col-span-2"
                               />
-                              <input
+                              <Input
+                                size="sm"
                                 type="email"
                                 placeholder="faculty@university.edu"
                                 value={newStaffEmail}
                                 onChange={e => setNewStaffEmail(e.target.value)}
-                                className="input-field h-9 text-xs font-mono-tabular"
+                                className="font-mono-tabular"
                               />
-                              <select
+                              <Select
+                                size="sm"
                                 value={newStaffDeptCode || departments[0]?.code || ''}
                                 onChange={e => setNewStaffDeptCode(e.target.value)}
-                                className="input-field h-9 text-xs"
                               >
                                 {departments.map(d => (
                                   <option key={d.code} value={d.code}>
                                     {d.code}
                                   </option>
                                 ))}
-                              </select>
-                              <select
+                              </Select>
+                              <Select
+                                size="sm"
                                 value={newStaffRole}
                                 onChange={e => setNewStaffRole(e.target.value as 'faculty' | 'lab_engineer')}
-                                className="input-field h-9 text-xs"
                               >
                                 <option value="faculty">Faculty</option>
                                 <option value="lab_engineer">Lab Engineer</option>
-                              </select>
+                              </Select>
                             </div>
                             <div className="flex justify-end">
-                              <button
+                              <Button
                                 type="button"
+                                size="sm"
+                                variant="primary"
+                                fillStyle="filled"
+                                leftIcon={<Plus className="w-3.5 h-3.5" />}
                                 onClick={() => {
                                   const name = newStaffName.trim();
                                   const email = newStaffEmail.trim().toLowerCase();
@@ -1953,38 +1995,38 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                   setNewStaffEmail('');
                                 }}
                                 disabled={!newStaffName.trim()}
-                                className="btn-primary h-9 px-3.5 text-xs"
                               >
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>Add Staff Member</span>
-                              </button>
+                                Add Staff Member
+                              </Button>
                             </div>
 
                             {staff.length === 0 ? (
-                              <div className="p-6 text-center rounded-xl border border-dashed border-[#D6D3C9] text-xs text-[#77766F]">
-                                Add at least one instructor or lab engineer.
-                              </div>
+                              <EmptyState
+                                icon={<Users className="w-5 h-5" />}
+                                title="No staff members added yet"
+                                description="Add at least one instructor or lab engineer."
+                              />
                             ) : (
-                              <div className="divide-y divide-[#E4E2DA] border border-[#E4E2DA] rounded-xl">
+                              <div className="divide-y divide-[#062b42]/10 border border-[#062b42]/12 rounded-2xl bg-white overflow-hidden">
                                 {staff.map((s, idx) => (
                                   <div
                                     key={`${s.email || s.name}-${idx}`}
-                                    className="px-4 py-2.5 flex items-center justify-between text-xs"
+                                    className="px-4 py-2.5 flex items-center justify-between text-xs hover:bg-[#fcf7f1]/70 transition-colors"
                                   >
                                     <div>
-                                      <span className="font-semibold text-[#171717]">{s.name}</span>
-                                      <span className="text-[#77766F] ml-2">
+                                      <span className="font-semibold text-[#062b42]">{s.name}</span>
+                                      <span className="text-[#062b42]/60 ml-2">
                                         {s.email || 'No email'} · {s.departmentCode || 'General'} ·{' '}
                                         {s.staffRole === 'lab_engineer' ? 'Lab Engineer' : 'Faculty'}
                                       </span>
                                     </div>
-                                    <button
-                                      type="button"
+                                    <IconButton
                                       onClick={() => setStaff(prev => prev.filter((_, i) => i !== idx))}
-                                      className="text-[#77766F] hover:text-red-600 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
+                                      aria-label={`Remove ${s.name}`}
+                                      icon={<Trash2 className="w-3.5 h-3.5" />}
+                                      variant="destructive"
+                                      size="sm"
+                                    />
                                   </div>
                                 ))}
                               </div>
@@ -1996,64 +2038,73 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                         {activeStep === 8 && (
                           <div className="space-y-4">
                             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
-                              <input
+                              <Input
+                                size="sm"
                                 type="text"
                                 placeholder="Code (CS-101)"
                                 value={newCourseCode}
                                 onChange={e => setNewCourseCode(e.target.value.toUpperCase())}
-                                className="input-field h-9 text-xs font-mono-tabular uppercase"
+                                className="font-mono-tabular uppercase"
                               />
-                              <input
+                              <Input
+                                size="sm"
                                 type="text"
                                 placeholder="Course Title"
                                 value={newCourseTitle}
                                 onChange={e => setNewCourseTitle(e.target.value)}
-                                className="input-field h-9 text-xs sm:col-span-2"
+                                className="sm:col-span-2"
                               />
-                              <select
+                              <Select
+                                size="sm"
                                 value={newCourseDeptCode || departments[0]?.code || ''}
                                 onChange={e => setNewCourseDeptCode(e.target.value)}
-                                className="input-field h-9 text-xs"
                               >
                                 {departments.map(d => (
                                   <option key={d.code} value={d.code}>
                                     {d.code}
                                   </option>
                                 ))}
-                              </select>
-                              <input
+                              </Select>
+                              <Input
+                                size="sm"
                                 type="number"
                                 min={0}
                                 max={6}
                                 value={newCourseLecCr}
                                 onChange={e => setNewCourseLecCr(Number(e.target.value))}
                                 title="Lecture Credits"
-                                className="input-field h-9 text-xs font-mono-tabular"
+                                className="font-mono-tabular"
                               />
-                              <input
+                              <Input
+                                size="sm"
                                 type="number"
                                 min={0}
                                 max={3}
                                 value={newCourseLabCr}
                                 onChange={e => setNewCourseLabCr(Number(e.target.value))}
                                 title="Lab Credits"
-                                className="input-field h-9 text-xs font-mono-tabular"
+                                className="font-mono-tabular"
                               />
                             </div>
                             <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 text-xs text-[#57564F]">
+                              <div className="flex items-center gap-2 text-xs font-semibold text-[#062b42]/70">
                                 <span>Semester:</span>
-                                <input
+                                <Input
+                                  size="sm"
                                   type="number"
                                   min={1}
                                   max={10}
                                   value={newCourseSem}
                                   onChange={e => setNewCourseSem(Number(e.target.value))}
-                                  className="input-field h-8 text-xs w-16 font-mono-tabular"
+                                  className="w-16 font-mono-tabular"
                                 />
                               </div>
-                              <button
+                              <Button
                                 type="button"
+                                size="sm"
+                                variant="primary"
+                                fillStyle="filled"
+                                leftIcon={<Plus className="w-3.5 h-3.5" />}
                                 onClick={() => {
                                   const code = newCourseCode.trim().toUpperCase();
                                   const title = newCourseTitle.trim();
@@ -2073,41 +2124,41 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                   setNewCourseTitle('');
                                 }}
                                 disabled={!newCourseCode.trim() || !newCourseTitle.trim()}
-                                className="btn-primary h-9 px-3.5 text-xs"
                               >
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>Add Course</span>
-                              </button>
+                                Add Course
+                              </Button>
                             </div>
 
                             {courses.length === 0 ? (
-                              <div className="p-6 text-center rounded-xl border border-dashed border-[#D6D3C9] text-xs text-[#77766F]">
-                                Add at least one course to unlock scheduling readiness.
-                              </div>
+                              <EmptyState
+                                icon={<BookOpen className="w-5 h-5" />}
+                                title="Course catalog is empty"
+                                description="Add at least one course to unlock scheduling readiness."
+                              />
                             ) : (
-                              <div className="divide-y divide-[#E4E2DA] border border-[#E4E2DA] rounded-xl">
+                              <div className="divide-y divide-[#062b42]/10 border border-[#062b42]/12 rounded-2xl bg-white overflow-hidden">
                                 {courses.map(c => (
                                   <div
                                     key={c.code}
-                                    className="px-4 py-2.5 flex items-center justify-between text-xs"
+                                    className="px-4 py-2.5 flex items-center justify-between text-xs hover:bg-[#fcf7f1]/70 transition-colors"
                                   >
-                                    <div>
+                                    <div className="text-[#062b42]">
                                       <span className="font-mono-tabular font-bold mr-2">{c.code}</span>
                                       <span>{c.title}</span>
-                                      <span className="text-[#77766F] ml-2">
+                                      <span className="text-[#062b42]/60 ml-2">
                                         · {c.departmentCode} · {c.lectureCredits}+{c.labCredits} cr · Sem{' '}
                                         {c.semesterNumber}
                                       </span>
                                     </div>
-                                    <button
-                                      type="button"
+                                    <IconButton
                                       onClick={() =>
                                         setCourses(prev => prev.filter(item => item.code !== c.code))
                                       }
-                                      className="text-[#77766F] hover:text-red-600 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
+                                      aria-label={`Remove course ${c.code}`}
+                                      icon={<Trash2 className="w-3.5 h-3.5" />}
+                                      variant="destructive"
+                                      size="sm"
+                                    />
                                   </div>
                                 ))}
                               </div>
@@ -2118,40 +2169,41 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                         {/* STAGE 10: INITIAL READINESS REVIEW */}
                         {activeStep === 9 && (
                           <div className="space-y-4">
-                            <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA]">
+                            <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-[#fcf7f1] border border-[#062b42]/12">
                               <div>
-                                <div className="text-xs font-semibold text-[#171717]">
+                                <div className="text-xs font-semibold text-[#062b42]">
                                   Readiness Verification ({onboardingStatus?.completedStepsCount ?? completedStagesCount}/10 Stages)
                                 </div>
-                                <div className="text-[11px] text-[#57564F] mt-0.5">
+                                <div className="text-[11px] text-[#062b42]/65 mt-0.5">
                                   All required stages must be satisfied before launching operational timetable scheduling.
                                 </div>
                               </div>
-                              <button
+                              <Button
                                 type="button"
+                                size="xs"
+                                variant="secondary"
+                                leftIcon={<Upload className="w-3.5 h-3.5" />}
                                 onClick={() => setShowImportWizard(true)}
-                                className="btn-secondary h-8 px-3 text-xs"
                               >
-                                <Upload className="w-3.5 h-3.5" />
-                                <span>Bulk CSV Import</span>
-                              </button>
+                                Bulk CSV Import
+                              </Button>
                             </div>
 
                             {onboardingStatus?.missingRequirements &&
                               onboardingStatus.missingRequirements.length > 0 && (
-                                <div className="p-4 rounded-xl bg-[#FEF3C7] border border-[#F59E0B]/40 text-[#78350F] text-xs space-y-1.5">
-                                  <div className="font-semibold">
-                                    Missing Prerequisites ({onboardingStatus.missingRequirements.length})
-                                  </div>
+                                <Alert
+                                  variant="warning"
+                                  title={`Missing Prerequisites (${onboardingStatus.missingRequirements.length})`}
+                                >
                                   <ul className="list-disc pl-4 space-y-1">
                                     {onboardingStatus.missingRequirements.map((req, idx) => (
                                       <li key={idx}>{req}</li>
                                     ))}
                                   </ul>
-                                </div>
+                                </Alert>
                               )}
 
-                            <div className="divide-y divide-[#E4E2DA] border border-[#E4E2DA] rounded-xl">
+                            <div className="divide-y divide-[#062b42]/10 border border-[#062b42]/12 rounded-2xl bg-white overflow-hidden">
                               {(onboardingStatus?.steps ||
                                 STEP_META.map((s, idx) => ({
                                   index: idx + 1,
@@ -2162,24 +2214,24 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                 }))).map((st, idx) => (
                                 <div
                                   key={st.key}
-                                  className="px-4 py-3 flex items-center justify-between gap-3 text-xs"
+                                  className="px-4 py-3 flex items-center justify-between gap-3 text-xs hover:bg-[#fcf7f1]/70 transition-colors"
                                 >
                                   <div className="flex items-center gap-2.5 min-w-0">
                                     <span
                                       className={`w-6 h-6 rounded-lg flex items-center justify-center text-[11px] font-mono-tabular shrink-0 ${
                                         st.complete
-                                          ? 'bg-[#B8F2E6] text-[#171717]'
-                                          : 'bg-[#FDE8E8] text-[#8B1E1E]'
+                                          ? 'bg-[#dcfce7] text-[#14532d]'
+                                          : 'bg-[#fee2e2] text-[#991b1b]'
                                       }`}
                                     >
                                       {st.complete ? <Check className="w-3.5 h-3.5" /> : st.index}
                                     </span>
                                     <div className="min-w-0">
-                                      <div className="font-semibold text-[#171717] truncate">
+                                      <div className="font-semibold text-[#062b42] truncate">
                                         {st.label}
                                       </div>
                                       {!st.complete && st.missing[0] && (
-                                        <div className="text-[11px] text-[#8B1E1E]">{st.missing[0]}</div>
+                                        <div className="text-[11px] text-[#991b1b]">{st.missing[0]}</div>
                                       )}
                                     </div>
                                   </div>
@@ -2187,7 +2239,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                     <button
                                       type="button"
                                       onClick={() => goToStep(idx)}
-                                      className="text-[11px] font-semibold text-[#171717] underline shrink-0 cursor-pointer"
+                                      className="text-[11px] font-semibold text-[#ff4a22] hover:text-[#062b42] underline shrink-0 cursor-pointer transition-colors"
                                     >
                                       {st.complete ? 'Edit' : 'Complete Now'}
                                     </button>
@@ -2203,42 +2255,47 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                 </div>
 
                 {/* Sticky Footer */}
-                <footer className="px-5 sm:px-8 py-4 bg-[#F7F6EF]/75 border-t border-[#E4E2DA] flex items-center justify-between gap-3 shrink-0">
-                  <button
+                <footer className="px-5 sm:px-8 py-4 bg-[#fcf7f1]/90 border-t border-[#062b42]/12 flex items-center justify-between gap-3 shrink-0">
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="sm"
                     disabled={activeStep === 0 || isSavingStep}
+                    leftIcon={<ArrowLeft className="w-3.5 h-3.5" />}
                     onClick={() => goToStep(Math.max(0, activeStep - 1))}
-                    className="btn-secondary h-9 px-4 text-xs font-semibold disabled:opacity-50"
                   >
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>Back</span>
-                  </button>
+                    Back
+                  </Button>
 
                   <div className="flex items-center gap-2.5">
                     {activeStep < STEP_META.length - 1 ? (
-                      <button
+                      <Button
                         type="button"
+                        variant="primary"
+                        fillStyle="filled"
+                        size="sm"
                         disabled={isSavingStep || loadingRemote}
+                        loading={isSavingStep}
+                        loadingText="Saving Stage..."
+                        rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
                         onClick={() => void handleSaveAndAdvance()}
-                        className="btn-primary h-9 px-5 text-xs font-semibold disabled:opacity-60"
                       >
-                        <InlineButtonLoader loading={isSavingStep} loadingText="Saving Stage...">
-                          <span>Save &amp; Continue</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </InlineButtonLoader>
-                      </button>
+                        Save &amp; Continue
+                      </Button>
                     ) : (
-                      <button
+                      <Button
                         type="button"
+                        variant="primary"
+                        fillStyle="filled"
+                        size="md"
                         disabled={isSavingStep || loadingRemote}
+                        loading={isSavingStep}
+                        loadingText="Finalizing..."
+                        leftIcon={<Sparkles className="w-3.5 h-3.5" />}
                         onClick={() => void handleCompleteOnboarding()}
-                        className="btn-primary h-10 px-6 text-xs font-semibold disabled:opacity-60"
                       >
-                        <InlineButtonLoader loading={isSavingStep} loadingText="Finalizing...">
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>Complete University Onboarding</span>
-                        </InlineButtonLoader>
-                      </button>
+                        Complete University Onboarding
+                      </Button>
                     )}
                   </div>
                 </footer>
