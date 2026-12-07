@@ -69,9 +69,7 @@ export const AccountProfilePage: React.FC<AccountProfilePageProps> = ({
   return (
     <div className="space-y-6 pb-12 max-w-3xl">
       <PageHeader
-        kicker={currentUser.institution || 'University Workspace'}
-        title="Account & Profile Settings"
-        subtitle="Manage your institutional identity, section metadata, and account security credentials."
+        title="Account Profile"
         actions={
           <Button
             type="button"

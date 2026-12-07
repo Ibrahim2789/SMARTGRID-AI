@@ -615,11 +615,9 @@ export default function App() {
       {isAdmin && effectiveRoute === 'rescheduling' && (
         <div className="space-y-6">
           <PageHeader
-            kicker="Minimal-Perturbation Recovery"
             title="Disruption Rescheduling"
-            subtitle="Report unexpected faculty absences, room outages, or cohort adjustments and synthesize minimal-change repairs with Tabu Search."
             actions={
-              <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button variant="secondary" size="sm" onClick={() => handleNavigate('timetables')}>
                   Timetable Matrix
                 </Button>

@@ -59,7 +59,7 @@ import { UniversityOnboardingModal } from './UniversityOnboardingModal';
 import { DataImportWizard } from './DataImportWizard';
 import { GlobalSearch } from './GlobalSearch';
 import { showAppPopup } from './ToastPopupHost';
-import { Breadcrumbs, Button, FlowerMark, StatusCard, Tooltip, sgPopoverVariants } from './ui';
+import { Button, StatusCard, Tooltip, sgPopoverVariants } from './ui';
 
 interface AuthenticatedLayoutProps {
   activeRoute: RouteType;
@@ -394,14 +394,11 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
   // =========================================================
   type NavGroupItem = {
     id: string;
-    code: string;
     heading: string;
     items: Array<{
       id: string;
       label: string;
       icon: React.ComponentType<{ className?: string }>;
-      meta?: string;
-      metaAccent?: boolean;
       isActive: boolean;
       onClick: () => void;
     }>;
@@ -410,8 +407,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
   const studentNavigationGroups: NavGroupItem[] = [
     {
       id: 'group-student-workspace',
-      code: '01',
-      heading: 'STUDENT WORKSPACE',
+      heading: 'Workspace',
       items: [
         {
           id: 'nav-student-dashboard',
@@ -427,11 +423,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           id: 'nav-student-timetable',
           label: 'My Timetable',
           icon: Calendar,
-          meta:
-            currentUser.batchCode && currentUser.section
-              ? `${currentUser.batchCode} · ${currentUser.section.replace(/section\s*/i, '').trim()}`
-              : currentUser.batchCode || 'Schedule',
-          metaAccent: true,
           isActive: activeRoute === 'timetables',
           onClick: () => {
             closeAllChromeMenus();
@@ -442,8 +433,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           id: 'nav-student-voting',
           label: 'Student Voting',
           icon: Vote,
-          meta: 'Polls',
-          metaAccent: true,
           isActive: activeRoute === 'student-voting',
           onClick: () => {
             closeAllChromeMenus();
@@ -464,8 +453,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
     },
     {
       id: 'group-student-account',
-      code: '02',
-      heading: 'ACCOUNT',
+      heading: 'Account',
       items: [
         {
           id: 'nav-account-settings',
@@ -484,15 +472,12 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
   const brNavigationGroups: NavGroupItem[] = [
     {
       id: 'group-br-workspace',
-      code: '01',
-      heading: 'REPRESENTATIVE WORKSPACE',
+      heading: 'Workspace',
       items: [
         {
           id: 'nav-br-dashboard',
           label: 'BR Workspace',
           icon: Home,
-          meta: currentUser.batchCode || 'BR',
-          metaAccent: true,
           isActive:
             activeRoute === 'br-dashboard' ||
             activeRoute === 'br-submit' ||
@@ -507,7 +492,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           id: 'nav-br-timetable',
           label: 'Batch Timetable',
           icon: Calendar,
-          meta: currentUser.batchCode || 'Grid',
           isActive: activeRoute === 'timetables',
           onClick: () => {
             closeAllChromeMenus();
@@ -518,8 +502,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
     },
     {
       id: 'group-br-account',
-      code: '02',
-      heading: 'ACCOUNT',
+      heading: 'Account',
       items: [
         {
           id: 'nav-br-account',
@@ -538,8 +521,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
   const adminNavigationGroups: NavGroupItem[] = [
     {
       id: 'group-workspace',
-      code: '01',
-      heading: 'WORKSPACE',
+      heading: 'Workspace',
       items: [
         ...(isSuperAdmin
           ? [
@@ -547,8 +529,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                 id: 'nav-super-admin',
                 label: 'Super Admin Console',
                 icon: Building2,
-                meta: 'Platform',
-                metaAccent: true,
                 isActive: activeRoute === 'super-admin',
                 onClick: () => {
                   closeAllChromeMenus();
@@ -579,10 +559,8 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
         },
         {
           id: 'nav-timetable',
-          label: 'My Timetable',
+          label: 'Timetables',
           icon: Calendar,
-          meta: `${scheduledCount}/${totalSections}`,
-          metaAccent: true,
           isActive: activeRoute === 'timetables',
           onClick: () => {
             closeAllChromeMenus();
@@ -593,16 +571,14 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
     },
     {
       id: 'group-academic',
-      code: '02',
-      heading: 'ACADEMIC MANAGEMENT',
+      heading: 'Academic',
       items: [
         ...(isCatalogManager
           ? [
               {
                 id: 'nav-rooms',
-                label: 'Rooms & Laboratories',
+                label: 'Rooms & Labs',
                 icon: DoorOpen,
-                meta: String(storeSnapshot.rooms.length),
                 isActive: activeRoute === 'setup' && setupStep === 1,
                 onClick: () => openSetup(1)
               }
@@ -612,7 +588,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           id: 'nav-classes-sections',
           label: 'Classes & Sections',
           icon: GraduationCap,
-          meta: String(storeSnapshot.studentGroups.length),
           isActive:
             activeRoute === 'setup' &&
             (setupStep === 4 || setupStep === 5 || setupStep === 0),
@@ -622,7 +597,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           id: 'nav-instructors',
           label: 'Instructors',
           icon: Users,
-          meta: String(storeSnapshot.instructors.length),
           isActive:
             activeRoute === 'setup' && (setupStep === 3 || setupStep === 6),
           onClick: () => openSetup(3)
@@ -631,7 +605,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           id: 'nav-courses',
           label: 'Courses',
           icon: BookOpen,
-          meta: String(storeSnapshot.courses.length),
           isActive: activeRoute === 'setup' && setupStep === 2,
           onClick: () => openSetup(2)
         },
@@ -639,14 +612,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           id: 'nav-course-assignments',
           label: 'Course Assignments',
           icon: UserCheck,
-          meta: `${
-            storeSnapshot.sections.filter(
-              s => !s.instructorId && !(s.sessionType === 'Lab' && s.labEngineerId)
-            ).length || 'Ready'
-          }`,
-          metaAccent: storeSnapshot.sections.some(
-            s => !s.instructorId && !(s.sessionType === 'Lab' && s.labEngineerId)
-          ),
           isActive: activeRoute === 'assignments',
           onClick: () => {
             closeAllChromeMenus();
@@ -657,8 +622,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
     },
     {
       id: 'group-analytics',
-      code: '03',
-      heading: 'ANALYTICS & OPTIMIZATION',
+      heading: 'Analytics',
       items: [
         {
           id: 'nav-analytics',
@@ -671,8 +635,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           id: 'nav-validation-reports',
           label: 'Validation & Reports',
           icon: FileCheck2,
-          meta: 'Audit',
-          metaAccent: true,
           isActive: activeRoute === 'validation-reports',
           onClick: () => {
             closeAllChromeMenus();
@@ -683,7 +645,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           id: 'nav-rescheduling',
           label: 'Disruption Repair',
           icon: Wrench,
-          meta: 'Tabu',
           isActive: activeRoute === 'rescheduling',
           onClick: () => {
             closeAllChromeMenus();
@@ -694,7 +655,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           id: 'nav-history',
           label: 'Schedule History',
           icon: History,
-          meta: String(storeSnapshot.scenarios.length),
           isActive: activeRoute === 'feedback' && activeInsightSubView === 'history',
           onClick: () => openInsightSection('history')
         }
@@ -702,15 +662,12 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
     },
     {
       id: 'group-administration',
-      code: '04',
-      heading: 'ADMINISTRATION',
+      heading: 'Administration',
       items: [
         {
           id: 'nav-admin-voting',
           label: 'Voting Management',
           icon: Vote,
-          meta: 'Polls',
-          metaAccent: true,
           isActive:
             activeRoute === 'admin-voting' ||
             activeRoute === 'admin-voting-analytics',
@@ -723,7 +680,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           id: 'nav-admin-br-management',
           label: 'Batch Representatives',
           icon: ShieldCheck,
-          meta: '2/Batch',
           isActive: activeRoute === 'admin-br-management',
           onClick: () => {
             closeAllChromeMenus();
@@ -736,8 +692,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                 id: 'nav-admin-users',
                 label: 'Users & Roles',
                 icon: Users,
-                meta: 'RBAC',
-                metaAccent: true,
                 isActive: activeRoute === 'admin-users',
                 onClick: () => {
                   closeAllChromeMenus();
@@ -746,10 +700,8 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
               },
               {
                 id: 'nav-academic-config',
-                label: 'Academic Configuration',
+                label: 'Academic Config',
                 icon: Clock,
-                meta: `${activeTiming.periodLengthMinutes}m`,
-                metaAccent: true,
                 isActive: activeRoute === 'academic-config',
                 onClick: () => {
                   closeAllChromeMenus();
@@ -775,15 +727,12 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
   const facultyNavigationGroups: NavGroupItem[] = [
     {
       id: 'group-faculty-workspace',
-      code: '01',
-      heading: 'FACULTY WORKSPACE',
+      heading: 'Workspace',
       items: [
         {
           id: 'nav-faculty-dashboard',
-          label: 'My Teaching Schedule',
+          label: 'Teaching Schedule',
           icon: Calendar,
-          meta: 'Personal',
-          metaAccent: true,
           isActive: activeRoute === 'faculty-dashboard',
           onClick: () => {
             closeAllChromeMenus();
@@ -792,9 +741,8 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
         },
         {
           id: 'nav-faculty-matrix',
-          label: 'My Weekly Timetable',
+          label: 'Weekly Timetable',
           icon: BookOpen,
-          meta: 'Grid',
           isActive: activeRoute === 'timetables',
           onClick: () => {
             closeAllChromeMenus();
@@ -815,8 +763,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
     },
     {
       id: 'group-faculty-account',
-      code: '02',
-      heading: 'ACCOUNT',
+      heading: 'Account',
       items: [
         {
           id: 'nav-faculty-profile',
@@ -839,33 +786,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
     : isFacultyRole
     ? facultyNavigationGroups
     : adminNavigationGroups;
-
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => ({
-    'group-academic': true,
-    'group-analytics': true,
-    'group-administration': true,
-    'group-student-account': true,
-    'group-br-account': true,
-    'group-faculty-account': true
-  }));
-
-  // Ensure the group containing the active route automatically expands
-  useEffect(() => {
-    const activeGroup = navigationGroups.find(g => g.items.some(i => i.isActive));
-    if (activeGroup && collapsedGroups[activeGroup.id]) {
-      setCollapsedGroups(prev => ({ ...prev, [activeGroup.id]: false }));
-    }
-  }, [activeRoute, setupStep, activeInsightSubView]);
-
-  const toggleGroupCollapse = (groupId: string) => {
-    setCollapsedGroups(prev => {
-      const isCurrentlyCollapsed = prev[groupId] ?? true;
-      return {
-        ...prev,
-        [groupId]: !isCurrentlyCollapsed
-      };
-    });
-  };
 
   const toggleUtilityPanel = (panel: Exclude<UtilityPanelType, null>) => {
     setActiveTopPopover(null);
@@ -909,62 +829,6 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
     currentUser.role
   ]);
 
-  const activeRouteLabel = useMemo(() => {
-    switch (activeRoute) {
-      case 'home':
-        return 'Dashboard';
-      case 'super-admin':
-        return 'Super Admin Console';
-      case 'setup':
-        if (setupStep === 1) return 'Rooms & Laboratories';
-        if (setupStep === 2) return 'Courses';
-        if (setupStep === 3 || setupStep === 6) return 'Instructors';
-        return 'Classes & Sections';
-      case 'assignments':
-        return 'Course Assignments';
-      case 'generate':
-        return 'Generate Schedule';
-      case 'rescheduling':
-        return 'Disruption Rescheduling';
-      case 'timetables':
-        return isAdminRole ? 'Timetable Matrix' : isBrRole ? 'Batch Timetable' : 'My Timetable';
-      case 'validation-reports':
-        return 'Validation & Reports';
-      case 'feedback':
-        return activeInsightSubView === 'history' ? 'Schedule History' : 'Schedule Analytics';
-      case 'admin-voting':
-      case 'admin-voting-analytics':
-        return 'Voting Management';
-      case 'admin-br-management':
-        return 'Batch Representatives';
-      case 'admin-users':
-        return 'Users & Roles';
-      case 'academic-config':
-        return 'Academic Configuration';
-      case 'settings':
-        return 'Workspace Settings';
-      case 'student-dashboard':
-        return 'Student Dashboard';
-      case 'student-voting':
-        return 'Student Voting';
-      case 'student-preferences':
-        return 'My Preferences';
-      case 'br-dashboard':
-      case 'br-submit':
-      case 'br-submissions':
-      case 'br-results':
-        return 'BR Workspace';
-      case 'faculty-dashboard':
-        return 'My Teaching Schedule';
-      case 'faculty-preferences':
-        return 'Availability & Blocks';
-      case 'account-settings':
-        return isFacultyRole ? 'Faculty Profile' : 'Account Profile';
-      default:
-        return 'Workspace';
-    }
-  }, [activeRoute, setupStep, activeInsightSubView, isAdminRole, isBrRole, isFacultyRole]);
-
   const flattenedCollapsedItems = useMemo(
     () =>
       navigationGroups.flatMap((group, gIdx) =>
@@ -980,18 +844,17 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
   return (
     <div className="h-screen w-full overflow-hidden flex bg-[#f9f0e5] text-[#062b42]">
       {/* =========================================================
-           1. UNIFIED COLLAPSIBLE SIDEBAR (Desktop & Tablet md+)
-              Single cohesive Deep Navy (#062b42) architectural spine
+           1. COMPACT SIDEBAR (Desktop & Tablet md+)
           ========================================================= */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 hidden md:flex flex-col h-screen bg-[#062b42] text-[#f9f0e5] border-r border-white/10 select-none transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          sidebarExpanded ? 'w-[268px]' : 'w-[76px]'
+        className={`fixed inset-y-0 left-0 z-40 hidden md:flex flex-col h-screen bg-[#062b42] text-[#f9f0e5] border-r border-white/10 select-none transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          sidebarExpanded ? 'w-[244px]' : 'w-[68px]'
         }`}
         aria-label="Primary application sidebar"
       >
-        {/* Top Brand & Collapse Toggle Lockup */}
+        {/* Top Brand & Collapse Toggle */}
         <div
-          className={`h-16 px-3.5 border-b border-white/10 flex items-center shrink-0 ${
+          className={`h-14 px-3 border-b border-white/10 flex items-center shrink-0 ${
             sidebarExpanded ? 'justify-between gap-2' : 'justify-center'
           }`}
         >
@@ -1005,7 +868,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                 }}
                 title={institutionName}
                 aria-label="Return to workspace home"
-                className="min-w-0 rounded-xl py-1 px-1 hover:bg-white/[0.05] transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c9fcff]"
+                className="min-w-0 rounded-lg py-1 px-1 hover:bg-white/[0.06] transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c9fcff]"
               >
                 <SmartGridLogo variant="primary" theme="dark" size="xs" />
               </button>
@@ -1021,15 +884,12 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
               </button>
             </>
           ) : (
-            <Tooltip content={`${institutionName} · Home`} side="right">
+            <Tooltip content="Expand sidebar" side="right">
               <button
                 type="button"
-                onClick={() => {
-                  closeAllChromeMenus();
-                  onNavigate(homeRouteForRole);
-                }}
-                aria-label="Return to workspace home"
-                className="w-10 h-10 rounded-xl bg-[#09334d] hover:bg-[#0d4163] border border-white/12 flex items-center justify-center transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c9fcff]"
+                onClick={handleToggleSidebar}
+                aria-label="Expand sidebar"
+                className="w-9 h-9 rounded-lg hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c9fcff]"
               >
                 <SmartGridLogo variant="icon" theme="dark" size="xs" />
               </button>
@@ -1037,9 +897,9 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           )}
         </div>
 
-        {/* Workspace Identity & Active Academic Term Selector */}
+        {/* Compact Workspace Identity & Academic Term */}
         {sidebarExpanded ? (
-          <div ref={termSelectorRef} className="px-3 pt-3 pb-2 relative shrink-0">
+          <div ref={termSelectorRef} className="px-3.5 py-2.5 border-b border-white/10 relative shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -1047,32 +907,26 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
               }}
               title={`${institutionName} · ${activeTerm}`}
               aria-expanded={isUniversityAdmin ? termDropdownOpen : undefined}
-              className={`w-full rounded-xl bg-[#09334d] border border-white/12 px-3 py-2.5 text-left transition-all ${
+              className={`w-full text-left rounded-lg px-1.5 py-1 -mx-1.5 transition-colors ${
                 isUniversityAdmin
-                  ? 'hover:bg-[#0d4163] hover:border-white/22 cursor-pointer'
+                  ? 'hover:bg-white/[0.06] cursor-pointer'
                   : 'cursor-default'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#c9fcff]/85 truncate">
-                  <FlowerMark className="w-2.5 h-2.5 shrink-0" color="#ff4a22" />
-                  <span className="truncate">{roleWorkspaceBadge}</span>
+                <span className="text-[12.5px] font-semibold text-[#f9f0e5] truncate leading-tight">
+                  {institutionName}
                 </span>
                 {isUniversityAdmin && (
                   <ChevronDown
-                    className={`w-3.5 h-3.5 text-[#c9fcff]/75 shrink-0 transition-transform duration-200 ${
+                    className={`w-3.5 h-3.5 text-[#f9f0e5]/55 shrink-0 transition-transform duration-150 ${
                       termDropdownOpen ? 'rotate-180' : ''
                     }`}
                   />
                 )}
               </div>
-
-              <div className="mt-1 text-[12.5px] font-semibold text-[#f9f0e5] truncate leading-snug">
-                {institutionName}
-              </div>
-
-              <div className="mt-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#062b42]/80 border border-white/10 text-[11px] font-mono-tabular text-[#c9fcff]">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#ff4a22]" />
+              <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#c9fcff]/75 truncate">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#ff4a22] shrink-0" />
                 <span className="truncate">{activeTerm}</span>
               </div>
             </button>
@@ -1084,9 +938,9 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                   initial="hidden"
                   animate="visible"
                   exit="exit"
-                  className="absolute left-3 right-3 top-full mt-1.5 bg-[#09334d] border border-white/18 rounded-xl p-2 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.5)] z-50 space-y-1 max-h-[300px] overflow-y-auto"
+                  className="absolute left-2.5 right-2.5 top-full mt-1 bg-[#09334d] border border-white/16 rounded-xl p-1.5 shadow-[0_20px_50px_-12px_rgba(0,0,0,0.45)] z-50 space-y-0.5 max-h-[280px] overflow-y-auto"
                 >
-                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#f9f0e5]/55">
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#f9f0e5]/50">
                     Academic Semesters
                   </div>
                   {storeSnapshot.terms.length === 0 ? (
@@ -1103,9 +957,9 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                           type="button"
                           disabled={Boolean(togglingTermId)}
                           onClick={() => handleToggleTermActive(term.id)}
-                          className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors disabled:opacity-60 ${
+                          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors disabled:opacity-60 ${
                             isTermActive
-                              ? 'bg-white/14 text-[#f9f0e5]'
+                              ? 'bg-white/12 text-[#f9f0e5]'
                               : 'text-[#f9f0e5]/75 hover:bg-white/8 hover:text-[#f9f0e5]'
                           }`}
                         >
@@ -1126,7 +980,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
             </AnimatePresence>
           </div>
         ) : (
-          <div className="py-2.5 flex justify-center border-b border-white/10 shrink-0">
+          <div className="py-2 flex justify-center border-b border-white/10 shrink-0">
             <Tooltip content="Expand sidebar" side="right">
               <button
                 type="button"
@@ -1140,114 +994,57 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           </div>
         )}
 
-        {/* Primary Role-Based Navigation Tree */}
+        {/* Primary Role-Based Navigation */}
         {sidebarExpanded ? (
           <nav
-            className="flex-1 flex flex-col justify-start gap-3.5 px-3 py-3 overflow-y-auto"
-            aria-label="Workspace navigation hierarchy"
+            className="flex-1 flex flex-col justify-start gap-4 px-2.5 py-3 overflow-y-auto"
+            aria-label="Workspace navigation"
           >
-            {navigationGroups.map((group, groupIdx) => {
-              const isCollapsible = groupIdx > 0;
-              const isGroupCollapsed = isCollapsible && (collapsedGroups[group.id] ?? true);
+            {navigationGroups.map(group => (
+              <div key={group.id} className="space-y-0.5">
+                <div className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.07em] text-[#f9f0e5]/45 select-none">
+                  {group.heading}
+                </div>
 
-              return (
-                <div key={group.id} className="space-y-1">
-                  {isCollapsible ? (
+                {group.items.map(item => {
+                  const Icon = item.icon;
+                  return (
                     <button
+                      key={item.id}
                       type="button"
-                      onClick={() => toggleGroupCollapse(group.id)}
-                      aria-expanded={!isGroupCollapsed}
-                      className="w-full px-2.5 py-1 rounded-md flex items-center justify-between gap-1.5 text-[10px] font-semibold uppercase tracking-[0.09em] text-[#f9f0e5]/50 hover:text-[#f9f0e5]/90 hover:bg-white/[0.05] transition-colors select-none cursor-pointer"
+                      onClick={item.onClick}
+                      title={item.label}
+                      aria-current={item.isActive ? 'page' : undefined}
+                      className={`group relative w-full h-8.5 flex items-center gap-2.5 px-2.5 rounded-lg text-[13px] leading-none transition-colors duration-150 cursor-pointer ${
+                        item.isActive
+                          ? 'bg-white/[0.12] text-[#f9f0e5] font-medium'
+                          : 'text-[#f9f0e5]/72 hover:bg-white/[0.06] hover:text-[#f9f0e5] font-normal'
+                      }`}
                     >
-                      <span className="flex items-center gap-1.5 truncate">
-                        <span className="font-mono-tabular text-[#ff4a22]">{group.code}</span>
-                        <span className="truncate">{group.heading}</span>
-                      </span>
-                      <ChevronDown
-                        className={`w-3.5 h-3.5 text-[#f9f0e5]/45 shrink-0 transition-transform duration-200 ${
-                          isGroupCollapsed ? '-rotate-90' : 'rotate-0'
+                      {item.isActive && (
+                        <span
+                          className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[#ff4a22]"
+                          aria-hidden="true"
+                        />
+                      )}
+
+                      <Icon
+                        className={`w-4 h-4 shrink-0 transition-colors ${
+                          item.isActive
+                            ? 'text-[#c9fcff]'
+                            : 'text-[#f9f0e5]/55 group-hover:text-[#f9f0e5]'
                         }`}
                       />
+                      <span className="truncate">{item.label}</span>
                     </button>
-                  ) : (
-                    <div className="px-2.5 py-1 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.09em] text-[#f9f0e5]/50 select-none">
-                      <span className="font-mono-tabular text-[#ff4a22]">{group.code}</span>
-                      <span>{group.heading}</span>
-                    </div>
-                  )}
-
-                  <AnimatePresence initial={false}>
-                    {!isGroupCollapsed && (
-                      <motion.div
-                        initial={shouldReduceMotion ? false : { opacity: 0, height: 0 }}
-                        animate={{ opacity: 1, height: 'auto' }}
-                        exit={shouldReduceMotion ? undefined : { opacity: 0, height: 0 }}
-                        transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                        className="space-y-0.5 overflow-hidden"
-                      >
-                        {group.items.map(item => {
-                          const Icon = item.icon;
-                          return (
-                            <button
-                              key={item.id}
-                              type="button"
-                              onClick={item.onClick}
-                              title={`${item.label}${item.meta ? ` (${item.meta})` : ''}`}
-                              aria-current={item.isActive ? 'page' : undefined}
-                              className={`group relative w-full h-9 flex items-center justify-between gap-2 px-3 rounded-xl text-[13px] leading-none transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer active:scale-[0.985] ${
-                                item.isActive
-                                  ? 'bg-white/[0.12] text-[#f9f0e5] font-semibold shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)]'
-                                  : 'text-[#f9f0e5]/74 hover:bg-white/[0.06] hover:text-[#f9f0e5] font-normal'
-                              }`}
-                            >
-                              {item.isActive && (
-                                <motion.span
-                                  layoutId={
-                                    shouldReduceMotion ? undefined : 'sg-sidebar-active-indicator'
-                                  }
-                                  transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-                                  className="absolute left-0 top-1.5 bottom-1.5 w-[3.5px] rounded-r-full bg-[#ff4a22]"
-                                  aria-hidden="true"
-                                />
-                              )}
-
-                              <span className="flex items-center gap-2.5 min-w-0">
-                                <Icon
-                                  className={`w-[15.5px] h-[15.5px] shrink-0 transition-transform duration-200 group-hover:translate-x-[1px] ${
-                                    item.isActive
-                                      ? 'text-[#c9fcff]'
-                                      : 'text-[#f9f0e5]/55 group-hover:text-[#f9f0e5]'
-                                  }`}
-                                />
-                                <span className="truncate">{item.label}</span>
-                              </span>
-
-                              {item.meta && (
-                                <span
-                                  className={`text-[10.5px] font-mono-tabular px-1.5 py-0.5 rounded-md shrink-0 ${
-                                    item.isActive
-                                      ? 'bg-[#ff4a22]/22 text-[#c9fcff] font-medium'
-                                      : item.metaAccent
-                                      ? 'text-[#f9f0e5]/75'
-                                      : 'text-[#f9f0e5]/50 group-hover:text-[#f9f0e5]/80'
-                                  }`}
-                                >
-                                  {item.meta}
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
-              );
-            })}
+                  );
+                })}
+              </div>
+            ))}
           </nav>
         ) : (
           <nav
-            className="flex-1 flex flex-col items-center gap-1.5 py-3 px-2 overflow-y-auto"
+            className="flex-1 flex flex-col items-center gap-1 py-3 px-2 overflow-y-auto"
             aria-label="Collapsed workspace navigation"
           >
             {flattenedCollapsedItems.map(item => {
@@ -1255,7 +1052,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
               return (
                 <React.Fragment key={item.id}>
                   {item.startsNewGroup && (
-                    <div className="w-6 h-[1px] bg-white/10 my-1 shrink-0" />
+                    <div className="w-5 h-px bg-white/10 my-1 shrink-0" />
                   )}
                   <Tooltip content={item.label} side="right">
                     <button
@@ -1263,19 +1060,19 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                       onClick={item.onClick}
                       aria-label={item.label}
                       aria-current={item.isActive ? 'page' : undefined}
-                      className={`relative w-10 h-10 rounded-xl flex items-center justify-center transition-all cursor-pointer ${
+                      className={`relative w-9.5 h-9.5 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
                         item.isActive
-                          ? 'bg-white/[0.14] text-[#c9fcff] ring-1 ring-[#ff4a22]/75'
+                          ? 'bg-white/[0.14] text-[#c9fcff]'
                           : 'text-[#f9f0e5]/62 hover:text-[#f9f0e5] hover:bg-white/[0.08]'
                       }`}
                     >
                       {item.isActive && (
                         <span
-                          className="absolute -left-2 top-2 bottom-2 w-[3px] rounded-r-full bg-[#ff4a22]"
+                          className="absolute -left-1.5 top-2 bottom-2 w-[3px] rounded-r-full bg-[#ff4a22]"
                           aria-hidden="true"
                         />
                       )}
-                      <Icon className="w-[17px] h-[17px]" />
+                      <Icon className="w-4 h-4" />
                     </button>
                   </Tooltip>
                 </React.Fragment>
@@ -1284,22 +1081,22 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           </nav>
         )}
 
-        {/* Sidebar Bottom Utility Controls + Anchored Help/Info Popover */}
+        {/* Compact Sidebar Footer Controls */}
         <div
           ref={sidebarPopoversRef}
-          className="relative px-3 py-3 border-t border-white/10 bg-[#042133]/55 shrink-0"
+          className="relative px-2.5 py-2.5 border-t border-white/10 shrink-0"
         >
           {sidebarExpanded ? (
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="flex items-center justify-between gap-1">
               <button
                 type="button"
                 onClick={() => toggleUtilityPanel('help')}
                 title="Scheduling Guide"
                 aria-expanded={activeUtilityPanel === 'help'}
-                className={`h-8.5 rounded-lg flex items-center justify-center gap-1.5 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                className={`flex-1 h-8 rounded-lg flex items-center justify-center gap-1.5 text-[11.5px] font-medium transition-colors cursor-pointer ${
                   activeUtilityPanel === 'help'
-                    ? 'bg-[#09334d] text-[#c9fcff] ring-1 ring-white/18'
-                    : 'text-[#f9f0e5]/70 hover:text-[#f9f0e5] hover:bg-white/[0.08]'
+                    ? 'bg-white/12 text-[#c9fcff]'
+                    : 'text-[#f9f0e5]/68 hover:text-[#f9f0e5] hover:bg-white/[0.06]'
                 }`}
               >
                 <HelpCircle className="w-3.5 h-3.5" />
@@ -1309,12 +1106,12 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
               <button
                 type="button"
                 onClick={() => toggleUtilityPanel('info')}
-                title="Workspace Overview"
+                title="Workspace Status"
                 aria-expanded={activeUtilityPanel === 'info'}
-                className={`h-8.5 rounded-lg flex items-center justify-center gap-1.5 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                className={`flex-1 h-8 rounded-lg flex items-center justify-center gap-1.5 text-[11.5px] font-medium transition-colors cursor-pointer ${
                   activeUtilityPanel === 'info'
-                    ? 'bg-[#09334d] text-[#c9fcff] ring-1 ring-white/18'
-                    : 'text-[#f9f0e5]/70 hover:text-[#f9f0e5] hover:bg-white/[0.08]'
+                    ? 'bg-white/12 text-[#c9fcff]'
+                    : 'text-[#f9f0e5]/68 hover:text-[#f9f0e5] hover:bg-white/[0.06]'
                 }`}
               >
                 <Info className="w-3.5 h-3.5" />
@@ -1328,10 +1125,10 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                   onNavigate(isUniversityAdmin ? 'academic-config' : 'account-settings');
                 }}
                 title={isUniversityAdmin ? 'Academic Configuration' : 'Account Profile'}
-                className={`h-8.5 rounded-lg flex items-center justify-center gap-1.5 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                className={`flex-1 h-8 rounded-lg flex items-center justify-center gap-1.5 text-[11.5px] font-medium transition-colors cursor-pointer ${
                   activeRoute === 'academic-config' || activeRoute === 'account-settings'
-                    ? 'bg-[#09334d] text-[#c9fcff] ring-1 ring-white/18'
-                    : 'text-[#f9f0e5]/70 hover:text-[#f9f0e5] hover:bg-white/[0.08]'
+                    ? 'bg-white/12 text-[#c9fcff]'
+                    : 'text-[#f9f0e5]/68 hover:text-[#f9f0e5] hover:bg-white/[0.06]'
                 }`}
               >
                 <Settings className="w-3.5 h-3.5" />
@@ -1339,15 +1136,15 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
               </button>
             </div>
           ) : (
-            <div className="flex flex-col items-center gap-1.5">
+            <div className="flex flex-col items-center gap-1">
               <Tooltip content="Scheduling Guide" side="right">
                 <button
                   type="button"
                   onClick={() => toggleUtilityPanel('help')}
                   aria-label="Scheduling Guide"
-                  className={`w-9.5 h-9.5 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
                     activeUtilityPanel === 'help'
-                      ? 'bg-[#09334d] text-[#c9fcff]'
+                      ? 'bg-white/12 text-[#c9fcff]'
                       : 'text-[#f9f0e5]/65 hover:text-[#f9f0e5] hover:bg-white/[0.08]'
                   }`}
                 >
@@ -1359,9 +1156,9 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                   type="button"
                   onClick={() => toggleUtilityPanel('info')}
                   aria-label="Workspace Status"
-                  className={`w-9.5 h-9.5 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
                     activeUtilityPanel === 'info'
-                      ? 'bg-[#09334d] text-[#c9fcff]'
+                      ? 'bg-white/12 text-[#c9fcff]'
                       : 'text-[#f9f0e5]/65 hover:text-[#f9f0e5] hover:bg-white/[0.08]'
                   }`}
                 >
@@ -1376,9 +1173,9 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                     onNavigate(isUniversityAdmin ? 'academic-config' : 'account-settings');
                   }}
                   aria-label="Settings"
-                  className={`w-9.5 h-9.5 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
                     activeRoute === 'academic-config' || activeRoute === 'account-settings'
-                      ? 'bg-[#09334d] text-[#c9fcff]'
+                      ? 'bg-white/12 text-[#c9fcff]'
                       : 'text-[#f9f0e5]/65 hover:text-[#f9f0e5] hover:bg-white/[0.08]'
                   }`}
                 >
@@ -1398,7 +1195,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                 animate="visible"
                 exit="exit"
                 className={`fixed bottom-4 z-50 w-80 bg-white text-[#062b42] border border-[#062b42]/14 rounded-2xl shadow-[0_24px_64px_-16px_rgba(6,43,66,0.32)] p-4 ${
-                  sidebarExpanded ? 'left-[280px]' : 'left-[88px]'
+                  sidebarExpanded ? 'left-[256px]' : 'left-[80px]'
                 }`}
               >
                 {activeUtilityPanel === 'help' && (
@@ -1540,8 +1337,8 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           ========================================================= */}
       <div
         ref={mainScrollRef}
-        className={`flex-1 min-w-0 h-screen overflow-y-auto overflow-x-hidden flex flex-col bg-[#f9f0e5] transition-[margin-left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          sidebarExpanded ? 'md:ml-[268px]' : 'md:ml-[76px]'
+        className={`flex-1 min-w-0 h-screen overflow-y-auto overflow-x-hidden flex flex-col bg-[#f9f0e5] transition-[margin-left] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          sidebarExpanded ? 'md:ml-[244px]' : 'md:ml-[68px]'
         }`}
       >
         {/* Mobile Slide-Over Navigation Drawer */}
@@ -1552,8 +1349,8 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                className="fixed inset-0 bg-[#062b42]/55 backdrop-blur-xs"
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                className="fixed inset-0 bg-[#062b42]/50 backdrop-blur-xs"
                 onClick={() => setMobileDrawerOpen(false)}
               />
               <motion.div
@@ -1561,111 +1358,70 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                 animate={{ x: 0 }}
                 exit={{ x: '-100%' }}
                 transition={{ type: 'spring', stiffness: 360, damping: 36 }}
-                className="relative w-76 max-w-[85vw] bg-[#062b42] text-[#f9f0e5] h-full flex flex-col justify-between p-4 z-10 overflow-y-auto shadow-2xl border-r border-white/10"
+                className="relative w-72 max-w-[85vw] bg-[#062b42] text-[#f9f0e5] h-full flex flex-col justify-between p-3.5 z-10 overflow-y-auto shadow-2xl border-r border-white/10"
               >
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between pb-3 border-b border-white/12">
+                  <div className="flex items-center justify-between pb-3 border-b border-white/10">
                     <SmartGridLogo variant="primary" theme="dark" size="xs" />
                     <button
                       type="button"
                       onClick={() => setMobileDrawerOpen(false)}
                       aria-label="Close navigation menu"
-                      className="p-1.5 rounded-full text-[#f9f0e5]/65 hover:text-[#f9f0e5] hover:bg-white/10 cursor-pointer"
+                      className="p-1.5 rounded-lg text-[#f9f0e5]/65 hover:text-[#f9f0e5] hover:bg-white/10 cursor-pointer"
                     >
                       <X className="w-5 h-5" />
                     </button>
                   </div>
 
-                  {/* Mobile Workspace Info Card */}
-                  <div className="rounded-xl bg-[#09334d] border border-white/12 px-3 py-2.5 space-y-1">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#c9fcff]/80">
-                      {roleWorkspaceBadge}
-                    </div>
-                    <div className="text-xs font-semibold text-[#f9f0e5] truncate">
+                  {/* Compact Mobile Workspace Context */}
+                  <div className="px-1 pb-2.5 border-b border-white/10 space-y-0.5">
+                    <div className="text-[12.5px] font-semibold text-[#f9f0e5] truncate">
                       {institutionName}
                     </div>
-                    <div className="inline-flex items-center gap-1.5 text-[11px] font-mono-tabular text-[#c9fcff]">
+                    <div className="flex items-center gap-1.5 text-[11px] text-[#c9fcff]/75">
                       <span className="w-1.5 h-1.5 rounded-full bg-[#ff4a22]" />
-                      <span>{activeTerm}</span>
+                      <span className="truncate">{activeTerm} · {roleWorkspaceBadge}</span>
                     </div>
                   </div>
 
-                  {navigationGroups.map((group, groupIdx) => {
-                    const isCollapsible = groupIdx > 0;
-                    const isGroupCollapsed = isCollapsible && (collapsedGroups[group.id] ?? true);
-                    return (
-                      <div key={group.id} className="space-y-1">
-                        {isCollapsible ? (
+                  {navigationGroups.map(group => (
+                    <div key={group.id} className="space-y-0.5">
+                      <div className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.07em] text-[#f9f0e5]/45">
+                        {group.heading}
+                      </div>
+                      {group.items.map(item => {
+                        const Icon = item.icon;
+                        return (
                           <button
+                            key={item.id}
                             type="button"
-                            onClick={() => toggleGroupCollapse(group.id)}
-                            className="w-full px-2.5 py-1 flex items-center justify-between gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#f9f0e5]/55 cursor-pointer"
+                            onClick={item.onClick}
+                            className={`relative w-full h-9 flex items-center gap-2.5 px-2.5 rounded-lg text-[13px] cursor-pointer ${
+                              item.isActive
+                                ? 'bg-white/[0.12] text-[#f9f0e5] font-medium'
+                                : 'text-[#f9f0e5]/75 hover:bg-white/[0.06] hover:text-[#f9f0e5]'
+                            }`}
                           >
-                            <span className="flex items-center gap-1.5">
-                              <span className="font-mono-tabular text-[#ff4a22]">{group.code}</span>
-                              <span>{group.heading}</span>
-                            </span>
-                            <ChevronDown
-                              className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                                isGroupCollapsed ? '-rotate-90' : 'rotate-0'
+                            {item.isActive && (
+                              <span
+                                className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[#ff4a22]"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <Icon
+                              className={`w-4 h-4 shrink-0 ${
+                                item.isActive ? 'text-[#c9fcff]' : 'text-[#f9f0e5]/55'
                               }`}
                             />
+                            <span className="truncate">{item.label}</span>
                           </button>
-                        ) : (
-                          <div className="px-2.5 py-1 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#f9f0e5]/55">
-                            <span className="font-mono-tabular text-[#ff4a22]">{group.code}</span>
-                            <span>{group.heading}</span>
-                          </div>
-                        )}
-                        {!isGroupCollapsed && (
-                          <div className="space-y-0.5">
-                            {group.items.map(item => {
-                              const Icon = item.icon;
-                              return (
-                                <button
-                                  key={item.id}
-                                  type="button"
-                                  onClick={item.onClick}
-                                  className={`relative w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs cursor-pointer ${
-                                    item.isActive
-                                      ? 'bg-white/[0.12] text-[#f9f0e5] font-semibold'
-                                      : 'text-[#f9f0e5]/75 hover:bg-white/[0.07] hover:text-[#f9f0e5]'
-                                  }`}
-                                >
-                                  {item.isActive && (
-                                    <span
-                                      className="absolute left-0 top-1.5 bottom-1.5 w-[3.5px] rounded-r-full bg-[#ff4a22]"
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                  <span className="flex items-center gap-2.5 min-w-0">
-                                    <Icon
-                                      className={`w-4 h-4 shrink-0 ${
-                                        item.isActive ? 'text-[#c9fcff]' : 'text-[#f9f0e5]/60'
-                                      }`}
-                                    />
-                                    <span className="truncate">{item.label}</span>
-                                  </span>
-                                  {item.meta && (
-                                    <span
-                                      className={`text-[10.5px] font-mono-tabular shrink-0 ${
-                                        item.isActive ? 'text-[#c9fcff]' : 'text-[#f9f0e5]/55'
-                                      }`}
-                                    >
-                                      {item.meta}
-                                    </span>
-                                  )}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                        );
+                      })}
+                    </div>
+                  ))}
                 </div>
 
-                <div className="pt-4 mt-4 border-t border-white/12 space-y-3">
+                <div className="pt-3 mt-4 border-t border-white/10 space-y-3">
                   {isAdminRole && isCatalogManager && !isDeptAdmin && (
                     <Button
                       variant="tertiary"
@@ -1678,7 +1434,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                         setShowImportWizard(true);
                       }}
                     >
-                      Import Academic Data
+                      Import Data
                     </Button>
                   )}
 
@@ -1687,9 +1443,8 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
                       <div className="font-semibold text-[#f9f0e5] truncate">
                         {currentUser.name}
                       </div>
-                      <div className="text-[#c9fcff]/80 flex items-center gap-1 truncate text-[11px]">
-                        <UserCheck className="w-3 h-3 text-[#ff4a22] shrink-0" />
-                        <span className="truncate">{currentUser.role}</span>
+                      <div className="text-[#c9fcff]/75 truncate text-[11px]">
+                        {currentUser.role}
                       </div>
                     </div>
                     <Button variant="primary" fillStyle="outline" size="xs" onClick={onSignOut}>
@@ -1702,14 +1457,14 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           )}
         </AnimatePresence>
 
-        {/* Integrated Sticky Top Navigation Bar */}
-        <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 lg:px-8 bg-[#f9f0e5]/90 backdrop-blur-md border-b border-[#062b42]/10 flex items-center justify-between gap-3 shrink-0">
-          {/* Left: Mobile Trigger + Role Context & Route Breadcrumbs */}
-          <div className="flex items-center gap-3 min-w-0">
+        {/* Minimal Sticky Top Bar */}
+        <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 lg:px-8 bg-[#f9f0e5]/95 backdrop-blur-sm border-b border-[#062b42]/10 flex items-center justify-between gap-3 shrink-0">
+          {/* Left: Mobile Trigger + Compact Role Context */}
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
-              className="md:hidden w-10 h-10 rounded-full bg-white border border-[#062b42]/14 text-[#062b42] flex items-center justify-center hover:border-[#ff4a22] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#ff4a22] transition-colors cursor-pointer shrink-0"
+              className="md:hidden w-9 h-9 rounded-lg bg-white border border-[#062b42]/14 text-[#062b42] flex items-center justify-center hover:border-[#ff4a22] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#ff4a22] transition-colors cursor-pointer shrink-0"
               aria-label="Open navigation menu"
             >
               <Menu className="w-4.5 h-4.5" />
@@ -1719,36 +1474,19 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
               <SmartGridLogo variant="primary" theme="light" size="xs" />
             </div>
 
-            <div className="hidden md:flex items-center gap-2.5 min-w-0">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-[#062b42]/12 text-[11px] font-semibold text-[#062b42] shrink-0 shadow-[0_1px_4px_rgba(6,43,66,0.04)]">
-                <FlowerMark className="w-2.5 h-2.5 shrink-0" color="#ff4a22" />
-                <span>{roleWorkspaceBadge}</span>
-              </span>
-
-              <Breadcrumbs
-                className="min-w-0"
-                items={[
-                  {
-                    label: activeRouteLabel
-                  }
-                ]}
-              />
-
-              <span className="hidden xl:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#dddcff]/65 text-[10.5px] font-mono-tabular font-semibold text-[#5300ff] shrink-0">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#5300ff]" />
-                {activeTerm}
-              </span>
+            <div className="hidden md:flex items-center gap-2 min-w-0 text-[12px] text-[#062b42]/65 font-medium truncate">
+              <span className="truncate">{roleWorkspaceBadge}</span>
             </div>
           </div>
 
           {/* Center: Global Search (Admin Roles) */}
           {isAdminRole && (
-            <div className="hidden md:flex flex-1 max-w-md mx-auto justify-center min-w-0">
+            <div className="hidden md:flex flex-1 max-w-sm mx-auto justify-center min-w-0">
               <GlobalSearch onNavigate={onNavigate} onOpenSetupStep={openSetup} />
             </div>
           )}
 
-          {/* Right: Quick Role Actions + Notifications + Profile Menu */}
+          {/* Right: Import (Catalog Admins) + Notifications + Profile */}
           <div ref={topPopoversRef} className="flex items-center gap-2 shrink-0 relative">
             {isAdminRole && (
               <div className="md:hidden">
@@ -1760,37 +1498,20 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
               </div>
             )}
 
-            {isAdminRole && isSuperAdmin && activeRoute !== 'super-admin' && (
-              <div className="hidden lg:block">
-                <Button
-                  variant="secondary"
-                  fillStyle="filled"
-                  size="sm"
-                  leftIcon={<Building2 className="w-3.5 h-3.5 text-[#c9fcff]" />}
-                  onClick={() => {
-                    closeAllChromeMenus();
-                    onNavigate('super-admin');
-                  }}
-                >
-                  Super Admin
-                </Button>
-              </div>
-            )}
-
             {isAdminRole && isCatalogManager && !isDeptAdmin && (
               <div className="hidden sm:block">
                 <Button
                   variant="secondary"
                   fillStyle="outline"
-                  size="sm"
+                  size="xs"
                   leftIcon={<Upload className="w-3.5 h-3.5" />}
                   onClick={() => {
                     closeAllChromeMenus();
                     setShowImportWizard(true);
                   }}
-                  title="Universal CSV & Excel Data Importer"
+                  title="Import CSV & Excel Data"
                 >
-                  Import Data
+                  Import
                 </Button>
               </div>
             )}
@@ -1802,45 +1523,40 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
               aria-label="Notifications"
               aria-expanded={activeTopPopover === 'notifications'}
               title="Notifications"
-              className={`relative w-10 h-10 rounded-full border flex items-center justify-center transition-all cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#ff4a22] ${
+              className={`relative w-9 h-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#ff4a22] ${
                 activeTopPopover === 'notifications'
                   ? 'bg-[#062b42] border-[#062b42] text-[#f9f0e5]'
-                  : 'bg-white border-[#062b42]/14 text-[#062b42] hover:border-[#ff4a22]'
+                  : 'bg-white border-[#062b42]/14 text-[#062b42] hover:border-[#062b42]/30'
               }`}
             >
               <Bell className="w-4 h-4" />
               {unreadCount > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#ff4a22] text-[#f9f0e5] text-[9.5px] font-mono-tabular font-bold flex items-center justify-center ring-2 ring-[#f9f0e5]">
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#ff4a22] text-[#f9f0e5] text-[9.5px] font-mono-tabular font-bold flex items-center justify-center ring-2 ring-[#f9f0e5]">
                   {unreadCount}
                 </span>
               )}
             </button>
 
-            {/* Integrated Profile Dropdown Trigger */}
+            {/* Compact Profile Dropdown Trigger */}
             <button
               type="button"
               onClick={() => toggleTopPopover('profile')}
               aria-label="Account profile menu"
               aria-expanded={activeTopPopover === 'profile'}
-              className={`h-10 pl-1.5 pr-2.5 rounded-full border flex items-center gap-2 transition-all cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#ff4a22] ${
+              className={`h-9 pl-1.5 pr-2 rounded-lg border flex items-center gap-2 transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#ff4a22] ${
                 activeTopPopover === 'profile'
-                  ? 'bg-white border-[#ff4a22] ring-2 ring-[#ff4a22]/15'
+                  ? 'bg-white border-[#ff4a22]'
                   : 'bg-white border-[#062b42]/14 hover:border-[#062b42]/30'
               }`}
             >
-              <span className="w-6.5 h-6.5 rounded-full bg-[#062b42] text-[#c9fcff] text-[10.5px] font-bold flex items-center justify-center shrink-0">
+              <span className="w-6 h-6 rounded-md bg-[#062b42] text-[#c9fcff] text-[10px] font-bold flex items-center justify-center shrink-0">
                 {userInitials}
               </span>
-              <span className="hidden xl:flex flex-col items-start text-left leading-none max-w-[128px]">
-                <span className="text-[12px] font-semibold text-[#062b42] truncate w-full">
-                  {currentUser.name}
-                </span>
-                <span className="text-[10px] text-[#062b42]/58 truncate w-full mt-0.5">
-                  {currentUser.role}
-                </span>
+              <span className="hidden lg:block text-[12px] font-semibold text-[#062b42] truncate max-w-[120px]">
+                {currentUser.name}
               </span>
               <ChevronDown
-                className={`w-3.5 h-3.5 text-[#062b42]/55 transition-transform duration-200 ${
+                className={`w-3.5 h-3.5 text-[#062b42]/55 transition-transform duration-150 ${
                   activeTopPopover === 'profile' ? 'rotate-180' : ''
                 }`}
               />

@@ -12,7 +12,8 @@ import {
   Send,
   Trash2,
   Users,
-  Vote
+  Vote,
+  MoreHorizontal
 } from 'lucide-react';
 import { useInstitutionalData } from '../data/store';
 import {
@@ -42,6 +43,7 @@ import {
   Badge,
   Button,
   Card,
+  DropdownMenu,
   EmptyState,
   FilterBar,
   FormField,
@@ -532,28 +534,15 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
   return (
     <div className="space-y-6 pb-14">
       <PageHeader
-        kicker={`${
-          syncedUser.brGenderRole === 'female'
-            ? 'Female Batch Representative'
-            : 'Male Batch Representative'
-        } · ${syncedUser.batchCode || 'Assigned Batch'}`}
         title="Batch Representative Workspace"
-        subtitle="Coordinate your assigned batch timetable, collect student preferences through approved polls, and report section scheduling disruptions."
+        subtitle={syncedUser.batchCode ? `Cohort ${syncedUser.batchCode}` : undefined}
         actions={
           <>
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => setShowDisruptionModal(true)}
-              leftIcon={<AlertTriangle className="w-4 h-4 text-[#ff4a22]" />}
-            >
-              Report Batch Issue
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
               onClick={() => setSubView('submit')}
-              leftIcon={<Plus className="w-4 h-4" />}
+              leftIcon={<Plus className="w-3.5 h-3.5" />}
             >
               New Poll
             </Button>
@@ -562,11 +551,29 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
               fillStyle="filled"
               size="sm"
               onClick={handleOpenBatchMatrix}
-              leftIcon={<Calendar className="w-4 h-4" />}
-              rightIcon={<ArrowUpRight className="w-4 h-4" />}
+              leftIcon={<Calendar className="w-3.5 h-3.5" />}
             >
               Batch Timetable
             </Button>
+            <DropdownMenu
+              align="right"
+              trigger={
+                <IconButton
+                  variant="outline"
+                  size="sm"
+                  aria-label="More BR actions"
+                  icon={<MoreHorizontal className="w-4 h-4" />}
+                />
+              }
+              items={[
+                {
+                  id: 'report-issue',
+                  label: 'Report Batch Issue',
+                  icon: <AlertTriangle className="w-3.5 h-3.5 text-[#ff4a22]" />,
+                  onSelect: () => setShowDisruptionModal(true)
+                }
+              ]}
+            />
           </>
         }
       />

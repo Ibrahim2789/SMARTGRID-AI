@@ -436,7 +436,7 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
           <button
             type="button"
             onClick={() => setIsOpen(prev => !prev)}
-            className="w-8.5 h-8.5 rounded-full bg-[#09334d] hover:bg-[#ff4a22] border border-white/15 text-[#c9fcff] hover:text-[#f9f0e5] flex items-center justify-center transition-colors cursor-pointer"
+            className="w-8.5 h-8.5 rounded-lg bg-white hover:bg-[#f3e6d6] border border-[#062b42]/14 text-[#062b42] flex items-center justify-center transition-colors cursor-pointer"
             title="Search academic records"
             aria-label="Search academic records"
             aria-expanded={isOpen}
@@ -458,13 +458,13 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
             setIsOpen(false);
           }
         }}
-        className="relative z-40 w-full max-w-md"
+        className="relative z-40 w-full max-w-sm"
       >
         <div
-          className={`h-10 px-3.5 w-full rounded-full border flex items-center gap-2 transition-all duration-200 ${
+          className={`h-9 px-3 w-full rounded-lg border flex items-center gap-2 transition-colors duration-150 ${
             isOpen
-              ? 'bg-white border-[#ff4a22] ring-2 ring-[#ff4a22]/15 shadow-[0_4px_18px_rgba(6,43,66,0.08)]'
-              : 'bg-white/85 hover:bg-white border-[#062b42]/16 shadow-[0_2px_10px_rgba(6,43,66,0.04)]'
+              ? 'bg-white border-[#ff4a22] ring-2 ring-[#ff4a22]/15'
+              : 'bg-white/85 hover:bg-white border-[#062b42]/14'
           }`}
         >
           <Search
@@ -482,7 +482,7 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
               if (!isOpen) setIsOpen(true);
             }}
             onKeyDown={handleKeyDownInput}
-            placeholder="Search departments, cohorts, courses, faculty..."
+            placeholder="Search courses, cohorts, faculty..."
             aria-label="Search institutional catalog"
             aria-expanded={isOpen}
             className="w-full bg-transparent text-xs font-medium text-[#062b42] placeholder:text-[#062b42]/45 focus:outline-hidden"
@@ -494,13 +494,13 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
                 setQuery('');
                 inputRef.current?.focus();
               }}
-              className="p-0.5 text-[#062b42]/50 hover:text-[#062b42] rounded-full cursor-pointer shrink-0"
+              className="p-0.5 text-[#062b42]/50 hover:text-[#062b42] rounded-md cursor-pointer shrink-0"
               aria-label="Clear search"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           ) : (
-            <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-md bg-[#f9f0e5] border border-[#062b42]/10 text-[10px] font-mono-tabular font-medium text-[#062b42]/55 shrink-0">
+            <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-[#f9f0e5] border border-[#062b42]/10 text-[10px] font-mono-tabular font-medium text-[#062b42]/55 shrink-0">
               ⌘K
             </kbd>
           )}

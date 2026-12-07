@@ -26,7 +26,8 @@ import {
   ShieldAlert,
   Scale,
   Building2,
-  Activity
+  Activity,
+  MoreHorizontal
 } from 'lucide-react';
 import { showAppPopup } from './ToastPopupHost';
 import { DashboardSkeleton, TableSkeleton } from './loading';
@@ -53,6 +54,8 @@ import {
   Badge,
   Button,
   Card,
+  DropdownMenu,
+  IconButton,
   EmptyState,
   FormField,
   Input,
@@ -959,13 +962,7 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
     <SectionContainer className="max-w-[1440px] mx-auto">
       {/* Shared Page Header with Direct Screen Switcher */}
       <PageHeader
-        kicker={isDeptAdmin ? 'Department Schedule Intelligence' : 'Schedule Intelligence & Archive'}
         title={activeTab === 'analytics' ? 'Schedule Analytics' : 'Schedule History'}
-        subtitle={
-          activeTab === 'analytics'
-            ? 'Timetable-wide quality, satisfaction, fairness, facility utilization, instructor workload, and gap balance.'
-            : 'Historical generation runs, saved draft/published/archived versions, optimization outcomes, validation records, and rescheduling logs.'
-        }
         actions={
           <>
             <SegmentedTabs
@@ -974,26 +971,10 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
               value={activeTab}
               onChange={handleSwitchScreen}
               items={[
-                { id: 'analytics', label: 'Schedule Analytics' },
-                { id: 'history', label: 'Schedule History', badge: store.scenarios.length }
+                { id: 'analytics', label: 'Analytics' },
+                { id: 'history', label: 'History', badge: store.scenarios.length }
               ]}
             />
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => onNavigate('validation-reports')}
-              leftIcon={<FileCheck2 className="w-3.5 h-3.5" />}
-            >
-              Validation &amp; Reports
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => onNavigate('timetables')}
-              leftIcon={<Calendar className="w-3.5 h-3.5" />}
-            >
-              Timetable Matrix
-            </Button>
             {activeTab === 'history' ? (
               <Button
                 variant="primary"
@@ -1010,9 +991,34 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
                 onClick={() => onNavigate('generate')}
                 rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
               >
-                Generate / Re-Optimize
+                Generate
               </Button>
             )}
+            <DropdownMenu
+              align="right"
+              trigger={
+                <IconButton
+                  variant="outline"
+                  size="sm"
+                  aria-label="More schedule views"
+                  icon={<MoreHorizontal className="w-4 h-4" />}
+                />
+              }
+              items={[
+                {
+                  id: 'nav-timetables',
+                  label: 'Timetable Matrix',
+                  icon: <Calendar className="w-3.5 h-3.5" />,
+                  onSelect: () => onNavigate('timetables')
+                },
+                {
+                  id: 'nav-validation',
+                  label: 'Validation & Reports',
+                  icon: <FileCheck2 className="w-3.5 h-3.5" />,
+                  onSelect: () => onNavigate('validation-reports')
+                }
+              ]}
+            />
           </>
         }
       />

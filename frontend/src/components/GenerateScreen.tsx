@@ -993,15 +993,10 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
   return (
     <div className="space-y-6">
       <PageHeader
-        kicker={
-          isDeptAdmin && activeDeptObj
-            ? `Department Solver Pipeline · ${activeDeptObj.code}`
-            : 'Hybrid DSatur · GA · SA Optimization Engine'
-        }
         title="Generate Timetable"
-        subtitle={`${scopedDepartments.length} departments · ${scopedGroups.length} sections · ${activeTimingSummary(computedTiming)}`}
+        subtitle={`${scopedDepartments.length} departments · ${scopedGroups.length} sections`}
         actions={
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             {isUniAdmin && (
               <Button
                 variant="secondary"
@@ -1009,7 +1004,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                 leftIcon={<Clock className="w-3.5 h-3.5" />}
                 onClick={() => onNavigate('academic-config')}
               >
-                Calendar &amp; Policy
+                Academic Config
               </Button>
             )}
             <Button
@@ -1018,7 +1013,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
               leftIcon={<Calendar className="w-3.5 h-3.5" />}
               onClick={() => onNavigate('timetables')}
             >
-              View Timetable ({totalScheduled}/{store.sections.length})
+              Timetable ({totalScheduled}/{store.sections.length})
             </Button>
           </div>
         }

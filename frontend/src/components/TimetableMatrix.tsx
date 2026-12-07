@@ -46,7 +46,8 @@ import {
   Printer,
   Clock,
   X,
-  FileCheck2
+  FileCheck2,
+  MoreHorizontal
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ClassDetailsModal, ClassItem } from './ClassDetailsModal';
@@ -74,7 +75,7 @@ import {
   resolveFacultyInstructor
 } from '../utils/userTimetableScope';
 import { TimetableSkeleton } from './loading';
-import { Badge, Button, FlowerMark, Modal, SearchInput, Select } from './ui';
+import { Badge, Button, DropdownMenu, IconButton, Modal, SearchInput, Select } from './ui';
 import { formatChangeTypeBadge, getTodayDayOfWeek } from './role-workspaces/roleScheduleHelpers';
 
 interface TimetableMatrixProps {
@@ -1305,17 +1306,13 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
   if (!hasGeneratedTimetable) {
     return (
       <div className="space-y-5">
-        <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-4 border-b border-[#062b42]/12">
-          <div className="space-y-1.5">
-            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.09em] text-[#ff4a22]">
-              <FlowerMark className="w-3 h-3" />
-              <span>Schedule Matrix</span>
-            </div>
-            <h1 className="font-serif-editorial text-2xl sm:text-3xl text-[#062b42] tracking-tight">
+        <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-[#062b42]/10">
+          <div className="space-y-0.5">
+            <h1 className="font-serif-editorial text-[22px] sm:text-[26px] text-[#062b42] tracking-[-0.02em] leading-[1.15]">
               Timetables
             </h1>
-            <p className="text-xs text-[#062b42]/68">
-              {store.institutionProfile?.name || 'University'} · Interactive Calendar Grid
+            <p className="text-[12px] text-[#062b42]/62">
+              {store.institutionProfile?.name || 'University'}
             </p>
           </div>
         </header>
@@ -1386,56 +1383,31 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       {/* =========================================================
           1. COMPACT EDITORIAL HEADER & EXPORT / PRINT / OPTIMIZE
          ========================================================= */}
-      <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-4 border-b border-[#062b42]/12">
-        <div className="space-y-1.5 min-w-0">
-          <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.09em] text-[#ff4a22]">
-            <FlowerMark className="w-3 h-3" />
-            <span>
-              {isDeptAdmin
-                ? `Department Schedule · ${
-                    store.departments.find(d => d.id === authorizedDeptId)?.code || 'Scoped'
-                  }`
-                : latestScenario?.status === 'published'
-                ? 'Published Timetable Matrix'
-                : 'Timetable Studio & Draft Inspector'}
-            </span>
-          </div>
-          <h1 className="font-serif-editorial text-2xl sm:text-[32px] text-[#062b42] tracking-[-0.025em] leading-[1.12]">
+      <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-[#062b42]/10">
+        <div className="space-y-0.5 min-w-0">
+          <h1 className="font-serif-editorial text-[22px] sm:text-[26px] text-[#062b42] tracking-[-0.02em] leading-[1.15]">
             {isStudent
-              ? `My Timetable: ${activeGroupObj?.code || currentUser?.batchCode || 'Student Schedule'}`
+              ? `My Timetable · ${activeGroupObj?.code || currentUser?.batchCode || 'Student'}`
               : isBr
-              ? `Batch Timetable: ${activeGroupObj?.code || currentUser?.batchCode || 'Batch Schedule'}`
+              ? `Batch Timetable · ${activeGroupObj?.code || currentUser?.batchCode || 'Batch'}`
               : isFaculty
-              ? `My Teaching Timetable: ${currentInstructorObj?.name || currentUser?.name || 'Faculty'}`
+              ? `Teaching Timetable · ${currentInstructorObj?.name || currentUser?.name || 'Faculty'}`
               : effectivePerspective === 'cohort' && activeGroupObj
-              ? `Section Timetable: ${getGroupBatch(activeGroupObj)} · ${activeGroupObj.departmentCode || activeGroupObj.code.split('-')[1] || ''} · Section ${getGroupSection(activeGroupObj)}`
+              ? `Timetable · ${getGroupBatch(activeGroupObj)} ${activeGroupObj.departmentCode || activeGroupObj.code.split('-')[1] || ''} Sec ${getGroupSection(activeGroupObj)}`
               : effectivePerspective === 'instructor' && currentInstructorObj
-              ? `Faculty Timetable: ${currentInstructorObj.name}`
+              ? `Faculty Timetable · ${currentInstructorObj.name}`
               : effectivePerspective === 'room' && currentRoomObj
-              ? `Facility Schedule: ${currentRoomObj.code}`
+              ? `Facility Schedule · ${currentRoomObj.code}`
               : selectedDeptId !== 'all'
-              ? `Department Timetable: ${
-                  store.departments.find(d => d.id === selectedDeptId)?.name || 'Department'
-                }`
+              ? `${store.departments.find(d => d.id === selectedDeptId)?.name || 'Department'} Timetable`
               : 'University Master Timetable'}
           </h1>
-          <p className="text-[11.5px] text-[#062b42]/68 font-mono-tabular">
+          <p className="text-[11.5px] text-[#062b42]/62 font-mono-tabular">
             {computedTiming.operatingHoursLabel} · {computedTiming.fridaySchedule.summaryText}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0 no-print">
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            onClick={() => window.print()}
-            leftIcon={<Printer className="w-3.5 h-3.5" />}
-            title="Print landscape timetable"
-          >
-            Print
-          </Button>
-
+        <div className="flex flex-wrap items-center gap-2 shrink-0 no-print">
           <div className="relative" ref={exportDropdownRef}>
             <Button
               type="button"
@@ -1447,7 +1419,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
               leftIcon={<Download className="w-3.5 h-3.5" />}
               rightIcon={
                 <ChevronDown
-                  className={`w-3.5 h-3.5 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  className={`w-3.5 h-3.5 transition-transform duration-200 ${
                     showExportMenu ? 'rotate-180' : ''
                   }`}
                 />
@@ -1544,19 +1516,6 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
             </AnimatePresence>
           </div>
 
-          {isAdmin && onNavigate && (
-            <Button
-              type="button"
-              variant="secondary"
-              size="xs"
-              onClick={() => onNavigate('validation-reports')}
-              leftIcon={<FileCheck2 className="w-3.5 h-3.5" />}
-              title="Open Timetable Validation & Quality Reports"
-            >
-              View Report
-            </Button>
-          )}
-
           {isAdmin && Boolean(currentUser) && (
             <Button
               type="button"
@@ -1571,6 +1530,37 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
               Re-Optimize
             </Button>
           )}
+
+          <DropdownMenu
+            align="right"
+            trigger={
+              <IconButton
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label="More timetable actions"
+                icon={<MoreHorizontal className="w-4 h-4" />}
+              />
+            }
+            items={[
+              {
+                id: 'print-timetable',
+                label: 'Print Timetable',
+                icon: <Printer className="w-3.5 h-3.5" />,
+                onSelect: () => window.print()
+              },
+              ...(isAdmin && onNavigate
+                ? [
+                    {
+                      id: 'view-report',
+                      label: 'Validation & Reports',
+                      icon: <FileCheck2 className="w-3.5 h-3.5" />,
+                      onSelect: () => onNavigate('validation-reports')
+                    }
+                  ]
+                : [])
+            ]}
+          />
         </div>
       </header>
 
@@ -1676,17 +1666,17 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       </AnimatePresence>
 
       {/* =========================================================
-          2. FIXED-DIMENSION SCOPE & VIEW SELECTOR
+          2. COMPACT SCOPE & VIEW SELECTOR
          ========================================================= */}
-      <div className="bg-white border border-[#062b42]/12 rounded-[22px] p-4 space-y-3 shadow-[0_6px_20px_-10px_rgba(6,43,66,0.1)] no-print">
-        <div className="min-h-[40px] flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+      <div className="bg-white border border-[#062b42]/10 rounded-2xl p-3 space-y-2.5 no-print">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
           {isAdmin ? (
-            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-2xl bg-[#f3e6d6]/85 border border-[#062b42]/12 shrink-0">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#f3e6d6]/75 border border-[#062b42]/10 shrink-0">
               {[
-                { id: 'cohort' as const, label: 'By Class / Section', icon: Users },
-                { id: 'master' as const, label: 'University Overview', icon: Layers },
-                { id: 'instructor' as const, label: 'By Faculty', icon: User },
-                { id: 'room' as const, label: 'By Room / Lab', icon: Building }
+                { id: 'cohort' as const, label: 'Class / Section', icon: Users },
+                { id: 'master' as const, label: 'Master Grid', icon: Layers },
+                { id: 'instructor' as const, label: 'Faculty', icon: User },
+                { id: 'room' as const, label: 'Room / Lab', icon: Building }
               ].map(tab => {
                 const Icon = tab.icon;
                 const active = effectivePerspective === tab.id;
@@ -1695,9 +1685,9 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                     key={tab.id}
                     type="button"
                     onClick={() => setPerspective(tab.id)}
-                    className={`h-8 px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all cursor-pointer ${
+                    className={`h-7.5 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
                       active
-                        ? 'bg-[#062b42] text-[#f9f0e5] shadow-[0_4px_12px_-4px_rgba(6,43,66,0.45)]'
+                        ? 'bg-[#062b42] text-[#f9f0e5]'
                         : 'text-[#062b42]/70 hover:text-[#062b42]'
                     }`}
                   >
@@ -1708,7 +1698,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
               })}
             </div>
           ) : (
-            <div className="inline-flex items-center gap-2 px-3.5 h-10 rounded-xl bg-[#fcf7f1] border border-[#062b42]/12 text-xs shrink-0">
+            <div className="inline-flex items-center gap-2 px-3 h-9 rounded-lg bg-[#fcf7f1] border border-[#062b42]/10 text-xs shrink-0">
               {isFaculty ? (
                 <User className="w-3.5 h-3.5 text-[#5300ff] shrink-0" />
               ) : (
@@ -1719,29 +1709,29 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                   (activeGroupObj
                     ? `${activeGroupObj.code} · ${activeGroupObj.name}`
                     : `${currentUser?.batchCode || 'Student'} · ${currentUser?.section || 'Section'}`)}
-                {isBr && `${currentUser?.batchCode || activeGroupObj?.code || 'Batch'} · Batch Representative View`}
-                {isFaculty && `${currentInstructorObj?.name || currentUser?.name} · ${currentInstructorObj?.title || 'Faculty Schedule'}`}
+                {isBr && `${currentUser?.batchCode || activeGroupObj?.code || 'Batch'} · Batch Representative`}
+                {isFaculty && `${currentInstructorObj?.name || currentUser?.name} · ${currentInstructorObj?.title || 'Faculty'}`}
               </span>
               <span className="text-[#062b42]/60 font-mono-tabular">
-                ({activeFilteredSections.length} sessions)
+                ({activeFilteredSections.length})
               </span>
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             {effectivePerspective === 'cohort' && (
               <div
-                className="inline-flex items-center gap-1.5 px-3 h-9 rounded-xl bg-[#fcf7f1] border border-[#062b42]/12 text-[11px] font-mono-tabular text-[#062b42]"
+                className="inline-flex items-center gap-1.5 px-2.5 h-8.5 rounded-lg bg-[#fcf7f1] border border-[#062b42]/10 text-[11px] font-mono-tabular text-[#062b42]"
                 title="Student idle time between consecutive sessions excluding short buffers and midday/Jummah breaks"
               >
                 <Clock className="w-3.5 h-3.5 text-[#ff4a22]" />
                 <span>
-                  Gap: <strong>{cohortGapStats.avgDailyIdleMins}m/day</strong> · {cohortGapStats.activeStudyDays}d
+                  Gap: <strong>{cohortGapStats.avgDailyIdleMins}m/day</strong>
                 </span>
               </div>
             )}
 
-            <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-[#f3e6d6]/85 border border-[#062b42]/12 shrink-0">
+            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#f3e6d6]/75 border border-[#062b42]/10 shrink-0">
               {[
                 { id: 'week' as const, label: 'Week' },
                 { id: 'day' as const, label: 'Day' },
@@ -1751,7 +1741,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                   key={mode.id}
                   type="button"
                   onClick={() => setCalendarMode(mode.id)}
-                  className={`h-8 w-[68px] rounded-xl text-xs font-semibold inline-flex items-center justify-center transition-all cursor-pointer ${
+                  className={`h-7 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center transition-colors cursor-pointer ${
                     calendarMode === mode.id
                       ? 'bg-[#062b42] text-[#f9f0e5]'
                       : 'text-[#062b42]/70 hover:text-[#062b42]'
@@ -1767,7 +1757,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
               placeholder="Filter course, prof, room..."
               value={searchQuery}
               onValueChange={setSearchQuery}
-              className="w-full sm:w-[225px] shrink-0"
+              className="w-full sm:w-48 shrink-0"
             />
           </div>
         </div>

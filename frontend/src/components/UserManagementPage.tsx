@@ -312,9 +312,7 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
   return (
     <div className="space-y-6 pb-16">
       <PageHeader
-        kicker={store.institutionProfile?.name || currentUser.institution || 'University'}
-        title="Users, Roles & Department Access"
-        subtitle="Assign Department Administrators, Timetable Managers, Faculty, Batch Representatives, and manage active credentials securely."
+        title="Users & Roles"
         actions={
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <Button
@@ -333,7 +331,7 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
               onClick={() => setShowCreateModal(true)}
               leftIcon={<UserPlus className="w-3.5 h-3.5" />}
             >
-              Add / Invite User
+              Add User
             </Button>
           </div>
         }
@@ -399,10 +397,11 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
       {/* Search & Filters */}
       <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
         <SearchInput
+          size="sm"
           value={search}
           onValueChange={setSearch}
-          placeholder="Search by name, email, department, or batch..."
-          className="flex-1 max-w-md"
+          placeholder="Search users..."
+          className="w-full md:max-w-xs"
         />
 
         <div className="flex flex-wrap items-center gap-2">

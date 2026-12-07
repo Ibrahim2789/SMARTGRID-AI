@@ -20,7 +20,8 @@ import {
   ArrowRight,
   History,
   BarChart3,
-  FileCheck2
+  FileCheck2,
+  MoreHorizontal
 } from 'lucide-react';
 import { RouteType } from './SmartGridNav';
 import { useInstitutionalData, institutionalStore } from '../data/store';
@@ -47,8 +48,10 @@ import {
   Badge,
   Button,
   Card,
+  DropdownMenu,
   EmptyState,
   FilterBar,
+  IconButton,
   MetricCard,
   Modal,
   PageHeader,
@@ -616,39 +619,9 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({
     <SectionContainer className="max-w-[1440px] mx-auto">
       {/* Page Header */}
       <PageHeader
-        kicker={isDeptAdmin ? 'Department Constraint Audit' : 'Quality Assurance & Governance'}
         title="Validation & Reports"
-        subtitle="Hard-constraint verification, conflict audit, credit-hour fulfillment, staff integrity, and publication readiness."
         actions={
           <>
-            {onNavigate && (
-              <>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => openInsightView('analytics')}
-                  leftIcon={<BarChart3 className="w-3.5 h-3.5" />}
-                >
-                  Schedule Analytics
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => openInsightView('history')}
-                  leftIcon={<History className="w-3.5 h-3.5" />}
-                >
-                  Schedule History
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => onNavigate('timetables')}
-                  leftIcon={<Calendar className="w-3.5 h-3.5" />}
-                >
-                  Timetable Matrix
-                </Button>
-              </>
-            )}
             <Button
               variant="primary"
               size="sm"
@@ -659,6 +632,39 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({
             >
               Refresh Audits
             </Button>
+            {onNavigate && (
+              <DropdownMenu
+                align="right"
+                trigger={
+                  <IconButton
+                    variant="outline"
+                    size="sm"
+                    aria-label="Related views"
+                    icon={<MoreHorizontal className="w-4 h-4" />}
+                  />
+                }
+                items={[
+                  {
+                    id: 'nav-timetables',
+                    label: 'Timetable Matrix',
+                    icon: <Calendar className="w-3.5 h-3.5" />,
+                    onSelect: () => onNavigate('timetables')
+                  },
+                  {
+                    id: 'nav-analytics',
+                    label: 'Schedule Analytics',
+                    icon: <BarChart3 className="w-3.5 h-3.5" />,
+                    onSelect: () => openInsightView('analytics')
+                  },
+                  {
+                    id: 'nav-history',
+                    label: 'Schedule History',
+                    icon: <History className="w-3.5 h-3.5" />,
+                    onSelect: () => openInsightView('history')
+                  }
+                ]}
+              />
+            )}
           </>
         }
       />

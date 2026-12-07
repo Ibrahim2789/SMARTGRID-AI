@@ -545,20 +545,12 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
   return (
     <div className="space-y-6 pb-16">
       <PageHeader
-        kicker="Campus Governance"
         title={
           subView === 'voting'
-            ? 'Voting Moderation Queue'
+            ? 'Voting Moderation'
             : subView === 'analytics'
             ? 'Voting Analytics'
             : 'Batch & BR Management'
-        }
-        subtitle={
-          subView === 'voting'
-            ? 'Review Batch Representative proposals, publish live ballots, and approve closed poll signals for the timetable optimizer.'
-            : subView === 'analytics'
-            ? 'Track cohort turnout, representative parity, and optimizer preference signal health across batches.'
-            : 'Organize student batch cohorts and issue authenticated Batch Representative accounts.'
         }
         actions={
           <>
@@ -580,7 +572,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
             <IconButton
               aria-label="Refresh voting administration data"
               variant="outline"
-              size="md"
+              size="sm"
               loading={loading || refreshing}
               onClick={loadAdminOverview}
               icon={<RefreshCw className="w-4 h-4" />}

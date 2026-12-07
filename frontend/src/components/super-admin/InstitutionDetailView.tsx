@@ -254,13 +254,12 @@ export const InstitutionDetailView: React.FC<InstitutionDetailViewProps> = ({
     <div className="space-y-6 pb-16">
       <PageHeader
         breadcrumbs={[
-          { label: 'Super Admin Console', onClick: onBack },
+          { label: 'Super Admin', onClick: onBack },
           { label: 'Universities', onClick: onBack },
-          { label: `${university.code} · ${university.name}` }
+          { label: university.code }
         ]}
-        kicker={`Tenant Inspection · ${university.campusName}`}
         title={
-          <span className="inline-flex flex-wrap items-center gap-3">
+          <span className="inline-flex flex-wrap items-center gap-2.5">
             <span>{university.name}</span>
             {university.isActive ? (
               <Badge tone="success" dot>
@@ -278,7 +277,7 @@ export const InstitutionDetailView: React.FC<InstitutionDetailViewProps> = ({
             )}
           </span>
         }
-        subtitle={`${university.code} · ${university.accreditation || 'Accredited Institution'} · Academic Year ${university.academicYear}`}
+        subtitle={`${university.code} · ${university.campusName} · ${university.academicYear}`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button

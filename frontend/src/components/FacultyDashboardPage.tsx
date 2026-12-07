@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowUpRight,
   Bell,
   BookOpen,
   Calendar,
@@ -546,20 +545,14 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
   return (
     <div className="space-y-6 pb-12">
       <PageHeader
-        kicker={`${
-          matchedInstructor?.staffRole === 'lab_engineer'
-            ? 'Laboratory Engineering Workspace'
-            : matchedInstructor?.title || 'Faculty Teaching Workspace'
-        }${activeTerm ? ` · ${activeTerm.name}` : ''}`}
         title={`Welcome, ${matchedInstructor?.name || currentUser.name}`}
-        subtitle="Manage your assigned courses, daily and weekly teaching blocks, availability constraints, and schedule updates."
         actions={
           <>
             <Button
               variant="secondary"
               size="sm"
               onClick={() => setShowDisruptionModal(true)}
-              leftIcon={<AlertTriangle className="w-4 h-4 text-[#ff4a22]" />}
+              leftIcon={<AlertTriangle className="w-3.5 h-3.5 text-[#ff4a22]" />}
             >
               Report Absence
             </Button>
@@ -568,10 +561,9 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
               fillStyle="filled"
               size="sm"
               onClick={() => onNavigate('timetables')}
-              leftIcon={<Calendar className="w-4 h-4" />}
-              rightIcon={<ArrowUpRight className="w-4 h-4" />}
+              leftIcon={<Calendar className="w-3.5 h-3.5" />}
             >
-              Weekly Timetable Matrix
+              Weekly Timetable
             </Button>
           </>
         }

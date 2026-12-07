@@ -1373,12 +1373,11 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           1. CONTEXTUAL PAGE HEADING & INTERNAL SUB-VIEW TABS
          ========================================================= */}
       <PageHeader
-        kicker={`Active Term · ${activeTerm?.name || 'Fall 2026'}`}
         title={currentSectionTitle}
         subtitle={
           isDeptAdmin && authorizedDept
-            ? `Department-scoped registry for ${authorizedDept.code} — ${authorizedDept.name}.`
-            : 'Configure institutional infrastructure, academic catalog, teaching staff, cohorts, and solver rules.'
+            ? `${authorizedDept.code} — ${authorizedDept.name}`
+            : undefined
         }
         actions={
           <Button
@@ -1714,13 +1713,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <SearchInput
                   size="sm"
-                  placeholder="Search by room code, building, or equipment..."
+                  placeholder="Search rooms..."
                   value={roomSearch}
                   onValueChange={val => {
                     setRoomSearch(val);
                     setRoomPage(1);
                   }}
-                  className="flex-1 max-w-md"
+                  className="w-full sm:max-w-xs"
                 />
 
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -2010,13 +2009,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <SearchInput
                   size="sm"
-                  placeholder="Search by course code or title..."
+                  placeholder="Search courses..."
                   value={courseSearch}
                   onValueChange={val => {
                     setCourseSearch(val);
                     setCoursePage(1);
                   }}
-                  className="flex-1 max-w-md"
+                  className="w-full lg:max-w-xs"
                 />
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -2340,13 +2339,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <SearchInput
                   size="sm"
-                  placeholder="Search instructor name, title, or email..."
+                  placeholder="Search instructors..."
                   value={instSearch}
                   onValueChange={val => {
                     setInstSearch(val);
                     setInstructorPage(1);
                   }}
-                  className="flex-1 max-w-md"
+                  className="w-full lg:max-w-xs"
                 />
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -2667,13 +2666,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <SearchInput
                   size="sm"
-                  placeholder="Search by batch (2K24), field (BSCS), or section (A, B, C)..."
+                  placeholder="Search batch, field, or section..."
                   value={groupSearch}
                   onValueChange={val => {
                     setGroupSearch(val);
                     setGroupPage(1);
                   }}
-                  className="flex-1 max-w-md"
+                  className="w-full lg:max-w-xs"
                 />
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -3178,7 +3177,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     setSectionSearch(val);
                     setSectionPage(1);
                   }}
-                  className="flex-1 max-w-md"
+                  className="flex-1 max-w-xs"
                 />
 
                 <div className="inline-flex flex-wrap items-center gap-1.5">

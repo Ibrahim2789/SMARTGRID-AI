@@ -437,11 +437,9 @@ export const SuperAdminDashboardPage: React.FC<SuperAdminDashboardPageProps> = (
       ) : (
         <div className="space-y-6 pb-16">
           <PageHeader
-            kicker="Multi-University Platform Governance"
-            title="Super Admin Command Center"
-            subtitle="Provision independent universities, inspect 10-stage onboarding progress, govern administrators, and monitor platform audit activity."
+            title="Super Admin Console"
             actions={
-              <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
                   variant="secondary"
@@ -462,7 +460,7 @@ export const SuperAdminDashboardPage: React.FC<SuperAdminDashboardPageProps> = (
                   leftIcon={<Plus className="w-3.5 h-3.5" />}
                   onClick={() => setShowCreateModal(true)}
                 >
-                  Onboard New University
+                  Onboard University
                 </Button>
               </div>
             }

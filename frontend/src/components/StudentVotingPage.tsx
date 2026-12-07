@@ -188,13 +188,12 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
   return (
     <div className="space-y-6 pb-14">
       <PageHeader
-        kicker={`${syncedUser.name} · ${
+        title="Student Voting"
+        subtitle={
           syncedUser.batchCode
-            ? `${syncedUser.batchCode}${syncedUser.batchName ? ` (${syncedUser.batchName})` : ''}`
-            : syncedUser.role
-        }`}
-        title="Student Voting Portal"
-        subtitle="Cast eligible votes on Batch Representative schedule polls. Aggregated results unlock according to Registrar visibility rules."
+            ? `${syncedUser.batchCode}${syncedUser.batchName ? ` · ${syncedUser.batchName}` : ''}`
+            : undefined
+        }
         actions={
           <Button
             variant="secondary"
@@ -203,7 +202,7 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
             onClick={loadVotingData}
             leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${loading || refreshing ? 'animate-spin' : ''}`} />}
           >
-            {refreshing ? 'Refreshing...' : 'Refresh Polls'}
+            {refreshing ? 'Refreshing...' : 'Refresh'}
           </Button>
         }
       />

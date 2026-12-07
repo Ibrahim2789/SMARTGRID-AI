@@ -602,9 +602,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
     return (
       <div className="space-y-8">
         <PageHeader
-          kicker={institutionName}
           title="Academic Configuration"
-          subtitle="Institutional operating hours, slot timings, academic calendar, and scheduling policy."
           actions={
             <Button
               variant="secondary"
@@ -612,7 +610,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
               onClick={() => onNavigate('timetables')}
               leftIcon={<Calendar className="w-3.5 h-3.5" />}
             >
-              Back to My Timetable
+              Back to Timetable
             </Button>
           }
         />
@@ -655,11 +653,10 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
     <div className="space-y-6 pb-8">
       {/* 1. CLEAN PAGE HEADER */}
       <PageHeader
-        kicker={`${institutionName} · ${livePreview.operatingHoursLabel} · ${livePreview.slots.length} daily slots`}
         title="Academic Configuration"
-        subtitle="Configure university operating windows, lecture and lab durations, Friday Jummah rules, semesters, and scheduling policy."
+        subtitle={`${livePreview.operatingHoursLabel} · ${livePreview.slots.length} daily slots`}
         actions={
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <Button
               variant="secondary"
               size="sm"

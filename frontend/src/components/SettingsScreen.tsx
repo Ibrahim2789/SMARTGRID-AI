@@ -213,11 +213,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     <div className="space-y-8">
       {/* 1. PAGE HEADING */}
       <PageHeader
-        kicker={`${name || 'University'} · ${isAdmin ? currentUser?.role || 'Registrar' : `Read-Only (${currentUser?.role})`}`}
         title="Workspace Settings"
-        subtitle="Manage institutional profile metadata, conflict-sweep rules, JSON backups, and live audit logs."
         actions={
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <Button
               variant="secondary"
               size="sm"

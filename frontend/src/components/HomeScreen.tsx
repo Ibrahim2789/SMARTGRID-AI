@@ -37,7 +37,8 @@ import {
   Sliders,
   RefreshCw,
   ShieldCheck,
-  Vote
+  Vote,
+  MoreHorizontal
 } from 'lucide-react';
 import {
   AuthenticatedVotingUser,
@@ -56,7 +57,8 @@ import {
   ProgressBar,
   StatusCard,
   Button,
-  FlowerMark
+  DropdownMenu,
+  IconButton
 } from './ui';
 
 const EDITORIAL_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
@@ -172,12 +174,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     .replace(/\s*\(.*\)$/, '')
     .trim()
     .replace(/\.$/, '');
-
-  const heroKickerLabel = isDeptAdmin
-    ? `Department Workspace · ${authorizedDept ? `${authorizedDept.code} — ${authorizedDept.name}` : 'Scoped View'}`
-    : isTimetableManager
-    ? `Scheduling Operations Cockpit · ${activeTerm?.name || 'Active Term'}`
-    : `${store.institutionProfile?.name || 'University Administration'} · ${activeTerm?.name || 'Active Term'}`;
 
   const handleQuickGenerate = async () => {
     if (isQuickSolvingRef.current) return;
@@ -448,73 +444,75 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       >
         <div className="grid grid-cols-1 lg:grid-cols-12 items-stretch">
           {/* Left Command Canvas */}
-          <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between gap-6">
-            <div className="space-y-3.5">
-              <div className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.09em] text-[#ff4a22]">
-                <FlowerMark className="w-3.5 h-3.5" color="#ff4a22" />
-                <span>{heroKickerLabel}</span>
-              </div>
-
-              <h1 className="font-serif-editorial text-3xl sm:text-[40px] leading-[1.08] text-[#062b42] tracking-[-0.025em]">
-                Welcome back, {displayGreetingName}.
+          <div className="lg:col-span-7 p-5 sm:p-6 flex flex-col justify-between gap-5">
+            <div className="space-y-1.5">
+              <h1 className="font-serif-editorial text-2xl sm:text-[28px] leading-[1.15] text-[#062b42] tracking-[-0.02em]">
+                Welcome back, {displayGreetingName}
               </h1>
 
-              <p className="text-[#062b42]/74 text-sm max-w-xl leading-relaxed font-mono-tabular">
+              <p className="text-[#062b42]/65 text-xs sm:text-[13px] font-mono-tabular">
                 {scopedDepartments.length} {scopedDepartments.length === 1 ? 'department' : 'departments'} ·{' '}
-                {scopedGroups.length} student cohorts · {activeTiming.operatingHoursLabel}
+                {scopedGroups.length} cohorts · {activeTiming.operatingHoursLabel}
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 pt-2">
-              {isSuperAdmin && (
-                <Button
-                  variant="secondary"
-                  size="md"
-                  onClick={() => onNavigate('super-admin')}
-                  leftIcon={<Building2 className="w-4 h-4" />}
-                >
-                  Super Admin Console
-                </Button>
-              )}
-
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 variant="primary"
                 fillStyle="filled"
-                size="md"
+                size="sm"
                 loading={isQuickSolving}
-                loadingText="Generating Timetable..."
+                loadingText="Generating..."
                 onClick={handleQuickGenerate}
-                leftIcon={<Sparkles className="w-4 h-4" />}
+                leftIcon={<Sparkles className="w-3.5 h-3.5" />}
               >
                 {isDeptAdmin ? 'Generate Department Schedule' : 'Generate Timetable'}
               </Button>
 
               <Button
                 variant="secondary"
-                size="md"
-                onClick={() => onNavigate('assignments')}
-                leftIcon={<UserCheck className="w-4 h-4" />}
-              >
-                Course Assignments
-              </Button>
-
-              <Button
-                variant="secondary"
-                size="md"
+                size="sm"
                 onClick={() => onNavigate('timetables')}
-                leftIcon={<Calendar className="w-4 h-4" />}
+                leftIcon={<Calendar className="w-3.5 h-3.5" />}
               >
                 Timetable Matrix
               </Button>
 
-              <Button
-                variant="secondary"
-                size="md"
-                onClick={() => onNavigate('validation-reports')}
-                leftIcon={<FileCheck2 className="w-4 h-4" />}
-              >
-                Validation &amp; Reports
-              </Button>
+              <DropdownMenu
+                align="left"
+                trigger={
+                  <IconButton
+                    variant="outline"
+                    size="sm"
+                    aria-label="More workspace actions"
+                    icon={<MoreHorizontal className="w-4 h-4" />}
+                  />
+                }
+                items={[
+                  ...(isSuperAdmin
+                    ? [
+                        {
+                          id: 'super-admin',
+                          label: 'Super Admin Console',
+                          icon: <Building2 className="w-3.5 h-3.5" />,
+                          onSelect: () => onNavigate('super-admin')
+                        }
+                      ]
+                    : []),
+                  {
+                    id: 'assignments',
+                    label: 'Course Assignments',
+                    icon: <UserCheck className="w-3.5 h-3.5" />,
+                    onSelect: () => onNavigate('assignments')
+                  },
+                  {
+                    id: 'validation',
+                    label: 'Validation & Reports',
+                    icon: <FileCheck2 className="w-3.5 h-3.5" />,
+                    onSelect: () => onNavigate('validation-reports')
+                  }
+                ]}
+              />
             </div>
           </div>
 

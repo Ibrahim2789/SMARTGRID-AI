@@ -90,16 +90,16 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   className = ''
 }) => (
   <div
-    className={`rounded-[18px] bg-white border border-[#062b42]/12 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-[0_2px_10px_-6px_rgba(6,43,66,0.1)] ${className}`}
+    className={`rounded-xl bg-white border border-[#062b42]/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 ${className}`}
   >
-    <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[220px]">
+    <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[200px]">
       {onSearchChange !== undefined && (
         <SearchInput
           size="sm"
           value={searchValue ?? ''}
           onValueChange={onSearchChange}
           placeholder={searchPlaceholder}
-          className="w-full sm:w-64"
+          className="w-full sm:w-56"
         />
       )}
       {filters}

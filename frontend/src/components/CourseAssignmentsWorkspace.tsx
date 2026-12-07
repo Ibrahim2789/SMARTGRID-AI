@@ -15,7 +15,8 @@ import {
   Sparkles,
   Trash2,
   UserCheck,
-  X
+  X,
+  MoreHorizontal
 } from 'lucide-react';
 import { RouteType } from './SmartGridNav';
 import { showAppPopup } from './ToastPopupHost';
@@ -27,7 +28,9 @@ import {
   Badge,
   Button,
   Card,
+  DropdownMenu,
   EmptyState,
+  IconButton,
   MetricCard,
   Modal,
   PageHeader,
@@ -867,9 +870,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
     <div className="space-y-6 text-[#062b42]">
       {/* Header Bar */}
       <PageHeader
-        kicker={isDeptAdmin ? 'Department Assignment Control' : 'Institutional Course Staffing'}
         title="Course Assignments"
-        subtitle="Pin lecture instructors, laboratory engineers, and dedicated laboratories across sections before running optimization."
         actions={
           <>
             <Button
@@ -881,21 +882,12 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
               loadingText="Syncing..."
               leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
             >
-              <span>Sync Missing Offerings</span>
+              <span>Sync Offerings</span>
               {summary && summary.unsyncedOfferingsCount > 0 && (
                 <span className="font-mono-tabular text-[11px] font-semibold text-[#d97706] ml-0.5">
                   ({summary.unsyncedOfferingsCount})
                 </span>
               )}
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={openCopyModal}
-              leftIcon={<Copy className="w-3.5 h-3.5" />}
-            >
-              Copy Section
             </Button>
             <Button
               type="button"
@@ -907,6 +899,25 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
             >
               Generate Timetable
             </Button>
+            <DropdownMenu
+              align="right"
+              trigger={
+                <IconButton
+                  variant="outline"
+                  size="sm"
+                  aria-label="More assignment actions"
+                  icon={<MoreHorizontal className="w-4 h-4" />}
+                />
+              }
+              items={[
+                {
+                  id: 'copy-section',
+                  label: 'Copy Section Assignments',
+                  icon: <Copy className="w-3.5 h-3.5" />,
+                  onSelect: openCopyModal
+                }
+              ]}
+            />
           </>
         }
       />

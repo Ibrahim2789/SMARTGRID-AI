@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
-  ArrowUpRight,
   Bell,
   BookOpen,
   Calendar,
@@ -14,7 +13,8 @@ import {
   RotateCcw,
   Sliders,
   Users,
-  Vote
+  Vote,
+  MoreHorizontal
 } from 'lucide-react';
 import { RouteType } from './SmartGridNav';
 import { useInstitutionalData, useWorkspaceLoadState } from '../data/store';
@@ -46,8 +46,10 @@ import {
   Badge,
   Button,
   Card,
+  DropdownMenu,
   EmptyState,
   FormField,
+  IconButton,
   InfoPanel,
   Input,
   MetricCard,
@@ -575,16 +577,14 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
     return (
       <div className="space-y-6 pb-12">
         <PageHeader
-          kicker={`${syncedUser.batchCode || 'Academic Cohort'} · ${syncedUser.section || 'Section A'}`}
           title="Schedule & Feedback Preferences"
-          subtitle="Share term-scoped scheduling preferences for optimizer guidance and customize how your personal timetable renders."
           actions={
             <Button
               variant="secondary"
               size="sm"
               onClick={() => onNavigate('student-dashboard')}
             >
-              Back to Student Hub
+              Back to Dashboard
             </Button>
           }
         />
@@ -956,45 +956,47 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
   return (
     <div className="space-y-6 pb-12">
       <PageHeader
-        kicker={`${store.institutionProfile?.name || syncedUser.institution || 'University Workspace'} · ${
-          activeTerm?.name || 'Current Term'
-        }`}
         title={`Welcome, ${syncedUser.name}`}
-        subtitle={`${syncedUser.batchCode || 'Academic Cohort'}${
-          syncedUser.batchName ? ` (${syncedUser.batchName})` : ''
-        } · ${syncedUser.section || 'Section A'}${
-          syncedUser.registrationNumber ? ` · Reg ${syncedUser.registrationNumber}` : ''
-        }`}
+        subtitle={`${syncedUser.batchCode || 'Cohort'} · ${syncedUser.section || 'Section A'}`}
         actions={
           <>
             <Button
               variant="secondary"
               size="sm"
               onClick={() => onNavigate('student-voting')}
-              leftIcon={<Vote className="w-4 h-4" />}
+              leftIcon={<Vote className="w-3.5 h-3.5" />}
             >
-              Batch Polls ({activePolls.length})
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={isExporting}
-              loadingText="Exporting..."
-              onClick={handleExportMyTimetable}
-              leftIcon={<Download className="w-4 h-4" />}
-            >
-              Export (.xlsx)
+              Polls ({activePolls.length})
             </Button>
             <Button
               variant="primary"
               fillStyle="filled"
               size="sm"
               onClick={() => onNavigate('timetables')}
-              leftIcon={<Calendar className="w-4 h-4" />}
-              rightIcon={<ArrowUpRight className="w-4 h-4" />}
+              leftIcon={<Calendar className="w-3.5 h-3.5" />}
             >
-              Full Weekly Timetable
+              My Timetable
             </Button>
+            <DropdownMenu
+              align="right"
+              trigger={
+                <IconButton
+                  variant="outline"
+                  size="sm"
+                  aria-label="More student actions"
+                  icon={<MoreHorizontal className="w-4 h-4" />}
+                />
+              }
+              items={[
+                {
+                  id: 'export-xlsx',
+                  label: isExporting ? 'Exporting...' : 'Export Timetable (.xlsx)',
+                  icon: <Download className="w-3.5 h-3.5" />,
+                  disabled: isExporting,
+                  onSelect: handleExportMyTimetable
+                }
+              ]}
+            />
           </>
         }
       />
