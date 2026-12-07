@@ -104,6 +104,18 @@ export interface Program extends BaseEntity {
   totalSemesters: number;
 }
 
+export interface AcademicBatch extends BaseEntity {
+  id: string;
+  departmentId: string;
+  programId: string;
+  termId?: string;
+  batchCode: string; // e.g. '2K25'
+  name: string; // e.g. 'Batch 2K25 — BS Computer Science'
+  year: number;
+  semester: number;
+  academicYear?: number;
+}
+
 export interface Course extends BaseEntity {
   id: string;
   departmentId: string;
@@ -355,6 +367,7 @@ export interface StudentGroup extends BaseEntity {
   id: string;
   programId: string;
   departmentId?: string;
+  academicBatchId?: string;
   termId?: string;
   batchCode?: string;
   name: string;
@@ -366,6 +379,7 @@ export interface StudentGroup extends BaseEntity {
   academicYear?: number;
   homeRoom?: string; // e.g. 'CR-18-IAEC'
   size: number;
+  enrolledStudentCount?: number;
   sharedCourseIds: string[];
 }
 
@@ -1479,6 +1493,61 @@ export function getEffectiveSlotDisplayForDay(
   };
 }
 
+/**
+ * Strictly determines whether a Friday session has an actually reduced duration
+ * compared against regular Mon–Thu duration (regular period length for lectures,
+ * regular lab duration for continuous labs). Full-length Friday sessions (even
+ * post-Jummah or marked friday_compressed) are NOT treated as reduced.
+ */
+export function isReducedDurationFridaySession(
+  opts: {
+    day?: string | null;
+    durationMinutes?: number | null;
+    startMinutes?: number | null;
+    endMinutes?: number | null;
+    startTime24?: string | null;
+    endTime24?: string | null;
+    sessionType?: string | null;
+    componentType?: string | null;
+    spanSlots?: number | null;
+    isLab?: boolean;
+  },
+  computed: ComputedAcademicScheduleConfig
+): boolean {
+  const shortDay = String(opts.day || '').trim().slice(0, 3).toLowerCase();
+  if (shortDay !== 'fri') return false;
+
+  const isLab =
+    opts.isLab ??
+    (String(opts.sessionType || '').toLowerCase() === 'lab' ||
+      String(opts.componentType || '').toLowerCase() === 'lab' ||
+      Boolean(opts.spanSlots && opts.spanSlots > 1));
+
+  const regularDuration = isLab
+    ? computed.labDurationMinutes || 180
+    : computed.periodLengthMinutes || 50;
+
+  let actualDuration = Number(opts.durationMinutes ?? 0);
+  if (!Number.isFinite(actualDuration) || actualDuration <= 0) {
+    if (
+      typeof opts.startMinutes === 'number' &&
+      typeof opts.endMinutes === 'number' &&
+      opts.endMinutes > opts.startMinutes
+    ) {
+      actualDuration = opts.endMinutes - opts.startMinutes;
+    } else if (opts.startTime24 && opts.endTime24) {
+      const s = parseTime24ToMinutes(opts.startTime24, -1);
+      const e = parseTime24ToMinutes(opts.endTime24, -1);
+      if (s >= 0 && e > s) {
+        actualDuration = e - s;
+      }
+    }
+  }
+
+  if (!Number.isFinite(actualDuration) || actualDuration <= 0) return false;
+  return actualDuration < regularDuration;
+}
+
 
 export interface ConstraintRule extends BaseEntity {
   id: string;
@@ -1519,7 +1588,7 @@ export interface AuditLogEntry extends BaseEntity {
   userId: string;
   userName: string;
   action: AuditAction;
-  entityType: 'term' | 'campus' | 'building' | 'room' | 'department' | 'program' | 'course' | 'section' | 'instructor' | 'group' | 'time' | 'constraint' | 'scenario' | 'assignment';
+  entityType: 'term' | 'campus' | 'building' | 'room' | 'department' | 'program' | 'batch' | 'course' | 'section' | 'instructor' | 'group' | 'time' | 'constraint' | 'scenario' | 'assignment';
   entityId: string;
   summary: string;
   previousValue?: string;

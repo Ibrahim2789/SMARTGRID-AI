@@ -590,15 +590,14 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
           icon: GraduationCap,
           isActive:
             activeRoute === 'setup' &&
-            (setupStep === 4 || setupStep === 5 || setupStep === 0),
+            (setupStep === 4 || setupStep === 5 || setupStep === 0 || setupStep === 7 || setupStep === 8),
           onClick: () => openSetup(4)
         },
         {
           id: 'nav-instructors',
-          label: 'Instructors',
+          label: 'Instructors & Availability',
           icon: Users,
-          isActive:
-            activeRoute === 'setup' && (setupStep === 3 || setupStep === 6),
+          isActive: activeRoute === 'setup' && setupStep === 3,
           onClick: () => openSetup(3)
         },
         {

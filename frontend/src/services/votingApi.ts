@@ -1868,6 +1868,116 @@ export async function deleteDepartmentBackend(
   });
 }
 
+export async function createProgramBackend(
+  currentUser: AuthenticatedVotingUser,
+  payload: {
+    id?: string;
+    universityId?: string;
+    departmentId: string;
+    code: string;
+    name: string;
+    degreeLevel?: string;
+    totalSemesters?: number;
+  }
+): Promise<{ message: string; program: Record<string, unknown> | null }> {
+  return authorizedFetch('/api/programs', currentUser, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateProgramBackend(
+  currentUser: AuthenticatedVotingUser,
+  programId: string,
+  payload: {
+    departmentId?: string;
+    code?: string;
+    name?: string;
+    degreeLevel?: string;
+    totalSemesters?: number;
+  }
+): Promise<{ message: string; program: Record<string, unknown> }> {
+  return authorizedFetch(`/api/programs/${encodeURIComponent(programId)}`, currentUser, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function deleteProgramBackend(
+  currentUser: AuthenticatedVotingUser,
+  programId: string
+): Promise<{ message: string }> {
+  return authorizedFetch(`/api/programs/${encodeURIComponent(programId)}`, currentUser, {
+    method: 'DELETE'
+  });
+}
+
+export async function fetchAcademicBatchesBackend(
+  currentUser: AuthenticatedVotingUser,
+  filters?: { universityId?: string; departmentId?: string; programId?: string }
+): Promise<Array<Record<string, unknown>>> {
+  const params = new URLSearchParams();
+  if (filters?.universityId) params.set('universityId', filters.universityId);
+  if (filters?.departmentId) params.set('departmentId', filters.departmentId);
+  if (filters?.programId) params.set('programId', filters.programId);
+  const q = params.toString() ? `?${params.toString()}` : '';
+  const res = await authorizedFetch<{ academicBatches: Array<Record<string, unknown>> }>(
+    `/api/academic-batches${q}`,
+    currentUser
+  );
+  return res.academicBatches || [];
+}
+
+export async function createAcademicBatchBackend(
+  currentUser: AuthenticatedVotingUser,
+  payload: {
+    id?: string;
+    universityId?: string;
+    departmentId: string;
+    programId: string;
+    termId?: string;
+    batchCode: string;
+    name?: string;
+    year?: number;
+    semester?: number;
+    academicYear?: number;
+  }
+): Promise<{ message: string; academicBatch: Record<string, unknown> | null }> {
+  return authorizedFetch('/api/academic-batches', currentUser, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateAcademicBatchBackend(
+  currentUser: AuthenticatedVotingUser,
+  academicBatchId: string,
+  payload: {
+    departmentId?: string;
+    programId?: string;
+    termId?: string;
+    batchCode?: string;
+    name?: string;
+    year?: number;
+    semester?: number;
+    academicYear?: number;
+  }
+): Promise<{ message: string; academicBatch: Record<string, unknown> }> {
+  return authorizedFetch(`/api/academic-batches/${encodeURIComponent(academicBatchId)}`, currentUser, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function deleteAcademicBatchBackend(
+  currentUser: AuthenticatedVotingUser,
+  academicBatchId: string
+): Promise<{ message: string }> {
+  return authorizedFetch(`/api/academic-batches/${encodeURIComponent(academicBatchId)}`, currentUser, {
+    method: 'DELETE'
+  });
+}
+
 const sanitizeOptionalFkId = (value?: unknown): string | undefined => {
   if (typeof value !== 'string') return undefined;
   const cleaned = value.trim();
@@ -1892,8 +2002,10 @@ export async function createBatchCatalogBackend(
     universityId?: string;
     code: string;
     name?: string;
+    departmentId?: string;
     departmentCode?: string;
     programId?: string;
+    academicBatchId?: string;
     termId?: string;
     batchCode?: string;
     section?: string;

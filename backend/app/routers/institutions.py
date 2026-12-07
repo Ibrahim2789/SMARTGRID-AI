@@ -6,7 +6,7 @@ import re
 import time
 import uuid
 from collections import defaultdict
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Set
 
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
@@ -142,7 +142,11 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
     instructors = client.select("instructors", filters={"institution_id": f"eq.{inst_id}"}, order="name.asc")
     inst_avails = client.select("instructor_availability", filters={"institution_id": f"eq.{inst_id}"})
     inst_prefs = client.select("instructor_preferences", filters={"institution_id": f"eq.{inst_id}"})
+    meta = get_institution_meta(client, inst_id)
+    academic_batches_rows = safe_select_optional(client, "academic_batches", filters={"institution_id": f"eq.{inst_id}"}, order="batch_code.asc")
     batches = client.select("batches", filters={"institution_id": f"eq.{inst_id}"}, order="code.asc")
+    student_users = safe_select_optional(client, "users", filters={"institution_id": f"eq.{inst_id}", "role": "in.(student,br)"}, select="id,batch_id,role,is_active")
+    student_records = safe_select_optional(client, "students", filters={"institution_id": f"eq.{inst_id}"}, select="id,user_id,batch_id")
     enrollments = safe_select_optional(client, "course_enrollments", filters={"institution_id": f"eq.{inst_id}"})
     sessions = client.select("course_sessions", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc")
     constraints = client.select("scheduling_constraints", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc")
@@ -411,19 +415,95 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
         )
 
     active_term_id = mapped_terms[0]["id"] if mapped_terms else ""
+
+    # Compute real enrolled student counts per section (deduplicated across users & students rows)
+    section_member_keys: Dict[str, Set[str]] = defaultdict(set)
+    for su in student_users:
+        if su.get("is_active") is False:
+            continue
+        bid = str(su.get("batch_id") or "").strip()
+        uid = str(su.get("id") or "").strip()
+        if bid and uid:
+            section_member_keys[bid].add(f"u:{uid}")
+    for sr in student_records:
+        bid = str(sr.get("batch_id") or "").strip()
+        uid = str(sr.get("user_id") or "").strip()
+        sid = str(sr.get("id") or "").strip()
+        if bid and (uid or sid):
+            section_member_keys[bid].add(f"u:{uid}" if uid else f"s:{sid}")
+
+    # Build unified Academic Batches map (University -> Department -> Program -> Batch -> Section)
+    mapped_ab_by_id: Dict[str, Dict[str, Any]] = {}
+    ab_key_to_id: Dict[tuple[str, str], str] = {}
+
+    def _add_ab_item(row: Dict[str, Any]) -> Optional[str]:
+        ab_id = str(row.get("id") or "").strip()
+        b_code = str(row.get("batch_code") or row.get("batchCode") or "").strip().upper()
+        if not ab_id or not b_code:
+            return None
+        p_id = str(row.get("program_id") or row.get("programId") or "").strip()
+        d_id = str(row.get("department_id") or row.get("departmentId") or "").strip()
+        if not d_id and p_id:
+            p_match = next((p for p in programs if str(p.get("id") or "") == p_id), None)
+            if p_match:
+                d_id = str(p_match.get("department_id") or "")
+        mapped_ab_by_id[ab_id] = {
+            "id": ab_id,
+            "departmentId": d_id,
+            "programId": p_id,
+            "termId": str(row.get("term_id") or row.get("termId") or active_term_id),
+            "batchCode": b_code,
+            "name": str(row.get("name") or b_code),
+            "year": int(row.get("year") or 1),
+            "semester": int(row.get("semester") or 1),
+            "academicYear": int(row.get("academic_year") or row.get("academicYear") or 2026),
+        }
+        ab_key_to_id[(p_id, b_code)] = ab_id
+        return ab_id
+
+    for ab in academic_batches_rows:
+        _add_ab_item(ab)
+    for mb in (meta.get("academicBatches") or [] if isinstance(meta.get("academicBatches"), list) else []):
+        if isinstance(mb, dict) and str(mb.get("id") or "") not in mapped_ab_by_id:
+            _add_ab_item(mb)
+
     mapped_groups = []
     for b in batches:
         d_code = str(b.get("department_code") or "").upper()
         resolved_dept_id = resolve_batch_department_id(b, departments, programs)
         resolved_prog = resolve_program_for_batch(b, programs, resolved_dept_id)
-        prog_id = b.get("program_id") or (resolved_prog["id"] if resolved_prog else "")
+        prog_id = str(b.get("program_id") or (resolved_prog["id"] if resolved_prog else "") or "")
+        b_code = str(b.get("batch_code") or (b["code"].split("-")[0] if "-" in b["code"] else b["code"]) or "").strip().upper()
+
+        ab_id = str(b.get("academic_batch_id") or "").strip()
+        if not ab_id or ab_id not in mapped_ab_by_id:
+            ab_id = ab_key_to_id.get((prog_id, b_code), "")
+        if not ab_id and b_code:
+            p_slug = re.sub(r"[^a-z0-9]+", "-", (prog_id or resolved_dept_id or "gen").lower()).strip("-")[:18]
+            b_slug = re.sub(r"[^a-z0-9]+", "-", b_code.lower()).strip("-")[:16]
+            syn_id = f"abat-{p_slug}-{b_slug}"
+            ab_id = _add_ab_item(
+                {
+                    "id": syn_id,
+                    "department_id": resolved_dept_id,
+                    "program_id": prog_id,
+                    "term_id": b.get("term_id") or active_term_id,
+                    "batch_code": b_code,
+                    "name": b_code,
+                    "year": int(b.get("year") or 1),
+                    "semester": int(b.get("semester") or 1),
+                    "academic_year": int(b.get("academic_year") or 2026),
+                }
+            ) or ""
+
         mapped_groups.append(
             {
                 "id": b["id"],
                 "programId": prog_id,
                 "departmentId": resolved_dept_id,
+                "academicBatchId": ab_id,
                 "termId": b.get("term_id") or active_term_id,
-                "batchCode": b.get("batch_code") or (b["code"].split("-")[0] if "-" in b["code"] else b["code"]),
+                "batchCode": b_code,
                 "name": b["name"],
                 "code": b["code"],
                 "year": int(b.get("year") or 1),
@@ -433,9 +513,15 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
                 "academicYear": int(b.get("academic_year") or 2026),
                 "homeRoom": b.get("home_room") or "",
                 "size": int(b.get("student_count") or 60),
+                "enrolledStudentCount": len(section_member_keys.get(str(b["id"]), set())),
                 "sharedCourseIds": safe_json_loads(b.get("shared_course_ids"), []),
             }
         )
+
+    mapped_academic_batches = sorted(
+        mapped_ab_by_id.values(),
+        key=lambda x: (str(x.get("batchCode") or ""), str(x.get("programId") or "")),
+    )
 
     mapped_sections = []
     for s in sessions:
@@ -572,7 +658,6 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
         for a in audit_logs
     ]
 
-    meta = get_institution_meta(client, inst_id)
     inst_active = is_institution_active(client, inst_id, inst_row=inst, meta=meta)
     ob_status = compute_onboarding_status(client, inst_id, inst_row=inst, meta=meta)
 
@@ -604,6 +689,7 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
         "terms": mapped_terms,
         "departments": mapped_depts,
         "programs": mapped_programs,
+        "academicBatches": mapped_academic_batches,
         "rooms": mapped_rooms,
         "courses": mapped_courses,
         "instructors": mapped_instructors,
@@ -1750,6 +1836,7 @@ async def reset_institution_workspace(id: str, request: Request) -> Dict[str, An
         "optimization_poll_traceability",
         "buildings",
         "campuses",
+        "academic_batches",
         "schedule_proposals",
         "audit_logs",
         "import_history",
@@ -1770,6 +1857,7 @@ async def reset_institution_workspace(id: str, request: Request) -> Dict[str, An
         "scheduling_constraints",
         "courses",
         "batches",
+        "academic_batches",
         "instructor_availability",
         "instructor_preferences",
         "instructors",

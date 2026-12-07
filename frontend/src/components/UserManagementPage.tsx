@@ -488,16 +488,40 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
                       </td>
 
                       <td className="py-3.5 px-3 text-[11px] text-[#062b42]/70">
-                        {u.departmentName ? (
-                          <span className="font-semibold text-[#062b42]">{u.departmentName}</span>
-                        ) : u.batchCode ? (
-                          <span className="font-mono-tabular">
-                            Batch {u.batchCode}
-                            {u.section ? ` · Sec ${u.section}` : ''}
-                          </span>
-                        ) : (
-                          <span>Institution-wide</span>
-                        )}
+                        {(() => {
+                          const grp = u.batchId
+                            ? store.studentGroups.find(g => g.id === u.batchId)
+                            : undefined;
+                          const prog = grp?.programId
+                            ? store.programs.find(p => p.id === grp.programId)
+                            : undefined;
+                          const dept =
+                            (prog?.departmentId &&
+                              store.departments.find(d => d.id === prog.departmentId)) ||
+                            (grp?.departmentId &&
+                              store.departments.find(d => d.id === grp.departmentId)) ||
+                            undefined;
+                          const batchCode = grp?.batchCode || u.batchCode;
+                          const secName = u.section || grp?.section;
+                          if (u.departmentName) {
+                            return <span className="font-semibold text-[#062b42]">{u.departmentName}</span>;
+                          }
+                          if (dept || prog || batchCode || secName) {
+                            return (
+                              <span className="font-mono-tabular">
+                                {[
+                                  dept?.code,
+                                  prog?.code,
+                                  batchCode ? `Batch ${batchCode}` : null,
+                                  secName ? `Sec ${secName}` : null
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </span>
+                            );
+                          }
+                          return <span>Institution-wide</span>;
+                        })()}
                       </td>
 
                       <td className="py-3.5 px-3">
@@ -654,18 +678,41 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
           {(newRole === 'br' || newRole === 'student') && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-[#062b42] mb-1">Batch *</label>
+                <label className="block text-xs font-semibold text-[#062b42] mb-1">
+                  Academic Section *
+                </label>
                 <Select
                   value={newBatchId}
-                  onChange={e => setNewBatchId(e.target.value)}
+                  onChange={e => {
+                    const nextId = e.target.value;
+                    setNewBatchId(nextId);
+                    const picked = store.studentGroups.find(g => g.id === nextId);
+                    if (picked?.section) setNewSection(picked.section);
+                  }}
                   required
                 >
-                  <option value="">Select batch...</option>
-                  {store.studentGroups.map(g => (
-                    <option key={g.id} value={g.id}>
-                      {g.code} — {g.name}
-                    </option>
-                  ))}
+                  <option value="">Select section...</option>
+                  {store.studentGroups.map(g => {
+                    const prog = store.programs.find(p => p.id === g.programId);
+                    const dept = store.departments.find(
+                      d => d.id === (prog?.departmentId || g.departmentId)
+                    );
+                    const batchLabel = g.batchCode || g.code.split('-')[0] || '';
+                    const secLabel = g.section || g.code.split('-')[2] || 'A';
+                    const hierarchyLabel = [
+                      dept?.code || g.departmentCode,
+                      prog?.name || prog?.code,
+                      batchLabel ? `Batch ${batchLabel}` : null,
+                      `Section ${secLabel}`
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+                    return (
+                      <option key={g.id} value={g.id}>
+                        {hierarchyLabel || g.name}
+                      </option>
+                    );
+                  })}
                 </Select>
               </div>
               {newRole === 'br' ? (
@@ -809,17 +856,40 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
             {(editRole === 'br' || editRole === 'student') && (
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-[#062b42] mb-1">Batch</label>
+                  <label className="block text-xs font-semibold text-[#062b42] mb-1">
+                    Academic Section
+                  </label>
                   <Select
                     value={editBatchId}
-                    onChange={e => setEditBatchId(e.target.value)}
+                    onChange={e => {
+                      const nextId = e.target.value;
+                      setEditBatchId(nextId);
+                      const picked = store.studentGroups.find(g => g.id === nextId);
+                      if (picked?.section) setEditSection(picked.section);
+                    }}
                   >
                     <option value="">None</option>
-                    {store.studentGroups.map(g => (
-                      <option key={g.id} value={g.id}>
-                        {g.code}
-                      </option>
-                    ))}
+                    {store.studentGroups.map(g => {
+                      const prog = store.programs.find(p => p.id === g.programId);
+                      const dept = store.departments.find(
+                        d => d.id === (prog?.departmentId || g.departmentId)
+                      );
+                      const batchLabel = g.batchCode || g.code.split('-')[0] || '';
+                      const secLabel = g.section || g.code.split('-')[2] || 'A';
+                      const hierarchyLabel = [
+                        dept?.code || g.departmentCode,
+                        prog?.code,
+                        batchLabel,
+                        `Sec ${secLabel}`
+                      ]
+                        .filter(Boolean)
+                        .join(' · ');
+                      return (
+                        <option key={g.id} value={g.id}>
+                          {hierarchyLabel || g.code}
+                        </option>
+                      );
+                    })}
                   </Select>
                 </div>
                 <div>

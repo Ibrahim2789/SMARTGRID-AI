@@ -20,10 +20,14 @@ import {
   Instructor,
   StudentGroup,
   Department,
+  Program,
+  AcademicBatch,
+  DegreeLevel,
   DayOfWeek,
   RoomType,
   StaffRole,
-  computeAcademicScheduleConfig
+  computeAcademicScheduleConfig,
+  getEffectiveSlotDisplayForDay
 } from '../types/institutional';
 import {
   Check,
@@ -35,7 +39,6 @@ import {
   ArrowLeft,
   Layers,
   BookOpen,
-  Sliders,
   Clock,
   Calendar,
   Users,
@@ -58,8 +61,7 @@ import {
   Pagination,
   SearchInput,
   SegmentedTabs,
-  Select,
-  Switch
+  Select
 } from './ui';
 import {
   AuthenticatedVotingUser,
@@ -67,6 +69,12 @@ import {
   createDepartmentBackend,
   updateDepartmentBackend,
   deleteDepartmentBackend,
+  createProgramBackend,
+  updateProgramBackend,
+  deleteProgramBackend,
+  createAcademicBatchBackend,
+  updateAcademicBatchBackend,
+  deleteAcademicBatchBackend,
   createClassroomBackend,
   updateClassroomBackend,
   deleteClassroomBackend,
@@ -83,11 +91,6 @@ import {
   createSectionBackend,
   deleteSectionBackend,
   autoGenerateSectionsBackend,
-  updateConstraintBackend,
-  saveStudentPreferenceBackend,
-  saveInstructorPreferenceBackend,
-  fetchStudentPreferencesBackend,
-  fetchInstructorPreferencesBackend,
   fetchStudentsBackend,
   BackendStudentDirectoryDTO
 } from '../services/votingApi';
@@ -113,17 +116,20 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
   const authorizedDeptId = getAuthorizedDepartmentId(currentUser);
   const authorizedDept = store.departments.find(d => d.id === authorizedDeptId);
   const authorizedDeptCode = authorizedDept?.code || '';
-  const [activeStep, setActiveStep] = useState(() =>
-    isDeptAdmin && (initialStep === 0 || initialStep === 1) ? 2 : initialStep
-  );
+  const normalizeStepForRole = (rawStep: number) => {
+    const cleanStep = rawStep === 6 ? 3 : rawStep;
+    return isDeptAdmin && (cleanStep === 0 || cleanStep === 1) ? 2 : cleanStep;
+  };
+  const [activeStep, setActiveStep] = useState(() => normalizeStepForRole(initialStep));
 
   useEffect(() => {
-    setActiveStep(isDeptAdmin && (initialStep === 0 || initialStep === 1) ? 2 : initialStep);
+    setActiveStep(normalizeStepForRole(initialStep));
   }, [initialStep, isDeptAdmin]);
 
   const selectStep = (idx: number) => {
-    setActiveStep(idx);
-    onStepChange?.(idx);
+    const cleanIdx = idx === 6 ? 3 : idx;
+    setActiveStep(cleanIdx);
+    onStepChange?.(cleanIdx);
     setSideDrawerOpen(false);
     setExpandedRowId(null);
   };
@@ -136,12 +142,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
   // Instructor modal availability state
   const [selectedInstructorForGrid, setSelectedInstructorForGrid] = useState<Instructor | null>(null);
 
-  // My Preferences local interactive state
-  const [preferredTiming, setPreferredTiming] = useState<'morning' | 'midday' | 'afternoon'>('morning');
-  const [unavailableDays, setUnavailableDays] = useState<DayOfWeek[]>([]);
-  const [breakDurationMins, setBreakDurationMins] = useState<number>(60);
-  const [maxConsecutiveClasses, setMaxConsecutiveClasses] = useState<number>(3);
-  const [maxDailyWorkloadHours, setMaxDailyWorkloadHours] = useState<number>(6);
+  // Inspect Batch Sections Modal state
+  const [inspectingBatch, setInspectingBatch] = useState<AcademicBatch | null>(null);
 
   // Registered Students directory from GET /api/students
   const [registeredStudents, setRegisteredStudents] = useState<BackendStudentDirectoryDTO[]>([]);
@@ -149,7 +151,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
 
   useEffect(() => {
     if (!currentUser?.token) return;
-    if (activeStep === 4) {
+    if (activeStep === 4 || activeStep === 8) {
       let cancelled = false;
       setLoadingStudents(true);
       const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
@@ -167,58 +169,20 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         cancelled = true;
       };
     }
-    if (activeStep === 6) {
-      let cancelled = false;
-      const role = String(currentUser.role || '').toLowerCase();
-      if (role === 'faculty' || role === 'instructor') {
-        fetchInstructorPreferencesBackend(currentUser)
-          .then(rows => {
-            if (cancelled || rows.length === 0) return;
-            const pref = rows[0];
-            if (Array.isArray(pref.preferred_days)) {
-              const allDays: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
-              setUnavailableDays(allDays.filter(d => !pref.preferred_days.includes(d)));
-            }
-            if (typeof pref.avoid_back_to_back_more_than === 'number') {
-              setMaxConsecutiveClasses(pref.avoid_back_to_back_more_than);
-            }
-          })
-          .catch(() => {});
-      } else {
-        fetchStudentPreferencesBackend(currentUser)
-          .then(rows => {
-            if (cancelled || rows.length === 0) return;
-            const mine = rows.find(r => r.user_id === currentUser.id) || rows[0];
-            const uiPrefs = (mine as unknown as { uiPreferences?: Record<string, unknown> }).uiPreferences;
-            const win = (uiPrefs?.preferredTiming as string) || mine.preferred_time_window;
-            if (win === 'morning' || win === 'midday' || win === 'afternoon') {
-              setPreferredTiming(win);
-            }
-            if (Array.isArray(uiPrefs?.unavailableDays)) {
-              setUnavailableDays(uiPrefs.unavailableDays as DayOfWeek[]);
-            } else if (mine.preferred_free_day) {
-              setUnavailableDays([mine.preferred_free_day as DayOfWeek]);
-            }
-            if (typeof mine.max_acceptable_gap_minutes === 'number') {
-              setBreakDurationMins(mine.max_acceptable_gap_minutes);
-            }
-            if (typeof mine.max_daily_lectures === 'number') {
-              setMaxDailyWorkloadHours(mine.max_daily_lectures);
-            }
-            if (typeof uiPrefs?.maxConsecutiveClasses === 'number') {
-              setMaxConsecutiveClasses(uiPrefs.maxConsecutiveClasses);
-            }
-          })
-          .catch(() => {});
-      }
-      return () => {
-        cancelled = true;
-      };
-    }
   }, [activeStep, currentUser, store.institutionProfile?.id]);
 
   // Search, Filter & Sort states per step
   const [deptSearch, setDeptSearch] = useState('');
+  const [progSearch, setProgSearch] = useState('');
+  const [progDeptFilter, setProgDeptFilter] = useState<string>(() =>
+    isDeptAdmin && authorizedDeptId ? authorizedDeptId : 'ALL'
+  );
+  const [batchSearch, setBatchSearch] = useState('');
+  const [batchDeptFilter, setBatchDeptFilter] = useState<string>(() =>
+    isDeptAdmin && authorizedDeptId ? authorizedDeptId : 'ALL'
+  );
+  const [batchProgFilter, setBatchProgFilter] = useState<string>('ALL');
+
   const [roomSearch, setRoomSearch] = useState('');
   const [roomTypeFilter, setRoomTypeFilter] = useState<'ALL' | RoomType>('ALL');
   const [roomSortKey, setRoomSortKey] = useState<'code' | 'building' | 'capacity' | 'type'>('code');
@@ -243,8 +207,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
 
   const [groupSearch, setGroupSearch] = useState('');
   const [groupBatchFilter, setGroupBatchFilter] = useState<string>('ALL');
+  const [groupProgFilter, setGroupProgFilter] = useState<string>('ALL');
   const [groupDeptFilter, setGroupDeptFilter] = useState<string>(() =>
-    isDeptAdmin ? (authorizedDeptCode || authorizedDeptId || 'ALL') : 'ALL'
+    isDeptAdmin && authorizedDeptId ? authorizedDeptId : 'ALL'
   );
   const [groupYearFilter, setGroupYearFilter] = useState<string>('ALL');
   const [groupSortKey, setGroupSortKey] = useState<'code' | 'dept' | 'semester' | 'size'>('code');
@@ -254,16 +219,19 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     if (isDeptAdmin && authorizedDeptId) {
       if (courseDeptFilter !== authorizedDeptId) setCourseDeptFilter(authorizedDeptId);
       if (instDeptFilter !== authorizedDeptId) setInstDeptFilter(authorizedDeptId);
-      const targetGroupFilter = authorizedDeptCode || authorizedDeptId;
-      if (groupDeptFilter !== targetGroupFilter) setGroupDeptFilter(targetGroupFilter);
+      if (progDeptFilter !== authorizedDeptId) setProgDeptFilter(authorizedDeptId);
+      if (batchDeptFilter !== authorizedDeptId) setBatchDeptFilter(authorizedDeptId);
+      if (groupDeptFilter !== authorizedDeptId) setGroupDeptFilter(authorizedDeptId);
     }
-  }, [isDeptAdmin, authorizedDeptId, authorizedDeptCode, courseDeptFilter, instDeptFilter, groupDeptFilter]);
+  }, [isDeptAdmin, authorizedDeptId, courseDeptFilter, instDeptFilter, progDeptFilter, batchDeptFilter, groupDeptFilter]);
 
   const [sectionSearch, setSectionSearch] = useState('');
   const [sectionTypeFilter, setSectionTypeFilter] = useState<'ALL' | 'Lecture' | 'Lab'>('ALL');
 
   // Pagination states
   const PAGE_SIZE = 15;
+  const [progPage, setProgPage] = useState(1);
+  const [batchPage, setBatchPage] = useState(1);
   const [roomPage, setRoomPage] = useState(1);
   const [coursePage, setCoursePage] = useState(1);
   const [instructorPage, setInstructorPage] = useState(1);
@@ -317,13 +285,33 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     maxWeeklyHours: 12
   });
 
+  const [progForm, setProgForm] = useState({
+    departmentId: (isDeptAdmin && authorizedDeptId) || store.departments[0]?.id || '',
+    code: '',
+    name: '',
+    degreeLevel: 'Undergraduate' as DegreeLevel,
+    totalSemesters: 8
+  });
+
+  const [batchForm, setBatchForm] = useState({
+    departmentId: (isDeptAdmin && authorizedDeptId) || store.departments[0]?.id || '',
+    programId: store.programs[0]?.id || '',
+    batchCode: '2K25',
+    name: '',
+    year: 1,
+    semester: 1
+  });
+
   const [groupForm, setGroupForm] = useState({
     name: '',
     code: '',
-    batchCode: '2K24',
+    departmentId: (isDeptAdmin && authorizedDeptId) || store.departments[0]?.id || '',
+    programId: store.programs[0]?.id || '',
+    academicBatchId: '',
+    batchCode: '2K25',
     departmentCode: store.departments[0]?.code || 'BSCS',
     section: 'A',
-    sectionsInput: 'A, B, C',
+    sectionsInput: 'A, B',
     semester: 1,
     year: 1,
     size: 40,
@@ -342,7 +330,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
   const [isMutating, setIsMutating] = useState(false);
   const [isAutoGeneratingSections, setIsAutoGeneratingSections] = useState(false);
   const [isAddingSection, setIsAddingSection] = useState(false);
-  const [isSavingPreferences, setIsSavingPreferences] = useState(false);
   const [deletingEntityId, setDeletingEntityId] = useState<string | null>(null);
   const [isSavingAvailability, setIsSavingAvailability] = useState(false);
 
@@ -374,40 +361,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     const targetUniId = uniId || store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
     const workspace = await fetchInstitutionWorkspace(authUser, targetUniId);
     institutionalStore.hydrateFromWorkspacePayload(targetUniId, workspace, authUser.id);
-  };
-
-  const constraintSaveTimerRef = React.useRef<Record<string, number>>({});
-
-  const handleConstraintWeightChange = (ruleId: string, nextWeight: number) => {
-    institutionalStore.updateConstraintWeight(ruleId, nextWeight);
-    const authUser = currentUser?.token ? currentUser : null;
-    if (!authUser) return;
-    if (constraintSaveTimerRef.current[ruleId]) {
-      window.clearTimeout(constraintSaveTimerRef.current[ruleId]);
-    }
-    constraintSaveTimerRef.current[ruleId] = window.setTimeout(() => {
-      void updateConstraintBackend(authUser, ruleId, { weight: nextWeight })
-        .then(() => syncWorkspaceFromSupabase(authUser))
-        .catch(err => {
-          showError(err instanceof Error ? err.message : 'Unable to save constraint weight to Supabase.');
-        });
-    }, 300);
-  };
-
-  const handleConstraintToggle = async (ruleId: string, nextEnabled: boolean) => {
-    const authUser = requireAuthUser();
-    if (!authUser) return;
-    institutionalStore.toggleConstraint(ruleId, nextEnabled);
-    try {
-      await updateConstraintBackend(authUser, ruleId, {
-        enabled: nextEnabled,
-        isEnabled: nextEnabled
-      });
-      await syncWorkspaceFromSupabase(authUser);
-    } catch (err) {
-      institutionalStore.toggleConstraint(ruleId, !nextEnabled);
-      showError(err instanceof Error ? err.message : 'Unable to update constraint status in Supabase.');
-    }
   };
 
   const renderPagination = (currentPage: number, totalItems: number, setPage: (p: number) => void) => {
@@ -448,28 +401,22 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       isDone: store.courses.length > 0
     },
     {
-      title: 'Faculty & Availability',
+      title: 'Instructors & Availability',
       subtitle: `${store.instructors.length} instructors`,
       icon: Users,
       isDone: store.instructors.length > 0
     },
     {
-      title: 'Student Cohorts',
-      subtitle: `${store.studentGroups.length} cohorts`,
+      title: 'Sections',
+      subtitle: `${store.studentGroups.length} sections`,
       icon: Layers,
       isDone: store.studentGroups.length > 0
     },
     {
       title: 'Course Sections',
-      subtitle: `${store.sections.length} sections`,
+      subtitle: `${store.sections.length} offerings`,
       icon: Calendar,
       isDone: store.sections.length > 0
-    },
-    {
-      title: 'My Preferences',
-      subtitle: `${store.constraints.filter(c => c.enabled).length} active rules`,
-      icon: Sliders,
-      isDone: store.constraints.length > 0
     }
   ];
 
@@ -919,20 +866,195 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     }
   };
 
-  // --- Step 4: Student Group Actions (Batch -> Field -> Sections A, B, C) ---
+  // --- Step 7: Fields / Programs Actions ---
+  const handleOpenAddProgram = (prog?: Program) => {
+    setValidationError(null);
+    const defaultDeptId =
+      (isDeptAdmin && authorizedDeptId) ||
+      (progDeptFilter !== 'ALL' ? progDeptFilter : store.departments[0]?.id) ||
+      '';
+    if (prog) {
+      setEditingItem(prog);
+      setProgForm({
+        departmentId: prog.departmentId || defaultDeptId,
+        code: prog.code || '',
+        name: prog.name || '',
+        degreeLevel: prog.degreeLevel || 'Undergraduate',
+        totalSemesters: prog.totalSemesters || 8
+      });
+    } else {
+      setEditingItem(null);
+      setProgForm({
+        departmentId: defaultDeptId,
+        code: '',
+        name: '',
+        degreeLevel: 'Undergraduate',
+        totalSemesters: 8
+      });
+    }
+    setSideDrawerOpen(true);
+  };
+
+  const handleSaveProgram = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!progForm.departmentId || !progForm.code.trim() || !progForm.name.trim()) {
+      setValidationError('Department, field/program code, and name are required.');
+      return;
+    }
+    const authUser = requireAuthUser();
+    if (!authUser) return;
+    const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
+    const cleanCode = progForm.code.trim().toUpperCase();
+    const cleanName = progForm.name.trim();
+
+    setIsMutating(true);
+    try {
+      if (editingItem) {
+        await updateProgramBackend(authUser, editingItem.id, {
+          departmentId: progForm.departmentId,
+          code: cleanCode,
+          name: cleanName,
+          degreeLevel: progForm.degreeLevel,
+          totalSemesters: Number(progForm.totalSemesters) || 8
+        });
+        await syncWorkspaceFromSupabase(authUser, uniId);
+        showToast(`Updated field/program ${cleanCode} — ${cleanName}.`);
+      } else {
+        await createProgramBackend(authUser, {
+          universityId: uniId,
+          departmentId: progForm.departmentId,
+          code: cleanCode,
+          name: cleanName,
+          degreeLevel: progForm.degreeLevel,
+          totalSemesters: Number(progForm.totalSemesters) || 8
+        });
+        await syncWorkspaceFromSupabase(authUser, uniId);
+        showToast(`Added field/program ${cleanCode} — ${cleanName}.`);
+      }
+      setSideDrawerOpen(false);
+    } catch (err) {
+      setValidationError(err instanceof Error ? err.message : 'Unable to save field/program.');
+    } finally {
+      setIsMutating(false);
+    }
+  };
+
+  // --- Step 8: Academic Batches Actions ---
+  const handleOpenAddAcademicBatch = (batch?: AcademicBatch) => {
+    setValidationError(null);
+    const defaultDeptId =
+      (isDeptAdmin && authorizedDeptId) ||
+      (batchDeptFilter !== 'ALL' ? batchDeptFilter : store.departments[0]?.id) ||
+      '';
+    const matchingProgs = store.programs.filter(p => !defaultDeptId || p.departmentId === defaultDeptId);
+    const defaultProgId =
+      (batchProgFilter !== 'ALL' ? batchProgFilter : matchingProgs[0]?.id || store.programs[0]?.id) || '';
+
+    if (batch) {
+      setEditingItem(batch);
+      setBatchForm({
+        departmentId: batch.departmentId || defaultDeptId,
+        programId: batch.programId || defaultProgId,
+        batchCode: batch.batchCode || '',
+        name: batch.name || '',
+        year: Number(batch.year || 1),
+        semester: Number(batch.semester || 1)
+      });
+    } else {
+      setEditingItem(null);
+      setBatchForm({
+        departmentId: defaultDeptId,
+        programId: defaultProgId,
+        batchCode: '2K25',
+        name: '',
+        year: 1,
+        semester: 1
+      });
+    }
+    setSideDrawerOpen(true);
+  };
+
+  const handleSaveAcademicBatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanCode = batchForm.batchCode.trim().toUpperCase();
+    if (!batchForm.departmentId || !batchForm.programId || !cleanCode) {
+      setValidationError('Department, Field/Program, and Batch code (e.g. 2K25) are required.');
+      return;
+    }
+    const authUser = requireAuthUser();
+    if (!authUser) return;
+    const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
+    const prog = store.programs.find(p => p.id === batchForm.programId);
+    const cleanName =
+      batchForm.name.trim() || `Batch ${cleanCode}${prog ? ` — ${prog.name}` : ''}`;
+
+    setIsMutating(true);
+    try {
+      if (editingItem) {
+        await updateAcademicBatchBackend(authUser, editingItem.id, {
+          departmentId: batchForm.departmentId,
+          programId: batchForm.programId,
+          termId: activeTerm?.id,
+          batchCode: cleanCode,
+          name: cleanName,
+          year: Number(batchForm.year) || 1,
+          semester: Number(batchForm.semester) || 1
+        });
+        await syncWorkspaceFromSupabase(authUser, uniId);
+        showToast(`Updated batch ${cleanCode}.`);
+      } else {
+        await createAcademicBatchBackend(authUser, {
+          universityId: uniId,
+          departmentId: batchForm.departmentId,
+          programId: batchForm.programId,
+          termId: activeTerm?.id,
+          batchCode: cleanCode,
+          name: cleanName,
+          year: Number(batchForm.year) || 1,
+          semester: Number(batchForm.semester) || 1
+        });
+        await syncWorkspaceFromSupabase(authUser, uniId);
+        showToast(`Created batch ${cleanCode} under ${prog?.code || 'selected field'}.`);
+      }
+      setSideDrawerOpen(false);
+    } catch (err) {
+      setValidationError(err instanceof Error ? err.message : 'Unable to save batch.');
+    } finally {
+      setIsMutating(false);
+    }
+  };
+
+  // --- Step 4: Section Management Actions (Department -> Field/Program -> Batch -> Section) ---
   const handleOpenAddGroup = (grp?: StudentGroup) => {
     setValidationError(null);
+    const allBatches = store.academicBatches || [];
     if (grp) {
       setEditingItem(grp);
       const parts = grp.code.split('-');
-      const batch = grp.batchCode || parts[0] || `2K${26 - Math.max(0, grp.year - 1)}`;
-      const deptCode = grp.departmentCode || parts[1] || store.departments[0]?.code || 'BSCS';
-      const sec = grp.section || parts[2] || 'A';
+      const matchedBatch =
+        (grp.academicBatchId ? allBatches.find(b => b.id === grp.academicBatchId) : undefined) ||
+        allBatches.find(
+          b =>
+            b.programId === grp.programId &&
+            b.batchCode.toUpperCase() === (grp.batchCode || parts[0] || '').toUpperCase()
+        );
+      const prog =
+        store.programs.find(p => p.id === (grp.programId || matchedBatch?.programId)) ||
+        store.programs[0];
+      const dept =
+        store.departments.find(
+          d => d.id === (grp.departmentId || matchedBatch?.departmentId || prog?.departmentId)
+        ) || store.departments[0];
+      const batch = grp.batchCode || matchedBatch?.batchCode || parts[0] || '2K25';
+      const sec = grp.section || parts[parts.length - 1] || 'A';
       setGroupForm({
         name: grp.name,
         code: grp.code,
+        departmentId: dept?.id || '',
+        programId: prog?.id || '',
+        academicBatchId: matchedBatch?.id || '',
         batchCode: batch,
-        departmentCode: deptCode,
+        departmentCode: prog?.code || dept?.code || grp.departmentCode || 'ACAD',
         section: sec,
         sectionsInput: sec,
         semester: grp.semester || grp.year * 2 - 1 || 1,
@@ -942,15 +1064,37 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       });
     } else {
       setEditingItem(null);
+      const pickedDeptId =
+        (isDeptAdmin && authorizedDeptId) ||
+        (groupDeptFilter !== 'ALL' ? groupDeptFilter : store.departments[0]?.id) ||
+        '';
+      const deptProgs = store.programs.filter(p => !pickedDeptId || p.departmentId === pickedDeptId);
+      const pickedProgId =
+        (groupProgFilter !== 'ALL' && deptProgs.some(p => p.id === groupProgFilter)
+          ? groupProgFilter
+          : deptProgs[0]?.id || store.programs[0]?.id) || '';
+      const progBatches = allBatches.filter(b => !pickedProgId || b.programId === pickedProgId);
+      const pickedBatch =
+        (groupBatchFilter !== 'ALL'
+          ? progBatches.find(
+              b => b.id === groupBatchFilter || b.batchCode.toUpperCase() === groupBatchFilter.toUpperCase()
+            )
+          : undefined) || progBatches[0];
+      const pickedProg = store.programs.find(p => p.id === (pickedBatch?.programId || pickedProgId));
+      const pickedDept = store.departments.find(d => d.id === (pickedBatch?.departmentId || pickedDeptId));
+
       setGroupForm({
         name: '',
         code: '',
-        batchCode: '2K24',
-        departmentCode: (isDeptAdmin && authorizedDeptCode) || store.departments[0]?.code || 'BSCS',
+        departmentId: pickedDept?.id || '',
+        programId: pickedProg?.id || '',
+        academicBatchId: pickedBatch?.id || '',
+        batchCode: pickedBatch?.batchCode || '2K25',
+        departmentCode: pickedProg?.code || pickedDept?.code || 'ACAD',
         section: 'A',
-        sectionsInput: 'A, B, C',
-        semester: 1,
-        year: 1,
+        sectionsInput: 'A, B',
+        semester: pickedBatch?.semester || 1,
+        year: pickedBatch?.year || 1,
         size: 40,
         sharedCourseIds: []
       });
@@ -963,27 +1107,47 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     const authUser = requireAuthUser();
     if (!authUser) return;
 
-    const cleanBatch = groupForm.batchCode.trim().toUpperCase();
-    const cleanDept = groupForm.departmentCode.trim().toUpperCase();
+    const allBatches = store.academicBatches || [];
+    const selectedBatchObj = groupForm.academicBatchId
+      ? allBatches.find(b => b.id === groupForm.academicBatchId)
+      : undefined;
+    const selectedProgObj =
+      store.programs.find(p => p.id === (selectedBatchObj?.programId || groupForm.programId)) || undefined;
+    const selectedDeptObj =
+      store.departments.find(
+        d => d.id === (selectedBatchObj?.departmentId || selectedProgObj?.departmentId || groupForm.departmentId)
+      ) || undefined;
+
+    const cleanBatch = (selectedBatchObj?.batchCode || groupForm.batchCode).trim().toUpperCase();
+    const cleanFieldCode = (
+      selectedProgObj?.code ||
+      selectedDeptObj?.code ||
+      groupForm.departmentCode
+    )
+      .trim()
+      .toUpperCase();
     const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
 
     if (editingItem) {
       const cleanSection = groupForm.section.trim().toUpperCase() || 'A';
       const cleanCode =
         groupForm.code.trim().toUpperCase() ||
-        [cleanBatch, cleanDept, cleanSection].filter(Boolean).join('-');
+        [cleanBatch, cleanFieldCode, cleanSection].filter(Boolean).join('-');
       if (!cleanCode) {
-        setValidationError('Batch and section code are required.');
+        setValidationError('Batch and section name are required.');
         return;
       }
-      const cleanName = groupForm.name.trim() || `${cleanBatch} ${cleanDept} Section ${cleanSection}`.trim();
+      const cleanName = groupForm.name.trim() || `Section ${cleanSection}`;
       setIsMutating(true);
       try {
         await updateBatchBackend(authUser, editingItem.id, {
           code: cleanCode,
           name: cleanName,
-          batchCode: cleanBatch || cleanCode.split('-')[0],
-          departmentCode: cleanDept,
+          departmentId: selectedDeptObj?.id || groupForm.departmentId || undefined,
+          programId: selectedProgObj?.id || groupForm.programId || undefined,
+          academicBatchId: selectedBatchObj?.id || groupForm.academicBatchId || undefined,
+          batchCode: cleanBatch,
+          departmentCode: selectedDeptObj?.code || cleanFieldCode,
           section: cleanSection,
           semester: Number(groupForm.semester),
           year: Number(groupForm.year),
@@ -992,18 +1156,18 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           sharedCourseIds: groupForm.sharedCourseIds
         });
         await syncWorkspaceFromSupabase(authUser, uniId);
-        showToast(`Updated section ${cleanCode} in Supabase.`);
+        showToast(`Updated Section ${cleanSection} (${cleanCode}) in Supabase.`);
         setSideDrawerOpen(false);
       } catch (err) {
-        setValidationError(err instanceof Error ? err.message : 'Unable to update batch section in Supabase.');
+        setValidationError(err instanceof Error ? err.message : 'Unable to update section.');
       } finally {
         setIsMutating(false);
       }
       return;
     }
 
-    if (!cleanBatch || !cleanDept) {
-      setValidationError('Batch (e.g. 2K24) and Field / Department (e.g. BSCS) are required.');
+    if (!cleanBatch || (!selectedDeptObj && !cleanFieldCode)) {
+      setValidationError('Select Department, Field / Program, and Batch first.');
       return;
     }
 
@@ -1016,43 +1180,39 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       )
     );
     const sectionsToCreate = parsedSections.length > 0 ? parsedSections : ['A'];
-
-    const matchedDept = store.departments.find(d => d.code.toUpperCase() === cleanDept);
-    const matchedProg = matchedDept
-      ? store.programs.find(p => p.departmentId === matchedDept.id)
-      : undefined;
     const existingCodes = new Set(store.studentGroups.map(g => g.code.toUpperCase()));
 
-    const toCreate = sectionsToCreate
-      .map(sec => `${cleanBatch}-${cleanDept}-${sec}`)
-      .filter(code => !existingCodes.has(code));
+    const toCreate = sectionsToCreate.filter(
+      sec => !existingCodes.has(`${cleanBatch}-${cleanFieldCode}-${sec}`)
+    );
 
     if (toCreate.length === 0) {
-      setValidationError(`All requested sections for ${cleanBatch}-${cleanDept} already exist.`);
+      setValidationError(`All requested sections for ${cleanBatch} (${cleanFieldCode}) already exist.`);
       return;
     }
 
     setIsMutating(true);
-    const createdCodes: string[] = [];
+    const createdLabels: string[] = [];
     try {
-      for (const sec of sectionsToCreate) {
-        const fullCode = `${cleanBatch}-${cleanDept}-${sec}`;
-        if (existingCodes.has(fullCode)) continue;
+      for (const sec of toCreate) {
+        const fullCode = `${cleanBatch}-${cleanFieldCode}-${sec}`;
         existingCodes.add(fullCode);
         const cleanName = groupForm.name.trim()
-          ? sectionsToCreate.length > 1
-            ? `${groupForm.name.trim()} · Section ${sec}`
+          ? toCreate.length > 1
+            ? `${groupForm.name.trim()} — Section ${sec}`
             : groupForm.name.trim()
-          : `${cleanBatch} ${cleanDept} Section ${sec}`;
+          : `Section ${sec}`;
 
         await createBatchCatalogBackend(authUser, {
           universityId: uniId,
           code: fullCode,
           name: cleanName,
-          programId: matchedProg?.id,
+          departmentId: selectedDeptObj?.id || groupForm.departmentId || undefined,
+          programId: selectedProgObj?.id || groupForm.programId || undefined,
+          academicBatchId: selectedBatchObj?.id || groupForm.academicBatchId || undefined,
           termId: activeTerm?.id,
           batchCode: cleanBatch,
-          departmentCode: cleanDept,
+          departmentCode: selectedDeptObj?.code || cleanFieldCode,
           section: sec,
           year: Number(groupForm.year),
           semester: Number(groupForm.semester),
@@ -1060,16 +1220,16 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           studentCount: Number(groupForm.size),
           sharedCourseIds: groupForm.sharedCourseIds
         });
-        createdCodes.push(fullCode);
+        createdLabels.push(`Section ${sec}`);
       }
 
       await syncWorkspaceFromSupabase(authUser, uniId);
       showToast(
-        `Created ${createdCodes.length} independent section${createdCodes.length > 1 ? 's' : ''} in Supabase: ${createdCodes.join(', ')}.`
+        `Created ${createdLabels.length} section${createdLabels.length > 1 ? 's' : ''} under ${cleanBatch}: ${createdLabels.join(', ')}.`
       );
       setSideDrawerOpen(false);
     } catch (err) {
-      setValidationError(err instanceof Error ? err.message : 'Unable to save student sections to Supabase.');
+      setValidationError(err instanceof Error ? err.message : 'Unable to save sections.');
     } finally {
       setIsMutating(false);
     }
@@ -1254,62 +1414,159 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     instSortAsc
   ]);
 
-  const availableBatchCodes = useMemo(() => {
-    const set = new Set<string>();
-    store.studentGroups.forEach(g => {
-      const batch = (g.batchCode || g.code.split('-')[0] || '').trim().toUpperCase();
-      if (batch) set.add(batch);
-    });
-    return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [store.studentGroups]);
+  const resolveSectionHierarchy = (grp: StudentGroup) => {
+    const allBatches = store.academicBatches || [];
+    const parts = String(grp.code || '').split('-');
+    const matchedBatch =
+      (grp.academicBatchId ? allBatches.find(b => b.id === grp.academicBatchId) : undefined) ||
+      allBatches.find(
+        b =>
+          b.programId === grp.programId &&
+          b.batchCode.toUpperCase() === (grp.batchCode || parts[0] || '').toUpperCase()
+      );
+    const prog = store.programs.find(p => p.id === (grp.programId || matchedBatch?.programId));
+    const dept =
+      store.departments.find(
+        d => d.id === (grp.departmentId || matchedBatch?.departmentId || prog?.departmentId)
+      ) ||
+      store.departments.find(
+        d => d.code.toUpperCase() === String(grp.departmentCode || '').toUpperCase()
+      );
+    const batchCode = (matchedBatch?.batchCode || grp.batchCode || parts[0] || '').toUpperCase();
+    const sectionName = (grp.section || parts[parts.length - 1] || 'A').toUpperCase();
+    const enrolledFromDirectory = registeredStudents.filter(st => st.batch_id === grp.id).length;
+    const enrolledCount =
+      typeof grp.enrolledStudentCount === 'number' && grp.enrolledStudentCount > 0
+        ? grp.enrolledStudentCount
+        : enrolledFromDirectory;
+
+    return {
+      dept,
+      prog,
+      batch: matchedBatch,
+      batchCode,
+      sectionName,
+      enrolledCount
+    };
+  };
+
+  const filteredPrograms = useMemo(() => {
+    const q = progSearch.trim().toLowerCase();
+    return store.programs
+      .filter(p => {
+        if (isDeptAdmin && authorizedDeptId && p.departmentId !== authorizedDeptId) return false;
+        if (progDeptFilter !== 'ALL' && p.departmentId !== progDeptFilter) return false;
+        if (!q) return true;
+        const dept = store.departments.find(d => d.id === p.departmentId);
+        return (
+          p.code.toLowerCase().includes(q) ||
+          p.name.toLowerCase().includes(q) ||
+          (dept?.code || '').toLowerCase().includes(q) ||
+          (dept?.name || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => a.code.localeCompare(b.code));
+  }, [store.programs, store.departments, progSearch, progDeptFilter, isDeptAdmin, authorizedDeptId]);
+
+  const filteredAcademicBatches = useMemo(() => {
+    const q = batchSearch.trim().toLowerCase();
+    const list = store.academicBatches || [];
+    return list
+      .filter(b => {
+        const prog = store.programs.find(p => p.id === b.programId);
+        const effDeptId = b.departmentId || prog?.departmentId || '';
+        if (isDeptAdmin && authorizedDeptId && effDeptId !== authorizedDeptId) return false;
+        if (batchDeptFilter !== 'ALL' && effDeptId !== batchDeptFilter) return false;
+        if (batchProgFilter !== 'ALL' && b.programId !== batchProgFilter) return false;
+        if (!q) return true;
+        const dept = store.departments.find(d => d.id === effDeptId);
+        return (
+          b.batchCode.toLowerCase().includes(q) ||
+          b.name.toLowerCase().includes(q) ||
+          (prog?.code || '').toLowerCase().includes(q) ||
+          (prog?.name || '').toLowerCase().includes(q) ||
+          (dept?.code || '').toLowerCase().includes(q) ||
+          (dept?.name || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => b.batchCode.localeCompare(a.batchCode));
+  }, [
+    store.academicBatches,
+    store.programs,
+    store.departments,
+    batchSearch,
+    batchDeptFilter,
+    batchProgFilter,
+    isDeptAdmin,
+    authorizedDeptId
+  ]);
 
   const filteredGroups = useMemo(() => {
     const q = groupSearch.trim().toLowerCase();
     const list = store.studentGroups.filter(g => {
-      const prog = store.programs.find(p => p.id === g.programId);
-      const dept = store.departments.find(d => d.id === prog?.departmentId);
-      const parts = g.code.split('-');
-      const batchCode = (g.batchCode || parts[0] || '').toUpperCase();
-      const deptCode = g.departmentCode || dept?.code || parts[1] || 'ACAD';
-      const secCode = (g.section || parts[2] || '').toUpperCase();
-      if (groupBatchFilter !== 'ALL' && batchCode !== groupBatchFilter) return false;
-      if (groupDeptFilter !== 'ALL' && deptCode !== groupDeptFilter && dept?.id !== groupDeptFilter) {
+      const h = resolveSectionHierarchy(g);
+      if (isDeptAdmin && authorizedDeptId) {
+        if (h.dept?.id && h.dept.id !== authorizedDeptId) return false;
+        if (!h.dept?.id && !doesGroupMatchDepartment(g, authorizedDeptId, store.programs, store.departments, store.academicBatches || [])) {
+          return false;
+        }
+      }
+      if (groupDeptFilter !== 'ALL') {
+        if (h.dept?.id !== groupDeptFilter && h.dept?.code !== groupDeptFilter && g.departmentCode !== groupDeptFilter) {
+          return false;
+        }
+      }
+      if (groupProgFilter !== 'ALL' && h.prog?.id !== groupProgFilter && g.programId !== groupProgFilter) {
         return false;
+      }
+      if (groupBatchFilter !== 'ALL') {
+        const matchesBatchId = h.batch?.id === groupBatchFilter || g.academicBatchId === groupBatchFilter;
+        const matchesBatchCode = h.batchCode === groupBatchFilter.toUpperCase();
+        if (!matchesBatchId && !matchesBatchCode) return false;
       }
       if (groupYearFilter !== 'ALL' && String(g.year) !== groupYearFilter) return false;
       if (!q) return true;
       return (
         g.code.toLowerCase().includes(q) ||
         g.name.toLowerCase().includes(q) ||
-        batchCode.toLowerCase().includes(q) ||
-        secCode.toLowerCase().includes(q) ||
-        deptCode.toLowerCase().includes(q)
+        h.batchCode.toLowerCase().includes(q) ||
+        h.sectionName.toLowerCase().includes(q) ||
+        (h.prog?.name || '').toLowerCase().includes(q) ||
+        (h.prog?.code || '').toLowerCase().includes(q) ||
+        (h.dept?.name || '').toLowerCase().includes(q) ||
+        (h.dept?.code || '').toLowerCase().includes(q)
       );
     });
     return [...list].sort((a, b) => {
+      const hA = resolveSectionHierarchy(a);
+      const hB = resolveSectionHierarchy(b);
       let cmp = 0;
-      if (groupSortKey === 'code') cmp = a.code.localeCompare(b.code);
-      else if (groupSortKey === 'dept') {
-        const dA = a.departmentCode || a.code.split('-')[1] || '';
-        const dB = b.departmentCode || b.code.split('-')[1] || '';
-        cmp = dA.localeCompare(dB);
+      if (groupSortKey === 'code') {
+        cmp = `${hA.batchCode}-${hA.sectionName}`.localeCompare(`${hB.batchCode}-${hB.sectionName}`) || a.code.localeCompare(b.code);
+      } else if (groupSortKey === 'dept') {
+        cmp = (hA.dept?.code || '').localeCompare(hB.dept?.code || '');
       } else if (groupSortKey === 'semester') {
         cmp = (a.semester || a.year) - (b.semester || b.year);
       } else if (groupSortKey === 'size') {
-        cmp = a.size - b.size;
+        cmp = hA.enrolledCount - hB.enrolledCount || a.size - b.size;
       }
       return groupSortAsc ? cmp : -cmp;
     });
   }, [
     store.studentGroups,
+    store.academicBatches,
     store.programs,
     store.departments,
+    registeredStudents,
     groupSearch,
     groupBatchFilter,
+    groupProgFilter,
     groupDeptFilter,
     groupYearFilter,
     groupSortKey,
-    groupSortAsc
+    groupSortAsc,
+    isDeptAdmin,
+    authorizedDeptId
   ]);
 
   const filteredSections = useMemo(() => {
@@ -1320,7 +1577,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         const grp = store.studentGroups.find(g => g.id === sec.studentGroupId);
         const matchesCourse = crs ? doesCourseMatchDepartment(crs, authorizedDeptId, store.departments) : false;
         const matchesGroup = grp
-          ? doesGroupMatchDepartment(grp, authorizedDeptId, store.programs, store.departments)
+          ? doesGroupMatchDepartment(grp, authorizedDeptId, store.programs, store.departments, store.academicBatches || [])
           : false;
         if (!matchesCourse && !matchesGroup) return false;
       }
@@ -1347,6 +1604,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     store.courses,
     store.instructors,
     store.studentGroups,
+    store.academicBatches,
     store.programs,
     store.departments,
     sectionSearch,
@@ -1355,8 +1613,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     authorizedDeptId
   ]);
 
-  const isClassesAndSectionsGroup = activeStep === 4 || activeStep === 5 || activeStep === 0;
-  const isInstructorsGroup = activeStep === 3 || activeStep === 6;
+  const isClassesAndSectionsGroup =
+    activeStep === 4 || activeStep === 5 || activeStep === 0 || activeStep === 7 || activeStep === 8;
+  const isInstructorsGroup = activeStep === 3;
 
   const currentSectionTitle =
     activeStep === 1
@@ -1365,7 +1624,15 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       ? 'Courses'
       : isInstructorsGroup
       ? 'Instructors & Availability'
-      : 'Batches, Sections & Departments';
+      : activeStep === 7
+      ? 'Fields & Degree Programs'
+      : activeStep === 8
+      ? 'Academic Batches'
+      : activeStep === 4
+      ? 'Sections & Enrolled Students'
+      : activeStep === 5
+      ? 'Course Section Mappings'
+      : 'Departments & Academic Hierarchy';
 
   return (
     <div className="space-y-6 text-[#062b42]">
@@ -1391,53 +1658,42 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         }
       />
 
-      {/* Internal Sub-Tabs for Classes/Sections/Departments or Instructors */}
+      {/* Internal Sub-Tabs for Academic Hierarchy (University -> Dept -> Field/Program -> Batch -> Section -> Offerings) */}
       {isClassesAndSectionsGroup && (
         <SegmentedTabs
           value={String(activeStep)}
           onChange={val => selectStep(Number(val))}
           layoutId="sg-setup-cohorts-tab"
-          ariaLabel="Batches and sections views"
+          ariaLabel="Academic hierarchy views"
           items={[
-            {
-              id: '4',
-              label: 'Batches & Sections',
-              badge: store.studentGroups.length
-            },
-            {
-              id: '5',
-              label: 'Course Section Mappings',
-              badge: filteredSections.length
-            },
             ...(isUniAdmin
               ? [
                   {
                     id: '0',
-                    label: 'Departments & Time Slots',
+                    label: 'Departments',
                     badge: store.departments.length
                   }
                 ]
-              : [])
-          ]}
-        />
-      )}
-
-      {isInstructorsGroup && (
-        <SegmentedTabs
-          value={String(activeStep)}
-          onChange={val => selectStep(Number(val))}
-          layoutId="sg-setup-instructors-tab"
-          ariaLabel="Instructor management views"
-          items={[
+              : []),
             {
-              id: '3',
-              label: 'Instructors & Teaching Load',
-              badge: store.instructors.length
+              id: '7',
+              label: 'Fields / Programs',
+              badge: filteredPrograms.length
             },
             {
-              id: '6',
-              label: 'Scheduling Rules & Preferences',
-              badge: store.constraints.filter(c => c.enabled).length
+              id: '8',
+              label: 'Batches',
+              badge: filteredAcademicBatches.length
+            },
+            {
+              id: '4',
+              label: 'Sections',
+              badge: filteredGroups.length
+            },
+            {
+              id: '5',
+              label: 'Course Offerings',
+              badge: filteredSections.length
             }
           ]}
         />
@@ -2323,14 +2579,14 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 >
                   Previous
                 </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={handleNext}
-                  rightIcon={<ArrowRight className="w-4 h-4" />}
-                >
-                  Continue to Batches & Sections
-                </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => selectStep(8)}
+                    rightIcon={<ArrowRight className="w-4 h-4" />}
+                  >
+                    Continue to Batches &amp; Sections
+                  </Button>
               </div>
             }
           >
@@ -2545,21 +2801,49 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                               <td className="py-3 px-4">
                                 {inst.unavailableSlots.length === 0 ? (
                                   <Badge tone="success" dot>
-                                    Available ({inst.preferredDays.join(', ')})
+                                    Available ({(inst.preferredDays || computedTiming.workingDays).join(', ')})
                                   </Badge>
                                 ) : (
-                                  <Badge tone="warning" dot>
-                                    {inst.unavailableSlots.length} slot(s) blocked
-                                  </Badge>
+                                  <div className="space-y-1">
+                                    <Badge tone="warning" dot>
+                                      {inst.unavailableSlots.length} slot(s) blocked
+                                    </Badge>
+                                    {inst.preferredDays && inst.preferredDays.length > 0 && (
+                                      <div className="text-[10.5px] font-mono-tabular text-[#062b42]/60">
+                                        Days: {inst.preferredDays.join(', ')}
+                                      </div>
+                                    )}
+                                  </div>
                                 )}
                               </td>
                               <td className="py-3 px-4 text-right font-mono-tabular">
-                                <span className="font-semibold text-[#062b42]">
-                                  {assignedHours} / {inst.maxWeeklyHours} hrs
-                                </span>
-                                <span className="text-[#062b42]/60 ml-1.5">
-                                  ({instSections.length} sec)
-                                </span>
+                                <div>
+                                  <span className="font-semibold text-[#062b42]">
+                                    {assignedHours} / {inst.maxWeeklyHours} hrs
+                                  </span>
+                                  <span className="text-[#062b42]/60 ml-1.5">
+                                    ({instSections.length} sec)
+                                  </span>
+                                </div>
+                                {instSections.length > 0 && (
+                                  <div className="text-[10.5px] text-[#062b42]/60 mt-0.5 truncate max-w-[200px] ml-auto">
+                                    {Array.from(
+                                      new Set(
+                                        instSections.map(s => {
+                                          const crsCode = store.courses.find(c => c.id === s.courseId)?.code || 'Course';
+                                          const grpObj = store.studentGroups.find(g => g.id === s.studentGroupId);
+                                          const secLetter = grpObj?.section || s.sectionNumber;
+                                          return grpObj?.batchCode
+                                            ? `${crsCode} (${grpObj.batchCode}-${secLetter})`
+                                            : `${crsCode} (${secLetter})`;
+                                        })
+                                      )
+                                    )
+                                      .slice(0, 2)
+                                      .join(', ')}
+                                    {instSections.length > 2 ? '…' : ''}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-3 px-4 text-right">
                                 <div className="inline-flex items-center justify-end gap-1.5">
@@ -2625,19 +2909,189 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           </Card>
         )}
 
-        {/* STEP 4: Batches and Sections (Compact Horizontal Data Table) */}
-        {activeStep === 4 && (
+        {/* STEP 7: Fields / Programs (Department -> Field/Program) */}
+        {activeStep === 7 && (
           <Card
-            title={`Batches, Fields & Sections (${filteredGroups.length})`}
-            subtitle="Degree cohorts, section capacities, elective enrollments, and verified student directory."
+            title={`Academic Fields & Degree Programs (${filteredPrograms.length})`}
+            subtitle="Degree programs belonging to departments (e.g. SEECS → BS Computer Science)."
             action={
               <Button
                 variant="primary"
                 size="sm"
-                onClick={() => handleOpenAddGroup()}
+                onClick={() => handleOpenAddProgram()}
                 leftIcon={<Plus className="w-3.5 h-3.5" />}
               >
-                Add Batch / Sections
+                Add Field / Program
+              </Button>
+            }
+            footer={
+              <div className="flex justify-end">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => selectStep(8)}
+                  rightIcon={<ArrowRight className="w-4 h-4" />}
+                >
+                  Continue to Batches
+                </Button>
+              </div>
+            }
+          >
+            <div className="space-y-5">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <SearchInput
+                  size="sm"
+                  placeholder="Search field or program..."
+                  value={progSearch}
+                  onValueChange={val => {
+                    setProgSearch(val);
+                    setProgPage(1);
+                  }}
+                  className="w-full lg:max-w-xs"
+                />
+                <Select
+                  size="sm"
+                  value={progDeptFilter}
+                  disabled={isDeptAdmin && Boolean(authorizedDeptId)}
+                  onChange={e => {
+                    setProgDeptFilter(e.target.value);
+                    setProgPage(1);
+                  }}
+                  className="w-56"
+                >
+                  {!(isDeptAdmin && authorizedDeptId) && <option value="ALL">All Departments</option>}
+                  {store.departments
+                    .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                    .map(d => (
+                      <option key={d.id} value={d.id}>
+                        {d.code} — {d.name}
+                      </option>
+                    ))}
+                </Select>
+              </div>
+
+              <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] w-28">Code</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Field / Program Name</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Parent Department</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Level &amp; Semesters</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right">Batches</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-44">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#062b42]/8">
+                      {filteredPrograms
+                        .slice((progPage - 1) * PAGE_SIZE, progPage * PAGE_SIZE)
+                        .map(prog => {
+                          const dept = store.departments.find(d => d.id === prog.departmentId);
+                          const progBatches = (store.academicBatches || []).filter(b => b.programId === prog.id);
+                          return (
+                            <tr key={prog.id} className="hover:bg-[#fcf7f1] transition-colors">
+                              <td className="py-3 px-4">
+                                <Badge tone="navy" className="font-mono-tabular font-bold">
+                                  {prog.code}
+                                </Badge>
+                              </td>
+                              <td className="py-3 px-4 font-semibold text-[#062b42]">{prog.name}</td>
+                              <td className="py-3 px-4">
+                                <span className="font-mono-tabular font-semibold text-[#062b42]">
+                                  {dept?.code || 'DEPT'}
+                                </span>
+                                <span className="text-[#062b42]/65 ml-1.5 hidden sm:inline">
+                                  {dept?.name}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 font-mono-tabular text-[#062b42]/70">
+                                {prog.degreeLevel} · {prog.totalSemesters} sem
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono-tabular font-semibold text-[#062b42]">
+                                {progBatches.length}
+                              </td>
+                              <td className="py-3 px-4 text-right">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <Button
+                                    variant="tertiary"
+                                    size="xs"
+                                    onClick={() => {
+                                      setBatchDeptFilter(prog.departmentId || 'ALL');
+                                      setBatchProgFilter(prog.id);
+                                      selectStep(8);
+                                    }}
+                                  >
+                                    Batches
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => handleOpenAddProgram(prog)}
+                                  >
+                                    Edit
+                                  </Button>
+                                  <IconButton
+                                    aria-label={`Delete program ${prog.code}`}
+                                    variant="destructive"
+                                    size="sm"
+                                    loading={deletingEntityId === prog.id}
+                                    onClick={async () => {
+                                      if (deletingEntityId) return;
+                                      const authUser = requireAuthUser();
+                                      if (!authUser) return;
+                                      setDeletingEntityId(prog.id);
+                                      try {
+                                        await deleteProgramBackend(authUser, prog.id);
+                                        await syncWorkspaceFromSupabase(authUser);
+                                        showToast(`Deleted field/program ${prog.code}.`);
+                                      } catch (err) {
+                                        showError(err instanceof Error ? err.message : 'Unable to delete program.');
+                                      } finally {
+                                        setDeletingEntityId(null);
+                                      }
+                                    }}
+                                    icon={<Trash2 className="w-3.5 h-3.5" />}
+                                    title="Delete field/program"
+                                  />
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      {filteredPrograms.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="p-6">
+                            <EmptyState
+                              icon={<Layers className="w-5 h-5" />}
+                              title="No fields or programs match your filter"
+                              description="Create a degree field or program inside a department (e.g. BS Computer Science under SEECS)."
+                            />
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {renderPagination(progPage, filteredPrograms.length, setProgPage)}
+              </div>
+            </div>
+          </Card>
+        )}
+
+        {/* STEP 8: Dedicated Batch Management (Department -> Field/Program -> Batch) */}
+        {activeStep === 8 && (
+          <Card
+            title={`Academic Batches (${filteredAcademicBatches.length})`}
+            subtitle="Distinct intake batches (e.g. 2K25, 2K24) organized by Department and Field / Program."
+            action={
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => handleOpenAddAcademicBatch()}
+                leftIcon={<Plus className="w-3.5 h-3.5" />}
+              >
+                Add Batch
               </Button>
             }
             footer={
@@ -2645,10 +3099,236 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={handlePrev}
+                  onClick={() => selectStep(7)}
                   leftIcon={<ArrowLeft className="w-4 h-4" />}
                 >
-                  Previous
+                  Fields / Programs
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => selectStep(4)}
+                  rightIcon={<ArrowRight className="w-4 h-4" />}
+                >
+                  Continue to Sections
+                </Button>
+              </div>
+            }
+          >
+            <div className="space-y-5">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <SearchInput
+                  size="sm"
+                  placeholder="Search batch, field, or department..."
+                  value={batchSearch}
+                  onValueChange={val => {
+                    setBatchSearch(val);
+                    setBatchPage(1);
+                  }}
+                  className="w-full lg:max-w-xs"
+                />
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select
+                    size="sm"
+                    value={batchDeptFilter}
+                    disabled={isDeptAdmin && Boolean(authorizedDeptId)}
+                    onChange={e => {
+                      const nextDept = e.target.value;
+                      setBatchDeptFilter(nextDept);
+                      setBatchProgFilter('ALL');
+                      setBatchPage(1);
+                    }}
+                    className="w-48"
+                  >
+                    {!(isDeptAdmin && authorizedDeptId) && <option value="ALL">All Departments</option>}
+                    {store.departments
+                      .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                      .map(d => (
+                        <option key={d.id} value={d.id}>
+                          {d.code} — {d.name}
+                        </option>
+                      ))}
+                  </Select>
+
+                  <Select
+                    size="sm"
+                    value={batchProgFilter}
+                    onChange={e => {
+                      setBatchProgFilter(e.target.value);
+                      setBatchPage(1);
+                    }}
+                    className="w-56"
+                  >
+                    <option value="ALL">All Fields / Programs</option>
+                    {store.programs
+                      .filter(p => batchDeptFilter === 'ALL' || p.departmentId === batchDeptFilter)
+                      .map(p => (
+                        <option key={p.id} value={p.id}>
+                          {p.code} — {p.name}
+                        </option>
+                      ))}
+                  </Select>
+                </div>
+              </div>
+
+              <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Batch Name &amp; Code</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Department</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Field / Program</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Year &amp; Semester</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Belonging Sections</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-52">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#062b42]/8">
+                      {filteredAcademicBatches
+                        .slice((batchPage - 1) * PAGE_SIZE, batchPage * PAGE_SIZE)
+                        .map(batch => {
+                          const prog = store.programs.find(p => p.id === batch.programId);
+                          const dept = store.departments.find(
+                            d => d.id === (batch.departmentId || prog?.departmentId)
+                          );
+                          const childSections = store.studentGroups.filter(
+                            g =>
+                              g.academicBatchId === batch.id ||
+                              (g.programId === batch.programId &&
+                                (g.batchCode || g.code.split('-')[0] || '').toUpperCase() ===
+                                  batch.batchCode.toUpperCase())
+                          );
+                          return (
+                            <tr key={batch.id} className="hover:bg-[#fcf7f1] transition-colors">
+                              <td className="py-3 px-4">
+                                <div className="font-mono-tabular font-bold text-[#062b42]">
+                                  {batch.batchCode}
+                                </div>
+                                <div className="text-[11px] text-[#062b42]/65">{batch.name}</div>
+                              </td>
+                              <td className="py-3 px-4">
+                                <Badge tone="navy" className="font-mono-tabular font-semibold mr-1.5">
+                                  {dept?.code || 'DEPT'}
+                                </Badge>
+                                <span className="text-[#062b42]/70 hidden md:inline">{dept?.name}</span>
+                              </td>
+                              <td className="py-3 px-4">
+                                <span className="font-semibold text-[#062b42]">{prog?.name || 'Program'}</span>
+                                {prog?.code && (
+                                  <span className="font-mono-tabular text-[#062b42]/60 ml-1.5">({prog.code})</span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 font-mono-tabular text-[#062b42]/75">
+                                Year {batch.year} · Sem {batch.semester}
+                              </td>
+                              <td className="py-3 px-4">
+                                {childSections.length > 0 ? (
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {childSections.slice(0, 4).map(sec => (
+                                      <Badge key={sec.id} tone="cyan" className="font-mono-tabular">
+                                        Sec {sec.section || sec.code.split('-')[2] || 'A'}
+                                      </Badge>
+                                    ))}
+                                    {childSections.length > 4 && (
+                                      <span className="text-[11px] font-mono-tabular text-[#062b42]/60">
+                                        +{childSections.length - 4}
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-[#062b42]/50">No sections yet</span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 text-right">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <Button
+                                    variant="tertiary"
+                                    size="xs"
+                                    onClick={() => setInspectingBatch(batch)}
+                                  >
+                                    Inspect ({childSections.length})
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => handleOpenAddAcademicBatch(batch)}
+                                  >
+                                    Edit
+                                  </Button>
+                                  <IconButton
+                                    aria-label={`Delete batch ${batch.batchCode}`}
+                                    variant="destructive"
+                                    size="sm"
+                                    loading={deletingEntityId === batch.id}
+                                    onClick={async () => {
+                                      if (deletingEntityId) return;
+                                      const authUser = requireAuthUser();
+                                      if (!authUser) return;
+                                      setDeletingEntityId(batch.id);
+                                      try {
+                                        await deleteAcademicBatchBackend(authUser, batch.id);
+                                        await syncWorkspaceFromSupabase(authUser);
+                                        showToast(`Deleted batch ${batch.batchCode}.`);
+                                      } catch (err) {
+                                        showError(err instanceof Error ? err.message : 'Unable to delete batch.');
+                                      } finally {
+                                        setDeletingEntityId(null);
+                                      }
+                                    }}
+                                    icon={<Trash2 className="w-3.5 h-3.5" />}
+                                    title="Delete batch"
+                                  />
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      {filteredAcademicBatches.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="p-6">
+                            <EmptyState
+                              icon={<Layers className="w-5 h-5" />}
+                              title="No batches match your filter"
+                              description="Create a distinct intake batch (e.g. 2K25) under a Department and Field / Program."
+                            />
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {renderPagination(batchPage, filteredAcademicBatches.length, setBatchPage)}
+              </div>
+            </div>
+          </Card>
+        )}
+
+        {/* STEP 4: Dedicated Section Management (Section -> Batch -> Field/Program -> Department) */}
+        {activeStep === 4 && (
+          <Card
+            title={`Academic Sections (${filteredGroups.length})`}
+            subtitle="Individual student sections linked to their parent Batch, Field / Program, and Department."
+            action={
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => handleOpenAddGroup()}
+                leftIcon={<Plus className="w-3.5 h-3.5" />}
+              >
+                Add Section
+              </Button>
+            }
+            footer={
+              <div className="flex justify-between">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => selectStep(8)}
+                  leftIcon={<ArrowLeft className="w-4 h-4" />}
+                >
+                  Batches
                 </Button>
                 <Button
                   variant="primary"
@@ -2656,17 +3336,17 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   onClick={handleNext}
                   rightIcon={<ArrowRight className="w-4 h-4" />}
                 >
-                  Continue to Course Sections
+                  Continue to Course Offerings
                 </Button>
               </div>
             }
           >
             <div className="space-y-5">
-              {/* Search & Compact Filters Bar */}
+              {/* Search & Cascading Hierarchy Filters */}
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <SearchInput
                   size="sm"
-                  placeholder="Search batch, field, or section..."
+                  placeholder="Search section, batch, program, or department..."
                   value={groupSearch}
                   onValueChange={val => {
                     setGroupSearch(val);
@@ -2678,38 +3358,68 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <Select
                     size="sm"
-                    value={groupBatchFilter}
-                    onChange={e => {
-                      setGroupBatchFilter(e.target.value);
-                      setGroupPage(1);
-                    }}
-                    className="w-36"
-                  >
-                    <option value="ALL">All Batches</option>
-                    {availableBatchCodes.map(b => (
-                      <option key={b} value={b}>
-                        Batch {b}
-                      </option>
-                    ))}
-                  </Select>
-
-                  <Select
-                    size="sm"
                     value={groupDeptFilter}
                     disabled={isDeptAdmin && Boolean(authorizedDeptId)}
                     onChange={e => {
                       if (isDeptAdmin && authorizedDeptId) return;
                       setGroupDeptFilter(e.target.value);
+                      setGroupProgFilter('ALL');
+                      setGroupBatchFilter('ALL');
+                      setGroupPage(1);
+                    }}
+                    className="w-44"
+                  >
+                    {!(isDeptAdmin && authorizedDeptId) && <option value="ALL">All Departments</option>}
+                    {store.departments
+                      .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                      .map(d => (
+                        <option key={d.id} value={d.id}>
+                          {d.code} — {d.name}
+                        </option>
+                      ))}
+                  </Select>
+
+                  <Select
+                    size="sm"
+                    value={groupProgFilter}
+                    onChange={e => {
+                      setGroupProgFilter(e.target.value);
+                      setGroupBatchFilter('ALL');
                       setGroupPage(1);
                     }}
                     className="w-48"
                   >
-                    {!(isDeptAdmin && authorizedDeptId) && <option value="ALL">All Fields / Depts</option>}
-                    {store.departments
-                      .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
-                      .map(d => (
-                        <option key={d.id} value={d.code}>
-                          {d.code} — {d.name}
+                    <option value="ALL">All Fields / Programs</option>
+                    {store.programs
+                      .filter(p => groupDeptFilter === 'ALL' || p.departmentId === groupDeptFilter)
+                      .map(p => (
+                        <option key={p.id} value={p.id}>
+                          {p.code} — {p.name}
+                        </option>
+                      ))}
+                  </Select>
+
+                  <Select
+                    size="sm"
+                    value={groupBatchFilter}
+                    onChange={e => {
+                      setGroupBatchFilter(e.target.value);
+                      setGroupPage(1);
+                    }}
+                    className="w-40"
+                  >
+                    <option value="ALL">All Batches</option>
+                    {(store.academicBatches || [])
+                      .filter(b => {
+                        const prog = store.programs.find(p => p.id === b.programId);
+                        const dId = b.departmentId || prog?.departmentId;
+                        if (groupDeptFilter !== 'ALL' && dId !== groupDeptFilter) return false;
+                        if (groupProgFilter !== 'ALL' && b.programId !== groupProgFilter) return false;
+                        return true;
+                      })
+                      .map(b => (
+                        <option key={b.id} value={b.id}>
+                          Batch {b.batchCode}
                         </option>
                       ))}
                   </Select>
@@ -2721,18 +3431,18 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       setGroupYearFilter(e.target.value);
                       setGroupPage(1);
                     }}
-                    className="w-44"
+                    className="w-36"
                   >
-                    <option value="ALL">All Cohort Years</option>
-                    <option value="1">Year 1 (Freshman)</option>
-                    <option value="2">Year 2 (Sophomore)</option>
-                    <option value="3">Year 3 (Junior)</option>
-                    <option value="4">Year 4 (Senior)</option>
+                    <option value="ALL">All Years</option>
+                    <option value="1">Year 1</option>
+                    <option value="2">Year 2</option>
+                    <option value="3">Year 3</option>
+                    <option value="4">Year 4</option>
                   </Select>
                 </div>
               </div>
 
-              {/* Compact Horizontal Batches & Sections Table */}
+              {/* Separate Section Management Table */}
               <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
@@ -2750,10 +3460,12 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                             }}
                             className="inline-flex items-center gap-1 hover:text-[#062b42] cursor-pointer"
                           >
-                            <span>Batch &amp; Year</span>
+                            <span>Section</span>
                             <ArrowUpDown className="w-3 h-3" />
                           </button>
                         </th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Parent Batch</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Field / Program</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
                           <button
                             type="button"
@@ -2766,7 +3478,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                             }}
                             className="inline-flex items-center gap-1 hover:text-[#062b42] cursor-pointer"
                           >
-                            <span>Field / Dept</span>
+                            <span>Department</span>
                             <ArrowUpDown className="w-3 h-3" />
                           </button>
                         </th>
@@ -2786,7 +3498,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                             <ArrowUpDown className="w-3 h-3" />
                           </button>
                         </th>
-                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Section</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right">
                           <button
                             type="button"
@@ -2799,7 +3510,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                             }}
                             className="inline-flex items-center gap-1 hover:text-[#062b42] cursor-pointer"
                           >
-                            <span>Student Count</span>
+                            <span>Students</span>
                             <ArrowUpDown className="w-3 h-3" />
                           </button>
                         </th>
@@ -2810,15 +3521,10 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       {filteredGroups
                         .slice((groupPage - 1) * PAGE_SIZE, groupPage * PAGE_SIZE)
                         .map(grp => {
-                          const prog = store.programs.find(p => p.id === grp.programId);
-                          const dept = store.departments.find(d => d.id === prog?.departmentId);
-                          const parts = grp.code.split('-');
-                          const batchPrefix = grp.batchCode || parts[0] || `Year ${grp.year}`;
-                          const deptCode = grp.departmentCode || dept?.code || parts[1] || 'ACAD';
-                          const sectionSuffix = grp.section || parts[2] || 'A';
+                          const h = resolveSectionHierarchy(grp);
                           const semLabel = grp.semester
-                            ? `Semester ${grp.semester}`
-                            : `Semester ${Math.max(1, grp.year * 2 - 1)}`;
+                            ? `Sem ${grp.semester} (Yr ${grp.year})`
+                            : `Sem ${Math.max(1, grp.year * 2 - 1)} (Yr ${grp.year})`;
                           const secCount = store.sections.filter(
                             s => s.studentGroupId === grp.id || s.sharedGroupIds?.includes(grp.id)
                           ).length;
@@ -2830,7 +3536,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                             <tr key={grp.id} className="hover:bg-[#fcf7f1] transition-colors">
                               <td className="py-3 px-4">
                                 <div className="font-mono-tabular font-bold text-[#062b42]">
-                                  {batchPrefix} · Year {grp.year}
+                                  Section {h.sectionName}
                                 </div>
                                 <div className="text-[11px] text-[#062b42]/60">
                                   {grp.name}
@@ -2839,30 +3545,40 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                     : ''}
                                 </div>
                               </td>
+                              <td className="py-3 px-4 font-mono-tabular font-semibold text-[#062b42]">
+                                {h.batchCode || '—'}
+                              </td>
+                              <td className="py-3 px-4">
+                                <div className="font-semibold text-[#062b42]">
+                                  {h.prog?.name || grp.departmentCode || 'Program'}
+                                </div>
+                                {h.prog?.code && (
+                                  <div className="text-[11px] font-mono-tabular text-[#062b42]/60">
+                                    {h.prog.code}
+                                  </div>
+                                )}
+                              </td>
                               <td className="py-3 px-4 text-[#062b42]">
                                 <Badge tone="navy" className="font-mono-tabular font-semibold mr-1.5">
-                                  {deptCode}
+                                  {h.dept?.code || grp.departmentCode || 'ACAD'}
                                 </Badge>
-                                <span className="text-[#062b42]/65 hidden md:inline">
-                                  {dept?.name}
+                                <span className="text-[#062b42]/65 hidden xl:inline">
+                                  {h.dept?.name}
                                 </span>
                               </td>
                               <td className="py-3 px-4 font-mono-tabular text-[#062b42]/75">
                                 {semLabel}
                               </td>
-                              <td className="py-3 px-4 font-mono-tabular">
-                                <span className="font-bold text-[#062b42]">
-                                  Section {sectionSuffix}
-                                </span>
-                                <span className="text-[#062b42]/55 ml-1.5">({grp.code})</span>
-                              </td>
                               <td className="py-3 px-4 text-right font-mono-tabular">
-                                <span className="font-semibold text-[#062b42]">
-                                  {grp.size}
-                                </span>
-                                <span className="text-[#062b42]/60 ml-1">
-                                  ({secCount} sec{enrolledElectives.length > 0 ? ` · ${enrolledElectives.length} elec` : ''})
-                                </span>
+                                <div>
+                                  <span className="font-semibold text-[#062b42]">
+                                    {h.enrolledCount}
+                                  </span>
+                                  <span className="text-[#062b42]/55"> / {grp.size} cap</span>
+                                </div>
+                                <div className="text-[10.5px] text-[#062b42]/55">
+                                  {secCount} course {secCount === 1 ? 'offering' : 'offerings'}
+                                </div>
                               </td>
                               <td className="py-3 px-4 text-right">
                                 <div className="inline-flex items-center justify-end gap-1.5">
@@ -2871,7 +3587,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                     size="xs"
                                     onClick={() => selectStep(5)}
                                   >
-                                    Sections
+                                    Offerings
                                   </Button>
                                   <Button
                                     variant="ghost"
@@ -2881,7 +3597,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                     Edit
                                   </Button>
                                   <IconButton
-                                    aria-label={`Delete batch section ${grp.code}`}
+                                    aria-label={`Delete section ${grp.code}`}
                                     variant="destructive"
                                     size="sm"
                                     loading={deletingEntityId === grp.id}
@@ -2893,7 +3609,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                       try {
                                         await deleteBatchBackend(authUser, grp.id);
                                         await syncWorkspaceFromSupabase(authUser);
-                                        showToast(`Deleted batch section ${grp.code} from Supabase.`);
+                                        showToast(`Deleted Section ${h.sectionName} (${h.batchCode}).`);
                                       } catch (err) {
                                         showError(err instanceof Error ? err.message : 'Unable to delete section.');
                                       } finally {
@@ -2910,11 +3626,11 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         })}
                       {filteredGroups.length === 0 && (
                         <tr>
-                          <td colSpan={6} className="p-6">
+                          <td colSpan={7} className="p-6">
                             <EmptyState
                               icon={<Layers className="w-5 h-5" />}
-                              title="No batches or sections match your filter"
-                              description="Adjust the batch, field, or year filters to view student cohorts."
+                              title="No sections match your filter"
+                              description="Adjust Department, Field / Program, or Batch filters to view student sections."
                             />
                           </td>
                         </tr>
@@ -2940,35 +3656,61 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   <TableSkeleton rows={5} columns={5} showToolbar={false} />
                 ) : registeredStudents.length > 0 && (
                   <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
-                    <div className="overflow-x-auto max-h-56">
+                    <div className="overflow-x-auto max-h-64">
                       <table className="w-full text-left text-xs border-collapse">
                         <thead className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
                           <tr>
                             <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Student Name</th>
                             <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Email</th>
                             <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Reg. Number</th>
-                            <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Section</th>
+                            <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Department · Program · Batch · Section</th>
                             <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Role</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#062b42]/8">
-                          {registeredStudents.slice(0, 12).map(st => (
-                            <tr key={st.id} className="hover:bg-[#fcf7f1]">
-                              <td className="py-2.5 px-4 font-medium text-[#062b42]">{st.name}</td>
-                              <td className="py-2.5 px-4 text-[#062b42]/70">{st.email}</td>
-                              <td className="py-2.5 px-4 font-mono-tabular text-[#062b42]/75">
-                                {st.registration_number || '—'}
-                              </td>
-                              <td className="py-2.5 px-4 font-mono-tabular text-[#062b42]/75">
-                                {st.section || '—'}
-                              </td>
-                              <td className="py-2.5 px-4">
-                                <Badge tone={String(st.role).toLowerCase() === 'br' ? 'orange' : 'neutral'} className="uppercase font-mono-tabular">
-                                  {st.role}
-                                </Badge>
-                              </td>
-                            </tr>
-                          ))}
+                          {registeredStudents.slice(0, 20).map(st => {
+                            const matchedSec = st.batch_id
+                              ? store.studentGroups.find(g => g.id === st.batch_id)
+                              : undefined;
+                            const h = matchedSec ? resolveSectionHierarchy(matchedSec) : null;
+                            const stAny = st as unknown as Record<string, unknown>;
+                            const deptTxt =
+                              (stAny.department_code as string) || h?.dept?.code || '';
+                            const progTxt =
+                              (stAny.program_name as string) ||
+                              (stAny.program_code as string) ||
+                              h?.prog?.code ||
+                              '';
+                            const batchTxt =
+                              (stAny.batch_code as string) || h?.batchCode || '';
+                            const secTxt =
+                              (stAny.section_name as string) || st.section || h?.sectionName || '';
+                            const fullHierarchy = [
+                              deptTxt,
+                              progTxt,
+                              batchTxt ? `Batch ${batchTxt}` : '',
+                              secTxt ? `Section ${secTxt}` : ''
+                            ]
+                              .filter(Boolean)
+                              .join(' · ');
+                            return (
+                              <tr key={st.id} className="hover:bg-[#fcf7f1]">
+                                <td className="py-2.5 px-4 font-medium text-[#062b42]">{st.name}</td>
+                                <td className="py-2.5 px-4 text-[#062b42]/70">{st.email}</td>
+                                <td className="py-2.5 px-4 font-mono-tabular text-[#062b42]/75">
+                                  {st.registration_number || '—'}
+                                </td>
+                                <td className="py-2.5 px-4 font-mono-tabular text-[#062b42]/80">
+                                  {fullHierarchy || st.section || '—'}
+                                </td>
+                                <td className="py-2.5 px-4">
+                                  <Badge tone={String(st.role).toLowerCase() === 'br' ? 'orange' : 'neutral'} className="uppercase font-mono-tabular">
+                                    {st.role}
+                                  </Badge>
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -3032,10 +3774,10 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 <Button
                   variant="primary"
                   size="sm"
-                  onClick={handleNext}
+                  onClick={() => onNavigate('generate')}
                   rightIcon={<ArrowRight className="w-4 h-4" />}
                 >
-                  Continue to Preferences
+                  Generate Timetable
                 </Button>
               </div>
             }
@@ -3312,301 +4054,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           </Card>
         )}
 
-        {/* STEP 6: MY PREFERENCES & INSTITUTIONAL RULES (Horizontal Rows) */}
-        {activeStep === 6 && (
-          <div className="space-y-6">
-            <Card
-              title="Personal Schedule Preferences"
-              subtitle="Preferred class windows, blocked study days, and daily workload boundaries."
-              action={
-                <Button
-                  variant="primary"
-                  size="sm"
-                  loading={isSavingPreferences}
-                  loadingText="Saving..."
-                  onClick={async () => {
-                    if (isSavingPreferences) return;
-                    const authUser = requireAuthUser();
-                    if (!authUser) return;
-                    const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
-                    const role = String(authUser.role || '').toLowerCase();
-                    setIsSavingPreferences(true);
-                    try {
-                      if (role === 'faculty' || role === 'instructor') {
-                        const allDays: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
-                        const preferredDays = allDays.filter(d => !unavailableDays.includes(d));
-                        await saveInstructorPreferenceBackend(authUser, {
-                          universityId: uniId,
-                          preferredDays: preferredDays.length > 0 ? preferredDays : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
-                          avoidEarlyMorning: preferredTiming !== 'morning',
-                          avoidLateAfternoon: preferredTiming !== 'afternoon',
-                          maxConsecutiveHours: maxConsecutiveClasses,
-                          avoidBackToBackMoreThan: maxConsecutiveClasses,
-                          maxDailyClasses: maxDailyWorkloadHours,
-                          preferCompactSchedule: breakDurationMins <= 60
-                        });
-                      } else {
-                        await saveStudentPreferenceBackend(authUser, {
-                          universityId: uniId,
-                          batchId: authUser.batchId,
-                          preferredTimeWindow: preferredTiming,
-                          avoidEarly8am: preferredTiming !== 'morning',
-                          avoidLateAfter4pm: preferredTiming !== 'afternoon',
-                          maxAcceptableGapMinutes: breakDurationMins,
-                          maxDailyLectures: maxDailyWorkloadHours,
-                          preferredFreeDay: unavailableDays[0] || null,
-                          uiPreferences: {
-                            preferredTiming,
-                            unavailableDays,
-                            breakDurationMins,
-                            maxConsecutiveClasses,
-                            maxDailyWorkloadHours
-                          }
-                        });
-                      }
-                      showToast('Personal scheduling preferences saved to Supabase and synced with solver.');
-                    } catch (err) {
-                      showError(err instanceof Error ? err.message : 'Unable to save scheduling preferences.');
-                    } finally {
-                      setIsSavingPreferences(false);
-                    }
-                  }}
-                  leftIcon={<Check className="w-3.5 h-3.5" />}
-                >
-                  Save Preferences
-                </Button>
-              }
-            >
-              <div className="space-y-6">
-                {/* Preferred Timings */}
-                <div className="space-y-2.5">
-                  <label className="block text-xs font-semibold text-[#062b42]">
-                    Preferred Daily Class Window
-                  </label>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    {[
-                      {
-                        id: 'morning' as const,
-                        title: 'Morning Session',
-                        window: '9:00 AM – 1:00 PM'
-                      },
-                      {
-                        id: 'midday' as const,
-                        title: 'Balanced Day',
-                        window: '10:00 AM – 4:00 PM'
-                      },
-                      {
-                        id: 'afternoon' as const,
-                        title: 'Afternoon Session',
-                        window: '2:00 PM – 5:00 PM'
-                      }
-                    ].map(opt => {
-                      const active = preferredTiming === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setPreferredTiming(opt.id)}
-                          className={`p-4 rounded-[18px] text-left transition-all cursor-pointer border ${
-                            active
-                              ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42] shadow-[0_12px_28px_-14px_rgba(6,43,66,0.5)]'
-                              : 'bg-[#fcf7f1] text-[#062b42] border-[#062b42]/14 hover:border-[#062b42]/40'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="font-serif-editorial text-base">{opt.title}</span>
-                            {active && <Check className="w-4 h-4 text-[#c9fcff]" />}
-                          </div>
-                          <div className={`text-xs font-mono-tabular mt-0.5 ${active ? 'text-[#c9fcff]' : 'text-[#062b42]/65'}`}>
-                            {opt.window}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Unavailable Days */}
-                <div className="space-y-2.5 pt-4 border-t border-[#062b42]/10">
-                  <label className="block text-xs font-semibold text-[#062b42]">
-                    Unavailable / Study-Only Days
-                  </label>
-                  <div className="flex flex-wrap gap-2">
-                    {(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'] as DayOfWeek[]).map(day => {
-                      const isBlocked = unavailableDays.includes(day);
-                      return (
-                        <button
-                          key={day}
-                          type="button"
-                          onClick={() => {
-                            setUnavailableDays(prev =>
-                              prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day]
-                            );
-                          }}
-                          className={`px-4 py-2 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
-                            isBlocked
-                              ? 'bg-[#ff4a22] text-[#f9f0e5] border-[#ff4a22] shadow-[0_4px_12px_-6px_rgba(255,74,34,0.45)]'
-                              : 'bg-[#fcf7f1] text-[#062b42]/75 border-[#062b42]/16 hover:border-[#062b42]/40 hover:text-[#062b42]'
-                          }`}
-                        >
-                          {day}{isBlocked ? ' · Blocked' : ''}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Break Preferences, Consecutive Classes & Max Daily Workload */}
-                <div className="border border-[#062b42]/12 rounded-[18px] bg-[#fcf7f1]/70 grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[#062b42]/10">
-                  <div className="p-4 space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-[#062b42]">Midday Break Buffer</span>
-                      <span className="font-mono-tabular font-bold text-[#ff4a22]">
-                        {breakDurationMins} mins
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min="30"
-                      max="120"
-                      step="15"
-                      value={breakDurationMins}
-                      onChange={e => setBreakDurationMins(Number(e.target.value))}
-                      className="w-full accent-[#ff4a22]"
-                    />
-                  </div>
-
-                  <div className="p-4 space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-[#062b42]">Max Consecutive Classes</span>
-                      <span className="font-mono-tabular font-bold text-[#ff4a22]">
-                        {maxConsecutiveClasses} back-to-back
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min="1"
-                      max="5"
-                      step="1"
-                      value={maxConsecutiveClasses}
-                      onChange={e => setMaxConsecutiveClasses(Number(e.target.value))}
-                      className="w-full accent-[#ff4a22]"
-                    />
-                  </div>
-
-                  <div className="p-4 space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-[#062b42]">Maximum Daily Workload</span>
-                      <span className="font-mono-tabular font-bold text-[#ff4a22]">
-                        {maxDailyWorkloadHours} hrs / day
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min="3"
-                      max="8"
-                      step="1"
-                      value={maxDailyWorkloadHours}
-                      onChange={e => setMaxDailyWorkloadHours(Number(e.target.value))}
-                      className="w-full accent-[#ff4a22]"
-                    />
-                  </div>
-                </div>
-              </div>
-            </Card>
-
-            {/* Hard & Soft Solver Rules — Compact Horizontal Table */}
-            <Card
-              title="Institutional Feasibility & Optimization Rules"
-              subtitle="Hard constraints act as strict invariants; soft constraints guide evolutionary optimization weights."
-              footer={
-                <div className="flex justify-between">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={handlePrev}
-                    leftIcon={<ArrowLeft className="w-4 h-4" />}
-                  >
-                    Back to Sections
-                  </Button>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => onNavigate('generate')}
-                    rightIcon={<ArrowRight className="w-4 h-4" />}
-                  >
-                    Apply Preferences & Generate Schedule
-                  </Button>
-                </div>
-              }
-            >
-              <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
-                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Constraint Rule &amp; Description</th>
-                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] w-28">Type</th>
-                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] w-56">Optimization Weight</th>
-                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-24">Enabled</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#062b42]/8">
-                      {store.constraints.map(rule => (
-                        <tr key={rule.id} className="hover:bg-[#fcf7f1] transition-colors">
-                          <td className="py-3 px-4">
-                            <div className="font-semibold text-[#062b42]">{rule.name}</div>
-                            <div className="text-[11px] text-[#062b42]/60 mt-0.5">
-                              {rule.description}
-                            </div>
-                          </td>
-                          <td className="py-3 px-4">
-                            <Badge tone={rule.kind === 'hard' ? 'navy' : 'violet'} className="uppercase font-mono-tabular">
-                              {rule.kind}
-                            </Badge>
-                          </td>
-                          <td className="py-3 px-4">
-                            {rule.kind === 'soft' ? (
-                              <div className="flex items-center gap-2">
-                                <input
-                                  type="range"
-                                  min="0"
-                                  max="100"
-                                  disabled={!isUniAdmin}
-                                  value={rule.weight}
-                                  onChange={e =>
-                                    handleConstraintWeightChange(rule.id, Number(e.target.value))
-                                  }
-                                  className="w-28 accent-[#ff4a22] disabled:opacity-50"
-                                />
-                                <span className="font-mono-tabular font-semibold text-[#062b42]">
-                                  {rule.weight}%
-                                </span>
-                              </div>
-                            ) : (
-                              <span className="text-[#062b42]/60 font-mono-tabular">
-                                Strict Invariant (100%)
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-3 px-4 text-right">
-                            <div className="inline-flex justify-end">
-                              <Switch
-                                checked={rule.enabled}
-                                disabled={!isUniAdmin}
-                                onChange={nextChecked => void handleConstraintToggle(rule.id, nextChecked)}
-                              />
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </Card>
-          </div>
-        )}
         </>
         )}
       </div>
@@ -4296,23 +4743,336 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 </form>
               )}
 
-              {activeStep === 4 && (
-                <form id="drawerForm" onSubmit={handleSaveGroup} className="space-y-4 pt-4">
+              {activeStep === 7 && (
+                <form id="drawerForm" onSubmit={handleSaveProgram} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                      Parent Department *
+                    </label>
+                    <Select
+                      size="sm"
+                      value={progForm.departmentId}
+                      disabled={isDeptAdmin && Boolean(authorizedDeptId)}
+                      onChange={e => setProgForm({ ...progForm, departmentId: e.target.value })}
+                    >
+                      {store.departments
+                        .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                        .map(d => (
+                          <option key={d.id} value={d.id}>
+                            {d.code} — {d.name}
+                          </option>
+                        ))}
+                    </Select>
+                  </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
-                        Batch (e.g. 2K24)
+                        Field / Program Code *
                       </label>
                       <input
                         type="text"
                         required
-                        placeholder="2K24"
+                        placeholder="e.g. BSCS"
+                        value={progForm.code}
+                        onChange={e => setProgForm({ ...progForm, code: e.target.value.toUpperCase() })}
+                        className="input-field font-mono-tabular uppercase"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                        Degree Level
+                      </label>
+                      <Select
+                        size="sm"
+                        value={progForm.degreeLevel}
+                        onChange={e =>
+                          setProgForm({ ...progForm, degreeLevel: e.target.value as DegreeLevel })
+                        }
+                      >
+                        <option value="Undergraduate">Undergraduate</option>
+                        <option value="Graduate">Graduate</option>
+                        <option value="Postgraduate">Postgraduate</option>
+                      </Select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                      Field / Program Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. BS Computer Science"
+                      value={progForm.name}
+                      onChange={e => setProgForm({ ...progForm, name: e.target.value })}
+                      className="input-field"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                      Total Semesters
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="12"
+                      value={progForm.totalSemesters}
+                      onChange={e =>
+                        setProgForm({ ...progForm, totalSemesters: Number(e.target.value) || 8 })
+                      }
+                      className="input-field font-mono-tabular"
+                    />
+                  </div>
+                </form>
+              )}
+
+              {activeStep === 8 && (
+                <form id="drawerForm" onSubmit={handleSaveAcademicBatch} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                      Department *
+                    </label>
+                    <Select
+                      size="sm"
+                      value={batchForm.departmentId}
+                      disabled={isDeptAdmin && Boolean(authorizedDeptId)}
+                      onChange={e => {
+                        const nextDeptId = e.target.value;
+                        const firstProg = store.programs.find(p => p.departmentId === nextDeptId);
+                        setBatchForm(prev => ({
+                          ...prev,
+                          departmentId: nextDeptId,
+                          programId: firstProg?.id || ''
+                        }));
+                      }}
+                    >
+                      {store.departments
+                        .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                        .map(d => (
+                          <option key={d.id} value={d.id}>
+                            {d.code} — {d.name}
+                          </option>
+                        ))}
+                    </Select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                      Field / Program *
+                    </label>
+                    <Select
+                      size="sm"
+                      value={batchForm.programId}
+                      onChange={e => setBatchForm({ ...batchForm, programId: e.target.value })}
+                    >
+                      <option value="">Select Field / Program...</option>
+                      {store.programs
+                        .filter(p => !batchForm.departmentId || p.departmentId === batchForm.departmentId)
+                        .map(p => (
+                          <option key={p.id} value={p.id}>
+                            {p.code} — {p.name}
+                          </option>
+                        ))}
+                    </Select>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                        Batch Code *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="e.g. 2K25"
+                        value={batchForm.batchCode}
+                        onChange={e =>
+                          setBatchForm({ ...batchForm, batchCode: e.target.value.toUpperCase() })
+                        }
+                        className="input-field font-mono-tabular uppercase"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                        Year Level
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="6"
+                        value={batchForm.year}
+                        onChange={e =>
+                          setBatchForm({ ...batchForm, year: Number(e.target.value) || 1 })
+                        }
+                        className="input-field font-mono-tabular"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                        Semester
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="12"
+                        value={batchForm.semester}
+                        onChange={e =>
+                          setBatchForm({ ...batchForm, semester: Number(e.target.value) || 1 })
+                        }
+                        className="input-field font-mono-tabular"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                      Display Name (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder={`e.g. Batch ${batchForm.batchCode || '2K25'}`}
+                      value={batchForm.name}
+                      onChange={e => setBatchForm({ ...batchForm, name: e.target.value })}
+                      className="input-field"
+                    />
+                  </div>
+                </form>
+              )}
+
+              {activeStep === 4 && (
+                <form id="drawerForm" onSubmit={handleSaveGroup} className="space-y-4 pt-2">
+                  {/* Cascading Department -> Field / Program -> Batch */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                        Department *
+                      </label>
+                      <Select
+                        size="sm"
+                        value={groupForm.departmentId}
+                        disabled={isDeptAdmin && Boolean(authorizedDeptId)}
+                        onChange={e => {
+                          const nextDeptId = e.target.value;
+                          const deptObj = store.departments.find(d => d.id === nextDeptId);
+                          const deptProgs = store.programs.filter(p => p.departmentId === nextDeptId);
+                          const nextProg = deptProgs[0];
+                          const nextBatch = (store.academicBatches || []).find(
+                            b => b.programId === nextProg?.id
+                          );
+                          setGroupForm(prev => ({
+                            ...prev,
+                            departmentId: nextDeptId,
+                            programId: nextProg?.id || '',
+                            academicBatchId: nextBatch?.id || '',
+                            batchCode: nextBatch?.batchCode || prev.batchCode,
+                            departmentCode: nextProg?.code || deptObj?.code || prev.departmentCode
+                          }));
+                        }}
+                      >
+                        {store.departments
+                          .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
+                          .map(d => (
+                            <option key={d.id} value={d.id}>
+                              {d.code} — {d.name}
+                            </option>
+                          ))}
+                      </Select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                        Field / Program *
+                      </label>
+                      <Select
+                        size="sm"
+                        value={groupForm.programId}
+                        onChange={e => {
+                          const nextProgId = e.target.value;
+                          const progObj = store.programs.find(p => p.id === nextProgId);
+                          const nextBatch = (store.academicBatches || []).find(
+                            b => b.programId === nextProgId
+                          );
+                          setGroupForm(prev => ({
+                            ...prev,
+                            programId: nextProgId,
+                            academicBatchId: nextBatch?.id || '',
+                            batchCode: nextBatch?.batchCode || prev.batchCode,
+                            departmentCode: progObj?.code || prev.departmentCode
+                          }));
+                        }}
+                      >
+                        <option value="">Select Field / Program...</option>
+                        {store.programs
+                          .filter(p => !groupForm.departmentId || p.departmentId === groupForm.departmentId)
+                          .map(p => (
+                            <option key={p.id} value={p.id}>
+                              {p.code} — {p.name}
+                            </option>
+                          ))}
+                      </Select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                        Parent Batch *
+                      </label>
+                      {(() => {
+                        const matchingBatches = (store.academicBatches || []).filter(
+                          b =>
+                            (!groupForm.programId || b.programId === groupForm.programId) &&
+                            (!groupForm.departmentId ||
+                              b.departmentId === groupForm.departmentId ||
+                              store.programs.find(p => p.id === b.programId)?.departmentId === groupForm.departmentId)
+                        );
+                        return (
+                          <Select
+                            size="sm"
+                            value={groupForm.academicBatchId}
+                            onChange={e => {
+                              const nextAbId = e.target.value;
+                              const picked = matchingBatches.find(b => b.id === nextAbId);
+                              setGroupForm(prev => ({
+                                ...prev,
+                                academicBatchId: nextAbId,
+                                batchCode: picked?.batchCode || prev.batchCode,
+                                year: picked?.year || prev.year,
+                                semester: picked?.semester || prev.semester
+                              }));
+                            }}
+                          >
+                            <option value="">Custom / New Batch Code</option>
+                            {matchingBatches.map(b => (
+                              <option key={b.id} value={b.id}>
+                                {b.batchCode} ({b.name})
+                              </option>
+                            ))}
+                          </Select>
+                        );
+                      })()}
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                        Batch Code (e.g. 2K25)
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="2K25"
                         value={groupForm.batchCode}
                         onChange={e => {
                           const nextBatch = e.target.value.toUpperCase();
                           setGroupForm(prev => ({
                             ...prev,
                             batchCode: nextBatch,
+                            academicBatchId:
+                              (store.academicBatches || []).find(
+                                b =>
+                                  b.programId === prev.programId &&
+                                  b.batchCode.toUpperCase() === nextBatch
+                              )?.id || '',
                             code: editingItem
                               ? `${nextBatch}-${prev.departmentCode}-${prev.section || 'A'}`
                               : prev.code
@@ -4321,55 +5081,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         className="input-field font-mono-tabular uppercase"
                       />
                     </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
-                        Field / Department
-                      </label>
-                      <Select
-                        size="sm"
-                        value={groupForm.departmentCode}
-                        disabled={isDeptAdmin && Boolean(authorizedDeptCode)}
-                        onChange={e => {
-                          const nextDept = e.target.value;
-                          setGroupForm(prev => ({
-                            ...prev,
-                            departmentCode: nextDept,
-                            code: editingItem
-                              ? `${prev.batchCode}-${nextDept}-${prev.section || 'A'}`
-                              : prev.code
-                          }));
-                        }}
-                      >
-                        {store.departments.length === 0 && (
-                          <option value={groupForm.departmentCode || 'GEN'}>
-                            {groupForm.departmentCode || 'GEN'} — General / No Department Configured
-                          </option>
-                        )}
-                        {store.departments.length > 0 &&
-                          groupForm.departmentCode &&
-                          !store.departments.some(
-                            d => d.code.toUpperCase() === groupForm.departmentCode.toUpperCase()
-                          ) && (
-                            <option value={groupForm.departmentCode}>
-                              {groupForm.departmentCode}
-                            </option>
-                          )}
-                        {store.departments
-                          .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
-                          .map(d => (
-                            <option key={d.id} value={d.code}>
-                              {d.code} — {d.name}
-                            </option>
-                          ))}
-                      </Select>
-                    </div>
                   </div>
 
                   {!editingItem ? (
                     <div className="p-3.5 rounded-2xl bg-[#fcf7f1] border border-[#062b42]/14 space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <label className="text-xs font-semibold text-[#062b42]">
-                          Sections to Create (e.g. A, B, C)
+                          Sections to Create under Batch (e.g. A, B)
                         </label>
                         <div className="inline-flex items-center gap-1">
                           {['A', 'B', 'C', 'D', 'E', 'F'].map(letter => {
@@ -4406,25 +5124,26 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       <input
                         type="text"
                         required
-                        placeholder="A, B, C"
+                        placeholder="A, B"
                         value={groupForm.sectionsInput}
                         onChange={e => setGroupForm({ ...groupForm, sectionsInput: e.target.value.toUpperCase() })}
                         className="input-field font-mono-tabular bg-white text-xs uppercase"
                       />
                       <p className="text-[11px] text-[#062b42]/65 font-mono-tabular">
-                        Will create:{' '}
+                        Creating:{' '}
                         {(groupForm.sectionsInput || 'A')
                           .split(/[,;\s/]+/)
                           .map(s => s.trim().toUpperCase())
                           .filter(Boolean)
-                          .map(sec => `${groupForm.batchCode || '2K24'}-${groupForm.departmentCode || 'BSCS'}-${sec}`)
-                          .join(' · ') || '—'}
+                          .map(sec => `Section ${sec}`)
+                          .join(' · ') || '—'}{' '}
+                        under Batch {groupForm.batchCode || '2K25'}
                       </p>
                     </div>
                   ) : (
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Section</label>
+                        <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Section Name *</label>
                         <input
                           type="text"
                           required
@@ -4441,7 +5160,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Full Code</label>
+                        <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Internal Reference Code</label>
                         <input
                           type="text"
                           required
@@ -4455,11 +5174,11 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
 
                   <div>
                     <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
-                      Display Name (Optional)
+                      Section Label (Optional)
                     </label>
                     <input
                       type="text"
-                      placeholder={`e.g. ${groupForm.batchCode || '2K24'} ${groupForm.departmentCode || 'BSCS'}`}
+                      placeholder="e.g. Section A"
                       value={groupForm.name}
                       onChange={e => setGroupForm({ ...groupForm, name: e.target.value })}
                       className="input-field"
@@ -4489,7 +5208,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Students / Sec</label>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Capacity / Sec</label>
                       <input
                         type="number"
                         min="1"
@@ -4555,7 +5274,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               )}
             </div>
 
-            <div className="pt-4 border-t border-[#062b42]/12 flex items-center justify-end gap-2.5">
+            <div className="pt-4 pb-5 px-6 border-t border-[#062b42]/12 flex items-center justify-end gap-2.5">
               <Button
                 type="button"
                 variant="secondary"
@@ -4581,6 +5300,110 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         </div>
       )}
 
+      {/* Inspect Batch Sections Modal */}
+      <Modal
+        open={Boolean(inspectingBatch)}
+        onClose={() => setInspectingBatch(null)}
+        title={
+          inspectingBatch
+            ? `Batch ${inspectingBatch.batchCode} · Belonging Sections`
+            : 'Batch Sections'
+        }
+        subtitle={
+          inspectingBatch
+            ? (() => {
+                const prog = store.programs.find(p => p.id === inspectingBatch.programId);
+                const dept = store.departments.find(
+                  d => d.id === (inspectingBatch.departmentId || prog?.departmentId)
+                );
+                return [dept?.name, prog?.name].filter(Boolean).join(' · ') || inspectingBatch.name;
+              })()
+            : undefined
+        }
+        size="lg"
+        footer={
+          inspectingBatch && (
+            <div className="w-full flex items-center justify-between gap-3">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  const target = inspectingBatch;
+                  setInspectingBatch(null);
+                  setGroupDeptFilter(target.departmentId || 'ALL');
+                  setGroupProgFilter(target.programId || 'ALL');
+                  setGroupBatchFilter(target.id);
+                  selectStep(4);
+                }}
+              >
+                Manage in Sections Tab
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => setInspectingBatch(null)}
+              >
+                Close
+              </Button>
+            </div>
+          )
+        }
+      >
+        {inspectingBatch && (() => {
+          const belonging = store.studentGroups.filter(
+            g =>
+              g.academicBatchId === inspectingBatch.id ||
+              (g.programId === inspectingBatch.programId &&
+                (g.batchCode || g.code.split('-')[0] || '').toUpperCase() ===
+                  inspectingBatch.batchCode.toUpperCase())
+          );
+          if (belonging.length === 0) {
+            return (
+              <EmptyState
+                icon={<Layers className="w-5 h-5" />}
+                title="No sections created in this batch yet"
+                description="Open the Sections tab to create Sections A, B, or C under this batch."
+              />
+            );
+          }
+          return (
+            <div className="border border-[#062b42]/12 rounded-2xl overflow-hidden bg-white">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                  <tr>
+                    <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Section</th>
+                    <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Semester</th>
+                    <th className="py-2.5 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right">Enrolled / Capacity</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#062b42]/8">
+                  {belonging.map(sec => {
+                    const h = resolveSectionHierarchy(sec);
+                    return (
+                      <tr key={sec.id} className="hover:bg-[#fcf7f1]">
+                        <td className="py-2.5 px-4 font-mono-tabular font-bold text-[#062b42]">
+                          Section {h.sectionName}
+                          <span className="font-sans font-normal text-[#062b42]/60 ml-2">
+                            {sec.name}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 font-mono-tabular text-[#062b42]/75">
+                          Sem {sec.semester || sec.year * 2 - 1} (Year {sec.year})
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono-tabular">
+                          <span className="font-semibold text-[#062b42]">{h.enrolledCount}</span>
+                          <span className="text-[#062b42]/60"> / {sec.size} cap</span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          );
+        })()}
+      </Modal>
+
       {/* Faculty Availability Matrix Modal */}
       <Modal
         open={Boolean(selectedInstructorForGrid)}
@@ -4589,16 +5412,17 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         }}
         title={
           selectedInstructorForGrid
-            ? `Availability Grid · ${selectedInstructorForGrid.name}`
+            ? `Availability & Slots · ${selectedInstructorForGrid.name}`
             : 'Availability Grid'
         }
-        subtitle="Click any period cell to toggle faculty availability. Changes sync directly with the timetable constraint solver."
+        subtitle="Toggle available working days or click any time slot cell to mark unavailable blackouts. Changes sync directly with the solver."
         size="lg"
         footer={
           selectedInstructorForGrid && (
             <div className="w-full flex items-center justify-between gap-3">
               <span className="text-xs font-mono-tabular text-[#062b42]/68">
-                {selectedInstructorForGrid.unavailableSlots.length} unavailable slots marked
+                {selectedInstructorForGrid.unavailableSlots.length} unavailable slots ·{' '}
+                {(selectedInstructorForGrid.preferredDays || computedTiming.workingDays).length} active days
               </span>
               <Button
                 type="button"
@@ -4618,6 +5442,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         instToSave.id,
                         instToSave.unavailableSlots || []
                       );
+                      await updateInstructorBackend(currentUser, instToSave.id, {
+                        preferredDays: instToSave.preferredDays
+                      });
                       await syncWorkspaceFromSupabase(currentUser);
                       setSelectedInstructorForGrid(null);
                     } catch (err) {
@@ -4639,71 +5466,143 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         }
       >
         {selectedInstructorForGrid && (
-          <div className="border border-[#062b42]/14 rounded-2xl overflow-hidden bg-white">
-            <div className="grid grid-cols-6 bg-[#f9f0e5] border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#062b42]/68 text-center py-2.5">
-              <div>Period</div>
-              {store.timeStructure.workingDays.slice(0, 5).map(d => (
-                <div key={d}>{d}</div>
-              ))}
+          <div className="space-y-4">
+            {/* Available Working Days Toggle */}
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-[#fcf7f1] border border-[#062b42]/12">
+              <span className="text-xs font-semibold text-[#062b42]">Available Working Days</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {computedTiming.workingDays.map(day => {
+                  const activeDays = selectedInstructorForGrid.preferredDays || computedTiming.workingDays;
+                  const isPreferred = activeDays.includes(day);
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      onClick={() => {
+                        const nextDays = isPreferred
+                          ? activeDays.filter(d => d !== day)
+                          : [...activeDays, day];
+                        const safeDays = nextDays.length > 0 ? nextDays : [day];
+                        institutionalStore.updateInstructor(selectedInstructorForGrid.id, {
+                          preferredDays: safeDays
+                        });
+                        setSelectedInstructorForGrid({
+                          ...selectedInstructorForGrid,
+                          preferredDays: safeDays
+                        });
+                      }}
+                      className={`px-3 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                        isPreferred
+                          ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42]'
+                          : 'bg-white text-[#062b42]/65 border-[#062b42]/16 hover:border-[#062b42]/40'
+                      }`}
+                    >
+                      {day}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="divide-y divide-[#062b42]/10">
-              {store.timeStructure.periods.map(period => (
-                <div key={period} className="grid grid-cols-6 text-center text-xs">
-                  <div className="p-2.5 font-mono-tabular text-[#062b42] font-semibold bg-[#fcf7f1] flex items-center justify-center border-r border-[#062b42]/10">
-                    {period}
-                  </div>
-                  {store.timeStructure.workingDays.slice(0, 5).map(day => {
-                    const isUnavailable = selectedInstructorForGrid.unavailableSlots.some(
-                      s => s.day === day && s.timeSlot === period
-                    );
-                    return (
-                      <button
-                        key={day}
-                        type="button"
-                        onClick={async () => {
-                          const authUser = requireAuthUser();
-                          if (!authUser) return;
-                          const currentSlots = selectedInstructorForGrid.unavailableSlots || [];
-                          const exists = currentSlots.some(
-                            s => s.day === day && s.timeSlot === period
-                          );
-                          const nextSlots = exists
-                            ? currentSlots.filter(s => !(s.day === day && s.timeSlot === period))
-                            : [...currentSlots, { day, timeSlot: period, reason: 'Blocked by Admin' }];
-                          institutionalStore.updateInstructor(selectedInstructorForGrid.id, {
-                            unavailableSlots: nextSlots
-                          });
-                          setSelectedInstructorForGrid({
-                            ...selectedInstructorForGrid,
-                            unavailableSlots: nextSlots
-                          });
-                          try {
-                            await updateInstructorAvailabilityBackend(
-                              authUser,
-                              selectedInstructorForGrid.id,
-                              nextSlots
+            <div className="border border-[#062b42]/14 rounded-2xl overflow-hidden bg-white">
+              <div className="overflow-x-auto">
+                <table className="w-full text-center border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-[#f9f0e5] border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#062b42]/68">
+                      <th className="py-2.5 px-3 text-left border-r border-[#062b42]/10">Time Slot</th>
+                      {computedTiming.workingDays.map(d => (
+                        <th key={d} className="py-2.5 px-2 border-r border-[#062b42]/10 last:border-r-0">
+                          {d}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#062b42]/10">
+                    {computedTiming.slots.map(slotMeta => {
+                      const period = slotMeta.period;
+                      return (
+                        <tr key={period}>
+                          <td className="p-2.5 text-left font-mono-tabular text-[#062b42] font-semibold bg-[#fcf7f1] border-r border-[#062b42]/10 whitespace-nowrap">
+                            <div>{period}</div>
+                            <div className="text-[10px] font-normal text-[#062b42]/55">
+                              {slotMeta.session}
+                            </div>
+                          </td>
+                          {computedTiming.workingDays.map(day => {
+                            const effective = getEffectiveSlotDisplayForDay(day, period, computedTiming);
+                            const isUnavailable = selectedInstructorForGrid.unavailableSlots.some(
+                              s => s.day === day && (s.timeSlot === period || s.timeSlot === effective.period)
                             );
-                          } catch (err) {
-                            showError(
-                              err instanceof Error
-                                ? err.message
-                                : 'Unable to save instructor availability to Supabase.'
+                            if (!effective.isOpen) {
+                              return (
+                                <td
+                                  key={day}
+                                  className="p-2.5 border-r border-[#062b42]/10 last:border-r-0 bg-[#f9f0e5]/60 text-[#062b42]/50 font-medium"
+                                >
+                                  {effective.closedReason || 'Break / Closed'}
+                                </td>
+                              );
+                            }
+                            return (
+                              <td
+                                key={day}
+                                className="p-0 border-r border-[#062b42]/10 last:border-r-0"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const authUser = requireAuthUser();
+                                    if (!authUser) return;
+                                    const currentSlots = selectedInstructorForGrid.unavailableSlots || [];
+                                    const exists = currentSlots.some(
+                                      s => s.day === day && s.timeSlot === period
+                                    );
+                                    const nextSlots = exists
+                                      ? currentSlots.filter(s => !(s.day === day && s.timeSlot === period))
+                                      : [...currentSlots, { day, timeSlot: period, reason: 'Blocked by Admin' }];
+                                    institutionalStore.updateInstructor(selectedInstructorForGrid.id, {
+                                      unavailableSlots: nextSlots
+                                    });
+                                    setSelectedInstructorForGrid({
+                                      ...selectedInstructorForGrid,
+                                      unavailableSlots: nextSlots
+                                    });
+                                    try {
+                                      await updateInstructorAvailabilityBackend(
+                                        authUser,
+                                        selectedInstructorForGrid.id,
+                                        nextSlots
+                                      );
+                                    } catch (err) {
+                                      showError(
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'Unable to save instructor availability to Supabase.'
+                                      );
+                                    }
+                                  }}
+                                  className={`w-full h-full min-h-[44px] px-2 py-2.5 cursor-pointer transition-colors font-semibold flex flex-col items-center justify-center select-none ${
+                                    isUnavailable
+                                      ? 'bg-[#fef3c7] text-[#92400e] hover:bg-[#fde68a]/80'
+                                      : 'bg-[#dcfce7]/75 text-[#14532d] hover:bg-[#dcfce7]'
+                                  }`}
+                                >
+                                  <span>{isUnavailable ? 'Unavailable' : 'Available'}</span>
+                                  {day === 'Fri' && effective.isFridaySpecial && (
+                                    <span className="text-[10px] font-mono-tabular font-normal opacity-80">
+                                      {effective.period}
+                                    </span>
+                                  )}
+                                </button>
+                              </td>
                             );
-                          }
-                        }}
-                        className={`p-3 border-r border-[#062b42]/10 last:border-r-0 cursor-pointer transition-colors font-semibold flex items-center justify-center select-none ${
-                          isUnavailable
-                            ? 'bg-[#fef3c7] text-[#92400e] hover:bg-[#fde68a]/80'
-                            : 'bg-[#dcfce7]/75 text-[#14532d] hover:bg-[#dcfce7]'
-                        }`}
-                      >
-                        {isUnavailable ? 'Unavailable' : 'Available'}
-                      </button>
-                    );
-                  })}
-                </div>
-              ))}
+                          })}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )}

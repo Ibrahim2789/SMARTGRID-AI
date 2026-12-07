@@ -10,7 +10,8 @@ import {
   getLabBlockByStartPeriod,
   getEffectiveSlotDisplayForDay,
   orderWorkingDaysFridayRightmost,
-  minutesToTime24
+  minutesToTime24,
+  isReducedDurationFridaySession
 } from '../types/institutional';
 
 /**
@@ -330,19 +331,19 @@ export interface GoogleSheetsExportResult {
 
 function configureCompactLandscapeWorksheet(
   worksheet: ExcelJS.Worksheet,
-  days: DayOfWeek[],
+  columnKeys: string[],
   lastGridRow: number
 ) {
-  const totalCols = days.length + 1;
+  const totalCols = columnKeys.length + 1;
   const lastColLetter = getExcelColumnLetter(totalCols);
 
   const timeColWidth = 20;
   const availableDayChars = 122;
-  const dayColWidth = Math.max(20, Math.min(27, Math.floor(availableDayChars / Math.max(1, days.length))));
+  const dayColWidth = Math.max(20, Math.min(27, Math.floor(availableDayChars / Math.max(1, columnKeys.length))));
 
   worksheet.columns = [
     { key: 'slotCol', width: timeColWidth },
-    ...days.map((_d, idx) => ({ key: `day_${idx}`, width: dayColWidth }))
+    ...columnKeys.map((_k, idx) => ({ key: `day_${idx}`, width: dayColWidth }))
   ];
 
   worksheet.pageSetup = {
@@ -389,10 +390,46 @@ function populateCompactLandscapeTimetable(params: {
 
   const { days, computedTiming } = model;
   const dynamicSlots = computedTiming.slots.length > 0 ? computedTiming.slots : UNIVERSITY_SLOTS;
-  const totalCols = days.length + 1;
 
-  // Map entries by [slotKey][day] using either slotKey match or closest startMinutes match
-  const entriesBySlotAndDay = new Map<string, CanonicalTimetableExportEntry[]>();
+  const hasFridayDay = days.includes('Fri');
+  const reducedFridayEntries = hasFridayDay
+    ? entriesForSheet.filter(e => isReducedDurationFridaySession(e, computedTiming))
+    : [];
+  const hasReducedFridayCol = hasFridayDay && reducedFridayEntries.length > 0;
+
+  const exportCols: Array<{
+    key: string;
+    day: DayOfWeek;
+    isReducedFriday: boolean;
+    headerLabel: string;
+  }> = days.map(d => {
+    const label = DAY_FULL_LABELS[d] || d.toUpperCase();
+    if (d !== 'Fri') {
+      return { key: d, day: d, isReducedFriday: false, headerLabel: label };
+    }
+    const fri = computedTiming.fridaySchedule;
+    const friLabel =
+      fri.mode === 'morning_only'
+        ? `FRIDAY (AM ONLY · ${fri.closingTime24} CLOSE)`
+        : fri.mode === 'jummah_break'
+        ? `FRIDAY (JUMMAH ${fri.jummahBreak.startTime24}–${fri.jummahBreak.endTime24})`
+        : label;
+    return { key: d, day: d, isReducedFriday: false, headerLabel: friLabel };
+  });
+
+  if (hasReducedFridayCol) {
+    exportCols.push({
+      key: 'FriReduced',
+      day: 'Fri',
+      isReducedFriday: true,
+      headerLabel: 'FRIDAY (REDUCED)'
+    });
+  }
+
+  const totalCols = exportCols.length + 1;
+
+  // Map entries by [slotKey][colKey] using either slotKey match or closest startMinutes match
+  const entriesBySlotAndCol = new Map<string, CanonicalTimetableExportEntry[]>();
   entriesForSheet.forEach(entry => {
     let targetSlot = dynamicSlots.find(s => s.period === entry.slotKey);
     if (!targetSlot) {
@@ -402,10 +439,14 @@ function populateCompactLandscapeTimetable(params: {
         return curDiff < bestDiff ? cur : best;
       }, dynamicSlots[0]);
     }
-    const key = `${targetSlot?.period || entry.slotKey}__${entry.day}`;
-    const list = entriesBySlotAndDay.get(key) || [];
+    const colKey =
+      hasReducedFridayCol && isReducedDurationFridaySession(entry, computedTiming)
+        ? 'FriReduced'
+        : entry.day;
+    const key = `${targetSlot?.period || entry.slotKey}__${colKey}`;
+    const list = entriesBySlotAndCol.get(key) || [];
     list.push(entry);
-    entriesBySlotAndDay.set(key, list);
+    entriesBySlotAndCol.set(key, list);
   });
 
   // ROW 1: Compact Title Bar
@@ -438,27 +479,18 @@ function populateCompactLandscapeTimetable(params: {
   subCell.alignment = { vertical: 'middle', horizontal: 'left' };
   subCell.border = { bottom: { style: 'thin', color: { argb: 'FFD6D3C9' } } };
 
-  // ROW 3: Day Column Headers (Friday always rightmost among standard weekdays)
-  const headerValues = [
-    'TIME SLOT (24H)',
-    ...days.map(d => {
-      const label = DAY_FULL_LABELS[d] || d.toUpperCase();
-      if (d !== 'Fri') return label;
-      const fri = computedTiming.fridaySchedule;
-      if (fri.mode === 'morning_only') {
-        return `FRIDAY (AM ONLY · ${fri.closingTime24} CLOSE)`;
-      }
-      if (fri.mode === 'jummah_break') {
-        return `FRIDAY (JUMMAH ${fri.jummahBreak.startTime24}–${fri.jummahBreak.endTime24})`;
-      }
-      return label;
-    })
-  ];
+  // ROW 3: Day Column Headers (Friday rightmost among Mon..Fri; optional Friday Reduced rightmost)
+  const headerValues = ['TIME SLOT (24H)', ...exportCols.map(c => c.headerLabel)];
   const headerRow = worksheet.addRow(headerValues);
   headerRow.height = 22;
   headerRow.eachCell((cell, colNumber) => {
+    const colMeta = colNumber > 1 ? exportCols[colNumber - 2] : undefined;
     cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FFFFFFFF' } };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF292929' } };
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: colMeta?.isReducedFriday ? 'FF4A321F' : 'FF292929' }
+    };
     cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
     cell.border = {
       top: { style: 'thin', color: { argb: 'FF171717' } },
@@ -479,14 +511,20 @@ function populateCompactLandscapeTimetable(params: {
   dynamicSlots.forEach((slotMeta, slotIdx) => {
     if (
       computedTiming.middayBreak.enabled &&
+      computedTiming.middayBreak.durationMinutes > 0 &&
       slotMeta.slotNumber === computedTiming.firstAfternoonSlotNumber
     ) {
       const lunchRow = worksheet.addRow([
         `${computedTiming.middayBreak.startTime24} – ${computedTiming.middayBreak.endTime24}`,
-        `MIDDAY / LUNCH BREAK (${computedTiming.middayBreak.fullRangeLabel})  •  Protected University Break`
+        ...exportCols.map(c =>
+          c.day !== 'Fri' || computedTiming.fridaySchedule.mode === 'standard'
+            ? `MIDDAY / LUNCH BREAK (${computedTiming.middayBreak.fullRangeLabel})`
+            : computedTiming.fridaySchedule.mode === 'jummah_break'
+            ? `Jummah Break ${computedTiming.fridaySchedule.jummahBreak.startTime24}–${computedTiming.fridaySchedule.jummahBreak.endTime24}`
+            : `AM Only · Close ${computedTiming.fridaySchedule.closingTime24}`
+        )
       ]);
       const lunchRowNum = lunchRow.number;
-      worksheet.mergeCells(lunchRowNum, 2, lunchRowNum, totalCols);
       lunchRow.height = 20;
 
       const lunchTimeCell = lunchRow.getCell(1);
@@ -500,10 +538,38 @@ function populateCompactLandscapeTimetable(params: {
         right: { style: 'medium', color: { argb: 'FFB59F3B' } }
       };
 
-      for (let c = 2; c <= totalCols; c++) {
-        const cell = lunchRow.getCell(c);
-        cell.font = { name: 'Calibri', size: 8.5, bold: true, color: { argb: 'FF333330' } };
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEDEAE0' } };
+      // Merge contiguous non-Friday midday columns cleanly
+      let spanStart = -1;
+      for (let i = 0; i <= exportCols.length; i++) {
+        const applies =
+          i < exportCols.length &&
+          (exportCols[i].day !== 'Fri' || computedTiming.fridaySchedule.mode === 'standard');
+        if (applies && spanStart === -1) {
+          spanStart = i;
+        } else if (!applies && spanStart !== -1) {
+          const spanEnd = i - 1;
+          if (spanEnd > spanStart) {
+            worksheet.mergeCells(lunchRowNum, spanStart + 2, lunchRowNum, spanEnd + 2);
+          }
+          spanStart = -1;
+        }
+      }
+
+      exportCols.forEach((colMeta, cIdx) => {
+        const cell = lunchRow.getCell(cIdx + 2);
+        const applies = colMeta.day !== 'Fri' || computedTiming.fridaySchedule.mode === 'standard';
+        cell.font = {
+          name: 'Calibri',
+          size: applies ? 8.5 : 7.5,
+          bold: applies,
+          italic: !applies,
+          color: { argb: applies ? 'FF333330' : 'FF7A5612' }
+        };
+        cell.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: applies ? 'FFEDEAE0' : 'FFFEF3C7' }
+        };
         cell.alignment = { vertical: 'middle', horizontal: 'center' };
         cell.border = {
           top: { style: 'thin', color: { argb: 'FFC7C3B6' } },
@@ -511,7 +577,7 @@ function populateCompactLandscapeTimetable(params: {
           left: { style: 'thin', color: { argb: 'FFD6D3C9' } },
           right: { style: 'thin', color: { argb: 'FFD6D3C9' } }
         };
-      }
+      });
     }
 
     const row = worksheet.addRow(['']);
@@ -543,7 +609,8 @@ function populateCompactLandscapeTimetable(params: {
       right: { style: 'medium', color: { argb: 'FFD4D1C7' } }
     };
 
-    days.forEach((day, dIdx) => {
+    exportCols.forEach((colMeta, dIdx) => {
+      const day = colMeta.day;
       const colNum = dIdx + 2;
       const cell = row.getCell(colNum);
 
@@ -561,17 +628,28 @@ function populateCompactLandscapeTimetable(params: {
       }
 
       const effSlot = getEffectiveSlotDisplayForDay(day, slotMeta.period, computedTiming);
-      const cellEntries = entriesBySlotAndDay.get(`${slotMeta.period}__${day}`) || [];
+      const cellEntries = entriesBySlotAndCol.get(`${slotMeta.period}__${colMeta.key}`) || [];
       maxEntriesInRow = Math.max(maxEntriesInRow, cellEntries.length);
 
       if (cellEntries.length === 0) {
         if (day === 'Fri' && !effSlot.isOpen) {
+          const fri = computedTiming.fridaySchedule;
           cell.value =
-            computedTiming.fridaySchedule.mode === 'morning_only'
-              ? 'Friday Half-Day Closed'
-              : 'Jummah Prayer Break';
-          cell.font = { name: 'Calibri', size: 7.5, italic: true, color: { argb: 'FF8C8B84' } };
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF7F6EF' } };
+            fri.mode === 'morning_only'
+              ? `Friday Half-Day Closed (${fri.closingTime24})`
+              : `Jummah Break (${fri.jummahBreak.startTime24}–${fri.jummahBreak.endTime24})`;
+          cell.font = {
+            name: 'Calibri',
+            size: 7.5,
+            italic: true,
+            bold: fri.mode === 'jummah_break',
+            color: { argb: fri.mode === 'jummah_break' ? 'FF92400E' : 'FF8C8B84' }
+          };
+          cell.fill = {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: { argb: fri.mode === 'jummah_break' ? 'FFFEF3C7' : 'FFF7F6EF' }
+          };
         } else {
           cell.value = '';
         }
@@ -635,12 +713,13 @@ function populateCompactLandscapeTimetable(params: {
               text: '\n────────────\n'
             });
           }
+          const isReducedFri = isReducedDurationFridaySession(entry, computedTiming);
           const badge = entry.sessionType === 'Lab'
             ? entry.isSplitLab
               ? `SPLIT LAB ${entry.durationMinutes}m`
               : `LAB ${entry.durationMinutes}m`
             : `LEC ${entry.durationMinutes}m`;
-          const friTag = entry.slotSource === 'friday_compressed' ? ' · FRI' : '';
+          const friTag = isReducedFri ? ' · REDUCED' : '';
           const staffStr =
             entry.sessionType === 'Lab' && entry.labEngineerName
               ? `${entry.instructorName} / Lab Eng: ${entry.labEngineerName}`
@@ -699,7 +778,11 @@ function populateCompactLandscapeTimetable(params: {
   });
 
   const lastGridRow = worksheet.rowCount;
-  configureCompactLandscapeWorksheet(worksheet, days, lastGridRow);
+  configureCompactLandscapeWorksheet(
+    worksheet,
+    exportCols.map(c => c.key),
+    lastGridRow
+  );
 }
 
 export async function exportTimetableToGoogleSheetsWorkbook(params: {

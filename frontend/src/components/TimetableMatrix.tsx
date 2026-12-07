@@ -16,7 +16,8 @@ import {
   getEffectiveSlotDisplayForDay,
   orderWorkingDaysFridayRightmost,
   parseTime24ToMinutes,
-  minutesToTime24
+  minutesToTime24,
+  isReducedDurationFridaySession
 } from '../types/institutional';
 import {
   exportTimetableToGoogleSheetsWorkbook,
@@ -367,10 +368,10 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
   const getGroupSection = (g: { section?: string; code: string }) =>
     (g.section || g.code.split('-')[2] || 'A').trim().toUpperCase();
   const groupMatchesDept = (
-    g: { departmentCode?: string; departmentId?: string; programId: string; code: string },
+    g: { departmentCode?: string; departmentId?: string; academicBatchId?: string; programId: string; code: string },
     deptId: string
   ) => {
-    return doesGroupMatchDepartment(g, deptId, store.programs, store.departments);
+    return doesGroupMatchDepartment(g, deptId, store.programs, store.departments, store.academicBatches || []);
   };
 
   const availableBatchCodes = Array.from(
@@ -795,7 +796,9 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       if (selectedRoomId && cls.roomId !== selectedRoomId) return false;
     } else if (effectivePerspective === 'master' && selectedDeptId !== 'all') {
       const grp = store.studentGroups.find(g => g.id === cls.studentGroupId);
-      const grpMatch = grp ? doesGroupMatchDepartment(grp, selectedDeptId, store.programs, store.departments) : false;
+      const grpMatch = grp
+        ? doesGroupMatchDepartment(grp, selectedDeptId, store.programs, store.departments, store.academicBatches || [])
+        : false;
       const crsMatch = cls.departmentId === selectedDeptId;
       if (!grpMatch && !crsMatch) return false;
     }
@@ -964,11 +967,52 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
     const dateStr = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
     doc.text(`${scopeRightLabel}  •  ${dateStr}`, pageWidth - margin, 15.5, { align: 'right' });
 
+    const hasFriCol = model.days.includes('Fri');
+    const reducedFriEntries = hasFriCol
+      ? pageEntries.filter(e => isReducedDurationFridaySession(e, model.computedTiming))
+      : [];
+    const regularEntries = pageEntries.filter(
+      e => !hasFriCol || !isReducedDurationFridaySession(e, model.computedTiming)
+    );
+
+    const pdfColumns: Array<{
+      key: string;
+      day: DayOfWeek;
+      isReducedFriday: boolean;
+      title: string;
+      entries: CanonicalTimetableExportEntry[];
+    }> = model.days.map(day => {
+      const fri = model.computedTiming.fridaySchedule;
+      const dayTitle =
+        day === 'Fri' && fri.mode === 'morning_only'
+          ? `FRI (AM · ${fri.closingTime24})`
+          : day === 'Fri' && fri.mode === 'jummah_break'
+          ? `FRI (JUMMAH ${fri.jummahBreak.startTime24}–${fri.jummahBreak.endTime24})`
+          : day.toUpperCase();
+      return {
+        key: day,
+        day,
+        isReducedFriday: false,
+        title: dayTitle,
+        entries: regularEntries.filter(e => e.day === day)
+      };
+    });
+
+    if (hasFriCol && reducedFriEntries.length > 0) {
+      pdfColumns.push({
+        key: 'FriReduced',
+        day: 'Fri',
+        isReducedFriday: true,
+        title: 'FRI · REDUCED',
+        entries: reducedFriEntries
+      });
+    }
+
     const headerY = 23.5;
     const headerH = 7;
     const timeColW = 24;
-    const numDays = Math.max(1, model.days.length);
-    const dayColW = (contentWidth - timeColW) / numDays;
+    const numCols = Math.max(1, pdfColumns.length);
+    const dayColW = (contentWidth - timeColW) / numCols;
 
     const gridTopY = headerY + headerH;
     const gridBottomY = 199;
@@ -987,20 +1031,13 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
     doc.setTextColor(6, 43, 66);
     doc.text('TIME (24H)', margin + 2, headerY + 4.7);
 
-    model.days.forEach((day, dIdx) => {
+    pdfColumns.forEach((col, dIdx) => {
       const colX = margin + timeColW + dIdx * dayColW;
       doc.line(colX, headerY, colX, gridBottomY);
-      const fri = model.computedTiming.fridaySchedule;
-      const dayTitle =
-        day === 'Fri' && fri.mode === 'morning_only'
-          ? `FRI (AM · ${fri.closingTime24})`
-          : day === 'Fri' && fri.mode === 'jummah_break'
-          ? `FRI (JUMMAH ${fri.jummahBreak.startTime24}–${fri.jummahBreak.endTime24})`
-          : day.toUpperCase();
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.5);
-      doc.setTextColor(6, 43, 66);
-      doc.text(dayTitle, colX + 2.5, headerY + 4.7);
+      doc.setFontSize(col.isReducedFriday ? 6.8 : 7.5);
+      doc.setTextColor(col.isReducedFriday ? 146 : 6, col.isReducedFriday ? 64 : 43, col.isReducedFriday ? 14 : 66);
+      doc.text(col.title, colX + 2.5, headerY + 4.7);
     });
 
     // Outer frame + Left time gutter background
@@ -1027,32 +1064,35 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
     model.breaks.forEach(brk => {
       const brkY = gridTopY + (brk.startMinutes - model.timelineStartMinutes) * mmPerMin;
       const brkH = Math.max(4, brk.durationMinutes * mmPerMin);
-      model.days.forEach((day, dIdx) => {
-        if (!brk.appliesToDays.includes(day)) return;
+      pdfColumns.forEach((col, dIdx) => {
+        if (!brk.appliesToDays.includes(col.day)) return;
         const colX = margin + timeColW + dIdx * dayColW;
-        doc.setFillColor(240, 237, 226);
+        if (brk.kind === 'jummah') {
+          doc.setFillColor(254, 243, 199);
+          doc.setTextColor(146, 64, 14);
+        } else {
+          doc.setFillColor(240, 237, 226);
+          doc.setTextColor(119, 118, 111);
+        }
         doc.rect(colX + 0.3, brkY, dayColW - 0.6, brkH, 'F');
         doc.setFont('helvetica', 'italic');
         doc.setFontSize(5.8);
-        doc.setTextColor(119, 118, 111);
         const brkText = doc.splitTextToSize(`${brk.label} (${brk.startTime24}–${brk.endTime24})`, dayColW - 3);
         doc.text(brkText[0] || brk.label, colX + 1.8, brkY + Math.min(brkH - 1.5, 4.2));
       });
     });
 
     // Session cards positioned by exact clock coordinates + overlap lanes
-    model.days.forEach((day, dIdx) => {
+    pdfColumns.forEach((col, dIdx) => {
       const colX = margin + timeColW + dIdx * dayColW;
-      const dayItems = pageEntries
-        .filter(e => e.day === day)
-        .map(e => ({
-          cls: e.classItem,
-          startMinutes: e.startMinutes,
-          endMinutes: e.endMinutes,
-          durationMinutes: e.durationMinutes,
-          startTime24: e.startTime24,
-          endTime24: e.endTime24
-        }));
+      const dayItems = col.entries.map(e => ({
+        cls: e.classItem,
+        startMinutes: e.startMinutes,
+        endMinutes: e.endMinutes,
+        durationMinutes: e.durationMinutes,
+        startTime24: e.startTime24,
+        endTime24: e.endTime24
+      }));
       const positioned = assignOverlapLanes(dayItems);
 
       positioned.forEach(item => {
@@ -1068,7 +1108,9 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
         doc.roundedRect(x, y, w, h, 1, 1, 'FD');
 
         const isLab = item.cls.sessionType === 'Lab' || item.cls.componentType === 'lab';
-        const headerStr = `${item.cls.code} · ${item.startTime24}–${item.endTime24}`;
+        const headerStr = col.isReducedFriday
+          ? `${item.cls.code} · ${item.startTime24}–${item.endTime24} (${item.durationMinutes}m)`
+          : `${item.cls.code} · ${item.startTime24}–${item.endTime24}`;
         const staffStr = isLab && item.cls.labEngineerName
           ? `${item.cls.prof} / Eng: ${item.cls.labEngineerName}`
           : item.cls.prof;
@@ -1200,7 +1242,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
     if (effectivePerspective === 'room') return s.assignedSlot.roomId === selectedRoomId;
     if (selectedDeptId !== 'all') {
       const grp = store.studentGroups.find(g => g.id === s.studentGroupId);
-      if (grp && doesGroupMatchDepartment(grp, selectedDeptId, store.programs, store.departments)) {
+      if (grp && doesGroupMatchDepartment(grp, selectedDeptId, store.programs, store.departments, store.academicBatches || [])) {
         return true;
       }
       const crs = store.courses.find(c => c.id === s.courseId);
@@ -1209,9 +1251,12 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
     return true;
   });
 
-  // Collect deduplicated filtered ClassItems per visible day & compute proportional timeline bounds + Student Idle Gap metric
+  // Collect deduplicated filtered ClassItems per visible day, split reduced-duration Friday sessions,
+  // & compute proportional timeline bounds + Student Idle Gap metric
   const {
     visibleItemsByDay,
+    reducedFridayItems,
+    matrixColumns,
     timelineStartMins,
     timelineEndMins,
     cohortGapStats
@@ -1284,8 +1329,46 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       });
     }
 
+    const hasFriVisible = visibleDays.includes('Fri');
+    const allFriItems = hasFriVisible ? byDay.get('Fri') || [] : [];
+    const regularFri: ClassItem[] = [];
+    const reducedFri: ClassItem[] = [];
+    allFriItems.forEach(cls => {
+      if (isReducedDurationFridaySession(cls, computedTiming)) {
+        reducedFri.push(cls);
+      } else {
+        regularFri.push(cls);
+      }
+    });
+
+    const cols: Array<{
+      key: string;
+      day: DayOfWeek;
+      label: string;
+      isReducedFriday: boolean;
+      items: ClassItem[];
+    }> = visibleDays.map(d => ({
+      key: d,
+      day: d,
+      label: d,
+      isReducedFriday: false,
+      items: d === 'Fri' ? regularFri : byDay.get(d) || []
+    }));
+
+    if (hasFriVisible && reducedFri.length > 0) {
+      cols.push({
+        key: 'FriReduced',
+        day: 'Fri',
+        label: 'Fri · Reduced',
+        isReducedFriday: true,
+        items: reducedFri
+      });
+    }
+
     return {
       visibleItemsByDay: byDay,
+      reducedFridayItems: reducedFri,
+      matrixColumns: cols,
       timelineStartMins: Math.floor(minStart / 60) * 60,
       timelineEndMins: Math.ceil(maxEnd / 60) * 60,
       cohortGapStats: {
@@ -2108,6 +2191,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                   cls.endTime24 ||
                   minutesToTime24((cls.startMinutes ?? 540) + (cls.durationMinutes ?? 50));
                 const durMins = cls.durationMinutes || computedTiming.periodLengthMinutes;
+                const isReducedFri = isReducedDurationFridaySession(cls, computedTiming);
                 return (
                   <div
                     key={`${day}-${cls.id}`}
@@ -2137,6 +2221,11 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                         {isLab && (
                           <span className="px-1.5 py-0.5 rounded-full bg-[#062b42] text-[#f9f0e5] text-[9.5px] font-semibold">
                             {cls.isSplitLab ? `SPLIT LAB · ${durMins}m` : `LAB · ${durMins}m`}
+                          </span>
+                        )}
+                        {isReducedFri && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#fef3c7] border border-[#d97706]/35 text-[#92400e] text-[9.5px] font-semibold">
+                            Fri · Reduced {durMins}m
                           </span>
                         )}
                       </span>
@@ -2202,6 +2291,81 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                 const mobItems = [...(visibleItemsByDay.get(effDay) || [])].sort(
                   (a, b) => (a.startMinutes ?? 540) - (b.startMinutes ?? 540)
                 );
+                const standardMobItems =
+                  effDay === 'Fri'
+                    ? mobItems.filter(cls => !isReducedDurationFridaySession(cls, computedTiming))
+                    : mobItems;
+                const reducedMobItems =
+                  effDay === 'Fri'
+                    ? mobItems.filter(cls => isReducedDurationFridaySession(cls, computedTiming))
+                    : [];
+
+                const fri = computedTiming.fridaySchedule;
+                const showMobMidday =
+                  computedTiming.middayBreak.enabled &&
+                  computedTiming.middayBreak.durationMinutes > 0 &&
+                  (effDay !== 'Fri' || fri.mode === 'standard');
+                const showMobJummah =
+                  effDay === 'Fri' &&
+                  fri.mode === 'jummah_break' &&
+                  fri.jummahBreak.enabled &&
+                  fri.jummahBreak.durationMinutes > 0;
+
+                const renderMobCard = (cls: ClassItem, isReduced = false) => {
+                  const pastel = getCoursePastel(cls.code);
+                  const isLab =
+                    cls.sessionType === 'Lab' ||
+                    Boolean(cls.spanSlots && cls.spanSlots > 1) ||
+                    cls.componentType === 'lab';
+                  const start24 = cls.startTime24 || minutesToTime24(cls.startMinutes ?? 540);
+                  const end24 =
+                    cls.endTime24 ||
+                    minutesToTime24((cls.startMinutes ?? 540) + (cls.durationMinutes ?? 50));
+                  const durMins = cls.durationMinutes || computedTiming.periodLengthMinutes;
+                  const delta = roleScheduleChanges[cls.id];
+                  const changeBadge = delta ? formatChangeTypeBadge(delta.changeType) : null;
+                  return (
+                    <div
+                      key={`mob-${effDay}-${cls.id}`}
+                      onClick={() => handleClassClick(cls)}
+                      style={{
+                        backgroundColor: pastel.bg,
+                        borderColor: cls.hasConflict ? '#dc2626' : pastel.border
+                      }}
+                      className="rounded-2xl border p-3.5 text-[#062b42] space-y-2 cursor-pointer"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 font-mono-tabular text-[12px] font-bold">
+                          <span>{cls.code}</span>
+                          {isLab && (
+                            <Badge tone="violet">LAB · {durMins}m</Badge>
+                          )}
+                          {isReduced && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#fef3c7] border border-[#d97706]/35 text-[#92400e] text-[10px] font-semibold">
+                              Reduced · {durMins}m
+                            </span>
+                          )}
+                          {changeBadge && (
+                            <Badge tone={changeBadge.tone} dot>
+                              {changeBadge.label}
+                            </Badge>
+                          )}
+                        </span>
+                        <span className="font-mono-tabular text-[12px] font-semibold">
+                          {start24}–{end24}
+                        </span>
+                      </div>
+                      <div className="font-serif-editorial text-[16px] leading-snug">
+                        {cls.title}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11.5px] text-[#062b42]/80 pt-1.5 border-t border-[#062b42]/10">
+                        <span className="font-mono-tabular font-semibold">{cls.room}</span>
+                        <span className="truncate">{isFaculty ? cls.cohort : cls.prof}</span>
+                      </div>
+                    </div>
+                  );
+                };
+
                 if (mobItems.length === 0) {
                   return (
                     <div className="rounded-2xl border border-dashed border-[#062b42]/18 bg-[#fcf7f1] p-5 text-center text-[12.5px] text-[#062b42]/68">
@@ -2210,56 +2374,44 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                   );
                 }
                 return (
-                  <div className="space-y-2.5">
-                    {mobItems.map(cls => {
-                      const pastel = getCoursePastel(cls.code);
-                      const isLab =
-                        cls.sessionType === 'Lab' ||
-                        Boolean(cls.spanSlots && cls.spanSlots > 1) ||
-                        cls.componentType === 'lab';
-                      const start24 = cls.startTime24 || minutesToTime24(cls.startMinutes ?? 540);
-                      const end24 =
-                        cls.endTime24 ||
-                        minutesToTime24((cls.startMinutes ?? 540) + (cls.durationMinutes ?? 50));
-                      const durMins = cls.durationMinutes || computedTiming.periodLengthMinutes;
-                      const delta = roleScheduleChanges[cls.id];
-                      const changeBadge = delta ? formatChangeTypeBadge(delta.changeType) : null;
-                      return (
-                        <div
-                          key={`mob-${effDay}-${cls.id}`}
-                          onClick={() => handleClassClick(cls)}
-                          style={{
-                            backgroundColor: pastel.bg,
-                            borderColor: cls.hasConflict ? '#dc2626' : pastel.border
-                          }}
-                          className="rounded-2xl border p-3.5 text-[#062b42] space-y-2 cursor-pointer"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 font-mono-tabular text-[12px] font-bold">
-                              <span>{cls.code}</span>
-                              {isLab && (
-                                <Badge tone="violet">LAB · {durMins}m</Badge>
-                              )}
-                              {changeBadge && (
-                                <Badge tone={changeBadge.tone} dot>
-                                  {changeBadge.label}
-                                </Badge>
-                              )}
-                            </span>
-                            <span className="font-mono-tabular text-[12px] font-semibold">
-                              {start24}–{end24}
-                            </span>
-                          </div>
-                          <div className="font-serif-editorial text-[16px] leading-snug">
-                            {cls.title}
-                          </div>
-                          <div className="flex items-center justify-between gap-2 text-[11.5px] text-[#062b42]/80 pt-1.5 border-t border-[#062b42]/10">
-                            <span className="font-mono-tabular font-semibold">{cls.room}</span>
-                            <span className="truncate">{isFaculty ? cls.cohort : cls.prof}</span>
-                          </div>
+                  <div className="space-y-3">
+                    {showMobMidday && (
+                      <div className="rounded-xl bg-[#f9f0e5] border border-[#062b42]/12 px-3 py-2 flex items-center justify-between text-[11px] text-[#062b42]/80">
+                        <span className="inline-flex items-center gap-1.5 font-semibold">
+                          <Coffee className="w-3.5 h-3.5 text-[#ff4a22]" />
+                          Midday Break
+                        </span>
+                        <span className="font-mono-tabular">
+                          {computedTiming.middayBreak.startTime24}–{computedTiming.middayBreak.endTime24}
+                        </span>
+                      </div>
+                    )}
+                    {showMobJummah && (
+                      <div className="rounded-xl bg-[#fef3c7]/75 border border-[#d97706]/35 px-3 py-2 flex items-center justify-between text-[11px] text-[#92400e]">
+                        <span className="inline-flex items-center gap-1.5 font-semibold">
+                          <Coffee className="w-3.5 h-3.5 text-[#d97706]" />
+                          Jummah Break
+                        </span>
+                        <span className="font-mono-tabular">
+                          {fri.jummahBreak.startTime24}–{fri.jummahBreak.endTime24}
+                        </span>
+                      </div>
+                    )}
+                    {standardMobItems.length > 0 && (
+                      <div className="space-y-2.5">
+                        {standardMobItems.map(cls => renderMobCard(cls, false))}
+                      </div>
+                    )}
+                    {reducedMobItems.length > 0 && (
+                      <div className="space-y-2 pt-2 border-t border-[#062b42]/10">
+                        <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#92400e]">
+                          Fri · Reduced ({reducedMobItems.length})
                         </div>
-                      );
-                    })}
+                        <div className="space-y-2.5">
+                          {reducedMobItems.map(cls => renderMobCard(cls, true))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -2268,7 +2420,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
 
         <div className={`${!isAdmin ? 'hidden md:block' : ''} bg-white border border-[#062b42]/12 rounded-[22px] w-full overflow-hidden shadow-[0_10px_28px_-14px_rgba(6,43,66,0.12)]`}>
           <div className="overflow-x-auto">
-            <div className={visibleDays.length >= 5 ? 'min-w-[780px]' : 'w-full'}>
+            <div className={matrixColumns.length >= 6 ? 'min-w-[880px]' : matrixColumns.length >= 5 ? 'min-w-[780px]' : 'w-full'}>
               {/* Day Header Bar */}
               <div className="flex border-b border-[#062b42]/12 bg-[#f9f0e5]/85">
                 <div className="w-[78px] sm:w-[92px] shrink-0 py-3 px-3 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#062b42]/68 border-r border-[#062b42]/12 flex items-center">
@@ -2277,22 +2429,29 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                 <div
                   className="flex-1 grid min-w-0"
                   style={{
-                    gridTemplateColumns: `repeat(${Math.max(1, visibleDays.length)}, minmax(0, 1fr))`
+                    gridTemplateColumns: `repeat(${Math.max(1, matrixColumns.length)}, minmax(0, 1fr))`
                   }}
                 >
-                  {visibleDays.map((day, idx) => {
+                  {matrixColumns.map((col, idx) => {
+                    const day = col.day;
                     const isWeekend = day === 'Sat' || day === 'Sun';
                     const fri = computedTiming.fridaySchedule;
                     return (
                       <div
-                        key={day}
+                        key={col.key}
                         className={`py-2.5 px-3 text-xs sm:text-sm font-serif-editorial text-[#062b42] overflow-hidden ${
                           idx > 0 ? 'border-l border-[#062b42]/10' : ''
-                        } ${isWeekend ? 'bg-[#f3e6d6]/55 text-[#062b42]/65' : ''}`}
+                        } ${
+                          col.isReducedFriday
+                            ? 'bg-[#fef3c7]/55 text-[#92400e]'
+                            : isWeekend
+                            ? 'bg-[#f3e6d6]/55 text-[#062b42]/65'
+                            : ''
+                        }`}
                       >
                         <div className="flex items-center justify-between gap-1.5 min-w-0">
-                          <span className="truncate font-semibold">{day}</span>
-                          {day === 'Fri' && fri.mode === 'jummah_break' && (
+                          <span className="truncate font-semibold">{col.label}</span>
+                          {!col.isReducedFriday && day === 'Fri' && fri.mode === 'jummah_break' && (
                             <span
                               className="text-[10px] font-sans font-mono-tabular font-normal text-[#062b42]/65 truncate shrink"
                               title={`Friday Jummah Break: ${fri.jummahBreak.fullRangeLabel}`}
@@ -2300,12 +2459,17 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                               {fri.jummahBreak.startTime24}–{fri.jummahBreak.endTime24}
                             </span>
                           )}
-                          {day === 'Fri' && fri.mode === 'morning_only' && (
+                          {!col.isReducedFriday && day === 'Fri' && fri.mode === 'morning_only' && (
                             <span
                               className="text-[10px] font-sans font-mono-tabular font-normal text-[#062b42]/65 truncate shrink"
                               title={`Friday Half-Day: ${fri.operatingHoursLabel}`}
                             >
                               AM · {fri.closingTime24}
+                            </span>
+                          )}
+                          {col.isReducedFriday && (
+                            <span className="text-[10px] font-sans font-mono-tabular font-medium text-[#92400e]/85 truncate shrink">
+                              {col.items.length} shortened
                             </span>
                           )}
                           {isWeekend && (
@@ -2350,11 +2514,12 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                 <div
                   className="flex-1 grid relative min-w-0"
                   style={{
-                    gridTemplateColumns: `repeat(${Math.max(1, visibleDays.length)}, minmax(0, 1fr))`
+                    gridTemplateColumns: `repeat(${Math.max(1, matrixColumns.length)}, minmax(0, 1fr))`
                   }}
                 >
-                  {visibleDays.map((day, dIdx) => {
-                    const dayItems = visibleItemsByDay.get(day) || [];
+                  {matrixColumns.map((col, dIdx) => {
+                    const day = col.day;
+                    const dayItems = col.items;
                     const positionedItems = assignOverlapLanes(
                       dayItems.map(cls => {
                         const st =
@@ -2381,6 +2546,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                     const showJummahBand =
                       day === 'Fri' &&
                       fri.mode === 'jummah_break' &&
+                      fri.jummahBreak.enabled &&
                       fri.jummahBreak.durationMinutes > 0;
                     const showFridayClosedBand =
                       day === 'Fri' &&
@@ -2389,17 +2555,23 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
 
                     return (
                       <div
-                        key={day}
+                        key={col.key}
                         className={`relative h-full overflow-hidden ${
                           dIdx > 0 ? 'border-l border-[#062b42]/10' : ''
-                        } ${day === 'Sat' || day === 'Sun' ? 'bg-[#fcf7f1]/70' : ''}`}
+                        } ${
+                          col.isReducedFriday
+                            ? 'bg-[#fefcf6]'
+                            : day === 'Sat' || day === 'Sun'
+                            ? 'bg-[#fcf7f1]/70'
+                            : ''
+                        }`}
                       >
                         {/* Hourly Guide Lines */}
                         {hourTicks.map(m => {
                           const topPx = (m - timelineStartMins) * PX_PER_MIN;
                           return (
                             <div
-                              key={`line-${day}-${m}`}
+                              key={`line-${col.key}-${m}`}
                               style={{ top: `${topPx}px` }}
                               className="absolute inset-x-0 border-t border-[#062b42]/8 pointer-events-none"
                             />
@@ -2408,6 +2580,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
 
                         {/* Interactive Slot Drop Targets */}
                         {isAdmin &&
+                          !col.isReducedFriday &&
                           draggedClassItem &&
                           dynamicSlots.map(slotMeta => {
                             const effSlot = getEffectiveSlotDisplayForDay(
@@ -2564,7 +2737,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                             (endMinutes - startMinutes) * PX_PER_MIN - 2
                           );
                           const isTallBlock = heightPx >= 120;
-                          const isNarrowLane = laneCount >= 2 || visibleDays.length >= 7;
+                          const isNarrowLane = laneCount >= 2 || matrixColumns.length >= 7;
 
                           return (
                             <div
@@ -2613,16 +2786,18 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                                     <GripVertical className="w-2.5 h-2.5 text-[#062b42]/45 shrink-0" />
                                   )}
                                   <span className="truncate">{cls.code}</span>
-                                  {!isNarrowLane && (
+                                  {(!isNarrowLane || col.isReducedFriday) && (
                                     <span
                                       className={`shrink-0 ${
                                         isLab
                                           ? 'px-1.5 py-0.2 rounded-full bg-[#062b42] text-[#f9f0e5] text-[8.5px]'
+                                          : col.isReducedFriday
+                                          ? 'px-1 py-0.2 rounded bg-[#fef3c7] text-[#92400e] text-[8.5px] font-semibold'
                                           : 'text-[#062b42]/72 font-medium'
                                       }`}
                                     >
                                       {isLab
-                                        ? cls.isSplitLab
+                                        ? cls.isSplitLab || col.isReducedFriday
                                           ? `LAB ${durationMinutes}m`
                                           : 'LAB'
                                         : `${durationMinutes}m`}
@@ -2670,7 +2845,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                                     {cls.room}
                                     {effectivePerspective === 'master' ? ` · ${cls.cohort}` : ''}
                                   </span>
-                                  {!isNarrowLane && (
+                                  {(!isNarrowLane || col.isReducedFriday) && (
                                     <span className="shrink-0 text-[8.5px] text-[#062b42]/72">
                                       {startTime24}–{endTime24}
                                     </span>

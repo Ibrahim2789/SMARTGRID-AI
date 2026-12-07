@@ -50,6 +50,7 @@ import {
   createSemesterBackend,
   updateSemesterBackend,
   deleteSemesterBackend,
+  updateConstraintBackend,
   fetchInstitutionWorkspace
 } from '../services/votingApi';
 
@@ -73,7 +74,7 @@ interface AcademicConfigurationPageProps {
   }) => void;
 }
 
-type ConfigTab = 'timings' | 'calendar' | 'policy';
+type ConfigTab = 'timings' | 'calendar' | 'rules' | 'policy';
 
 const ALL_WEEK_DAYS: Array<{ code: DayOfWeek; label: string }> = [
   { code: 'Mon', label: 'Mon' },
@@ -163,6 +164,60 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
     type: 'toggle' | 'delete';
   } | null>(null);
   const [updatingPolicy, setUpdatingPolicy] = useState<TimetableManagementPolicy | null>(null);
+  const constraintWeightTimersRef = React.useRef<Record<string, number>>({});
+
+  const handleRuleWeightChange = (ruleId: string, nextWeight: number) => {
+    institutionalStore.updateConstraintWeight(ruleId, nextWeight);
+    const authUser = currentUser?.token ? (currentUser as AuthenticatedVotingUser) : getStoredUser();
+    if (!authUser?.token) return;
+    if (constraintWeightTimersRef.current[ruleId]) {
+      window.clearTimeout(constraintWeightTimersRef.current[ruleId]);
+    }
+    constraintWeightTimersRef.current[ruleId] = window.setTimeout(() => {
+      void updateConstraintBackend(authUser, ruleId, { weight: nextWeight })
+        .then(async () => {
+          const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
+          const ws = await fetchInstitutionWorkspace(authUser, uniId);
+          institutionalStore.hydrateFromWorkspacePayload(uniId, ws, authUser.id);
+        })
+        .catch(err => {
+          showAppPopup({
+            title: 'Save Failed',
+            message: err instanceof Error ? err.message : 'Unable to save constraint weight.',
+            variant: 'error'
+          });
+        });
+    }, 300);
+  };
+
+  const handleRuleToggle = async (ruleId: string, nextEnabled: boolean) => {
+    const authUser = currentUser?.token ? (currentUser as AuthenticatedVotingUser) : getStoredUser();
+    if (!authUser?.token) {
+      showAppPopup({
+        title: 'Authentication Required',
+        message: 'Please sign in to update scheduling rules in Supabase.',
+        variant: 'error'
+      });
+      return;
+    }
+    institutionalStore.toggleConstraint(ruleId, nextEnabled);
+    try {
+      await updateConstraintBackend(authUser, ruleId, {
+        enabled: nextEnabled,
+        isEnabled: nextEnabled
+      });
+      const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
+      const ws = await fetchInstitutionWorkspace(authUser, uniId);
+      institutionalStore.hydrateFromWorkspacePayload(uniId, ws, authUser.id);
+    } catch (err) {
+      institutionalStore.toggleConstraint(ruleId, !nextEnabled);
+      showAppPopup({
+        title: 'Rule Update Failed',
+        message: err instanceof Error ? err.message : 'Unable to update scheduling rule.',
+        variant: 'error'
+      });
+    }
+  };
 
   // --- Academic Configuration Form State ---
   const [dayStartTime, setDayStartTime] = useState<string>(
@@ -707,6 +762,11 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
           items={[
             { id: 'timings', label: 'Timings & Breaks' },
             { id: 'calendar', label: 'Academic Calendar', badge: store.terms.length },
+            {
+              id: 'rules',
+              label: 'Scheduling Rules',
+              badge: store.constraints.filter(c => c.enabled).length
+            },
             { id: 'policy', label: 'Policy & Tools' }
           ]}
         />
@@ -2188,6 +2248,101 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
             </Card>
           </div>
         </div>
+      )}
+
+      {activeTab === 'rules' && (
+        <Card
+          title="Institutional Feasibility & Optimization Rules"
+          subtitle="Hard constraints act as strict invariants; soft constraints guide evolutionary optimization weights."
+          footer={
+            <div className="flex justify-end">
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => onNavigate('generate')}
+                leftIcon={<Sparkles className="w-3.5 h-3.5" />}
+              >
+                Open Generator
+              </Button>
+            </div>
+          }
+        >
+          <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                    <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
+                      Constraint Rule &amp; Description
+                    </th>
+                    <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] w-28">
+                      Type
+                    </th>
+                    <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] w-56">
+                      Optimization Weight
+                    </th>
+                    <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-24">
+                      Enabled
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#062b42]/8">
+                  {store.constraints.map(rule => (
+                    <tr key={rule.id} className="hover:bg-[#fcf7f1] transition-colors">
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-[#062b42]">{rule.name}</div>
+                        <div className="text-[11px] text-[#062b42]/60 mt-0.5">
+                          {rule.description}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <Badge
+                          tone={rule.kind === 'hard' ? 'navy' : 'violet'}
+                          className="uppercase font-mono-tabular"
+                        >
+                          {rule.kind}
+                        </Badge>
+                      </td>
+                      <td className="py-3 px-4">
+                        {rule.kind === 'soft' ? (
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="range"
+                              min="0"
+                              max="100"
+                              disabled={!isAdmin}
+                              value={rule.weight}
+                              onChange={e =>
+                                handleRuleWeightChange(rule.id, Number(e.target.value))
+                              }
+                              className="w-28 accent-[#ff4a22] disabled:opacity-50"
+                            />
+                            <span className="font-mono-tabular font-semibold text-[#062b42]">
+                              {rule.weight}%
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-[#062b42]/60 font-mono-tabular">
+                            Strict Invariant (100%)
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <div className="inline-flex justify-end">
+                          <Switch
+                            checked={rule.enabled}
+                            disabled={!isAdmin}
+                            onChange={nextChecked => void handleRuleToggle(rule.id, nextChecked)}
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </Card>
       )}
 
       {showImportWizard && (

@@ -15,6 +15,7 @@ from app.deps import (
     assert_department_access,
     assert_institution_access,
     get_authorized_department_ids,
+    get_institution_meta,
     get_query_param,
     is_department_admin,
     parse_json_body,
@@ -29,12 +30,126 @@ from app.deps import (
     sanitize_term_id,
     scoped_uni_id,
     strip_synthetic_session_suffix,
+    update_institution_meta,
     write_audit_log,
 )
 from database import now_iso
 from fastapi_compat import APIRouter, HTTPException, Request
 
 router = APIRouter(tags=["catalog"])
+
+
+def _has_academic_batches_table(client: Any) -> bool:
+    try:
+        cols = client.get_table_columns("academic_batches")
+        return bool(cols)
+    except Exception:
+        return False
+
+
+def _deterministic_batch_slug(program_id: str, batch_code: str) -> str:
+    p_slug = re.sub(r"[^a-z0-9]+", "-", (program_id or "gen").lower()).strip("-")[:18]
+    b_slug = re.sub(r"[^a-z0-9]+", "-", (batch_code or "batch").lower()).strip("-")[:16]
+    return f"abat-{p_slug}-{b_slug}"
+
+
+def _find_academic_batch_record(
+    client: Any,
+    uni_id: str,
+    academic_batch_id: Optional[str] = None,
+    program_id: Optional[str] = None,
+    batch_code: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    has_tbl = _has_academic_batches_table(client)
+    if has_tbl:
+        if academic_batch_id:
+            row = client.select_one("academic_batches", filters={"id": f"eq.{academic_batch_id}", "institution_id": f"eq.{uni_id}"})
+            if row:
+                return row
+        if program_id and batch_code:
+            row = client.select_one(
+                "academic_batches",
+                filters={
+                    "institution_id": f"eq.{uni_id}",
+                    "program_id": f"eq.{program_id}",
+                    "batch_code": f"eq.{batch_code.strip().upper()}",
+                },
+            )
+            if row:
+                return row
+    meta = get_institution_meta(client, uni_id)
+    meta_batches = meta.get("academicBatches") if isinstance(meta.get("academicBatches"), list) else []
+    for mb in meta_batches:
+        if not isinstance(mb, dict):
+            continue
+        if academic_batch_id and str(mb.get("id") or "") == str(academic_batch_id):
+            return mb
+        if program_id and batch_code:
+            if (
+                str(mb.get("program_id") or mb.get("programId") or "") == str(program_id)
+                and str(mb.get("batch_code") or mb.get("batchCode") or "").strip().upper() == batch_code.strip().upper()
+            ):
+                return mb
+    return None
+
+
+def _ensure_parent_academic_batch(
+    client: Any,
+    uni_id: str,
+    department_id: Optional[str],
+    program_id: Optional[str],
+    batch_code: str,
+    term_id: Optional[str] = None,
+    year: int = 1,
+    semester: int = 1,
+    academic_year: int = 2026,
+) -> Optional[str]:
+    clean_code = str(batch_code or "").strip().upper()
+    if not clean_code or not program_id:
+        return None
+    existing = _find_academic_batch_record(client, uni_id, program_id=program_id, batch_code=clean_code)
+    if existing and existing.get("id"):
+        return str(existing["id"])
+
+    ab_id = _deterministic_batch_slug(program_id, clean_code)
+    now = now_iso()
+    record = {
+        "id": ab_id,
+        "institution_id": uni_id,
+        "department_id": department_id,
+        "program_id": program_id,
+        "term_id": term_id,
+        "batch_code": clean_code,
+        "name": clean_code,
+        "year": max(1, int(year or 1)),
+        "semester": max(1, int(semester or 1)),
+        "academic_year": int(academic_year or 2026),
+        "created_at": now,
+        "updated_at": now,
+    }
+    if _has_academic_batches_table(client):
+        try:
+            inserted = client.insert(
+                "academic_batches",
+                record,
+                upsert=True,
+                on_conflict="institution_id,program_id,batch_code",
+            )
+            if inserted and inserted[0].get("id"):
+                return str(inserted[0]["id"])
+            return ab_id
+        except SupabaseQueryError:
+            pass
+
+    def _upsert_meta(m: Dict[str, Any]) -> Dict[str, Any]:
+        cur = list(m.get("academicBatches") or []) if isinstance(m.get("academicBatches"), list) else []
+        if not any(str(x.get("id") or "") == ab_id for x in cur if isinstance(x, dict)):
+            cur.append(record)
+        m["academicBatches"] = cur
+        return m
+
+    update_institution_meta(client, uni_id, _upsert_meta)
+    return ab_id
 
 
 def _fetch_owned_row(client: Any, table: str, row_id: str, auth_user: Dict[str, Any], label: str = "Record") -> Dict[str, Any]:
@@ -617,6 +732,75 @@ async def create_program(request: Request) -> Dict[str, Any]:
     return {"message": "Program saved.", "program": created}
 
 
+@router.patch("/api/programs/{programId}")
+async def update_program(programId: str, request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
+    body = await parse_json_body(request)
+    client = require_supabase_client()
+    try:
+        existing = _fetch_owned_row(client, "academic_programs", programId, auth_user, "Program")
+        uni_id = existing["institution_id"]
+        assert_department_access(auth_user, existing.get("department_id"), "academic programs")
+        patch: Dict[str, Any] = {}
+        if "code" in body:
+            next_code = str(body["code"] or "").strip().upper()
+            if not next_code:
+                raise HTTPException(status_code=400, detail={"error": "Program code cannot be empty."})
+            if next_code != str(existing.get("code") or "").upper():
+                _assert_no_duplicate_on_create(
+                    client,
+                    "academic_programs",
+                    uni_id,
+                    programId,
+                    {"code": f"eq.{next_code}"},
+                    f"An academic program with code '{next_code}' already exists in this university.",
+                )
+            patch["code"] = next_code
+        if "name" in body:
+            next_name = str(body["name"] or "").strip()
+            if not next_name:
+                raise HTTPException(status_code=400, detail={"error": "Program name cannot be empty."})
+            patch["name"] = next_name
+        if "departmentId" in body:
+            next_dept_id = str(body["departmentId"] or "").strip() or None
+            if is_department_admin(auth_user):
+                assert_department_access(auth_user, next_dept_id, "academic programs")
+            patch["department_id"] = next_dept_id
+        if "degreeLevel" in body:
+            raw_level = str(body["degreeLevel"] or "BS").strip()
+            level_map = {"Undergraduate": "BS", "Graduate": "MS", "Postgraduate": "PhD"}
+            mapped_level = level_map.get(raw_level, raw_level)
+            patch["degree_level"] = mapped_level if mapped_level in ("BS", "BE", "MS", "PhD", "Diploma", "Associate") else "BS"
+        if "durationYears" in body:
+            patch["duration_years"] = max(1, int(body["durationYears"] or 4))
+        if "totalSemesters" in body:
+            patch["total_semesters"] = max(1, int(body["totalSemesters"] or 8))
+
+        updated = client.update("academic_programs", {"id": f"eq.{programId}"}, patch) if patch else [existing]
+        if "department_id" in patch and patch["department_id"]:
+            try:
+                client.update(
+                    "batches",
+                    {"institution_id": f"eq.{uni_id}", "program_id": f"eq.{programId}"},
+                    {"department_id": patch["department_id"]},
+                )
+            except SupabaseQueryError:
+                pass
+            if _has_academic_batches_table(client):
+                try:
+                    client.update(
+                        "academic_batches",
+                        {"institution_id": f"eq.{uni_id}", "program_id": f"eq.{programId}"},
+                        {"department_id": patch["department_id"], "updated_at": now_iso()},
+                    )
+                except SupabaseQueryError:
+                    pass
+        write_audit_log(client, uni_id, auth_user, "update", "program", programId, f"Updated program {patch.get('code') or existing.get('code')}")
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+    return {"message": "Program updated.", "program": updated[0] if updated else existing}
+
+
 @router.delete("/api/programs/{programId}")
 def delete_program(programId: str, request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
@@ -639,6 +823,365 @@ def delete_program(programId: str, request: Request) -> Dict[str, Any]:
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
     return {"message": "Program deleted."}
+
+
+# ============================================================================
+# ACADEMIC BATCHES (Parent of Sections: Department -> Program -> Batch -> Section)
+# ============================================================================
+
+@router.get("/api/academic-batches")
+def list_academic_batches(request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request)
+    uni_id = scoped_uni_id(auth_user, get_query_param(request, "universityId", ""))
+    client = require_supabase_client()
+    try:
+        depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
+        progs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
+        sections_rows = client.select("batches", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc")
+        db_ab = safe_select_optional(client, "academic_batches", filters={"institution_id": f"eq.{uni_id}"}, order="batch_code.asc")
+        meta = get_institution_meta(client, uni_id)
+        meta_ab = meta.get("academicBatches") if isinstance(meta.get("academicBatches"), list) else []
+
+        combined: Dict[str, Dict[str, Any]] = {}
+        key_index: Dict[tuple[str, str], str] = {}
+
+        def _register_ab(row: Dict[str, Any]) -> None:
+            rid = str(row.get("id") or "")
+            pid = str(row.get("program_id") or row.get("programId") or "")
+            did = str(row.get("department_id") or row.get("departmentId") or "")
+            bcode = str(row.get("batch_code") or row.get("batchCode") or "").strip().upper()
+            if not rid or not bcode:
+                return
+            combined[rid] = {
+                "id": rid,
+                "institution_id": uni_id,
+                "departmentId": did,
+                "programId": pid,
+                "termId": str(row.get("term_id") or row.get("termId") or ""),
+                "batchCode": bcode,
+                "name": str(row.get("name") or bcode),
+                "year": int(row.get("year") or 1),
+                "semester": int(row.get("semester") or 1),
+                "academicYear": int(row.get("academic_year") or row.get("academicYear") or 2026),
+            }
+            key_index[(pid, bcode)] = rid
+
+        for r in db_ab:
+            _register_ab(r)
+        for r in meta_ab:
+            if isinstance(r, dict) and str(r.get("id") or "") not in combined:
+                _register_ab(r)
+
+        for b in sections_rows:
+            r_dept = resolve_batch_department_id(b, depts, progs)
+            r_prog = resolve_program_for_batch(b, progs, r_dept)
+            pid = str(b.get("program_id") or (r_prog or {}).get("id") or "")
+            bcode = str(b.get("batch_code") or (str(b.get("code") or "").split("-")[0]) or "").strip().upper()
+            if not bcode:
+                continue
+            ab_id = str(b.get("academic_batch_id") or "")
+            if ab_id and ab_id in combined:
+                continue
+            if (pid, bcode) in key_index:
+                continue
+            syn_id = ab_id or _deterministic_batch_slug(pid or r_dept or "gen", bcode)
+            _register_ab(
+                {
+                    "id": syn_id,
+                    "department_id": r_dept,
+                    "program_id": pid,
+                    "term_id": b.get("term_id") or "",
+                    "batch_code": bcode,
+                    "name": bcode,
+                    "year": int(b.get("year") or 1),
+                    "semester": int(b.get("semester") or 1),
+                    "academic_year": int(b.get("academic_year") or 2026),
+                }
+            )
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+    return {"academicBatches": list(combined.values())}
+
+
+@router.post("/api/academic-batches", status_code=201)
+async def create_academic_batch(request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
+    body = await parse_json_body(request)
+    uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
+    batch_code = str(body.get("batchCode") or body.get("code") or "").strip().upper()
+    name = str(body.get("name") or batch_code).strip()
+    prog_id = str(body.get("programId") or "").strip()
+    req_dept_id = str(body.get("departmentId") or "").strip()
+    if not batch_code or not prog_id:
+        raise HTTPException(status_code=400, detail={"error": "Batch code and Field / Program are required."})
+
+    client = require_supabase_client()
+    try:
+        prog_row = client.select_one("academic_programs", filters={"id": f"eq.{prog_id}", "institution_id": f"eq.{uni_id}"})
+        if not prog_row:
+            raise HTTPException(status_code=404, detail={"error": "Selected Field / Program was not found."})
+        prog_dept_id = str(prog_row.get("department_id") or "").strip()
+        if req_dept_id and prog_dept_id and req_dept_id != prog_dept_id:
+            raise HTTPException(status_code=400, detail={"error": "Selected Field / Program does not belong to the selected department."})
+        resolved_dept_id = req_dept_id or prog_dept_id or None
+        if is_department_admin(auth_user):
+            assert_department_access(auth_user, resolved_dept_id, "academic batches")
+
+        existing = _find_academic_batch_record(client, uni_id, program_id=prog_id, batch_code=batch_code)
+        req_id = str(body.get("id") or "").strip() or None
+        if existing and (not req_id or str(existing.get("id") or "") != req_id):
+            raise HTTPException(
+                status_code=409,
+                detail={"error": f"Batch '{batch_code}' already exists under {prog_row.get('name') or prog_row.get('code')}."},
+            )
+
+        sems = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id")
+        valid_term_ids = {s["id"] for s in sems if s.get("id")}
+        ab_id = req_id or f"abat-{uuid.uuid4().hex[:8]}"
+        now = now_iso()
+        record = {
+            "id": ab_id,
+            "institution_id": uni_id,
+            "department_id": resolved_dept_id,
+            "program_id": prog_id,
+            "term_id": sanitize_term_id(body.get("termId"), valid_term_ids),
+            "batch_code": batch_code,
+            "name": name or batch_code,
+            "year": max(1, int(body.get("year") or 1)),
+            "semester": max(1, int(body.get("semester") or 1)),
+            "academic_year": int(body.get("academicYear") or 2026),
+            "created_at": now,
+            "updated_at": now,
+        }
+
+        created_row = record
+        if _has_academic_batches_table(client):
+            inserted = client.insert(
+                "academic_batches",
+                record,
+                upsert=True,
+                on_conflict="institution_id,program_id,batch_code",
+            )
+            if inserted:
+                created_row = inserted[0]
+        else:
+            def _save_meta(m: Dict[str, Any]) -> Dict[str, Any]:
+                cur = list(m.get("academicBatches") or []) if isinstance(m.get("academicBatches"), list) else []
+                cur = [x for x in cur if isinstance(x, dict) and str(x.get("id") or "") != ab_id]
+                cur.append(record)
+                m["academicBatches"] = cur
+                return m
+            update_institution_meta(client, uni_id, _save_meta)
+
+        write_audit_log(client, uni_id, auth_user, "create", "academic_batch", ab_id, f"Saved batch {batch_code} under program {prog_row.get('code')}")
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    return {
+        "message": "Academic batch saved.",
+        "academicBatch": {
+            "id": created_row.get("id") or ab_id,
+            "departmentId": created_row.get("department_id") or resolved_dept_id or "",
+            "programId": created_row.get("program_id") or prog_id,
+            "termId": created_row.get("term_id") or "",
+            "batchCode": created_row.get("batch_code") or batch_code,
+            "name": created_row.get("name") or name,
+            "year": int(created_row.get("year") or 1),
+            "semester": int(created_row.get("semester") or 1),
+            "academicYear": int(created_row.get("academic_year") or 2026),
+        },
+    }
+
+
+@router.patch("/api/academic-batches/{academicBatchId}")
+async def update_academic_batch(academicBatchId: str, request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
+    body = await parse_json_body(request)
+    uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
+    client = require_supabase_client()
+    try:
+        has_tbl = _has_academic_batches_table(client)
+        existing = _find_academic_batch_record(client, uni_id, academic_batch_id=academicBatchId)
+        sections_rows = client.select("batches", filters={"institution_id": f"eq.{uni_id}"})
+        if not existing:
+            # Check if synthetic batch inferred from existing section rows
+            depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
+            progs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
+            for b in sections_rows:
+                r_dept = resolve_batch_department_id(b, depts, progs)
+                r_prog = resolve_program_for_batch(b, progs, r_dept)
+                pid = str(b.get("program_id") or (r_prog or {}).get("id") or "")
+                bcode = str(b.get("batch_code") or (str(b.get("code") or "").split("-")[0]) or "").strip().upper()
+                syn_id = str(b.get("academic_batch_id") or "") or _deterministic_batch_slug(pid or r_dept or "gen", bcode)
+                if syn_id == academicBatchId:
+                    existing = {
+                        "id": syn_id,
+                        "institution_id": uni_id,
+                        "department_id": r_dept,
+                        "program_id": pid,
+                        "term_id": b.get("term_id") or "",
+                        "batch_code": bcode,
+                        "name": bcode,
+                        "year": int(b.get("year") or 1),
+                        "semester": int(b.get("semester") or 1),
+                        "academic_year": int(b.get("academic_year") or 2026),
+                    }
+                    break
+        if not existing:
+            raise HTTPException(status_code=404, detail={"error": "Academic batch not found."})
+
+        old_dept_id = str(existing.get("department_id") or existing.get("departmentId") or "")
+        old_prog_id = str(existing.get("program_id") or existing.get("programId") or "")
+        old_batch_code = str(existing.get("batch_code") or existing.get("batchCode") or "").strip().upper()
+        if is_department_admin(auth_user):
+            assert_department_access(auth_user, old_dept_id, "academic batches")
+
+        next_prog_id = str(body.get("programId") if "programId" in body else old_prog_id).strip()
+        next_dept_id = str(body.get("departmentId") if "departmentId" in body else old_dept_id).strip()
+        if next_prog_id:
+            prog_row = client.select_one("academic_programs", filters={"id": f"eq.{next_prog_id}", "institution_id": f"eq.{uni_id}"})
+            if not prog_row:
+                raise HTTPException(status_code=404, detail={"error": "Selected Field / Program not found."})
+            p_dept = str(prog_row.get("department_id") or "").strip()
+            if "departmentId" in body and next_dept_id and p_dept and next_dept_id != p_dept:
+                raise HTTPException(status_code=400, detail={"error": "Selected Field / Program does not belong to the selected department."})
+            if p_dept and ("programId" in body or not next_dept_id):
+                next_dept_id = p_dept
+        if is_department_admin(auth_user):
+            assert_department_access(auth_user, next_dept_id, "academic batches")
+
+        next_code = str(body.get("batchCode") or body.get("code") or old_batch_code).strip().upper()
+        if not next_code:
+            raise HTTPException(status_code=400, detail={"error": "Batch code cannot be empty."})
+        dup = _find_academic_batch_record(client, uni_id, program_id=next_prog_id, batch_code=next_code)
+        if dup and str(dup.get("id") or "") != academicBatchId:
+            raise HTTPException(status_code=409, detail={"error": f"Batch '{next_code}' already exists in that Field / Program."})
+
+        sems = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id")
+        valid_term_ids = {s["id"] for s in sems if s.get("id")}
+        next_term_id = (
+            sanitize_term_id(body.get("termId"), valid_term_ids)
+            if "termId" in body
+            else (existing.get("term_id") or existing.get("termId") or None)
+        )
+        next_name = str(body.get("name") if "name" in body else (existing.get("name") or next_code)).strip() or next_code
+        next_year = max(1, int(body.get("year") if "year" in body else (existing.get("year") or 1)))
+        next_sem = max(1, int(body.get("semester") if "semester" in body else (existing.get("semester") or 1)))
+        next_ay = int(body.get("academicYear") if "academicYear" in body else (existing.get("academic_year") or existing.get("academicYear") or 2026))
+        now = now_iso()
+
+        updated_rec = {
+            "id": academicBatchId,
+            "institution_id": uni_id,
+            "department_id": next_dept_id or None,
+            "program_id": next_prog_id or None,
+            "term_id": next_term_id,
+            "batch_code": next_code,
+            "name": next_name,
+            "year": next_year,
+            "semester": next_sem,
+            "academic_year": next_ay,
+            "updated_at": now,
+        }
+
+        if has_tbl:
+            tbl_row = client.select_one("academic_batches", filters={"id": f"eq.{academicBatchId}", "institution_id": f"eq.{uni_id}"})
+            if tbl_row:
+                client.update("academic_batches", {"id": f"eq.{academicBatchId}"}, updated_rec)
+            else:
+                client.insert("academic_batches", {**updated_rec, "created_at": now}, upsert=True, on_conflict="institution_id,program_id,batch_code")
+        else:
+            def _upd_meta(m: Dict[str, Any]) -> Dict[str, Any]:
+                cur = list(m.get("academicBatches") or []) if isinstance(m.get("academicBatches"), list) else []
+                cur = [x for x in cur if isinstance(x, dict) and str(x.get("id") or "") != academicBatchId]
+                cur.append(updated_rec)
+                m["academicBatches"] = cur
+                return m
+            update_institution_meta(client, uni_id, _upd_meta)
+
+        # Cascade batch hierarchy updates to child section rows in `batches`
+        for sec_row in sections_rows:
+            matches_ab = str(sec_row.get("academic_batch_id") or "") == academicBatchId
+            matches_legacy = (
+                str(sec_row.get("batch_code") or (str(sec_row.get("code") or "").split("-")[0]) or "").strip().upper() == old_batch_code
+                and (not old_prog_id or str(sec_row.get("program_id") or "") == old_prog_id)
+            )
+            if matches_ab or matches_legacy:
+                sec_patch: Dict[str, Any] = {
+                    "academic_batch_id": academicBatchId,
+                    "department_id": next_dept_id or sec_row.get("department_id"),
+                    "program_id": next_prog_id or sec_row.get("program_id"),
+                    "batch_code": next_code,
+                    "year": next_year,
+                    "semester": next_sem,
+                    "academic_year": next_ay,
+                }
+                client.update("batches", {"id": f"eq.{sec_row['id']}"}, sec_patch)
+
+        write_audit_log(client, uni_id, auth_user, "update", "academic_batch", academicBatchId, f"Updated batch {next_code}")
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    return {"message": "Academic batch updated.", "academicBatch": updated_rec}
+
+
+@router.delete("/api/academic-batches/{academicBatchId}")
+def delete_academic_batch(academicBatchId: str, request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
+    uni_id = scoped_uni_id(auth_user, get_query_param(request, "universityId", ""))
+    client = require_supabase_client()
+    try:
+        existing = _find_academic_batch_record(client, uni_id, academic_batch_id=academicBatchId)
+        sections_rows = client.select("batches", filters={"institution_id": f"eq.{uni_id}"})
+        depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
+        progs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
+
+        if not existing:
+            for b in sections_rows:
+                r_dept = resolve_batch_department_id(b, depts, progs)
+                r_prog = resolve_program_for_batch(b, progs, r_dept)
+                pid = str(b.get("program_id") or (r_prog or {}).get("id") or "")
+                bcode = str(b.get("batch_code") or (str(b.get("code") or "").split("-")[0]) or "").strip().upper()
+                syn_id = str(b.get("academic_batch_id") or "") or _deterministic_batch_slug(pid or r_dept or "gen", bcode)
+                if syn_id == academicBatchId:
+                    existing = {"id": syn_id, "department_id": r_dept, "program_id": pid, "batch_code": bcode}
+                    break
+        if not existing:
+            raise HTTPException(status_code=404, detail={"error": "Academic batch not found."})
+
+        dept_id = str(existing.get("department_id") or existing.get("departmentId") or "")
+        prog_id = str(existing.get("program_id") or existing.get("programId") or "")
+        b_code = str(existing.get("batch_code") or existing.get("batchCode") or "").strip().upper()
+        if is_department_admin(auth_user):
+            assert_department_access(auth_user, dept_id, "academic batches")
+
+        child_sections = [
+            b for b in sections_rows
+            if str(b.get("academic_batch_id") or "") == academicBatchId
+            or (
+                str(b.get("batch_code") or (str(b.get("code") or "").split("-")[0]) or "").strip().upper() == b_code
+                and (not prog_id or str(b.get("program_id") or "") == prog_id)
+            )
+        ]
+        if child_sections:
+            raise HTTPException(
+                status_code=409,
+                detail={"error": f"Cannot delete batch '{b_code}' while {len(child_sections)} section(s) still belong to it. Delete or reassign those sections first."},
+            )
+
+        if _has_academic_batches_table(client):
+            safe_delete_optional(client, "academic_batches", {"id": f"eq.{academicBatchId}", "institution_id": f"eq.{uni_id}"})
+
+        def _del_meta(m: Dict[str, Any]) -> Dict[str, Any]:
+            cur = list(m.get("academicBatches") or []) if isinstance(m.get("academicBatches"), list) else []
+            m["academicBatches"] = [x for x in cur if isinstance(x, dict) and str(x.get("id") or "") != academicBatchId]
+            return m
+
+        update_institution_meta(client, uni_id, _del_meta)
+        write_audit_log(client, uni_id, auth_user, "delete", "academic_batch", academicBatchId, f"Deleted batch {b_code}")
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+    return {"message": "Academic batch deleted."}
 
 
 # ============================================================================
@@ -695,10 +1238,26 @@ async def create_batch(request: Request) -> Dict[str, Any]:
         prog_by_id = {p["id"]: p for p in progs if p.get("id")}
         valid_term_ids = {s["id"] for s in sems if s.get("id")}
 
+        req_academic_batch_id = str(body.get("academicBatchId") or "").strip() or None
+        parent_ab = (
+            _find_academic_batch_record(client, uni_id, academic_batch_id=req_academic_batch_id)
+            if req_academic_batch_id
+            else None
+        )
+        if parent_ab:
+            if not prog_id:
+                prog_id = str(parent_ab.get("program_id") or parent_ab.get("programId") or "").strip() or None
+            if not str(body.get("departmentId") or "").strip():
+                req_dept_id_from_ab = str(parent_ab.get("department_id") or parent_ab.get("departmentId") or "").strip()
+            else:
+                req_dept_id_from_ab = ""
+        else:
+            req_dept_id_from_ab = ""
+
         if prog_id and prog_id not in prog_by_id:
             prog_id = None
 
-        req_dept_id = str(body.get("departmentId") or "").strip()
+        req_dept_id = str(body.get("departmentId") or req_dept_id_from_ab or "").strip()
         if req_dept_id and req_dept_id not in valid_dept_ids:
             req_dept_id = ""
 
@@ -730,6 +1289,34 @@ async def create_batch(request: Request) -> Dict[str, Any]:
         if not prog_id:
             matched_prog = resolve_program_for_batch(batch_probe, progs, resolved_dept_id or "")
             prog_id = matched_prog["id"] if matched_prog else None
+        if not resolved_dept_id and prog_id and prog_id in prog_by_id:
+            resolved_dept_id = str(prog_by_id[prog_id].get("department_id") or "") or None
+
+        clean_term_id = sanitize_term_id(body.get("termId"), valid_term_ids)
+        clean_batch_code = str(
+            body.get("batchCode")
+            or (parent_ab.get("batch_code") or parent_ab.get("batchCode") if parent_ab else "")
+            or code.split("-")[0]
+        ).strip().upper()
+        clean_year = max(1, int(body.get("year") or (parent_ab.get("year") if parent_ab else 1) or 1))
+        clean_semester = max(1, int(body.get("semester") or (parent_ab.get("semester") if parent_ab else 1) or 1))
+        clean_academic_year = int(body.get("academicYear") or (parent_ab.get("academic_year") or parent_ab.get("academicYear") if parent_ab else 2026) or 2026)
+
+        resolved_academic_batch_id = (
+            str(parent_ab.get("id"))
+            if parent_ab and parent_ab.get("id")
+            else _ensure_parent_academic_batch(
+                client,
+                uni_id,
+                resolved_dept_id,
+                prog_id,
+                clean_batch_code,
+                term_id=clean_term_id,
+                year=clean_year,
+                semester=clean_semester,
+                academic_year=clean_academic_year,
+            )
+        )
 
         inserted = client.insert(
             "batches",
@@ -737,17 +1324,18 @@ async def create_batch(request: Request) -> Dict[str, Any]:
                 "id": batch_id,
                 "institution_id": uni_id,
                 "department_id": resolved_dept_id,
+                "academic_batch_id": resolved_academic_batch_id,
                 "code": code,
                 "name": name,
                 "department_code": dept_code,
                 "program_id": prog_id,
-                "term_id": sanitize_term_id(body.get("termId"), valid_term_ids),
-                "batch_code": str(body.get("batchCode") or code.split("-")[0]).strip().upper(),
+                "term_id": clean_term_id,
+                "batch_code": clean_batch_code,
                 "section": str(body.get("section") or "A").strip().upper(),
                 "home_room": str(body.get("homeRoom") or ""),
-                "year": max(1, int(body.get("year") or 1)),
-                "semester": max(1, int(body.get("semester") or 1)),
-                "academic_year": int(body.get("academicYear") or 2026),
+                "year": clean_year,
+                "semester": clean_semester,
+                "academic_year": clean_academic_year,
                 "student_count": max(1, int(body.get("size") or body.get("studentCount") or 45)),
                 "sections_list": str(body.get("section") or body.get("sectionsList") or "A"),
                 "shared_course_ids": body.get("sharedCourseIds") if isinstance(body.get("sharedCourseIds"), list) else [],
@@ -757,10 +1345,10 @@ async def create_batch(request: Request) -> Dict[str, Any]:
             on_conflict="institution_id,code",
         )
         created = inserted[0] if inserted else None
-        write_audit_log(client, uni_id, auth_user, "create", "group", created["id"] if created else batch_id, f"Saved batch/cohort {code}")
+        write_audit_log(client, uni_id, auth_user, "create", "group", created["id"] if created else batch_id, f"Saved section {code}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
-    return {"message": "Batch saved.", "batch": created}
+    return {"message": "Section saved.", "batch": created}
 
 
 @router.patch("/api/batches/{batchId}")
@@ -784,6 +1372,18 @@ async def update_batch(batchId: str, request: Request) -> Dict[str, Any]:
             patch["department_code"] = str(body["departmentCode"]).strip().upper()
         if "programId" in body:
             patch["program_id"] = str(body["programId"] or "").strip() or None
+        if "academicBatchId" in body:
+            ab_id_in = str(body["academicBatchId"] or "").strip() or None
+            patch["academic_batch_id"] = ab_id_in
+            if ab_id_in:
+                parent_ab = _find_academic_batch_record(client, uni_id, academic_batch_id=ab_id_in)
+                if parent_ab:
+                    if "programId" not in body and parent_ab.get("program_id"):
+                        patch["program_id"] = parent_ab.get("program_id")
+                    if "departmentId" not in body and parent_ab.get("department_id"):
+                        patch["department_id"] = parent_ab.get("department_id")
+                    if "batchCode" not in body and (parent_ab.get("batch_code") or parent_ab.get("batchCode")):
+                        patch["batch_code"] = str(parent_ab.get("batch_code") or parent_ab.get("batchCode")).strip().upper()
         if "departmentId" in body or "departmentCode" in body or "programId" in body or "programCode" in body:
             depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
             progs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
@@ -831,11 +1431,28 @@ async def update_batch(batchId: str, request: Request) -> Dict[str, Any]:
         if "sharedCourseIds" in body and isinstance(body["sharedCourseIds"], list):
             patch["shared_course_ids"] = body["sharedCourseIds"]
 
+        eff_ab_id = patch.get("academic_batch_id") or existing.get("academic_batch_id")
+        eff_prog = patch.get("program_id", existing.get("program_id"))
+        eff_dept = patch.get("department_id", existing.get("department_id"))
+        eff_bcode = patch.get("batch_code", existing.get("batch_code"))
+        if not eff_ab_id and eff_prog and eff_bcode:
+            ensured_ab_id = _ensure_parent_academic_batch(
+                client,
+                uni_id,
+                eff_dept,
+                eff_prog,
+                eff_bcode,
+                year=int(patch.get("year") or existing.get("year") or 1),
+                semester=int(patch.get("semester") or existing.get("semester") or 1),
+            )
+            if ensured_ab_id:
+                patch["academic_batch_id"] = ensured_ab_id
+
         updated = client.update("batches", {"id": f"eq.{batchId}"}, patch) if patch else [existing]
-        write_audit_log(client, uni_id, auth_user, "update", "group", batchId, f"Updated batch {existing.get('code')}")
+        write_audit_log(client, uni_id, auth_user, "update", "group", batchId, f"Updated section {existing.get('code')}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
-    return {"message": "Batch updated.", "batch": updated[0] if updated else existing}
+    return {"message": "Section updated.", "batch": updated[0] if updated else existing}
 
 
 @router.delete("/api/batches/{batchId}")
@@ -2187,18 +2804,47 @@ def list_students(request: Request) -> Dict[str, Any]:
             select="id,name,email,role,batch_id,registration_number,section,is_active,created_at",
             order="name.asc",
         )
+        depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
+        progs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
+        batches = client.select("batches", filters={"institution_id": f"eq.{uni_id}"})
+        dept_by_id = {str(d["id"]): d for d in depts if d.get("id")}
+        prog_by_id = {str(p["id"]): p for p in progs if p.get("id")}
+        batch_by_id = {str(b["id"]): b for b in batches if b.get("id")}
+
         if is_department_admin(auth_user):
             auth_depts = set(get_authorized_department_ids(auth_user))
-            depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
-            progs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
-            batches = client.select("batches", filters={"institution_id": f"eq.{uni_id}"})
             allowed_batch_ids = {
                 b["id"]
                 for b in batches
                 if b.get("id") and resolve_batch_department_id(b, depts, progs) in auth_depts
             }
             rows = [r for r in rows if str(r.get("batch_id") or "") in allowed_batch_ids]
+
+        enriched: List[Dict[str, Any]] = []
+        for r in rows:
+            b_obj = batch_by_id.get(str(r.get("batch_id") or ""), {})
+            r_dept_id = resolve_batch_department_id(b_obj, depts, progs) if b_obj else ""
+            r_prog = resolve_program_for_batch(b_obj, progs, r_dept_id) if b_obj else None
+            r_prog_id = str(b_obj.get("program_id") or (r_prog or {}).get("id") or "")
+            d_obj = dept_by_id.get(r_dept_id, {})
+            p_obj = prog_by_id.get(r_prog_id, {})
+            b_code = str(b_obj.get("batch_code") or (str(b_obj.get("code") or "").split("-")[0]) or "")
+            sec_label = str(b_obj.get("section") or r.get("section") or "").strip()
+            enriched.append(
+                {
+                    **r,
+                    "department_id": r_dept_id or None,
+                    "department_code": d_obj.get("code") or None,
+                    "department_name": d_obj.get("name") or None,
+                    "program_id": r_prog_id or None,
+                    "program_code": p_obj.get("code") or None,
+                    "program_name": p_obj.get("name") or None,
+                    "academic_batch_id": b_obj.get("academic_batch_id") or None,
+                    "batch_code": b_code or None,
+                    "section_name": sec_label or None,
+                }
+            )
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
-    return {"students": rows}
+    return {"students": enriched}

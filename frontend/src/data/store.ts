@@ -6,6 +6,7 @@ import {
   Room, 
   Department, 
   Program, 
+  AcademicBatch,
   Course, 
   Section, 
   Instructor, 
@@ -152,9 +153,10 @@ export function stripDegreePrefix(code: string): string {
 }
 
 export function resolveGroupDepartmentId(
-  group: Pick<StudentGroup, 'programId' | 'departmentId' | 'departmentCode' | 'code'>,
+  group: Pick<StudentGroup, 'programId' | 'departmentId' | 'academicBatchId' | 'departmentCode' | 'code'>,
   departments: Department[],
-  programs: Program[]
+  programs: Program[],
+  academicBatches: AcademicBatch[] = []
 ): string {
   if (!departments || departments.length === 0) return '';
   const deptById = new Map(departments.map(d => [d.id, d]));
@@ -165,6 +167,20 @@ export function resolveGroupDepartmentId(
   // 1. Explicit departmentId resolved on group
   if (group.departmentId && deptById.has(group.departmentId)) {
     return group.departmentId;
+  }
+
+  // 1b. Parent AcademicBatch -> Department link
+  if (group.academicBatchId && academicBatches.length > 0) {
+    const ab = academicBatches.find(b => b.id === group.academicBatchId);
+    if (ab?.departmentId && deptById.has(ab.departmentId)) {
+      return ab.departmentId;
+    }
+    if (ab?.programId) {
+      const abProg = programs.find(p => p.id === ab.programId);
+      if (abProg?.departmentId && deptById.has(abProg.departmentId)) {
+        return abProg.departmentId;
+      }
+    }
   }
 
   // 2. Authoritative Program -> Department link
@@ -222,14 +238,15 @@ export function resolveGroupDepartmentId(
 }
 
 export function doesGroupMatchDepartment(
-  group: Pick<StudentGroup, 'programId' | 'departmentId' | 'departmentCode' | 'code'>,
+  group: Pick<StudentGroup, 'programId' | 'departmentId' | 'academicBatchId' | 'departmentCode' | 'code'>,
   dept: Department | string,
   programs: Program[],
-  allDepartments: Department[]
+  allDepartments: Department[],
+  academicBatches: AcademicBatch[] = []
 ): boolean {
   const deptId = typeof dept === 'string' ? dept : dept.id;
   if (!deptId || deptId === 'all') return true;
-  const resolved = resolveGroupDepartmentId(group, allDepartments, programs);
+  const resolved = resolveGroupDepartmentId(group, allDepartments, programs, academicBatches);
   if (resolved) return resolved === deptId;
   const deptObj = typeof dept === 'string' ? allDepartments.find(d => d.id === dept) : dept;
   if (deptObj?.code) {
@@ -486,6 +503,7 @@ export interface InstitutionalDataStore {
   rooms: Room[];
   departments: Department[];
   programs: Program[];
+  academicBatches?: AcademicBatch[];
   courses: Course[];
   instructors: Instructor[];
   studentGroups: StudentGroup[];
@@ -527,6 +545,7 @@ export function getBlankInitialData(): InstitutionalDataStore {
     rooms: [],
     departments: [],
     programs: [],
+    academicBatches: [],
     courses: [],
     instructors: [],
     studentGroups: [],
@@ -1285,6 +1304,93 @@ export const institutionalStore = {
       departments: currentStore.departments.filter(d => d.id !== id)
     };
     this.addAuditLog('delete', 'department', id, `Removed department ${target?.code || id}.`);
+    notifyListeners();
+  },
+
+  addProgram(program: Program) {
+    const exists = currentStore.programs.some(p => p.id === program.id);
+    currentStore = {
+      ...currentStore,
+      programs: exists
+        ? currentStore.programs.map(p => (p.id === program.id ? { ...p, ...program } : p))
+        : [...currentStore.programs, program]
+    };
+    this.addAuditLog('create', 'program', program.id, `Added academic field/program ${program.code} — ${program.name}.`);
+    notifyListeners();
+  },
+
+  updateProgram(id: string, updated: Partial<Program>) {
+    const nextDeptId = updated.departmentId;
+    currentStore = {
+      ...currentStore,
+      programs: currentStore.programs.map(p => (p.id === id ? { ...p, ...updated } : p)),
+      academicBatches: nextDeptId
+        ? (currentStore.academicBatches || []).map(b => (b.programId === id ? { ...b, departmentId: nextDeptId } : b))
+        : currentStore.academicBatches,
+      studentGroups: nextDeptId
+        ? currentStore.studentGroups.map(g => (g.programId === id ? { ...g, departmentId: nextDeptId } : g))
+        : currentStore.studentGroups
+    };
+    this.addAuditLog('update', 'program', id, `Updated academic field/program ${updated.code || updated.name || id}.`);
+    notifyListeners();
+  },
+
+  deleteProgram(id: string) {
+    const target = currentStore.programs.find(p => p.id === id);
+    currentStore = {
+      ...currentStore,
+      programs: currentStore.programs.filter(p => p.id !== id),
+      academicBatches: (currentStore.academicBatches || []).filter(b => b.programId !== id)
+    };
+    this.addAuditLog('delete', 'program', id, `Deleted academic field/program ${target?.code || id}.`);
+    notifyListeners();
+  },
+
+  addAcademicBatch(batch: AcademicBatch) {
+    const existing = currentStore.academicBatches || [];
+    const exists = existing.some(b => b.id === batch.id);
+    currentStore = {
+      ...currentStore,
+      academicBatches: exists
+        ? existing.map(b => (b.id === batch.id ? { ...b, ...batch } : b))
+        : [...existing, batch]
+    };
+    this.addAuditLog('create', 'batch', batch.id, `Created batch ${batch.batchCode} (${batch.name}).`);
+    notifyListeners();
+  },
+
+  updateAcademicBatch(id: string, updated: Partial<AcademicBatch>) {
+    const existing = currentStore.academicBatches || [];
+    const deptCode = updated.departmentId
+      ? currentStore.departments.find(d => d.id === updated.departmentId)?.code
+      : undefined;
+    currentStore = {
+      ...currentStore,
+      academicBatches: existing.map(b => (b.id === id ? { ...b, ...updated } : b)),
+      studentGroups: currentStore.studentGroups.map(g => {
+        if (g.academicBatchId !== id) return g;
+        return {
+          ...g,
+          ...(updated.departmentId ? { departmentId: updated.departmentId } : {}),
+          ...(deptCode ? { departmentCode: deptCode } : {}),
+          ...(updated.programId ? { programId: updated.programId } : {}),
+          ...(updated.batchCode ? { batchCode: updated.batchCode } : {}),
+          ...(updated.year !== undefined ? { year: updated.year } : {}),
+          ...(updated.semester !== undefined ? { semester: updated.semester } : {})
+        };
+      })
+    };
+    this.addAuditLog('update', 'batch', id, `Updated batch ${updated.batchCode || updated.name || id}.`);
+    notifyListeners();
+  },
+
+  deleteAcademicBatch(id: string) {
+    const target = (currentStore.academicBatches || []).find(b => b.id === id);
+    currentStore = {
+      ...currentStore,
+      academicBatches: (currentStore.academicBatches || []).filter(b => b.id !== id)
+    };
+    this.addAuditLog('delete', 'batch', id, `Deleted batch ${target?.batchCode || id}.`);
     notifyListeners();
   },
 
@@ -3879,14 +3985,46 @@ export const institutionalStore = {
       onboardingCompleted: rawInst.onboardingCompleted !== false
     };
 
+    const hydratedDepartments = Array.isArray(workspace.departments) ? (workspace.departments as Department[]) : [];
+    const hydratedPrograms = Array.isArray(workspace.programs) ? (workspace.programs as Program[]) : [];
+    const rawAcademicBatches = Array.isArray(workspace.academicBatches)
+      ? (workspace.academicBatches as AcademicBatch[])
+      : [];
+    let hydratedAcademicBatches: AcademicBatch[] = [...rawAcademicBatches];
+    if (hydratedAcademicBatches.length === 0 && studentGroups.length > 0) {
+      const seenBatchKeys = new Map<string, AcademicBatch>();
+      studentGroups.forEach(grp => {
+        const bCode = String(grp.batchCode || '').trim() || String(grp.code || '').split('-')[0] || '2K25';
+        const progId = grp.programId || hydratedPrograms[0]?.id || '';
+        const deptId = resolveGroupDepartmentId(grp, hydratedDepartments, hydratedPrograms);
+        const key = `${progId}::${bCode.toUpperCase()}`;
+        if (!seenBatchKeys.has(key)) {
+          const prog = hydratedPrograms.find(p => p.id === progId);
+          seenBatchKeys.set(key, {
+            id: grp.academicBatchId || `ab-${bCode.toLowerCase()}-${progId || 'gen'}`,
+            departmentId: deptId,
+            programId: progId,
+            termId: grp.termId,
+            batchCode: bCode,
+            name: prog ? `Batch ${bCode} — ${prog.name}` : `Batch ${bCode}`,
+            year: Number(grp.year || 1),
+            semester: Number(grp.semester || 1),
+            academicYear: grp.academicYear
+          });
+        }
+      });
+      hydratedAcademicBatches = Array.from(seenBatchKeys.values());
+    }
+
     const hydrated: InstitutionalDataStore = {
       institutionProfile: profile,
       selectedClassGroupId: preservedGroupId,
       campuses: Array.isArray(workspace.campuses) ? (workspace.campuses as Campus[]) : [],
       buildings: Array.isArray(workspace.buildings) ? (workspace.buildings as Building[]) : [],
       terms: Array.isArray(workspace.terms) ? (workspace.terms as AcademicTerm[]) : [],
-      departments: Array.isArray(workspace.departments) ? (workspace.departments as Department[]) : [],
-      programs: Array.isArray(workspace.programs) ? (workspace.programs as Program[]) : [],
+      departments: hydratedDepartments,
+      programs: hydratedPrograms,
+      academicBatches: hydratedAcademicBatches,
       rooms: Array.isArray(workspace.rooms) ? (workspace.rooms as Room[]) : [],
       courses: Array.isArray(workspace.courses) ? (workspace.courses as Course[]) : [],
       instructors: Array.isArray(workspace.instructors) ? (workspace.instructors as Instructor[]) : [],
