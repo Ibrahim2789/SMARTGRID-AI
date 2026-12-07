@@ -126,7 +126,7 @@ export const SmartGridNav: React.FC<SmartGridNavProps> = ({
         <div className="flex items-center gap-4">
           <button
             onClick={() => onNavigate?.('home')}
-            className="flex items-center gap-2.5 text-left group cursor-pointer focus:outline-none"
+            className="flex items-center gap-2.5 text-left group cursor-pointer rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#ff4a22]"
           >
             <SmartGridLogo variant="primary" theme="light" size="sm" />
           </button>

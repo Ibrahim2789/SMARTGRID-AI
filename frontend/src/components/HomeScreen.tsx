@@ -548,14 +548,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             <div className="grid grid-cols-2 border border-white/15 rounded-2xl bg-[#09334d]/85 divide-x divide-white/12 overflow-hidden">
               <div className="p-4">
                 <div className="text-[11px] font-medium text-[#f9f0e5]/68">Sections Placed</div>
-                <div className="font-serif-editorial text-2xl sm:text-[26px] text-[#f9f0e5] mt-1 font-mono-tabular">
+                <div className="font-serif-editorial text-[19px] sm:text-[26px] text-[#f9f0e5] mt-1 font-mono-tabular whitespace-nowrap">
                   {scheduledSections.length}{' '}
                   <span className="text-xs font-sans text-[#f9f0e5]/60">/ {scopedSections.length}</span>
                 </div>
               </div>
               <div className="p-4">
                 <div className="text-[11px] font-medium text-[#f9f0e5]/68">Session Split</div>
-                <div className="font-serif-editorial text-2xl sm:text-[26px] text-[#f9f0e5] mt-1 font-mono-tabular">
+                <div className="font-serif-editorial text-[19px] sm:text-[26px] text-[#f9f0e5] mt-1 font-mono-tabular whitespace-nowrap">
                   {lectureSectionsCount}L · {labSectionsCount}Lab
                 </div>
               </div>

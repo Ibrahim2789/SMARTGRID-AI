@@ -187,9 +187,9 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
     return () => window.removeEventListener('smartgrid:insight-tab', handleInsightEvent);
   }, []);
 
-  // Dismiss popovers cleanly on outside click or Escape
+  // Dismiss popovers and mobile drawer cleanly on outside click or Escape
   useEffect(() => {
-    if (!activeTopPopover && !activeUtilityPanel && !termDropdownOpen) return;
+    if (!activeTopPopover && !activeUtilityPanel && !termDropdownOpen && !mobileDrawerOpen) return;
 
     const handleMouseDown = (e: MouseEvent) => {
       const target = e.target as Node;
@@ -221,6 +221,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
         setActiveTopPopover(null);
         setActiveUtilityPanel(null);
         setTermDropdownOpen(false);
+        setMobileDrawerOpen(false);
       }
     };
 
@@ -230,7 +231,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
       document.removeEventListener('mousedown', handleMouseDown);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [activeTopPopover, activeUtilityPanel, termDropdownOpen]);
+  }, [activeTopPopover, activeUtilityPanel, termDropdownOpen, mobileDrawerOpen]);
 
   const [showOnboardingModal, setShowOnboardingModal] = useState(false);
   const [showImportWizard, setShowImportWizard] = useState(false);
@@ -1708,7 +1709,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
-              className="md:hidden w-9 h-9 rounded-full bg-white border border-[#062b42]/14 text-[#062b42] flex items-center justify-center hover:border-[#ff4a22] transition-colors cursor-pointer shrink-0"
+              className="md:hidden w-10 h-10 rounded-full bg-white border border-[#062b42]/14 text-[#062b42] flex items-center justify-center hover:border-[#ff4a22] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#ff4a22] transition-colors cursor-pointer shrink-0"
               aria-label="Open navigation menu"
             >
               <Menu className="w-4.5 h-4.5" />
@@ -1801,7 +1802,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
               aria-label="Notifications"
               aria-expanded={activeTopPopover === 'notifications'}
               title="Notifications"
-              className={`relative w-9.5 h-9.5 rounded-full border flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+              className={`relative w-10 h-10 rounded-full border flex items-center justify-center transition-all cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#ff4a22] ${
                 activeTopPopover === 'notifications'
                   ? 'bg-[#062b42] border-[#062b42] text-[#f9f0e5]'
                   : 'bg-white border-[#062b42]/14 text-[#062b42] hover:border-[#ff4a22]'
@@ -1821,7 +1822,7 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
               onClick={() => toggleTopPopover('profile')}
               aria-label="Account profile menu"
               aria-expanded={activeTopPopover === 'profile'}
-              className={`h-9.5 pl-1.5 pr-2.5 rounded-full border flex items-center gap-2 transition-all cursor-pointer shrink-0 ${
+              className={`h-10 pl-1.5 pr-2.5 rounded-full border flex items-center gap-2 transition-all cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#ff4a22] ${
                 activeTopPopover === 'profile'
                   ? 'bg-white border-[#ff4a22] ring-2 ring-[#ff4a22]/15'
                   : 'bg-white border-[#062b42]/14 hover:border-[#062b42]/30'

@@ -108,10 +108,10 @@ export const HeroComposition: React.FC<HeroCompositionProps> = ({
         {/* Scroll-linked Condensed Hero Headline */}
         <motion.h1
           style={{ y: headlineY, scale: headlineScale, opacity: headlineOpacity }}
-          className="sg-jm-condensed text-[clamp(2.95rem,10vw,9.6rem)] leading-[0.88] sm:leading-[0.82] tracking-[-0.025em] text-[#ff4a22] select-none will-change-transform"
+          className="sg-jm-condensed text-[clamp(2.95rem,10vw,9.6rem)] leading-[1.08] sm:leading-[0.84] tracking-[-0.025em] text-[#ff4a22] select-none will-change-transform"
         >
           {HEADLINE_LINES.map((line, i) => (
-            <span key={line} className="block overflow-hidden py-[0.03em]">
+            <span key={line} className="block overflow-hidden py-[0.04em]">
               <motion.span
                 className="block"
                 initial={shouldReduceMotion ? false : { y: '105%', opacity: 0.2 }}
@@ -152,7 +152,7 @@ export const HeroComposition: React.FC<HeroCompositionProps> = ({
                 whileTap={shouldReduceMotion ? undefined : { scale: 0.94 }}
                 transition={{ type: 'spring', stiffness: 260, damping: 20 }}
                 aria-label="Morph SmartGrid AI optimization equilibrium shape"
-                className="w-[150px] h-[168px] sm:w-[186px] sm:h-[208px] lg:w-[216px] lg:h-[238px] cursor-pointer focus:outline-none relative flex items-center justify-center"
+                className="w-[150px] h-[168px] sm:w-[186px] sm:h-[208px] lg:w-[216px] lg:h-[238px] cursor-pointer rounded-3xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#062b42] relative flex items-center justify-center"
               >
                 <AnimatePresence mode="wait">
                   <motion.svg

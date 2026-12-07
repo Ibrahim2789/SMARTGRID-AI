@@ -703,36 +703,36 @@ export const InstitutionDetailView: React.FC<InstitutionDetailViewProps> = ({
 
                 {validationReports.length > 0 && (
                   <div className="divide-y divide-[#062b42]/10 border border-[#062b42]/12 rounded-2xl overflow-hidden bg-white">
-                    {validationReports.slice(0, 6).map(rep => (
-                      <div
-                        key={rep.id}
-                        className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px]"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-semibold text-[#062b42] inline-flex items-center gap-2">
-                            <FileCheck2 className="w-4 h-4 text-[#ff4a22]" />
-                            <span>{rep.versionName || rep.timetableVersionId}</span>
-                          </div>
-                          <div className="text-[11.5px] font-mono-tabular text-[#062b42]/62 mt-0.5">
-                            {rep.summary.scheduledSessions}/{rep.summary.totalSessions} sessions ·{' '}
-                            {rep.summary.totalViolations} violations ·{' '}
-                            {formatTimestampCompact(rep.timestamp)}
-                          </div>
-                        </div>
-                        <Badge
-                          tone={
-                            rep.status === 'valid'
-                              ? 'success'
-                              : rep.status === 'valid_with_warnings'
-                              ? 'warning'
-                              : 'error'
-                          }
-                          dot
+                    {validationReports.slice(0, 6).map(rep => {
+                      const statusUpper = String(rep.validation_status || '').toUpperCase();
+                      const badgeTone =
+                        statusUpper === 'VALID'
+                          ? 'success'
+                          : statusUpper === 'VALID WITH WARNINGS'
+                          ? 'warning'
+                          : 'error';
+                      return (
+                        <div
+                          key={rep.id}
+                          className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px]"
                         >
-                          {rep.status.replace(/_/g, ' ')}
-                        </Badge>
-                      </div>
-                    ))}
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[#062b42] inline-flex items-center gap-2">
+                              <FileCheck2 className="w-4 h-4 text-[#ff4a22]" />
+                              <span>{rep.versionName || rep.timetable_version_id}</span>
+                            </div>
+                            <div className="text-[11.5px] font-mono-tabular text-[#062b42]/62 mt-0.5">
+                              {rep.total_scheduled_sessions}/{rep.total_required_sessions} sessions ·{' '}
+                              {rep.total_hard_violations} violations ·{' '}
+                              {formatTimestampCompact(rep.validation_timestamp)}
+                            </div>
+                          </div>
+                          <Badge tone={badgeTone} dot>
+                            {rep.validation_status}
+                          </Badge>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>

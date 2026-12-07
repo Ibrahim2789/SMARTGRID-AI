@@ -970,12 +970,12 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                   <span>Filter Questions:</span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div className="w-full lg:w-auto flex flex-wrap items-center gap-2.5">
                   <Select
                     size="sm"
                     value={filterBatch}
                     onChange={e => setFilterBatch(e.target.value)}
-                    className="w-48"
+                    className="w-full sm:w-48"
                   >
                     <option value="ALL">All Batches</option>
                     {batches.map(b => (
@@ -989,7 +989,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                     size="sm"
                     value={filterGender}
                     onChange={e => setFilterGender(e.target.value as 'ALL' | 'male' | 'female')}
-                    className="w-56"
+                    className="w-full sm:w-56"
                   >
                     <option value="ALL">All Representatives (Male &amp; Female BR)</option>
                     <option value="male">Male Representative Only</option>
@@ -1000,7 +1000,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                     size="sm"
                     value={filterStatus}
                     onChange={e => setFilterStatus(e.target.value)}
-                    className="w-48"
+                    className="w-full sm:w-48"
                   >
                     <option value="ALL">All Statuses</option>
                     <option value="Pending">Pending Review</option>
@@ -1014,7 +1014,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                     size="sm"
                     value={filterDateRange}
                     onChange={e => setFilterDateRange(e.target.value as 'ALL' | '24h' | '7d')}
-                    className="w-44"
+                    className="w-full sm:w-44"
                   >
                     <option value="ALL">Any Submission Date</option>
                     <option value="24h">Submitted in Last 24 Hours</option>

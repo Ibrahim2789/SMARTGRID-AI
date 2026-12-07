@@ -1,6 +1,5 @@
 import React from 'react';
 import { ChevronRight } from 'lucide-react';
-import { motion, useReducedMotion } from 'motion/react';
 import { FlowerMark } from '../landing/JeminiPrimitives';
 
 export interface BreadcrumbItem {
@@ -114,12 +113,9 @@ export function SegmentedTabs<T extends string = string>({
   value,
   onChange,
   items,
-  layoutId = 'sg-segmented-tab',
   ariaLabel = 'Section selector',
   className = ''
 }: SegmentedTabsProps<T>) {
-  const shouldReduceMotion = useReducedMotion();
-
   return (
     <div
       role="tablist"
@@ -135,19 +131,13 @@ export function SegmentedTabs<T extends string = string>({
             role="tab"
             aria-selected={selected}
             onClick={() => onChange(item.id)}
-            className={`relative px-3.5 py-1.5 rounded-xl text-[12.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#062b42] ${
-              selected ? 'text-[#f9f0e5]' : 'text-[#062b42]/74 hover:text-[#062b42]'
+            className={`relative px-3.5 py-1.5 rounded-xl text-[12.5px] font-semibold transition-all duration-150 cursor-pointer whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#ff4a22] ${
+              selected
+                ? 'bg-[#062b42] text-[#f9f0e5] shadow-[0_6px_16px_-6px_rgba(6,43,66,0.45)]'
+                : 'text-[#062b42]/74 hover:text-[#062b42] hover:bg-white/55'
             }`}
           >
-            {selected && (
-              <motion.span
-                layoutId={shouldReduceMotion ? undefined : layoutId}
-                transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-                className="absolute inset-0 rounded-xl bg-[#062b42] shadow-[0_6px_16px_-6px_rgba(6,43,66,0.45)]"
-                aria-hidden="true"
-              />
-            )}
-            <span className="relative z-10 inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5">
               <span>{item.label}</span>
               {item.badge !== undefined && (
                 <span

@@ -298,6 +298,17 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
     }
   }, [activeTab, loadHistory]);
 
+  useEffect(() => {
+    if (!activeOfferingId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setActiveOfferingId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeOfferingId]);
+
   // Cascading dropdown options derived from workspace hierarchy
   const hierarchy = workspace?.hierarchy;
   const availableCohorts = useMemo(() => {
@@ -1699,7 +1710,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
               <button
                 type="button"
                 onClick={() => setActiveOfferingId(null)}
-                className="p-2 text-[#6c7c89] hover:text-[#062b42] hover:bg-[#f3e6d6]/50 rounded-full transition-colors cursor-pointer"
+                className="p-2 text-[#6c7c89] hover:text-[#062b42] hover:bg-[#f3e6d6]/50 rounded-full transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#ff4a22]"
                 aria-label="Close assignment drawer"
               >
                 <X className="w-4 h-4" />

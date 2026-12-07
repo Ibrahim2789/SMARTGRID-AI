@@ -268,7 +268,7 @@ export const SolutionsMorphSection: React.FC<SolutionsMorphSectionProps> = ({
                       ? 'none'
                       : 'color 320ms ease, transform 280ms cubic-bezier(0.22, 1, 0.36, 1)'
                   }}
-                  className={`sg-jm-condensed relative z-10 w-full text-center text-[clamp(2.55rem,7.2vw,6.8rem)] leading-[0.86] tracking-[-0.025em] cursor-pointer focus:outline-none ${
+                  className={`sg-jm-condensed relative z-10 w-full text-center text-[clamp(2.55rem,7.2vw,6.8rem)] leading-[0.86] tracking-[-0.025em] cursor-pointer rounded-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#062b42] ${
                     isActive ? 'scale-[1.018]' : 'hover:scale-[1.01]'
                   }`}
                 >
