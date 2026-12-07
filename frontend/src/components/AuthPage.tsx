@@ -21,9 +21,11 @@ import {
   registerStudentAccount,
   activateFacultyAccount,
   registerUniversityAccount,
+  resendConfirmationEmailApi,
   detectUniversityByEmailApi,
   requestPasswordRecoveryApi,
   resetPasswordWithTokenApi,
+  completeSupabaseRecoveryPasswordUpdate,
   fetchDatabaseStatusApi
 } from '../services/votingApi';
 import { institutionalStore, useInstitutionalData, InstitutionSummary } from '../data/store';
@@ -33,6 +35,7 @@ export type AuthPortalType = 'student' | 'br' | 'faculty' | 'admin';
 interface AuthPageProps {
   initialMode?: 'signin' | 'signup';
   initialPortal?: AuthPortalType;
+  initialSupabaseRecovery?: boolean;
   onLogin: (
     user: AuthenticatedVotingUser,
     options?: {
@@ -145,6 +148,7 @@ function getInputShellClass(hasError?: string | boolean, extra = ''): string {
 export const AuthPage: React.FC<AuthPageProps> = ({
   initialMode = 'signin',
   initialPortal = 'student',
+  initialSupabaseRecovery = false,
   onLogin,
   onCancel
 }) => {
@@ -165,14 +169,19 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [facultySubMode, setFacultySubMode] = useState<'signin' | 'activate'>('signin');
   const [adminSubMode, setAdminSubMode] = useState<'signin' | 'register-university'>('signin');
 
-  // Forgot Password & Single-Use Token Reset view state
+  // Forgot Password & Single-Use Token / Supabase Recovery view state
   const [isForgotPasswordOpen, setIsForgotPasswordOpen] = useState(false);
+  const [supabaseRecoveryMode, setSupabaseRecoveryMode] = useState<boolean>(() => {
+    if (initialSupabaseRecovery) return true;
+    const hash = typeof window !== 'undefined' ? window.location.hash || '' : '';
+    return hash.includes('type=recovery');
+  });
   const [resetTokenMode, setResetTokenMode] = useState<boolean>(() => {
-    const hash = window.location.hash || '';
+    const hash = typeof window !== 'undefined' ? window.location.hash || '' : '';
     return hash.includes('reset-token=');
   });
   const [resetTokenInput, setResetTokenInput] = useState<string>(() => {
-    const hash = window.location.hash || '';
+    const hash = typeof window !== 'undefined' ? window.location.hash || '' : '';
     const m = hash.match(/reset-token=([^&]+)/);
     return m ? decodeURIComponent(m[1]) : '';
   });
@@ -191,6 +200,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   // Submission & feedback states
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSuccessMessage, setAuthSuccessMessage] = useState<string | null>(null);
+  const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState<string | null>(null);
+  const [isResendingConfirmation, setIsResendingConfirmation] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [dbWriteWarning, setDbWriteWarning] = useState<string | null>(null);
 
@@ -407,9 +418,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     };
   }, [loginEmail]);
 
+  useEffect(() => {
+    if (initialSupabaseRecovery) {
+      setSupabaseRecoveryMode(true);
+    }
+  }, [initialSupabaseRecovery]);
+
   const clearErrors = () => {
     setAuthError(null);
     setAuthSuccessMessage(null);
+    setPendingConfirmationEmail(null);
     setFieldErrors({});
   };
 
@@ -417,6 +435,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     setActivePortal(portal);
     setIsForgotPasswordOpen(false);
     setResetTokenMode(false);
+    setSupabaseRecoveryMode(false);
     clearErrors();
     if (portal === 'student') {
       setStudentSubMode('signin');
@@ -545,6 +564,20 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     return Object.keys(errors).length === 0;
   };
 
+  const handleResendConfirmation = async () => {
+    if (!pendingConfirmationEmail || isResendingConfirmation) return;
+    setIsResendingConfirmation(true);
+    setAuthError(null);
+    try {
+      const msg = await resendConfirmationEmailApi(pendingConfirmationEmail);
+      setAuthSuccessMessage(msg);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to resend confirmation email.');
+    } finally {
+      setIsResendingConfirmation(false);
+    }
+  };
+
   // =========================================================
   // 1. UNIVERSAL SIGN-IN HANDLER
   // =========================================================
@@ -569,11 +602,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       setAuthSuccessMessage(`Authenticated as ${authedUser.name}. Opening workspace...`);
     } catch (err) {
       setAuthSuccessMessage(null);
-      setAuthError(
+      const message =
         err instanceof Error
           ? err.message
-          : 'Unable to sign in. Please verify your email, password, and selected role.'
-      );
+          : 'Unable to sign in. Please verify your email, password, and selected role.';
+      if (message.toLowerCase().includes('confirm your email')) {
+        setPendingConfirmationEmail(loginEmail.trim().toLowerCase());
+      }
+      setAuthError(message);
     } finally {
       setIsSubmitting(false);
     }
@@ -591,7 +627,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
     setIsSubmitting(true);
     try {
-      const createdStudent = await registerStudentAccount({
+      const outcome = await registerStudentAccount({
         name: regFullName.trim(),
         email: regEmail.trim(),
         registrationNumber: regRollNumber.trim().toUpperCase(),
@@ -603,6 +639,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         confirmPassword: regConfirmPassword,
         institutionId: signupInstId
       });
+      if (outcome.requiresEmailConfirmation || !outcome.user) {
+        setPendingConfirmationEmail(outcome.email || regEmail.trim().toLowerCase());
+        setAuthSuccessMessage(
+          outcome.message ||
+            'Account created in Supabase Auth. Please check your inbox and confirm your email before signing in.'
+        );
+        return;
+      }
+      const createdStudent = outcome.user;
       const targetInst = createdStudent.institutionId || signupInstId;
       institutionalStore.switchInstitution(targetInst);
       onLogin(createdStudent);
@@ -627,7 +672,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
     setIsSubmitting(true);
     try {
-      const activatedFaculty = await activateFacultyAccount({
+      const outcome = await activateFacultyAccount({
         name: facName.trim(),
         email: facEmail.trim(),
         department: facDepartment.trim(),
@@ -636,6 +681,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         confirmPassword: facConfirmPassword
       });
 
+      if (outcome.requiresEmailConfirmation || !outcome.user) {
+        setPendingConfirmationEmail(outcome.email || facEmail.trim().toLowerCase());
+        setAuthSuccessMessage(
+          outcome.message ||
+            'Faculty account created in Supabase Auth. Please confirm your email before signing in.'
+        );
+        return;
+      }
+
+      const activatedFaculty = outcome.user;
       const targetInst = activatedFaculty.institutionId || facInstId;
       institutionalStore.switchInstitution(targetInst);
 
@@ -670,16 +725,28 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         adminPassword: adminRegPassword
       });
 
+      if (result.requiresEmailConfirmation) {
+        setPendingConfirmationEmail(result.email || adminOfficialEmail.trim().toLowerCase());
+        setAuthSuccessMessage(
+          result.message ||
+            'Administrator account created in Supabase Auth. Confirm your email address and sign in as Admin to finish provisioning.'
+        );
+        return;
+      }
+
       if (!result?.institutionId || !result?.user) {
         throw new Error('University workspace provisioning returned an incomplete session response.');
       }
 
+      const provisionedName = result.institutionName || univName.trim();
+      const provisionedCode = result.institutionCode || univCode.trim().toUpperCase();
+
       institutionalStore.registerNewInstitution(
         {
           id: result.institutionId,
-          name: result.institutionName,
-          code: result.institutionCode,
-          campusCode: `${result.institutionCode}-MAIN`,
+          name: provisionedName,
+          code: provisionedCode,
+          campusCode: `${provisionedCode}-MAIN`,
           campusName: univCampus.trim() || 'Main Campus',
           accreditation: 'Accredited Higher Education Institution',
           academicYear: '2026–2027',
@@ -698,8 +765,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       onLogin(result.user, {
         launchOnboardingModal: true,
         institutionId: result.institutionId,
-        institutionName: result.institutionName,
-        institutionCode: result.institutionCode,
+        institutionName: provisionedName,
+        institutionCode: provisionedCode,
         campusName: univCampus.trim() || 'Main Campus'
       });
       setAuthSuccessMessage('University workspace provisioned. Launching setup wizard...');
@@ -787,14 +854,50 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     }
   };
 
+  const handleSupabaseRecoverySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isRecoverySubmitting) return;
+    setRecoveryError(null);
+    setRecoverySuccessMessage(null);
+
+    if (resetNewPassword.length < 6) {
+      setRecoveryError('New password must be at least 6 characters long.');
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setRecoveryError('Confirmation password does not match.');
+      return;
+    }
+
+    setIsRecoverySubmitting(true);
+    try {
+      const user = await completeSupabaseRecoveryPasswordUpdate(resetNewPassword);
+      if (user.institutionId) {
+        institutionalStore.switchInstitution(user.institutionId);
+      }
+      if (window.location.hash.includes('type=recovery') || window.location.hash.includes('access_token=')) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+      setRecoverySuccessMessage('Password updated successfully. Opening your workspace...');
+      onLogin(user);
+    } catch (err) {
+      setRecoveryError(err instanceof Error ? err.message : 'Unable to update password.');
+    } finally {
+      setIsRecoverySubmitting(false);
+    }
+  };
+
   const isMultiColumnForm =
     !isForgotPasswordOpen &&
     !resetTokenMode &&
+    !supabaseRecoveryMode &&
     ((activePortal === 'student' && studentSubMode === 'signup') ||
       (activePortal === 'faculty' && facultySubMode === 'activate') ||
       (activePortal === 'admin' && adminSubMode === 'register-university'));
 
-  const activeHeading = resetTokenMode
+  const activeHeading = supabaseRecoveryMode
+    ? 'Set new password'
+    : resetTokenMode
     ? 'Set institutional password'
     : isForgotPasswordOpen
     ? 'Reset your password'
@@ -806,7 +909,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     ? 'Onboard university workspace'
     : 'Sign in to SmartGrid AI';
 
-  const activeKickerBadge = resetTokenMode
+  const activeKickerBadge = supabaseRecoveryMode
+    ? 'SUPABASE PASSWORD RECOVERY'
+    : resetTokenMode
     ? 'ONE-TIME TOKEN RESET'
     : isForgotPasswordOpen
     ? 'ACCOUNT RECOVERY'
@@ -820,7 +925,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
   const portalMeta = PORTAL_EDITORIAL_META[activePortal];
 
-  const monolithHeadline = resetTokenMode
+  const monolithHeadline = supabaseRecoveryMode
+    ? 'RESET PASSWORD'
+    : resetTokenMode
     ? 'SET NEW ACCESS'
     : isForgotPasswordOpen
     ? 'ACCOUNT RECOVERY'
@@ -832,7 +939,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     ? 'ONBOARD CAMPUS'
     : portalMeta.headline;
 
-  const monolithSubtitle = resetTokenMode
+  const monolithSubtitle = supabaseRecoveryMode
+    ? 'Choose a strong password for your verified institutional account.'
+    : resetTokenMode
     ? 'Apply your single-use setup token and establish a verified institutional password.'
     : isForgotPasswordOpen
     ? 'Request password recovery instructions or enter a single-use token issued by your campus registrar.'
@@ -844,7 +953,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     ? 'Provision a dedicated multi-department SmartGrid AI workspace for your university.'
     : portalMeta.subtitle;
 
-  const activeViewKey = resetTokenMode
+  const activeViewKey = supabaseRecoveryMode
+    ? 'supabase-recovery'
+    : resetTokenMode
     ? 'reset-token'
     : isForgotPasswordOpen
     ? 'forgot-password'
@@ -860,16 +971,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
   // Contextual quick-switch CTA rendered in monolith bottom bar and mobile sub-link
   const quickSwitchAction = (() => {
-    if (resetTokenMode || isForgotPasswordOpen) {
+    if (supabaseRecoveryMode || resetTokenMode || isForgotPasswordOpen) {
       return {
         prompt: 'Remembered your password?',
         label: 'Return to sign in',
         onClick: () => {
+          setSupabaseRecoveryMode(false);
           setResetTokenMode(false);
           setIsForgotPasswordOpen(false);
           setRecoveryError(null);
           setRecoverySuccessMessage(null);
-          if (window.location.hash.includes('reset-token=')) {
+          if (window.location.hash.includes('reset-token=') || window.location.hash.includes('type=recovery')) {
             window.history.replaceState(
               null,
               '',
@@ -1165,7 +1277,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               </div>
 
               {/* Clean Hairline Underline Mode Switcher */}
-              {!isForgotPasswordOpen && !resetTokenMode && activePortal === 'student' && (
+              {!isForgotPasswordOpen && !resetTokenMode && !supabaseRecoveryMode && activePortal === 'student' && (
                 <div
                   role="group"
                   aria-label="Student authentication mode"
@@ -1216,7 +1328,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 </div>
               )}
 
-              {!isForgotPasswordOpen && !resetTokenMode && activePortal === 'br' && (
+              {!isForgotPasswordOpen && !resetTokenMode && !supabaseRecoveryMode && activePortal === 'br' && (
                 <div
                   role="group"
                   aria-label="Batch Representative authentication mode"
@@ -1236,7 +1348,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 </div>
               )}
 
-              {!isForgotPasswordOpen && !resetTokenMode && activePortal === 'faculty' && (
+              {!isForgotPasswordOpen && !resetTokenMode && !supabaseRecoveryMode && activePortal === 'faculty' && (
                 <div
                   role="group"
                   aria-label="Faculty authentication mode"
@@ -1287,7 +1399,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 </div>
               )}
 
-              {!isForgotPasswordOpen && !resetTokenMode && activePortal === 'admin' && (
+              {!isForgotPasswordOpen && !resetTokenMode && !supabaseRecoveryMode && activePortal === 'admin' && (
                 <div
                   role="group"
                   aria-label="Admin authentication mode"
@@ -1353,9 +1465,21 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 <div
                   role="alert"
                   aria-live="assertive"
-                  className="p-3.5 rounded-2xl bg-[#FEE2E2] border border-[#EF4444]/40 text-[#991B1B] text-[12.5px] font-medium leading-relaxed"
+                  className="p-3.5 rounded-2xl bg-[#FEE2E2] border border-[#EF4444]/40 text-[#991B1B] text-[12.5px] font-medium leading-relaxed space-y-2"
                 >
-                  {authError}
+                  <div>{authError}</div>
+                  {pendingConfirmationEmail && (
+                    <button
+                      type="button"
+                      onClick={handleResendConfirmation}
+                      disabled={isResendingConfirmation}
+                      className="inline-flex items-center font-semibold underline underline-offset-4 text-[#7F1D1D] hover:text-[#062b42] cursor-pointer disabled:opacity-60"
+                    >
+                      {isResendingConfirmation
+                        ? 'Resending confirmation email...'
+                        : `Resend confirmation email to ${pendingConfirmationEmail}`}
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -1363,9 +1487,23 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 <div
                   role="status"
                   aria-live="polite"
-                  className="p-3.5 rounded-2xl bg-[#DCFCE7] border border-[#22C55E]/40 text-[#14532D] text-[12.5px] font-medium leading-relaxed"
+                  className="p-3.5 rounded-2xl bg-[#DCFCE7] border border-[#22C55E]/40 text-[#14532D] text-[12.5px] font-medium leading-relaxed space-y-2"
                 >
-                  {authSuccessMessage}
+                  <div>{authSuccessMessage}</div>
+                  {pendingConfirmationEmail && (
+                    <div className="flex flex-wrap items-center gap-4 pt-1">
+                      <button
+                        type="button"
+                        onClick={handleResendConfirmation}
+                        disabled={isResendingConfirmation}
+                        className="text-[12px] font-semibold underline underline-offset-4 text-[#14532D] hover:text-[#062b42] cursor-pointer disabled:opacity-60"
+                      >
+                        {isResendingConfirmation
+                          ? 'Sending...'
+                          : `Resend confirmation email to ${pendingConfirmationEmail}`}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1379,9 +1517,115 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
                 >
                   {/* =========================================================
+                      VIEW 0S: SUPABASE AUTH PASSWORD RECOVERY LINK
+                     ========================================================= */}
+                  {supabaseRecoveryMode && (
+                    <form onSubmit={handleSupabaseRecoverySubmit} className="space-y-4" noValidate>
+                      {recoveryError && (
+                        <div
+                          role="alert"
+                          className="p-3.5 rounded-2xl bg-[#FEE2E2] border border-[#EF4444]/40 text-[#991B1B] text-[12.5px] font-medium"
+                        >
+                          {recoveryError}
+                        </div>
+                      )}
+
+                      {recoverySuccessMessage && (
+                        <div
+                          role="status"
+                          className="p-3.5 rounded-2xl bg-[#DCFCE7] border border-[#22C55E]/40 text-[#14532D] text-[12.5px] font-medium leading-relaxed"
+                        >
+                          {recoverySuccessMessage}
+                        </div>
+                      )}
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="supa-reset-new-password"
+                          className="block text-[12px] font-semibold text-[#062b42]"
+                        >
+                          New Password
+                        </label>
+                        <div className={getInputShellClass(false, 'h-11 px-3.5')}>
+                          <input
+                            id="supa-reset-new-password"
+                            type="password"
+                            required
+                            minLength={6}
+                            autoComplete="new-password"
+                            placeholder="Min. 6 characters"
+                            value={resetNewPassword}
+                            onChange={e => {
+                              setResetNewPassword(e.target.value);
+                              setRecoveryError(null);
+                            }}
+                            className="text-[14px] font-mono-tabular w-full bg-transparent text-[#062b42] placeholder:text-[#062b42]/40 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="supa-reset-confirm-password"
+                          className="block text-[12px] font-semibold text-[#062b42]"
+                        >
+                          Confirm New Password
+                        </label>
+                        <div className={getInputShellClass(false, 'h-11 px-3.5')}>
+                          <input
+                            id="supa-reset-confirm-password"
+                            type="password"
+                            required
+                            minLength={6}
+                            autoComplete="new-password"
+                            placeholder="Re-enter password"
+                            value={resetConfirmPassword}
+                            onChange={e => {
+                              setResetConfirmPassword(e.target.value);
+                              setRecoveryError(null);
+                            }}
+                            className="text-[14px] font-mono-tabular w-full bg-transparent text-[#062b42] placeholder:text-[#062b42]/40 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row items-center gap-3 pt-2">
+                        <JeminiFilledButton
+                          type="submit"
+                          disabled={isRecoverySubmitting}
+                          label={isRecoverySubmitting ? 'Updating Password...' : 'Update Password & Sign In'}
+                          tone="orange"
+                          variant="outline"
+                          size="lg"
+                          className="w-full sm:flex-1"
+                        />
+                        <JeminiFilledButton
+                          type="button"
+                          onClick={() => {
+                            setSupabaseRecoveryMode(false);
+                            setRecoveryError(null);
+                            if (window.location.hash.includes('type=recovery')) {
+                              window.history.replaceState(
+                                null,
+                                '',
+                                window.location.pathname + window.location.search
+                              );
+                            }
+                          }}
+                          label="Return to Sign In"
+                          tone="navy"
+                          variant="outline"
+                          size="lg"
+                          className="w-full sm:w-auto"
+                        />
+                      </div>
+                    </form>
+                  )}
+
+                  {/* =========================================================
                       VIEW 0A: SINGLE-USE TOKEN PASSWORD SETUP / RESET
                      ========================================================= */}
-                  {resetTokenMode && (
+                  {!supabaseRecoveryMode && resetTokenMode && (
                     <form onSubmit={handleTokenPasswordResetSubmit} className="space-y-4" noValidate>
                       {recoveryError && (
                         <div
@@ -1511,7 +1755,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   {/* =========================================================
                       VIEW 0: FORGOT PASSWORD RECOVERY VIEW
                      ========================================================= */}
-                  {!resetTokenMode && isForgotPasswordOpen && (
+                  {!supabaseRecoveryMode && !resetTokenMode && isForgotPasswordOpen && (
                     <form onSubmit={handleForgotPasswordSubmit} className="space-y-4" noValidate>
                       {recoveryError && (
                         <div
@@ -1603,7 +1847,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   {/* =========================================================
                       FORM A: STUDENT SIGN UP (University-Scoped)
                      ========================================================= */}
-                  {!resetTokenMode &&
+                  {!supabaseRecoveryMode &&
+                    !resetTokenMode &&
                     !isForgotPasswordOpen &&
                     activePortal === 'student' &&
                     studentSubMode === 'signup' && (
@@ -1979,7 +2224,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   {/* =========================================================
                       FORM B: FACULTY PROFILE ACTIVATION
                      ========================================================= */}
-                  {!resetTokenMode &&
+                  {!supabaseRecoveryMode &&
+                    !resetTokenMode &&
                     !isForgotPasswordOpen &&
                     activePortal === 'faculty' &&
                     facultySubMode === 'activate' && (
@@ -2256,7 +2502,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   {/* =========================================================
                       FORM C: ADMIN — ONBOARD NEW UNIVERSITY TENANT
                      ========================================================= */}
-                  {!resetTokenMode &&
+                  {!supabaseRecoveryMode &&
+                    !resetTokenMode &&
                     !isForgotPasswordOpen &&
                     activePortal === 'admin' &&
                     adminSubMode === 'register-university' && (
@@ -2554,7 +2801,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   {/* =========================================================
                       FORM D: SIGN-IN FORM (With Real-Time University Detection)
                      ========================================================= */}
-                  {!resetTokenMode && !isForgotPasswordOpen && !isMultiColumnForm && (
+                  {!supabaseRecoveryMode && !resetTokenMode && !isForgotPasswordOpen && !isMultiColumnForm && (
                     <form
                       id={`role-panel-${activePortal}`}
                       onSubmit={handleLoginSubmit}

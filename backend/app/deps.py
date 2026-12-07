@@ -14,6 +14,16 @@ import hmac
 import secrets
 from typing import Any, Callable, Dict, List, NoReturn, Optional, Set, Tuple
 
+from app.core.config import settings
+from app.core.supabase_auth import (
+    SupabaseAuthError,
+    assert_supabase_auth_ready,
+    is_supabase_admin_auth_configured,
+    is_supabase_auth_configured,
+    is_supabase_auth_required,
+    supabase_admin_create_user,
+    verify_supabase_access_token,
+)
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from database import now_iso, sign_auth_token, verify_auth_token
 from fastapi_compat import HTTPException, Request
@@ -690,64 +700,160 @@ def get_query_param(request: Request, key: str, default: str = "") -> str:
     return default
 
 
-def get_user_auth_context(user_id: str) -> Optional[Dict[str, Any]]:
-    client = require_supabase_client()
+def get_bearer_token(request: Request) -> str:
+    auth_header = get_header(request, "authorization")
+    if not auth_header or not auth_header.startswith("Bearer "):
+        return ""
+    return auth_header[7:].strip()
+
+
+def require_supabase_auth_ready(require_admin: bool = False) -> None:
     try:
-        user = client.select_one("users", filters={"id": f"eq.{user_id}"})
-        if not user:
-            return None
+        assert_supabase_auth_ready(require_admin=require_admin)
+    except SupabaseAuthError as err:
+        raise HTTPException(status_code=503, detail={"error": err.message})
 
-        batch_map: Dict[str, Dict[str, Any]] = {}
-        if user.get("batch_id"):
-            b_row = client.select_one(
-                "batches",
-                filters={"id": f"eq.{user['batch_id']}"},
-                select="id,code,name,department_code",
+
+def require_verified_supabase_user(request: Request) -> Tuple[Dict[str, Any], str]:
+    require_supabase_auth_ready()
+    token = get_bearer_token(request)
+    if not token:
+        raise HTTPException(
+            status_code=401,
+            detail={"error": "Supabase Auth access token is required. Please sign in or sign up again."},
+        )
+    try:
+        supa_user = verify_supabase_access_token(token)
+    except SupabaseAuthError as err:
+        raise HTTPException(status_code=503, detail={"error": err.message})
+    if not supa_user or not supa_user.get("id"):
+        raise HTTPException(
+            status_code=401,
+            detail={"error": "Invalid or expired Supabase Auth session. Please sign in again."},
+        )
+    return supa_user, token
+
+
+def insert_public_user_profile(client: Any, user_row: Dict[str, Any]) -> None:
+    try:
+        client.insert("users", user_row)
+    except SupabaseQueryError as err:
+        msg = (err.message or "").lower()
+        if "password_hash" in msg and ("not-null" in msg or "null value" in msg):
+            fallback_row = {**user_row, "password_hash": "supabase_auth_managed"}
+            client.insert("users", fallback_row)
+            return
+        raise
+
+
+def provision_supabase_auth_user_for_profile(
+    email: str,
+    password: str,
+    name: str,
+    user_metadata: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
+    if is_supabase_admin_auth_configured():
+        try:
+            created = supabase_admin_create_user(
+                email=email,
+                password=password,
+                name=name,
+                email_confirm=True,
+                user_metadata=user_metadata,
             )
-            if b_row:
-                batch_map[b_row["id"]] = b_row
+            return created["id"]
+        except SupabaseAuthError as err:
+            low_msg = (err.message or "").lower()
+            low_code = (err.code or "").lower()
+            if (
+                err.status_code == 422
+                or "already" in low_msg
+                or "exists" in low_code
+                or "email_exists" in low_code
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "error": f"An account with email '{email}' already exists in Supabase Authentication."
+                    },
+                )
+            status = err.status_code if 400 <= err.status_code < 500 else 502
+            raise HTTPException(status_code=status, detail={"error": err.message})
+    if is_supabase_auth_required():
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": (
+                    "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required to provision Supabase Auth users "
+                    "from the server. Configure both secrets in environment settings."
+                )
+            },
+        )
+    return None
 
-        br_assignment: Optional[Dict[str, Any]] = None
-        if user.get("role") == "br":
-            br_row = client.select_one(
-                "br_assignments",
-                filters={"user_id": f"eq.{user['id']}", "is_active": "eq.true"},
-                select="id,batch_id,gender_role",
-            )
-            if br_row:
-                if br_row["batch_id"] not in batch_map:
-                    b_row = client.select_one(
-                        "batches",
-                        filters={"id": f"eq.{br_row['batch_id']}"},
-                        select="id,code,name,department_code",
-                    )
-                    if b_row:
-                        batch_map[b_row["id"]] = b_row
-                b_info = batch_map.get(br_row["batch_id"], {})
-                br_assignment = {
-                    **br_row,
-                    "batch_code": b_info.get("code"),
-                    "batch_name": b_info.get("name"),
-                    "department_code": b_info.get("department_code"),
-                }
 
-        user_batch = batch_map.get(user.get("batch_id") or "", {})
-        effective_batch_id = br_assignment["batch_id"] if br_assignment else user.get("batch_id")
-        effective_batch_code = br_assignment["batch_code"] if br_assignment else user_batch.get("code")
-        effective_batch_name = br_assignment["batch_name"] if br_assignment else user_batch.get("name")
-        effective_br_gender = br_assignment["gender_role"] if br_assignment else None
-        inst_id = str(user.get("institution_id") or "").strip()
+def _build_user_auth_context_from_row(
+    client: Any,
+    user: Dict[str, Any],
+    external_token: Optional[str] = None,
+) -> Dict[str, Any]:
+    batch_map: Dict[str, Dict[str, Any]] = {}
+    if user.get("batch_id"):
+        b_row = client.select_one(
+            "batches",
+            filters={"id": f"eq.{user['batch_id']}"},
+            select="id,code,name,department_code",
+        )
+        if b_row:
+            batch_map[b_row["id"]] = b_row
 
-        inst_row = client.select_one("institutions", filters={"id": f"eq.{inst_id}"}) if inst_id else None
-        meta = get_institution_meta(client, inst_id) if inst_id else {}
-        inst_active = is_institution_active(client, inst_id, inst_row=inst_row, meta=meta) if inst_id else True
-        ob_status = compute_onboarding_status(client, inst_id, inst_row=inst_row, meta=meta) if inst_id else {"completed": True}
-        primary_dept_id, dept_ids, dept_name = get_user_department_scope(client, user, meta=meta)
+    br_assignment: Optional[Dict[str, Any]] = None
+    if user.get("role") == "br":
+        br_row = client.select_one(
+            "br_assignments",
+            filters={"user_id": f"eq.{user['id']}", "is_active": "eq.true"},
+            select="id,batch_id,gender_role",
+        )
+        if br_row:
+            if br_row["batch_id"] not in batch_map:
+                b_row = client.select_one(
+                    "batches",
+                    filters={"id": f"eq.{br_row['batch_id']}"},
+                    select="id,code,name,department_code",
+                )
+                if b_row:
+                    batch_map[b_row["id"]] = b_row
+            b_info = batch_map.get(br_row["batch_id"], {})
+            br_assignment = {
+                **br_row,
+                "batch_code": b_info.get("code"),
+                "batch_name": b_info.get("name"),
+                "department_code": b_info.get("department_code"),
+            }
 
-        canonical_role = normalize_system_role(user.get("role"))
+    user_batch = batch_map.get(user.get("batch_id") or "", {})
+    effective_batch_id = br_assignment["batch_id"] if br_assignment else user.get("batch_id")
+    effective_batch_code = br_assignment["batch_code"] if br_assignment else user_batch.get("code")
+    effective_batch_name = br_assignment["batch_name"] if br_assignment else user_batch.get("name")
+    effective_br_gender = br_assignment["gender_role"] if br_assignment else None
+    inst_id = str(user.get("institution_id") or "").strip()
+
+    inst_row = client.select_one("institutions", filters={"id": f"eq.{inst_id}"}) if inst_id else None
+    meta = get_institution_meta(client, inst_id) if inst_id else {}
+    inst_active = is_institution_active(client, inst_id, inst_row=inst_row, meta=meta) if inst_id else True
+    ob_status = compute_onboarding_status(client, inst_id, inst_row=inst_row, meta=meta) if inst_id else {"completed": True}
+    primary_dept_id, dept_ids, dept_name = get_user_department_scope(client, user, meta=meta)
+
+    canonical_role = normalize_system_role(user.get("role"))
+    if external_token:
+        token = external_token
+    elif is_supabase_auth_required():
+        token = ""
+    else:
         token = sign_auth_token(
             {
                 "userId": user["id"],
+                "authUserId": user.get("auth_user_id"),
                 "email": user["email"],
                 "name": user["name"],
                 "role": canonical_role,
@@ -759,50 +865,114 @@ def get_user_auth_context(user_id: str) -> Optional[Dict[str, Any]]:
             }
         )
 
-        return {
-            "id": user["id"],
-            "name": user["name"],
-            "email": user["email"],
-            "role": map_role_to_display_role(canonical_role),
-            "systemRole": canonical_role,
-            "institution": (inst_row or {}).get("name") or user.get("institution") or "",
-            "institutionId": inst_id,
-            "institutionActive": inst_active,
-            "onboardingCompleted": bool(ob_status.get("completed", True)),
-            "departmentId": primary_dept_id,
-            "departmentIds": dept_ids,
-            "departmentName": dept_name,
-            "batchId": effective_batch_id,
-            "batchCode": effective_batch_code,
-            "batchName": effective_batch_name,
-            "brGenderRole": effective_br_gender,
-            "registrationNumber": user.get("registration_number") or None,
-            "section": user.get("section") or None,
-            "isActive": bool(user.get("is_active")),
-            "mustResetPassword": bool(user.get("must_reset_password")),
-            "token": token,
-        }
+    return {
+        "id": user["id"],
+        "authUserId": user.get("auth_user_id") or None,
+        "name": user["name"],
+        "email": user["email"],
+        "role": map_role_to_display_role(canonical_role),
+        "systemRole": canonical_role,
+        "institution": (inst_row or {}).get("name") or user.get("institution") or "",
+        "institutionId": inst_id,
+        "institutionActive": inst_active,
+        "onboardingCompleted": bool(ob_status.get("completed", True)),
+        "departmentId": primary_dept_id,
+        "departmentIds": dept_ids,
+        "departmentName": dept_name,
+        "batchId": effective_batch_id,
+        "batchCode": effective_batch_code,
+        "batchName": effective_batch_name,
+        "brGenderRole": effective_br_gender,
+        "registrationNumber": user.get("registration_number") or None,
+        "section": user.get("section") or None,
+        "isActive": bool(user.get("is_active")),
+        "mustResetPassword": bool(user.get("must_reset_password")),
+        "token": token,
+    }
+
+
+def get_user_auth_context(
+    user_id: str,
+    external_token: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    client = require_supabase_client()
+    try:
+        user = client.select_one("users", filters={"id": f"eq.{user_id}"})
+        if not user:
+            return None
+        return _build_user_auth_context_from_row(client, user, external_token=external_token)
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+
+def get_user_auth_context_by_auth_uid(
+    auth_user_id: str,
+    external_token: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    if not auth_user_id:
+        return None
+    client = require_supabase_client()
+    try:
+        user = client.select_one("users", filters={"auth_user_id": f"eq.{auth_user_id}"})
+        if not user:
+            return None
+        return _build_user_auth_context_from_row(client, user, external_token=external_token)
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
 
 def require_auth_user(request: Request, allowed_roles: Optional[List[str]] = None) -> Dict[str, Any]:
-    auth_header = get_header(request, "authorization")
-    if not auth_header or not auth_header.startswith("Bearer "):
+    token = get_bearer_token(request)
+    if not token:
         raise HTTPException(status_code=401, detail={"error": "Authentication required. Please sign in."})
 
-    token = auth_header[7:].strip()
-    payload = verify_auth_token(token)
-    if not payload:
-        raise HTTPException(status_code=401, detail={"error": "Invalid or expired authentication session."})
-
     client = require_supabase_client()
-    try:
-        db_user = client.select_one(
-            "users",
-            filters={"id": f"eq.{payload.get('userId')}"},
-        )
+    payload: Dict[str, Any]
+    db_user: Optional[Dict[str, Any]] = None
 
+    if is_supabase_auth_required():
+        require_supabase_auth_ready()
+        try:
+            supa_user = verify_supabase_access_token(token)
+        except SupabaseAuthError as err:
+            raise HTTPException(status_code=503, detail={"error": err.message})
+
+        if not supa_user or not supa_user.get("id"):
+            raise HTTPException(
+                status_code=401,
+                detail={"error": "Invalid or expired authentication session. Please sign in again."},
+            )
+
+        auth_uid = supa_user["id"]
+        try:
+            db_user = client.select_one("users", filters={"auth_user_id": f"eq.{auth_uid}"})
+        except SupabaseQueryError as err:
+            raise_supabase_http_error(err)
+
+        if not db_user:
+            raise HTTPException(
+                status_code=404,
+                detail={
+                    "error": "Your Supabase Auth account does not have a synced SmartGrid AI application profile yet.",
+                    "code": "PROFILE_MISSING",
+                },
+            )
+        payload = {
+            "userId": db_user["id"],
+            "authUserId": auth_uid,
+            "email": db_user.get("email") or supa_user.get("email") or "",
+        }
+    else:
+        verified = verify_auth_token(token)
+        if not verified:
+            raise HTTPException(status_code=401, detail={"error": "Invalid or expired authentication session."})
+        payload = verified
+        try:
+            db_user = client.select_one("users", filters={"id": f"eq.{payload.get('userId')}"})
+        except SupabaseQueryError as err:
+            raise_supabase_http_error(err)
+
+    try:
         if not db_user or not db_user.get("is_active"):
             raise HTTPException(
                 status_code=403,

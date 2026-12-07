@@ -6,6 +6,13 @@ import re
 import uuid
 from typing import Any, Dict, List, Optional
 
+from app.core.supabase_auth import (
+    SupabaseAuthError,
+    is_supabase_admin_auth_configured,
+    is_supabase_auth_required,
+    supabase_admin_delete_user,
+    supabase_admin_update_user,
+)
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     ADMIN_ROLES,
@@ -13,11 +20,14 @@ from app.deps import (
     get_institution_meta,
     get_query_param,
     get_user_department_scope,
+    insert_public_user_profile,
     map_role_to_display_role,
     normalize_system_role,
     parse_json_body,
+    provision_supabase_auth_user_for_profile,
     raise_supabase_http_error,
     require_auth_user,
+    require_supabase_auth_ready,
     safe_select_optional,
     scoped_uni_id,
     update_institution_meta,
@@ -206,11 +216,18 @@ async def create_institution_user(request: Request) -> Dict[str, Any]:
         secret_pw = password or re.sub(r"[^A-Za-z0-9]", "", uuid.uuid4().hex + uuid.uuid4().hex)[:24]
         current_iso = now_iso()
 
+        created_auth_uid = provision_supabase_auth_user_for_profile(
+            email=email,
+            password=secret_pw,
+            name=name,
+            user_metadata={"name": name, "institution_id": uni_id},
+        )
+
         user_row: Dict[str, Any] = {
             "id": user_id,
             "name": name,
             "email": email,
-            "password_hash": hash_password(secret_pw),
+            "password_hash": None if created_auth_uid else hash_password(secret_pw),
             "role": target_role,
             "gender": gender if gender in ("male", "female") else None,
             "batch_id": batch_id,
@@ -225,7 +242,15 @@ async def create_institution_user(request: Request) -> Dict[str, Any]:
             "institution_id": uni_id,
             "created_at": current_iso,
         }
-        client.insert("users", user_row)
+        if created_auth_uid:
+            user_row["auth_user_id"] = created_auth_uid
+
+        try:
+            insert_public_user_profile(client, user_row)
+        except Exception:
+            if created_auth_uid:
+                supabase_admin_delete_user(created_auth_uid)
+            raise
 
         if dept_ids:
             update_institution_meta(
@@ -351,6 +376,16 @@ async def update_institution_user(userId: str, request: Request) -> Dict[str, An
             if userId == auth_user.get("userId") and not next_active:
                 raise HTTPException(status_code=400, detail={"error": "You cannot deactivate your own active session account."})
             patch["is_active"] = next_active
+            target_auth_uid = str(target_user.get("auth_user_id") or "").strip()
+            if target_auth_uid and is_supabase_auth_required():
+                require_supabase_auth_ready(require_admin=True)
+                try:
+                    supabase_admin_update_user(
+                        target_auth_uid,
+                        ban_duration="none" if next_active else "876000h",
+                    )
+                except SupabaseAuthError as err:
+                    raise HTTPException(status_code=502, detail={"error": err.message})
 
         if "batchId" in body:
             b_val = str(body.get("batchId") or "").strip() or None
@@ -399,7 +434,25 @@ async def update_institution_user(userId: str, request: Request) -> Dict[str, An
             new_pw = str(body["newPassword"]).strip()
             if len(new_pw) < 6:
                 raise HTTPException(status_code=400, detail={"error": "New password must be at least 6 characters long."})
-            patch["password_hash"] = hash_password(new_pw)
+            target_auth_uid = str(target_user.get("auth_user_id") or "").strip()
+            if is_supabase_auth_required():
+                require_supabase_auth_ready(require_admin=True)
+                if target_auth_uid:
+                    try:
+                        supabase_admin_update_user(target_auth_uid, password=new_pw, email_confirm=True)
+                    except SupabaseAuthError as err:
+                        raise HTTPException(status_code=502, detail={"error": err.message})
+                else:
+                    created_auth_uid = provision_supabase_auth_user_for_profile(
+                        email=str(target_user["email"]).strip().lower(),
+                        password=new_pw,
+                        name=str(target_user.get("name") or ""),
+                        user_metadata={"name": str(target_user.get("name") or ""), "institution_id": uni_id},
+                    )
+                    if created_auth_uid:
+                        patch["auth_user_id"] = created_auth_uid
+            else:
+                patch["password_hash"] = hash_password(new_pw)
             patch["must_reset_password"] = True
             patch["credential_hint"] = None
 

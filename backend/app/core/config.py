@@ -159,5 +159,34 @@ class Settings:
         """Returns True only when non-placeholder Supabase HTTPS URL and API key are available."""
         return bool(self.effective_supabase_url and self.effective_supabase_key)
 
+    @property
+    def is_production(self) -> bool:
+        env_candidates = (
+            _env_str("APP_ENV", self.app_env),
+            _env_str("NODE_ENV", ""),
+            _env_str("ENVIRONMENT", ""),
+            _env_str("VERCEL_ENV", ""),
+            _env_str("RAILWAY_ENVIRONMENT_NAME", ""),
+        )
+        if any(str(e).strip().lower() in ("production", "prod") for e in env_candidates):
+            return True
+        req_flag = _env_str("SMARTGRID_REQUIRE_SUPABASE_AUTH", "").lower()
+        return req_flag in ("1", "true", "yes", "on")
+
+    @property
+    def is_supabase_expected(self) -> bool:
+        """
+        True whenever Supabase is configured in any form (REST/DB URL or keys)
+        OR the runtime is a production environment where custom HMAC fallback is prohibited.
+        """
+        return bool(
+            self.is_production
+            or self.is_supabase_configured
+            or (self.effective_supabase_url and not _is_placeholder(self.effective_supabase_url))
+            or (self.supabase_db_url and not _is_placeholder(self.supabase_db_url))
+            or self.has_valid_anon_key
+            or self.has_valid_service_role_key
+        )
+
 
 settings = Settings()

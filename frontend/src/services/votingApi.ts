@@ -5,6 +5,14 @@ import type {
   CopySectionResponseDTO,
   StaffWorkloadDTO
 } from '../types/institutional';
+import {
+  getCurrentSupabaseSession,
+  getFreshSupabaseAccessToken,
+  getSupabaseClient,
+  isSupabaseAuthEnabled,
+  refreshSupabaseAccessToken,
+  signOutSupabase
+} from '../lib/supabaseClient';
 
 export type VotingRole = 'Registrar' | 'Admin' | 'BR' | 'Student' | 'Faculty';
 export type BrGenderRole = 'male' | 'female';
@@ -63,6 +71,16 @@ export interface PasswordTokenSetupDTO {
   token: string;
   expiresAt: string;
   purpose: string;
+}
+
+export interface AuthRegistrationOutcome<T = AuthenticatedVotingUser> {
+  requiresEmailConfirmation: boolean;
+  email?: string;
+  message?: string;
+  user?: T;
+  institutionId?: string;
+  institutionName?: string;
+  institutionCode?: string;
 }
 
 export interface PublicBatchOption {
@@ -505,6 +523,36 @@ async function parseAuthJsonResponse(
   return data;
 }
 
+async function validateRegistrationPreflight(
+  payload: Record<string, unknown>
+): Promise<void> {
+  const res = await resilientApiFetch('/api/auth/validate-registration', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  await parseAuthJsonResponse(res, 'Registration validation failed.');
+}
+
+function isDuplicateSupabaseSignup(
+  data: { user?: { identities?: unknown[] | null } | null; session?: unknown },
+  error: { message?: string } | null
+): boolean {
+  const msg = (error?.message || '').toLowerCase();
+  if (
+    msg.includes('already registered') ||
+    msg.includes('user already exists') ||
+    msg.includes('already been registered')
+  ) {
+    return true;
+  }
+  // When Supabase Email Confirmation is ON, duplicate signUp returns user with empty identities[]
+  if (!error && data?.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+    return true;
+  }
+  return false;
+}
+
 export async function registerStudentAccount(payload: {
   name: string;
   email: string;
@@ -515,7 +563,94 @@ export async function registerStudentAccount(payload: {
   password: string;
   confirmPassword: string;
   institutionId?: string;
-}): Promise<AuthenticatedVotingUser> {
+}): Promise<AuthRegistrationOutcome> {
+  const cleanEmail = payload.email.trim().toLowerCase();
+  const supaClient = await getSupabaseClient();
+
+  if (supaClient) {
+    if (payload.password.length < 6) {
+      throw new Error('Password must be at least 6 characters long.');
+    }
+    if (payload.password !== payload.confirmPassword) {
+      throw new Error('Password and Confirm Password do not match.');
+    }
+
+    await validateRegistrationPreflight({
+      type: 'student',
+      name: payload.name,
+      email: cleanEmail,
+      registrationNumber: payload.registrationNumber,
+      batchId: payload.batchId,
+      customBatchCode: payload.customBatchCode,
+      section: payload.section,
+      institutionId: payload.institutionId
+    });
+
+    const { data: signUpData, error: signUpError } = await supaClient.auth.signUp({
+      email: cleanEmail,
+      password: payload.password,
+      options: {
+        emailRedirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+        data: {
+          name: payload.name.trim(),
+          registration_type: 'student',
+          institution_id: payload.institutionId || '',
+          registration_number: payload.registrationNumber.trim().toUpperCase(),
+          batch_id: payload.batchId,
+          custom_batch_code: payload.customBatchCode?.trim().toUpperCase() || '',
+          section: payload.section
+        }
+      }
+    });
+
+    if (isDuplicateSupabaseSignup(signUpData, signUpError)) {
+      throw new Error(
+        `An account with email "${cleanEmail}" is already registered in Supabase Authentication. Please sign in or reset your password.`
+      );
+    }
+    if (signUpError) {
+      throw new Error(signUpError.message || 'Unable to register account with Supabase Auth.');
+    }
+
+    const accessToken = signUpData.session?.access_token;
+    if (!accessToken) {
+      return {
+        requiresEmailConfirmation: true,
+        email: cleanEmail,
+        message: `Account created in Supabase Authentication for ${cleanEmail}. Please open the confirmation email in your inbox, verify your address, and then sign in to finish activating your student profile.`
+      };
+    }
+
+    try {
+      const res = await resilientApiFetch('/api/auth/register-student', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`
+        },
+        body: JSON.stringify({
+          name: payload.name,
+          email: cleanEmail,
+          registrationNumber: payload.registrationNumber,
+          batchId: payload.batchId,
+          customBatchCode: payload.customBatchCode,
+          section: payload.section,
+          institutionId: payload.institutionId
+        })
+      });
+      const data = await parseAuthJsonResponse(res, 'Student registration failed.');
+      if (!data.user || typeof data.user !== 'object') {
+        throw new Error('Student account response did not include a valid user session.');
+      }
+      const user = { ...(data.user as AuthenticatedVotingUser), token: accessToken };
+      markSessionActive(user);
+      return { requiresEmailConfirmation: false, user };
+    } catch (err) {
+      await signOutSupabase();
+      throw err;
+    }
+  }
+
   const res = await resilientApiFetch('/api/auth/register-student', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -525,8 +660,9 @@ export async function registerStudentAccount(payload: {
   if (!data.user || typeof data.user !== 'object') {
     throw new Error('Student account response did not include a valid user session.');
   }
-  markSessionActive(data.user as AuthenticatedVotingUser);
-  return data.user as AuthenticatedVotingUser;
+  const user = data.user as AuthenticatedVotingUser;
+  markSessionActive(user);
+  return { requiresEmailConfirmation: false, user };
 }
 
 export async function activateFacultyAccount(payload: {
@@ -536,7 +672,85 @@ export async function activateFacultyAccount(payload: {
   institutionId: string;
   password: string;
   confirmPassword: string;
-}): Promise<AuthenticatedVotingUser> {
+}): Promise<AuthRegistrationOutcome> {
+  const cleanEmail = payload.email.trim().toLowerCase();
+  const supaClient = await getSupabaseClient();
+
+  if (supaClient) {
+    if (payload.password.length < 6) {
+      throw new Error('Password must be at least 6 characters long.');
+    }
+    if (payload.password !== payload.confirmPassword) {
+      throw new Error('Password and Confirm Password do not match.');
+    }
+
+    await validateRegistrationPreflight({
+      type: 'faculty',
+      name: payload.name,
+      email: cleanEmail,
+      department: payload.department,
+      institutionId: payload.institutionId
+    });
+
+    const { data: signUpData, error: signUpError } = await supaClient.auth.signUp({
+      email: cleanEmail,
+      password: payload.password,
+      options: {
+        emailRedirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+        data: {
+          name: payload.name.trim(),
+          registration_type: 'faculty',
+          institution_id: payload.institutionId,
+          department: payload.department.trim()
+        }
+      }
+    });
+
+    if (isDuplicateSupabaseSignup(signUpData, signUpError)) {
+      throw new Error(
+        `An account with email "${cleanEmail}" is already registered in Supabase Authentication. Please sign in or reset your password.`
+      );
+    }
+    if (signUpError) {
+      throw new Error(signUpError.message || 'Unable to register faculty account with Supabase Auth.');
+    }
+
+    const accessToken = signUpData.session?.access_token;
+    if (!accessToken) {
+      return {
+        requiresEmailConfirmation: true,
+        email: cleanEmail,
+        message: `Faculty account created in Supabase Authentication for ${cleanEmail}. Please confirm your email address from your inbox, then sign in to open your Faculty portal.`
+      };
+    }
+
+    try {
+      const res = await resilientApiFetch('/api/auth/activate-faculty', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`
+        },
+        body: JSON.stringify({
+          name: payload.name,
+          email: cleanEmail,
+          department: payload.department,
+          institutionId: payload.institutionId
+        })
+      });
+      const data = await parseAuthJsonResponse(res, 'Faculty account activation failed.');
+      if (!data.user || typeof data.user !== 'object') {
+        throw new Error('Faculty activation response did not include a valid user session.');
+      }
+      const user = { ...(data.user as AuthenticatedVotingUser), token: accessToken };
+      markSessionActive(user);
+      return { requiresEmailConfirmation: false, user };
+    } catch (err) {
+      await signOutSupabase();
+      throw err;
+    }
+  }
+
   const res = await resilientApiFetch('/api/auth/activate-faculty', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -546,8 +760,9 @@ export async function activateFacultyAccount(payload: {
   if (!data.user || typeof data.user !== 'object') {
     throw new Error('Faculty activation response did not include a valid user session.');
   }
-  markSessionActive(data.user as AuthenticatedVotingUser);
-  return data.user as AuthenticatedVotingUser;
+  const user = data.user as AuthenticatedVotingUser;
+  markSessionActive(user);
+  return { requiresEmailConfirmation: false, user };
 }
 
 export async function registerUniversityAccount(payload: {
@@ -566,12 +781,95 @@ export async function registerUniversityAccount(payload: {
   middayBreakStart?: string;
   middayBreakDuration?: number;
   labDurationMinutes?: number;
-}): Promise<{
-  institutionId: string;
-  institutionName: string;
-  institutionCode: string;
-  user: AuthenticatedVotingUser;
-}> {
+}): Promise<AuthRegistrationOutcome> {
+  const cleanEmail = payload.adminEmail.trim().toLowerCase();
+  const supaClient = await getSupabaseClient();
+
+  if (supaClient) {
+    if (payload.adminPassword.length < 6) {
+      throw new Error('Administrator password must be at least 6 characters long.');
+    }
+
+    await validateRegistrationPreflight({
+      type: 'university',
+      name: payload.name,
+      code: payload.code,
+      adminName: payload.adminName,
+      adminEmail: cleanEmail
+    });
+
+    const { data: signUpData, error: signUpError } = await supaClient.auth.signUp({
+      email: cleanEmail,
+      password: payload.adminPassword,
+      options: {
+        emailRedirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+        data: {
+          name: payload.adminName.trim() || 'University Administrator',
+          registration_type: 'university_onboarding',
+          university_name: payload.name.trim(),
+          university_code: payload.code.trim().toUpperCase(),
+          campus_name: payload.campusName.trim() || 'Main Campus'
+        }
+      }
+    });
+
+    if (isDuplicateSupabaseSignup(signUpData, signUpError)) {
+      throw new Error(
+        `An account with email "${cleanEmail}" is already registered in Supabase Authentication. Please sign in or use a different official email.`
+      );
+    }
+    if (signUpError) {
+      throw new Error(signUpError.message || 'Unable to create Supabase Auth administrator account.');
+    }
+
+    const accessToken = signUpData.session?.access_token;
+    if (!accessToken) {
+      return {
+        requiresEmailConfirmation: true,
+        email: cleanEmail,
+        message: `Administrator account created in Supabase Authentication for ${cleanEmail}. Confirm your email address from your inbox and sign in as Admin to finish provisioning ${payload.name}.`
+      };
+    }
+
+    try {
+      const res = await resilientApiFetch('/api/institutions/register', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`
+        },
+        body: JSON.stringify({
+          ...payload,
+          adminEmail: cleanEmail
+        })
+      });
+      const data = await parseAuthJsonResponse(res, 'Failed to register university.');
+      const user = data.user as AuthenticatedVotingUser | undefined;
+      const institutionId = String(data.institutionId || user?.institutionId || '').trim();
+      if (!institutionId || !user || typeof user !== 'object') {
+        throw new Error(
+          'University registration did not receive a valid workspace and administrator session from the backend API.'
+        );
+      }
+      const normalizedUser: AuthenticatedVotingUser = {
+        ...user,
+        institutionId: user.institutionId || institutionId,
+        token: accessToken
+      };
+      markSessionActive(normalizedUser);
+      return {
+        requiresEmailConfirmation: false,
+        institutionId,
+        institutionName: String(data.institutionName || payload.name),
+        institutionCode: String(data.institutionCode || payload.code.toUpperCase()),
+        user: normalizedUser
+      };
+    } catch (err) {
+      await signOutSupabase();
+      throw err;
+    }
+  }
+
   const res = await resilientApiFetch('/api/institutions/register', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -591,6 +889,7 @@ export async function registerUniversityAccount(payload: {
   };
   markSessionActive(normalizedUser);
   return {
+    requiresEmailConfirmation: false,
     institutionId,
     institutionName: String(data.institutionName || payload.name),
     institutionCode: String(data.institutionCode || payload.code.toUpperCase()),
@@ -598,50 +897,183 @@ export async function registerUniversityAccount(payload: {
   };
 }
 
+export async function resendConfirmationEmailApi(email: string): Promise<string> {
+  const cleanEmail = email.trim().toLowerCase();
+  const supaClient = await getSupabaseClient();
+  if (!supaClient) {
+    throw new Error('Supabase Auth client is not configured for confirmation emails.');
+  }
+  const { error } = await supaClient.auth.resend({
+    type: 'signup',
+    email: cleanEmail,
+    options: {
+      emailRedirectTo: typeof window !== 'undefined' ? window.location.origin : undefined
+    }
+  });
+  if (error) {
+    throw new Error(error.message || 'Unable to resend confirmation email.');
+  }
+  return `A fresh confirmation email has been sent to ${cleanEmail}.`;
+}
+
+export async function syncSupabaseProfileWithBackend(
+  accessToken: string,
+  expectedPortalRole?: 'student' | 'br' | 'admin' | 'faculty'
+): Promise<AuthenticatedVotingUser | null> {
+  const epochAtStart = activeSessionEpoch;
+  if (isSessionSignedOut) return null;
+  const res = await resilientApiFetch('/api/auth/sync-profile', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`
+    },
+    body: JSON.stringify(expectedPortalRole ? { expectedPortalRole } : {})
+  });
+  if (isSessionSignedOut || epochAtStart !== activeSessionEpoch) {
+    return null;
+  }
+  const data = await parseAuthJsonResponse(res, 'Unable to synchronize authenticated profile.');
+  if (data?.user && typeof data.user === 'object') {
+    const user = { ...(data.user as AuthenticatedVotingUser), token: accessToken };
+    saveStoredUser(user, epochAtStart);
+    return user;
+  }
+  return null;
+}
+
 export async function loginWithBackend(
   email: string,
   password?: string,
   expectedPortalRole?: 'student' | 'br' | 'admin' | 'faculty'
 ): Promise<AuthenticatedVotingUser> {
+  const cleanEmail = email.trim().toLowerCase();
+  const supaClient = await getSupabaseClient();
+
+  if (supaClient) {
+    if (!password) {
+      throw new Error('Please enter your account password.');
+    }
+    const { data: signInData, error: signInError } = await supaClient.auth.signInWithPassword({
+      email: cleanEmail,
+      password
+    });
+
+    if (signInError || !signInData.session?.access_token) {
+      const lowMsg = (signInError?.message || '').toLowerCase();
+      if (lowMsg.includes('not confirmed')) {
+        throw new Error(
+          'Please confirm your email address using the link sent to your inbox before signing in.'
+        );
+      }
+      // Let backend inspect whether an unlinked legacy profile exists to provide migration guidance
+      const fallbackRes = await resilientApiFetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanEmail, password, expectedPortalRole })
+      });
+      await parseAuthJsonResponse(
+        fallbackRes,
+        signInError?.message || 'Invalid email or password. Please check your credentials.'
+      );
+      throw new Error(signInError?.message || 'Authentication failed.');
+    }
+
+    const accessToken = signInData.session.access_token;
+    try {
+      const res = await resilientApiFetch('/api/auth/login', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`
+        },
+        body: JSON.stringify({ expectedPortalRole })
+      });
+      const data = await parseAuthJsonResponse(res, 'Authentication failed.');
+      if (!data.user || typeof data.user !== 'object') {
+        throw new Error('Authentication response did not include a valid user session.');
+      }
+      const user = { ...(data.user as AuthenticatedVotingUser), token: accessToken };
+      markSessionActive(user);
+      return user;
+    } catch (err) {
+      await signOutSupabase();
+      throw err;
+    }
+  }
+
   const res = await resilientApiFetch('/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password, expectedPortalRole })
+    body: JSON.stringify({ email: cleanEmail, password, expectedPortalRole })
   });
   const data = await parseAuthJsonResponse(res, 'Authentication failed.');
   if (!data.user || typeof data.user !== 'object') {
     throw new Error('Authentication response did not include a valid user session.');
   }
-  markSessionActive(data.user as AuthenticatedVotingUser);
-  return data.user as AuthenticatedVotingUser;
+  const user = data.user as AuthenticatedVotingUser;
+  markSessionActive(user);
+  return user;
 }
 
 export async function verifyBackendSession(
-  token: string
+  token?: string
 ): Promise<AuthenticatedVotingUser | null> {
   const epochAtStart = activeSessionEpoch;
   if (isSessionSignedOut) return null;
   try {
-    const res = await resilientApiFetch(
+    const supaEnabled = await isSupabaseAuthEnabled();
+    let effectiveToken = token || '';
+    if (supaEnabled) {
+      const freshToken = await getFreshSupabaseAccessToken();
+      effectiveToken = freshToken || effectiveToken;
+    }
+    if (!effectiveToken) return null;
+
+    let res = await resilientApiFetch(
       '/api/auth/me',
       {
         headers: {
-          Authorization: `Bearer ${token}`
+          Authorization: `Bearer ${effectiveToken}`
         }
       },
       10000
     );
+
+    if (res.status === 401 && supaEnabled) {
+      const refreshed = await refreshSupabaseAccessToken();
+      if (refreshed) {
+        effectiveToken = refreshed;
+        res = await resilientApiFetch(
+          '/api/auth/me',
+          {
+            headers: {
+              Authorization: `Bearer ${effectiveToken}`
+            }
+          },
+          10000
+        );
+      }
+    }
+
     if (isSessionSignedOut || epochAtStart !== activeSessionEpoch) {
       return null;
     }
+
+    if (res.status === 404 && supaEnabled) {
+      const recovered = await syncSupabaseProfileWithBackend(effectiveToken).catch(() => null);
+      return recovered;
+    }
+
     if (!res.ok) return null;
     const data = await res.json();
     if (isSessionSignedOut || epochAtStart !== activeSessionEpoch) {
       return null;
     }
     if (data?.user) {
-      saveStoredUser(data.user, epochAtStart);
-      return data.user as AuthenticatedVotingUser;
+      const user = { ...(data.user as AuthenticatedVotingUser), token: effectiveToken };
+      saveStoredUser(user, epochAtStart);
+      return user;
     }
     return null;
   } catch {
@@ -654,6 +1086,13 @@ export async function ensureBackendToken(
 ): Promise<string> {
   if (isSessionSignedOut) {
     throw new Error('Session signed out.');
+  }
+  if (await isSupabaseAuthEnabled()) {
+    const freshToken = await getFreshSupabaseAccessToken();
+    if (freshToken) {
+      return freshToken;
+    }
+    throw new Error('Your session has expired. Please sign in again.');
   }
   if (currentUser.token) {
     return currentUser.token;
@@ -687,46 +1126,57 @@ async function authorizedFetch<T>(
     throw new Error('Session signed out.');
   }
   const token = await ensureBackendToken(currentUser);
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${token}`,
-    ...((init?.headers as Record<string, string>) || {})
-  };
   const { timeoutMs, signal: externalSignal, ...restInit } = init || {};
-  const controller = new AbortController();
-  let timedOut = false;
-  let timerId: number | undefined;
 
-  const onExternalAbort = () => controller.abort();
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      controller.abort();
-    } else {
-      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-    }
-  }
-  if (timeoutMs && timeoutMs > 0) {
-    timerId = window.setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
-  }
+  const sendRequest = async (bearerToken: string): Promise<Response> => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${bearerToken}`,
+      ...((init?.headers as Record<string, string>) || {})
+    };
+    const controller = new AbortController();
+    let timedOut = false;
+    let timerId: number | undefined;
 
-  let res: Response;
-  try {
-    res = await resilientApiFetch(url, {
-      ...restInit,
-      headers,
-      signal: controller.signal
-    });
-  } catch (err: any) {
-    if (timedOut) {
-      throw new Error('Request timed out. The server took too long to respond.');
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
     }
-    throw err;
-  } finally {
-    if (timerId !== undefined) window.clearTimeout(timerId);
-    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+    if (timeoutMs && timeoutMs > 0) {
+      timerId = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs);
+    }
+
+    try {
+      return await resilientApiFetch(url, {
+        ...restInit,
+        headers,
+        signal: controller.signal
+      });
+    } catch (err: any) {
+      if (timedOut) {
+        throw new Error('Request timed out. The server took too long to respond.');
+      }
+      throw err;
+    } finally {
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  };
+
+  let res = await sendRequest(token);
+
+  if (res.status === 401 && (await isSupabaseAuthEnabled())) {
+    const refreshed = await refreshSupabaseAccessToken();
+    if (refreshed) {
+      res = await sendRequest(refreshed);
+    }
   }
 
   const data = await parseJsonPayloadOrThrow(res, `Request failed (${res.status})`).catch(err => {
@@ -762,6 +1212,17 @@ export async function updateOwnProfile(
   payload: { name: string; section?: string; newPassword?: string }
 ): Promise<{ message: string; user: AuthenticatedVotingUser }> {
   const epochAtStart = activeSessionEpoch;
+  if (payload.newPassword) {
+    const supaClient = await getSupabaseClient();
+    if (supaClient) {
+      const { error } = await supaClient.auth.updateUser({
+        password: payload.newPassword
+      });
+      if (error) {
+        throw new Error(error.message || 'Unable to update password in Supabase Auth.');
+      }
+    }
+  }
   const res = await authorizedFetch<{ message: string; user: AuthenticatedVotingUser }>(
     '/api/auth/profile',
     currentUser,
@@ -771,7 +1232,10 @@ export async function updateOwnProfile(
     }
   );
   if (res.user && !isSessionSignedOut && epochAtStart === activeSessionEpoch) {
-    saveStoredUser(res.user, epochAtStart);
+    const latestToken = (await getFreshSupabaseAccessToken()) || res.user.token || currentUser.token;
+    const syncedUser = latestToken ? { ...res.user, token: latestToken } : res.user;
+    saveStoredUser(syncedUser, epochAtStart);
+    return { ...res, user: syncedUser };
   }
   return res;
 }
@@ -1136,18 +1600,34 @@ export async function requestPasswordRecoveryApi(payload: {
   institutionName?: string;
   message: string;
 }> {
+  const cleanEmail = payload.email.trim().toLowerCase();
+  const supaClient = await getSupabaseClient();
+  let supabaseEmailSent = false;
+
+  if (supaClient) {
+    const { error } = await supaClient.auth.resetPasswordForEmail(cleanEmail, {
+      redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined
+    });
+    if (!error) {
+      supabaseEmailSent = true;
+    }
+  }
+
   const res = await resilientApiFetch('/api/auth/forgot-password', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
+    body: JSON.stringify({ email: cleanEmail, role: payload.role })
   });
   const data = await parseAuthJsonResponse(res, 'Unable to process password recovery request.');
-  return data as {
-    status: string;
-    accountFound: boolean;
-    role: string;
-    institutionName?: string;
-    message: string;
+  const backendMessage = String(data.message || '');
+  return {
+    status: String(data.status || 'sent'),
+    accountFound: Boolean(data.accountFound),
+    role: String(data.role || payload.role),
+    institutionName: data.institutionName ? String(data.institutionName) : undefined,
+    message: supabaseEmailSent
+      ? `${backendMessage} A Supabase Auth recovery email has also been requested for ${cleanEmail} if an Auth account exists.`
+      : backendMessage
   };
 }
 
@@ -3574,9 +4054,51 @@ export async function resetPasswordWithTokenApi(payload: {
   if (!data.user || typeof data.user !== 'object') {
     throw new Error('Password reset response did not return an authenticated session.');
   }
-  markSessionActive(data.user as AuthenticatedVotingUser);
+
+  let finalUser = data.user as AuthenticatedVotingUser;
+  const supaSession = data.supabaseSession as
+    | { access_token?: string; refresh_token?: string }
+    | null
+    | undefined;
+  const supaClient = await getSupabaseClient();
+  if (supaClient && supaSession?.access_token && supaSession?.refresh_token) {
+    const { data: sessionRes } = await supaClient.auth
+      .setSession({
+        access_token: supaSession.access_token,
+        refresh_token: supaSession.refresh_token
+      })
+      .catch(() => ({ data: { session: null } }));
+    const activeToken = sessionRes?.session?.access_token || supaSession.access_token;
+    finalUser = { ...finalUser, token: activeToken };
+  }
+
+  markSessionActive(finalUser);
   return {
     message: String(data.message || 'Password updated successfully.'),
-    user: data.user as AuthenticatedVotingUser
+    user: finalUser
   };
+}
+
+export async function completeSupabaseRecoveryPasswordUpdate(
+  newPassword: string
+): Promise<AuthenticatedVotingUser> {
+  const supaClient = await getSupabaseClient();
+  if (!supaClient) {
+    throw new Error('Supabase Auth client is not configured.');
+  }
+  const { error } = await supaClient.auth.updateUser({ password: newPassword });
+  if (error) {
+    throw new Error(error.message || 'Unable to update password.');
+  }
+  const session = await getCurrentSupabaseSession();
+  const accessToken = session?.access_token;
+  if (!accessToken) {
+    throw new Error('Recovery session expired. Please request a new password reset link.');
+  }
+  const synced = await syncSupabaseProfileWithBackend(accessToken);
+  if (!synced) {
+    throw new Error('Password updated, but no SmartGrid AI profile was found for this account.');
+  }
+  markSessionActive(synced);
+  return synced;
 }

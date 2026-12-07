@@ -35,6 +35,11 @@ import {
   fetchInstitutionsApi,
   fetchInstitutionWorkspace
 } from './services/votingApi';
+import {
+  getCurrentSupabaseSession,
+  signOutSupabase,
+  subscribeSupabaseAuthChanges
+} from './lib/supabaseClient';
 import { institutionalStore } from './data/store';
 import {
   getAuthorizedDepartmentId,
@@ -171,12 +176,27 @@ export default function App() {
     }
   });
 
-  const [showAuthPage, setShowAuthPage] = useState(() =>
-    typeof window !== 'undefined' ? window.location.hash.includes('reset-token=') : false
+  const [showAuthPage, setShowAuthPage] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    const hash = window.location.hash || '';
+    return hash.includes('reset-token=') || hash.includes('type=recovery');
+  });
+  const [supabaseRecoveryPending, setSupabaseRecoveryPending] = useState(() =>
+    typeof window !== 'undefined' ? (window.location.hash || '').includes('type=recovery') : false
   );
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [setupStep, setSetupStep] = useState(0);
-  const [isBootstrapping, setIsBootstrapping] = useState<boolean>(() => Boolean(currentUser?.token));
+  const [isBootstrapping, setIsBootstrapping] = useState<boolean>(() => {
+    if (currentUser?.token) return true;
+    if (typeof window !== 'undefined') {
+      const hash = window.location.hash || '';
+      const search = window.location.search || '';
+      if (hash.includes('access_token=') || search.includes('code=')) {
+        return true;
+      }
+    }
+    return false;
+  });
   const [bootstrapStatus, setBootstrapStatus] = useState<string>('Verifying session...');
   const [pendingOnboarding, setPendingOnboarding] = useState<{
     institutionId: string;
@@ -187,7 +207,14 @@ export default function App() {
 
   // Normalize route strings
   const normalizeRoute = useCallback((r: string): RouteType => {
-    if (r.startsWith('reset-token=')) return 'home';
+    if (
+      r.startsWith('reset-token=') ||
+      r.includes('access_token=') ||
+      r.includes('type=recovery') ||
+      r.includes('error=')
+    ) {
+      return 'home';
+    }
     if (r === 'portal' || r === 'solutions') return 'home';
     if (r === 'timetable') return 'timetables';
     if (r === 'generator' || r === 'adaptive-engine') return 'generate';
@@ -308,48 +335,146 @@ export default function App() {
     }
   }, [syncUserCohortInStore]);
 
-  // Verify stored token against trusted backend on initial mount
+  // Verify stored token or active Supabase Auth session against backend on initial mount
   useEffect(() => {
-    if (!currentUser?.token) {
-      setIsBootstrapping(false);
-      return;
-    }
     let cancelled = false;
-    setBootstrapStatus('Verifying session...');
-    verifyBackendSession(currentUser.token)
-      .then(async verifiedUser => {
-        if (cancelled || !isAuthenticatedRef.current || isCurrentlySignedOut()) return;
-        if (!verifiedUser) {
-          // Invalid or deactivated session -> sign out immediately before dashboard renders
+
+    const restoreSession = async () => {
+      const hash = typeof window !== 'undefined' ? window.location.hash || '' : '';
+      if (hash.includes('type=recovery')) {
+        setSupabaseRecoveryPending(true);
+        setShowAuthPage(true);
+        setIsBootstrapping(false);
+        return;
+      }
+
+      setBootstrapStatus('Verifying session...');
+      const supaSession = await getCurrentSupabaseSession().catch(() => null);
+      if (cancelled || isCurrentlySignedOut()) return;
+
+      const candidateToken = supaSession?.access_token || currentUser?.token || '';
+      if (!candidateToken) {
+        if (currentUser) {
           persistUser(null);
-          setShowAuthPage(false);
+        }
+        setIsBootstrapping(false);
+        return;
+      }
+
+      const verifiedUser = await verifyBackendSession(candidateToken);
+      if (cancelled || isCurrentlySignedOut()) return;
+
+      if (!verifiedUser) {
+        persistUser(null);
+        setShowAuthPage(false);
+        if (window.location.hash && !window.location.hash.includes('reset-token=')) {
           window.location.hash = '';
-        } else {
-          if (verifiedUser.institutionId) {
-            institutionalStore.switchInstitution(verifiedUser.institutionId);
+        }
+      } else {
+        if (verifiedUser.institutionId) {
+          institutionalStore.switchInstitution(verifiedUser.institutionId);
+        }
+        persistUser(verifiedUser);
+        syncUserCohortInStore(verifiedUser);
+        setShowAuthPage(false);
+        setCurrentRoute(prev => {
+          const safeRoute = enforceRoleRoute(prev, verifiedUser);
+          if (safeRoute !== prev) {
+            window.location.hash = safeRoute;
           }
-          handleSyncAuthenticatedUser(verifiedUser);
-          syncUserCohortInStore(verifiedUser);
-          setCurrentRoute(prev => {
-            const safeRoute = enforceRoleRoute(prev, verifiedUser);
-            if (safeRoute !== prev) {
-              window.location.hash = safeRoute;
-            }
-            return safeRoute;
-          });
-          setBootstrapStatus('Loading university workspace...');
-          await hydrateBackendWorkspace(verifiedUser);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setIsBootstrapping(false);
-        }
-      });
+          return safeRoute;
+        });
+        setBootstrapStatus('Loading university workspace...');
+        await hydrateBackendWorkspace(verifiedUser);
+      }
+    };
+
+    void restoreSession().finally(() => {
+      if (!cancelled) {
+        setIsBootstrapping(false);
+      }
+    });
+
     return () => {
       cancelled = true;
     };
   }, []);
+
+  // Subscribe to Supabase Auth state changes (email confirmation sign-in, token refresh, recovery, sign-out)
+  useEffect(() => {
+    let active = true;
+    let unsubscribe = () => {};
+
+    void subscribeSupabaseAuthChanges(async (event, session) => {
+      if (!active) return;
+      if (event === 'PASSWORD_RECOVERY') {
+        setSupabaseRecoveryPending(true);
+        setShowAuthPage(true);
+        return;
+      }
+      if (event === 'SIGNED_OUT') {
+        if (isAuthenticatedRef.current) {
+          isAuthenticatedRef.current = false;
+          clearStoredUser();
+          institutionalStore.resetWorkspaceSession();
+          setCurrentUser(null);
+          setShowAuthPage(false);
+        }
+        return;
+      }
+      if (event === 'TOKEN_REFRESHED' && session?.access_token && isAuthenticatedRef.current) {
+        setCurrentUser(prev => {
+          if (!prev) return prev;
+          const updated = { ...prev, token: session.access_token };
+          try {
+            sessionStorage.setItem('smartgrid_user', JSON.stringify(updated));
+          } catch {
+            // ignore storage errors
+          }
+          return updated;
+        });
+        return;
+      }
+      if (
+        event === 'SIGNED_IN' &&
+        session?.access_token &&
+        !isAuthenticatedRef.current &&
+        !isCurrentlySignedOut()
+      ) {
+        const hash = typeof window !== 'undefined' ? window.location.hash || '' : '';
+        if (hash.includes('type=recovery')) {
+          setSupabaseRecoveryPending(true);
+          setShowAuthPage(true);
+          return;
+        }
+        const verifiedUser = await verifyBackendSession(session.access_token);
+        if (!active || !verifiedUser || isAuthenticatedRef.current || isCurrentlySignedOut()) {
+          return;
+        }
+        if (verifiedUser.institutionId) {
+          institutionalStore.switchInstitution(verifiedUser.institutionId);
+        }
+        persistUser(verifiedUser);
+        syncUserCohortInStore(verifiedUser);
+        setShowAuthPage(false);
+        const targetRoute = getDefaultDashboardForUser(verifiedUser);
+        setCurrentRoute(targetRoute);
+        window.location.hash = targetRoute;
+        void hydrateBackendWorkspace(verifiedUser);
+      }
+    }).then(unsub => {
+      if (active) {
+        unsubscribe = unsub;
+      } else {
+        unsub();
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [hydrateBackendWorkspace, persistUser, syncUserCohortInStore]);
 
   // Enforce role-based route protection on hash change or user role change
   useEffect(() => {
@@ -434,8 +559,10 @@ export default function App() {
   const handleSignOut = () => {
     isAuthenticatedRef.current = false;
     clearStoredUser();
+    void signOutSupabase();
     institutionalStore.resetWorkspaceSession();
     setCurrentUser(null);
+    setSupabaseRecoveryPending(false);
     setShowAuthPage(false);
     if (window.location.hash) {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -511,8 +638,15 @@ export default function App() {
             >
               <AuthPage
                 initialMode={authMode}
-                onLogin={handleLogin}
-                onCancel={() => setShowAuthPage(false)}
+                initialSupabaseRecovery={supabaseRecoveryPending}
+                onLogin={(user, options) => {
+                  setSupabaseRecoveryPending(false);
+                  handleLogin(user, options);
+                }}
+                onCancel={() => {
+                  setSupabaseRecoveryPending(false);
+                  setShowAuthPage(false);
+                }}
               />
             </motion.div>
           ) : (

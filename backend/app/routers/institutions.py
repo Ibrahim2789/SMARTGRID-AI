@@ -8,6 +8,12 @@ import uuid
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Set
 
+from app.core.supabase_auth import (
+    SupabaseAuthError,
+    is_supabase_auth_required,
+    supabase_admin_delete_user,
+    supabase_sign_in_with_password,
+)
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     ADMIN_ROLES,
@@ -16,15 +22,20 @@ from app.deps import (
     ONBOARDING_STAGES,
     SYSTEM_META_KEYS,
     compute_onboarding_status,
+    get_bearer_token,
     get_header,
     get_institution_meta,
     get_query_param,
     get_user_auth_context,
+    insert_public_user_profile,
     is_institution_active,
     normalize_system_role,
     parse_json_body,
+    provision_supabase_auth_user_for_profile,
     raise_supabase_http_error,
     require_auth_user,
+    require_supabase_auth_ready,
+    require_verified_supabase_user,
     resolve_batch_department_id,
     resolve_program_for_batch,
     safe_delete_optional,
@@ -752,76 +763,80 @@ def list_institutions(request: Request) -> Dict[str, Any]:
     return {"institutions": active_public}
 
 
-@router.post("/api/institutions/register")
-async def register_institution(request: Request) -> Dict[str, Any]:
-    body = await parse_json_body(request)
-    name = (body.get("name") or "").strip()
-    code = (body.get("code") or "").strip()
-    campus_name = (body.get("campusName") or "Main Campus").strip()
-    accreditation = (body.get("accreditation") or "Accredited Higher Education Institution").strip()
-    admin_name = (body.get("adminName") or "University Administrator").strip()
-    admin_email = (body.get("adminEmail") or "").strip().lower()
-    admin_password = (body.get("adminPassword") or "").strip()
-    working_days = body.get("workingDays") or "Mon,Tue,Wed,Thu,Fri"
+def provision_university_for_verified_auth_user(
+    client: Any,
+    *,
+    auth_user_id: Optional[str],
+    admin_email: str,
+    payload: Dict[str, Any],
+    password_hash: Optional[str],
+) -> Dict[str, Any]:
+    name = str(payload.get("name") or payload.get("universityName") or "").strip()
+    code = str(payload.get("code") or payload.get("universityCode") or "").strip()
+    campus_name = str(payload.get("campusName") or "Main Campus").strip()
+    accreditation = str(payload.get("accreditation") or "Accredited Higher Education Institution").strip()
+    admin_name = str(payload.get("adminName") or "University Administrator").strip()
+    working_days = payload.get("workingDays") or "Mon,Tue,Wed,Thu,Fri"
     if isinstance(working_days, list):
         working_days = ",".join(str(d) for d in working_days)
-    day_start_time = body.get("dayStartTime") or "09:00"
-    day_end_time = body.get("dayEndTime") or "17:00"
-    period_length_minutes = int(body.get("periodLengthMinutes") or 50)
-    short_break_minutes = int(body.get("shortBreakMinutes") or 10)
-    midday_break_enabled = bool(body.get("middayBreakEnabled", True))
-    midday_break_start = body.get("middayBreakStart") or "13:00"
-    midday_break_duration = int(body.get("middayBreakDuration") or 60)
-    lab_duration_minutes = int(body.get("labDurationMinutes") or 180)
+    day_start_time = str(payload.get("dayStartTime") or "09:00")
+    day_end_time = str(payload.get("dayEndTime") or "17:00")
+    period_length_minutes = int(payload.get("periodLengthMinutes") or 50)
+    short_break_minutes = int(payload.get("shortBreakMinutes") or 10)
+    midday_break_enabled = bool(payload.get("middayBreakEnabled", True))
+    midday_break_start = str(payload.get("middayBreakStart") or "13:00")
+    midday_break_duration = int(payload.get("middayBreakDuration") or 60)
+    lab_duration_minutes = int(payload.get("labDurationMinutes") or 180)
 
-    if not name or not code or not admin_email or not admin_password:
+    if not name or not code or not admin_email:
         raise HTTPException(
             status_code=400,
-            detail={"error": "University name, code, admin email, and password are required."},
-        )
-    if len(admin_password) < 6:
-        raise HTTPException(
-            status_code=400,
-            detail={"error": "Administrator password must be at least 6 characters long."},
+            detail={"error": "University name, code, and administrator email are required."},
         )
     if day_start_time >= day_end_time:
         raise HTTPException(status_code=400, detail={"error": "Day start time must be earlier than day end time."})
 
+    if auth_user_id:
+        existing_by_auth = client.select_one("users", filters={"auth_user_id": f"eq.{auth_user_id}"})
+        if existing_by_auth:
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "This authenticated account is already associated with a SmartGrid AI workspace."},
+            )
+
     clean_code = code.upper()
     slug = re.sub(r"[^a-z0-9]", "-", clean_code.lower())
     inst_id = f"inst-{slug}-{hex(int(time.time() * 1000))[2:]}"
-    admin_id = f"user-admin-{int(time.time() * 1000)}"
+    admin_id = f"user-admin-{uuid.uuid4().hex[:8]}"
     current_iso = now_iso()
 
-    client = require_supabase_client()
-    inst_created = False
-    try:
-        # Prevent duplicate university name or code before inserting
-        all_existing_insts = client.select("institutions", select="id,name,code")
-        for ex in all_existing_insts:
-            if str(ex.get("code") or "").strip().upper() == clean_code:
-                raise HTTPException(
-                    status_code=409,
-                    detail={"error": f"A university with short code '{clean_code}' is already registered."},
-                )
-            if str(ex.get("name") or "").strip().lower() == name.lower():
-                raise HTTPException(
-                    status_code=409,
-                    detail={"error": f"A university named '{name}' is already registered."},
-                )
-
-        existing_user = client.select_one("users", filters={"email": f"ilike.{admin_email}"}, select="id")
-        if existing_user:
+    all_existing_insts = client.select("institutions", select="id,name,code")
+    for ex in all_existing_insts:
+        if str(ex.get("code") or "").strip().upper() == clean_code:
             raise HTTPException(
                 status_code=409,
-                detail={
-                    "error": (
-                        f"An account with registrar email '{admin_email}' already exists. "
-                        "Sign in instead or use a different official email address."
-                    )
-                },
+                detail={"error": f"A university with short code '{clean_code}' is already registered."},
+            )
+        if str(ex.get("name") or "").strip().lower() == name.lower():
+            raise HTTPException(
+                status_code=409,
+                detail={"error": f"A university named '{name}' is already registered."},
             )
 
+    existing_user = client.select_one("users", filters={"email": f"ilike.{admin_email}"}, select="id")
+    if existing_user:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": (
+                    f"An account with registrar email '{admin_email}' already exists. "
+                    "Sign in instead or use a different official email address."
+                )
+            },
+        )
+
+    inst_created = False
+    try:
         client.insert(
             "institutions",
             {
@@ -853,28 +868,28 @@ async def register_institution(request: Request) -> Dict[str, Any]:
         )
         inst_created = True
 
-        client.insert(
-            "users",
-            {
-                "id": admin_id,
-                "name": admin_name,
-                "email": admin_email,
-                "password_hash": hash_password(admin_password),
-                "role": "university_admin",
-                "gender": "male",
-                "batch_id": None,
-                "registration_number": None,
-                "section": None,
-                "is_active": True,
-                "must_reset_password": False,
-                "credential_hint": None,
-                "institution": name,
-                "institution_id": inst_id,
-                "created_at": current_iso,
-            },
-        )
+        admin_user_row: Dict[str, Any] = {
+            "id": admin_id,
+            "name": admin_name,
+            "email": admin_email,
+            "password_hash": password_hash,
+            "role": "university_admin",
+            "gender": "male",
+            "batch_id": None,
+            "registration_number": None,
+            "section": None,
+            "is_active": True,
+            "must_reset_password": False,
+            "credential_hint": None,
+            "institution": name,
+            "institution_id": inst_id,
+            "created_at": current_iso,
+        }
+        if auth_user_id:
+            admin_user_row["auth_user_id"] = auth_user_id
 
-        # Create default campus & active semester so relational onboarding starts clean
+        insert_public_user_profile(client, admin_user_row)
+
         safe_insert_optional(
             client,
             "campuses",
@@ -923,20 +938,103 @@ async def register_institution(request: Request) -> Dict[str, Any]:
                 },
             },
         )
-    except SupabaseQueryError as err:
+    except Exception:
         if inst_created:
             try:
                 client.delete("institutions", {"id": f"eq.{inst_id}"})
             except Exception:
                 pass
-        raise_supabase_http_error(err)
+        raise
 
-    auth_context = get_user_auth_context(admin_id)
+    return {
+        "inst_id": inst_id,
+        "name": name,
+        "clean_code": clean_code,
+        "admin_id": admin_id,
+        "admin_user_row": admin_user_row,
+    }
+
+
+@router.post("/api/institutions/register")
+async def register_institution(request: Request) -> Dict[str, Any]:
+    body = await parse_json_body(request)
+    name = (body.get("name") or "").strip()
+    code = (body.get("code") or "").strip()
+    admin_name = (body.get("adminName") or "University Administrator").strip()
+    admin_email = (body.get("adminEmail") or "").strip().lower()
+    admin_password = (body.get("adminPassword") or "").strip()
+
+    client = require_supabase_client()
+    auth_user_id: Optional[str] = None
+    external_token: Optional[str] = None
+    created_server_auth_uid: Optional[str] = None
+    pw_hash: Optional[str] = None
+
+    if is_supabase_auth_required():
+        require_supabase_auth_ready()
+        bearer = get_bearer_token(request)
+        if bearer:
+            supa_user, external_token = require_verified_supabase_user(request)
+            auth_user_id = supa_user["id"]
+            admin_email = supa_user["email"]
+        else:
+            if len(admin_password) < 6:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"error": "Administrator password must be at least 6 characters long."},
+                )
+            if not name or not code or not admin_email:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"error": "University name, code, admin email, and password are required."},
+                )
+            created_server_auth_uid = provision_supabase_auth_user_for_profile(
+                email=admin_email,
+                password=admin_password,
+                name=admin_name,
+                user_metadata={"name": admin_name},
+            )
+            auth_user_id = created_server_auth_uid
+    else:
+        if len(admin_password) < 6:
+            raise HTTPException(
+                status_code=400,
+                detail={"error": "Administrator password must be at least 6 characters long."},
+            )
+        pw_hash = hash_password(admin_password)
+
+    try:
+        prov = provision_university_for_verified_auth_user(
+            client,
+            auth_user_id=auth_user_id,
+            admin_email=admin_email,
+            payload=body,
+            password_hash=pw_hash,
+        )
+    except SupabaseQueryError as err:
+        if created_server_auth_uid:
+            supabase_admin_delete_user(created_server_auth_uid)
+        raise_supabase_http_error(err)
+    except Exception:
+        if created_server_auth_uid:
+            supabase_admin_delete_user(created_server_auth_uid)
+        raise
+
+    if created_server_auth_uid and not external_token:
+        try:
+            sign_in_data = supabase_sign_in_with_password(admin_email, admin_password)
+            external_token = str(sign_in_data.get("access_token") or "") or None
+        except SupabaseAuthError:
+            external_token = None
+
+    auth_context = get_user_auth_context(prov["admin_id"], external_token=external_token)
     if not auth_context:
         try:
-            client.delete("institutions", {"id": f"eq.{inst_id}"})
+            client.delete("institutions", {"id": f"eq.{prov['inst_id']}"})
         except Exception:
             pass
+        if created_server_auth_uid:
+            supabase_admin_delete_user(created_server_auth_uid)
         raise HTTPException(
             status_code=500,
             detail={
@@ -948,9 +1046,9 @@ async def register_institution(request: Request) -> Dict[str, Any]:
         )
     return {
         "success": True,
-        "institutionId": inst_id,
-        "institutionName": name,
-        "institutionCode": clean_code,
+        "institutionId": prov["inst_id"],
+        "institutionName": prov["name"],
+        "institutionCode": prov["clean_code"],
         "user": auth_context,
     }
 
@@ -1066,22 +1164,33 @@ async def save_onboarding_step(id: str, request: Request) -> Dict[str, Any]:
                     if admin_pw and len(admin_pw) < 6:
                         raise HTTPException(status_code=400, detail={"error": "Password must be at least 6 characters long."})
                     secret_pw = admin_pw or re.sub(r"[^A-Za-z0-9]", "", uuid.uuid4().hex + uuid.uuid4().hex)[:24]
-                    client.insert(
-                        "users",
-                        {
-                            "id": f"user-admin-{uuid.uuid4().hex[:8]}",
-                            "name": admin_name,
-                            "email": admin_email,
-                            "password_hash": hash_password(secret_pw),
-                            "role": "university_admin",
-                            "is_active": True,
-                            "must_reset_password": not bool(admin_pw),
-                            "credential_hint": None,
-                            "institution": inst["name"],
-                            "institution_id": uni_id,
-                            "created_at": current_iso,
-                        },
+                    created_auth_uid = provision_supabase_auth_user_for_profile(
+                        email=admin_email,
+                        password=secret_pw,
+                        name=admin_name,
+                        user_metadata={"name": admin_name, "institution_id": uni_id},
                     )
+                    new_adm_row: Dict[str, Any] = {
+                        "id": f"user-admin-{uuid.uuid4().hex[:8]}",
+                        "name": admin_name,
+                        "email": admin_email,
+                        "password_hash": None if created_auth_uid else hash_password(secret_pw),
+                        "role": "university_admin",
+                        "is_active": True,
+                        "must_reset_password": not bool(admin_pw),
+                        "credential_hint": None,
+                        "institution": inst["name"],
+                        "institution_id": uni_id,
+                        "created_at": current_iso,
+                    }
+                    if created_auth_uid:
+                        new_adm_row["auth_user_id"] = created_auth_uid
+                    try:
+                        insert_public_user_profile(client, new_adm_row)
+                    except Exception:
+                        if created_auth_uid:
+                            supabase_admin_delete_user(created_auth_uid)
+                        raise
                 client.update(
                     "institutions",
                     {"id": f"eq.{uni_id}"},

@@ -8,6 +8,13 @@ import uuid
 from collections import defaultdict
 from typing import Any, Dict, List, Set
 
+from app.core.supabase_auth import (
+    SupabaseAuthError,
+    is_supabase_admin_auth_configured,
+    is_supabase_auth_required,
+    supabase_admin_delete_user,
+    supabase_admin_update_user,
+)
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     ADMIN_ROLES,
@@ -18,11 +25,14 @@ from app.deps import (
     get_authorized_department_ids,
     get_query_param,
     get_user_auth_context,
+    insert_public_user_profile,
     is_department_admin,
     is_missing_table_error,
     parse_json_body,
+    provision_supabase_auth_user_for_profile,
     raise_supabase_http_error,
     require_auth_user,
+    require_supabase_auth_ready,
     resolve_batch_department_id,
     safe_json_loads,
     scoped_uni_id,
@@ -736,11 +746,17 @@ async def create_br_account(request: Request) -> Dict[str, Any]:
         admin_inst_name = admin_inst_row["name"] if admin_inst_row else ""
 
         internal_secret = clean_password or uuid.uuid4().hex + uuid.uuid4().hex
-        new_user_row = {
+        created_auth_uid = provision_supabase_auth_user_for_profile(
+            email=clean_email,
+            password=internal_secret,
+            name=display_label,
+            user_metadata={"name": display_label, "institution_id": admin_inst_id},
+        )
+        new_user_row: Dict[str, Any] = {
             "id": new_user_id,
             "name": display_label,
             "email": clean_email,
-            "password_hash": hash_password(internal_secret),
+            "password_hash": None if created_auth_uid else hash_password(internal_secret),
             "role": "br",
             "gender": gender_role,
             "batch_id": batch_id,
@@ -751,7 +767,14 @@ async def create_br_account(request: Request) -> Dict[str, Any]:
             "institution_id": admin_inst_id,
             "created_at": current_iso,
         }
-        client.insert("users", new_user_row)
+        if created_auth_uid:
+            new_user_row["auth_user_id"] = created_auth_uid
+        try:
+            insert_public_user_profile(client, new_user_row)
+        except Exception:
+            if created_auth_uid:
+                supabase_admin_delete_user(created_auth_uid)
+            raise
         client.insert(
             "br_assignments",
             {
@@ -808,11 +831,25 @@ async def update_br_account(userId: str, request: Request) -> Dict[str, Any]:
         current_iso = now_iso()
 
         if action == "deactivate":
+            br_auth_uid = str(br_user.get("auth_user_id") or "").strip()
+            if br_auth_uid and is_supabase_auth_required():
+                require_supabase_auth_ready(require_admin=True)
+                try:
+                    supabase_admin_update_user(br_auth_uid, ban_duration="876000h")
+                except SupabaseAuthError as err:
+                    raise HTTPException(status_code=502, detail={"error": err.message})
             client.update("users", {"id": f"eq.{userId}"}, {"is_active": False})
             client.update("br_assignments", {"user_id": f"eq.{userId}"}, {"is_active": False})
             return {"message": f'Deactivated BR account "{br_user["name"]}".'}
 
         if action == "activate":
+            br_auth_uid = str(br_user.get("auth_user_id") or "").strip()
+            if br_auth_uid and is_supabase_auth_required():
+                require_supabase_auth_ready(require_admin=True)
+                try:
+                    supabase_admin_update_user(br_auth_uid, ban_duration="none")
+                except SupabaseAuthError as err:
+                    raise HTTPException(status_code=502, detail={"error": err.message})
             client.update("users", {"id": f"eq.{userId}"}, {"is_active": True})
             if br_user.get("batch_id") and br_user.get("gender"):
                 client.update(
@@ -840,18 +877,28 @@ async def update_br_account(userId: str, request: Request) -> Dict[str, Any]:
                     status_code=400,
                     detail={"error": "New password must be at least 6 characters long."},
                 )
+            br_patch: Dict[str, Any] = {"credential_hint": None, "must_reset_password": True, "is_active": True}
             if new_password:
-                client.update(
-                    "users",
-                    {"id": f"eq.{userId}"},
-                    {"password_hash": hash_password(new_password), "credential_hint": None, "must_reset_password": True, "is_active": True},
-                )
-            else:
-                client.update(
-                    "users",
-                    {"id": f"eq.{userId}"},
-                    {"credential_hint": None, "must_reset_password": True, "is_active": True},
-                )
+                br_auth_uid = str(br_user.get("auth_user_id") or "").strip()
+                if is_supabase_auth_required():
+                    require_supabase_auth_ready(require_admin=True)
+                    if br_auth_uid:
+                        try:
+                            supabase_admin_update_user(br_auth_uid, password=new_password, email_confirm=True)
+                        except SupabaseAuthError as err:
+                            raise HTTPException(status_code=502, detail={"error": err.message})
+                    else:
+                        created_auth_uid = provision_supabase_auth_user_for_profile(
+                            email=str(br_user["email"]).strip().lower(),
+                            password=new_password,
+                            name=str(br_user.get("name") or ""),
+                            user_metadata={"name": str(br_user.get("name") or "")},
+                        )
+                        if created_auth_uid:
+                            br_patch["auth_user_id"] = created_auth_uid
+                else:
+                    br_patch["password_hash"] = hash_password(new_password)
+            client.update("users", {"id": f"eq.{userId}"}, br_patch)
             from app.routers.auth import issue_user_password_token
             reset_setup = issue_user_password_token(
                 client,

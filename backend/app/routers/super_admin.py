@@ -7,14 +7,17 @@ import time
 import uuid
 from typing import Any, Dict, List
 
+from app.core.supabase_auth import supabase_admin_delete_user
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     SUPER_ADMIN_ROLES,
     compute_onboarding_status,
     get_institution_meta,
+    insert_public_user_profile,
     is_institution_active,
     normalize_system_role,
     parse_json_body,
+    provision_supabase_auth_user_for_profile,
     raise_supabase_http_error,
     require_auth_user,
     safe_insert_optional,
@@ -229,13 +232,19 @@ async def create_university_as_super_admin(request: Request) -> Dict[str, Any]:
         invite_token_info = None
         if registrar_email:
             admin_id = f"user-admin-{uuid.uuid4().hex[:8]}"
-            # If no password supplied by Super Admin, set an unusable random secret hash + require reset via token
             initial_secret = admin_password or re.sub(r"[^A-Za-z0-9]", "", uuid.uuid4().hex + uuid.uuid4().hex)[:24]
-            user_row = {
+            admin_display = registrar_name or f"{code} University Admin"
+            created_auth_uid = provision_supabase_auth_user_for_profile(
+                email=registrar_email,
+                password=initial_secret,
+                name=admin_display,
+                user_metadata={"name": admin_display, "institution_id": inst_id},
+            )
+            user_row: Dict[str, Any] = {
                 "id": admin_id,
-                "name": registrar_name or f"{code} University Admin",
+                "name": admin_display,
                 "email": registrar_email,
-                "password_hash": hash_password(initial_secret),
+                "password_hash": None if created_auth_uid else hash_password(initial_secret),
                 "role": "university_admin",
                 "gender": None,
                 "batch_id": None,
@@ -248,7 +257,14 @@ async def create_university_as_super_admin(request: Request) -> Dict[str, Any]:
                 "institution_id": inst_id,
                 "created_at": current_iso,
             }
-            client.insert("users", user_row)
+            if created_auth_uid:
+                user_row["auth_user_id"] = created_auth_uid
+            try:
+                insert_public_user_profile(client, user_row)
+            except Exception:
+                if created_auth_uid:
+                    supabase_admin_delete_user(created_auth_uid)
+                raise
             created_admin_info = {
                 "id": admin_id,
                 "name": user_row["name"],
@@ -488,11 +504,17 @@ async def assign_university_admin(institutionId: str, request: Request) -> Dict[
 
         user_id = f"user-admin-{uuid.uuid4().hex[:8]}"
         secret_pw = password or re.sub(r"[^A-Za-z0-9]", "", uuid.uuid4().hex + uuid.uuid4().hex)[:24]
-        user_row = {
+        created_auth_uid = provision_supabase_auth_user_for_profile(
+            email=email,
+            password=secret_pw,
+            name=name,
+            user_metadata={"name": name, "institution_id": institutionId},
+        )
+        user_row: Dict[str, Any] = {
             "id": user_id,
             "name": name,
             "email": email,
-            "password_hash": hash_password(secret_pw),
+            "password_hash": None if created_auth_uid else hash_password(secret_pw),
             "role": req_role,
             "gender": None,
             "batch_id": None,
@@ -503,9 +525,16 @@ async def assign_university_admin(institutionId: str, request: Request) -> Dict[
             "credential_hint": None,
             "institution": inst["name"],
             "institution_id": institutionId,
-            "created_at": now_iso(),
+            "created_at": current_iso,
         }
-        client.insert("users", user_row)
+        if created_auth_uid:
+            user_row["auth_user_id"] = created_auth_uid
+        try:
+            insert_public_user_profile(client, user_row)
+        except Exception:
+            if created_auth_uid:
+                supabase_admin_delete_user(created_auth_uid)
+            raise
         invite_info = None if password else issue_user_password_token(client, user_row, purpose="invite", ttl_hours=72)
         write_audit_log(
             client,
