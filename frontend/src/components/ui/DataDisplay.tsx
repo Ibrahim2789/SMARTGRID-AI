@@ -104,7 +104,11 @@ export const FilterBar: React.FC<FilterBarProps> = ({
       )}
       {filters}
     </div>
-    {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
+    {actions && (
+      <div className="w-full sm:w-auto min-w-0 flex flex-wrap items-center gap-2 sm:shrink-0">
+        {actions}
+      </div>
+    )}
   </div>
 );
 

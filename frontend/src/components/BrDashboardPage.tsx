@@ -1,31 +1,73 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Plus,
-  Trash2,
-  Send,
+  AlertTriangle,
+  ArrowUpRight,
+  BarChart3,
+  Calendar,
   CheckCircle2,
   Clock,
-  AlertCircle,
-  XCircle,
   FileText,
-  Calendar,
-  BarChart3,
-  Lock
+  Lock,
+  Plus,
+  Send,
+  Trash2,
+  Users,
+  Vote
 } from 'lucide-react';
 import { useInstitutionalData } from '../data/store';
 import {
   AuthenticatedVotingUser,
-  PollDTO,
-  PollCategory,
+  BackendNotificationDTO,
+  BackendReschedulingProposalDTO,
   BatchDTO,
+  DisruptionRecordDTO,
+  PollCategory,
+  PollDTO,
+  ReschedulingProposalDetailDTO,
+  closeBrPoll,
+  fetchNotificationsBackend,
+  fetchReschedulingDisruptionsBackend,
+  fetchReschedulingProposalDetailBackend,
+  fetchReschedulingProposalsBackend,
   fetchVotingOverview,
-  submitBrQuestion,
-  closeBrPoll
+  markNotificationReadBackend,
+  reportDisruptionAndRescheduleBackend,
+  submitBrQuestion
 } from '../services/votingApi';
+import { DayOfWeek, computeAcademicScheduleConfig } from '../types/institutional';
+import { resolveBrBatchCohorts } from '../utils/userTimetableScope';
 import { showAppPopup } from './ToastPopupHost';
-import { DashboardSkeleton, TableSkeleton, SkeletonBlock, InlineButtonLoader } from './loading';
+import { DashboardSkeleton, TableSkeleton } from './loading';
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  FilterBar,
+  FormField,
+  IconButton,
+  InfoPanel,
+  Input,
+  MetricCard,
+  Modal,
+  PageHeader,
+  ProgressBar,
+  SegmentedTabs,
+  Select,
+  StatusCard,
+  SummaryCard,
+  Textarea
+} from './ui';
+import { PersonalSchedulePanel } from './role-workspaces/PersonalSchedulePanel';
+import { RoleNotificationsCard } from './role-workspaces/RoleNotificationsCard';
+import {
+  extractScopedScheduleUpdates,
+  formatChangeTypeBadge,
+  getTodayDayOfWeek,
+  normalizeRoleSections
+} from './role-workspaces/roleScheduleHelpers';
 
-export type BrWorkspaceTab = 'dashboard' | 'submit' | 'submissions' | 'results';
+export type BrWorkspaceTab = 'dashboard' | 'submit' | 'submissions' | 'results' | 'coordination';
 
 interface BrDashboardPageProps {
   currentUser: AuthenticatedVotingUser;
@@ -33,19 +75,64 @@ interface BrDashboardPageProps {
   onUserSynced?: (user: AuthenticatedVotingUser) => void;
 }
 
+const POLL_CATEGORY_LABELS: Record<string, string> = {
+  preferred_lecture_timing: 'Lecture Timing',
+  preferred_free_day: 'Preferred Free Day',
+  lab_timing_preferences: 'Lab Window',
+  break_schedule_preference: 'Break & Compactness',
+  alternative_scheduling: 'Alternative Scheduling',
+  general_suggestion: 'Advisory Suggestion'
+};
+
 export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
   currentUser,
   initialSubView = 'dashboard',
   onUserSynced
 }) => {
   const store = useInstitutionalData();
+  const computedTiming = useMemo(
+    () => computeAcademicScheduleConfig(store.timeStructure),
+    [store.timeStructure]
+  );
+  const workingDays = useMemo<DayOfWeek[]>(
+    () =>
+      computedTiming.workingDays.length > 0
+        ? computedTiming.workingDays
+        : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+    [computedTiming.workingDays]
+  );
   const activeTerm = store.terms.find(t => t.status === 'active') || store.terms[0];
+  const latestScenario = store.scenarios[0];
+
   const [subView, setSubView] = useState<BrWorkspaceTab>(initialSubView);
   const [polls, setPolls] = useState<PollDTO[]>([]);
   const [batches, setBatches] = useState<BatchDTO[]>([]);
   const [syncedUser, setSyncedUser] = useState<AuthenticatedVotingUser>(currentUser);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // Batch Notifications & Rescheduling Updates
+  const [notifications, setNotifications] = useState<BackendNotificationDTO[]>([]);
+  const [loadingUpdates, setLoadingUpdates] = useState(false);
+  const [markingNotifId, setMarkingNotifId] = useState<string | null>(null);
+  const [disruptions, setDisruptions] = useState<DisruptionRecordDTO[]>([]);
+  const [proposals, setProposals] = useState<BackendReschedulingProposalDTO[]>([]);
+  const [proposalDetails, setProposalDetails] = useState<Record<string, ReschedulingProposalDetailDTO>>({});
+
+  // Batch Section Selector for Coordination Schedule Preview
+  const brBatchCohorts = useMemo(
+    () => resolveBrBatchCohorts(syncedUser, store.studentGroups),
+    [syncedUser, store.studentGroups]
+  );
+  const [selectedCohortId, setSelectedCohortId] = useState<string>(
+    brBatchCohorts[0]?.id || ''
+  );
+
+  useEffect(() => {
+    if (brBatchCohorts.length > 0 && !brBatchCohorts.some(c => c.id === selectedCohortId)) {
+      setSelectedCohortId(brBatchCohorts[0].id);
+    }
+  }, [brBatchCohorts, selectedCohortId]);
 
   // New Question Form State
   const [title, setTitle] = useState('');
@@ -60,7 +147,9 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
     return d.toISOString().split('T')[0];
   });
   const [selectedTermId, setSelectedTermId] = useState<string>(activeTerm?.id || '');
-  const [targetScope, setTargetScope] = useState<'all_batches' | 'submitting_batch'>('submitting_batch');
+  const [targetScope, setTargetScope] = useState<'all_batches' | 'submitting_batch'>(
+    'submitting_batch'
+  );
   const [pollCategory, setPollCategory] = useState<PollCategory>('preferred_lecture_timing');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [closingPollId, setClosingPollId] = useState<string | null>(null);
@@ -68,8 +157,17 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
-
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
+
+  // Batch Disruption Modal
+  const [showDisruptionModal, setShowDisruptionModal] = useState(false);
+  const [disruptionDays, setDisruptionDays] = useState<DayOfWeek[]>([
+    getTodayDayOfWeek() === 'Sat' || getTodayDayOfWeek() === 'Sun'
+      ? 'Mon'
+      : getTodayDayOfWeek()
+  ]);
+  const [disruptionDesc, setDisruptionDesc] = useState('');
+  const [submittingDisruption, setSubmittingDisruption] = useState(false);
 
   useEffect(() => {
     if (!selectedTermId && activeTerm?.id) {
@@ -86,6 +184,38 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
   currentUserRef.current = currentUser;
   const onUserSyncedRef = React.useRef(onUserSynced);
   onUserSyncedRef.current = onUserSynced;
+
+  const loadUpdates = useCallback(async () => {
+    const u = currentUserRef.current;
+    if (!u?.token) return;
+    setLoadingUpdates(true);
+    try {
+      const [notifRes, disRes, propRes] = await Promise.all([
+        fetchNotificationsBackend(u).catch(() => []),
+        fetchReschedulingDisruptionsBackend(u, { universityId: u.institutionId }).catch(() => []),
+        fetchReschedulingProposalsBackend(u, u.institutionId).catch(() => [])
+      ]);
+      setNotifications(notifRes);
+      setDisruptions(disRes);
+      setProposals(propRes);
+
+      const approved = propRes
+        .filter(p => p.status === 'approved' || p.status === 'published')
+        .slice(0, 4);
+      if (approved.length > 0) {
+        const details = await Promise.all(
+          approved.map(p => fetchReschedulingProposalDetailBackend(u, p.id).catch(() => null))
+        );
+        const map: Record<string, ReschedulingProposalDetailDTO> = {};
+        details.forEach(d => {
+          if (d?.id) map[d.id] = d;
+        });
+        setProposalDetails(map);
+      }
+    } finally {
+      setLoadingUpdates(false);
+    }
+  }, []);
 
   const loadBrData = useCallback(async () => {
     if (!hasLoadedOnceRef.current) {
@@ -106,13 +236,132 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [currentUser.id, currentUser.email]);
+    void loadUpdates();
+  }, [currentUser.id, currentUser.email, loadUpdates]);
 
   useEffect(() => {
     loadBrData();
   }, [loadBrData]);
 
   const assignedBatch = batches.find(b => b.id === syncedUser.batchId) || null;
+  const activeCohortObj =
+    brBatchCohorts.find(c => c.id === selectedCohortId) || brBatchCohorts[0] || null;
+
+  const activeCohortSections = useMemo(
+    () =>
+      activeCohortObj
+        ? store.sections.filter(
+            s =>
+              s.studentGroupId === activeCohortObj.id ||
+              Boolean(s.sharedGroupIds?.includes(activeCohortObj.id))
+          )
+        : [],
+    [activeCohortObj, store.sections]
+  );
+
+  const allBrSections = useMemo(() => {
+    const ids = new Set(brBatchCohorts.map(c => c.id));
+    return store.sections.filter(
+      s => ids.has(s.studentGroupId) || Boolean(s.sharedGroupIds?.some(id => ids.has(id)))
+    );
+  }, [brBatchCohorts, store.sections]);
+
+  const scopedCourseCodes = useMemo(() => {
+    const codes = new Set<string>();
+    allBrSections.forEach(s => {
+      const c = store.courses.find(course => course.id === s.courseId);
+      if (c?.code) codes.add(c.code.toUpperCase());
+    });
+    return codes;
+  }, [allBrSections, store.courses]);
+
+  const scopedBatchCodes = useMemo(() => {
+    const codes = new Set<string>();
+    if (syncedUser.batchCode) codes.add(syncedUser.batchCode.toUpperCase());
+    brBatchCohorts.forEach(c => codes.add(c.code.toUpperCase()));
+    return codes;
+  }, [syncedUser.batchCode, brBatchCohorts]);
+
+  const { changeBySectionId, updates: scheduleUpdates, relevantDisruptions } = useMemo(
+    () =>
+      extractScopedScheduleUpdates({
+        proposals,
+        proposalDetails,
+        disruptions,
+        scopedSections: allBrSections,
+        scopedCourseCodes,
+        scopedBatchCodes
+      }),
+    [proposals, proposalDetails, disruptions, allBrSections, scopedCourseCodes, scopedBatchCodes]
+  );
+
+  const normalizedCohortSessions = useMemo(
+    () =>
+      normalizeRoleSections({
+        sections: activeCohortSections,
+        store,
+        computedTiming,
+        changeBySectionId
+      }),
+    [activeCohortSections, store, computedTiming, changeBySectionId]
+  );
+
+  const myBatchSubmissions = useMemo(
+    () =>
+      polls.filter(
+        p =>
+          p.submittedByUserId === syncedUser.id ||
+          (syncedUser.batchId && p.batchId === syncedUser.batchId)
+      ),
+    [polls, syncedUser.id, syncedUser.batchId]
+  );
+
+  const permittedResultsPolls = useMemo(
+    () =>
+      myBatchSubmissions.filter(
+        p => (p.status === 'Published' || p.status === 'Closed') && p.canViewResults
+      ),
+    [myBatchSubmissions]
+  );
+
+  // Aggregated authorized student preference summary derived strictly from revealed batch poll results
+  const authorizedPreferenceConsensus = useMemo(() => {
+    return permittedResultsPolls
+      .filter(p => p.options.some(o => o.votes !== null))
+      .map(poll => {
+        const sorted = [...poll.options].sort((a, b) => (b.votes ?? 0) - (a.votes ?? 0));
+        const leader = sorted[0];
+        return {
+          pollId: poll.id,
+          categoryLabel: POLL_CATEGORY_LABELS[poll.pollCategory || ''] || 'Batch Preference',
+          title: poll.title,
+          leadingOption: leader?.label || 'No votes cast',
+          leadingPct: leader?.percentage ?? 0,
+          totalVotes: poll.totalVotes
+        };
+      });
+  }, [permittedResultsPolls]);
+
+  const filteredSubmissions = useMemo(
+    () =>
+      myBatchSubmissions.filter(p => {
+        if (statusFilter === 'ALL') return true;
+        return p.status === statusFilter;
+      }),
+    [myBatchSubmissions, statusFilter]
+  );
+
+  const pendingCount = myBatchSubmissions.filter(p => p.status === 'Pending').length;
+  const liveOrApprovedCount = myBatchSubmissions.filter(
+    p => p.status === 'Published' || p.status === 'Approved'
+  ).length;
+  const totalBatchVotesCast = myBatchSubmissions.reduce((acc, p) => acc + (p.totalVotes || 0), 0);
+  const unreadNotifsCount = notifications.filter(n => !n.is_read).length;
+
+  const handleOpenBatchMatrix = () => {
+    window.location.hash = 'timetables';
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const handleAddOption = () => {
     if (options.length >= 6) return;
@@ -171,7 +420,10 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
       setPolls(prev => [result.poll, ...prev]);
       setTitle('');
       setDescription('');
-      setOptions(['Option A', 'Option B']);
+      setOptions([
+        'Morning Schedule Block (09:00 AM – 12:00 PM)',
+        'Afternoon Schedule Block (02:00 PM – 05:00 PM)'
+      ]);
       setSubmitBanner({ type: 'success', text: result.message });
       showAppPopup({ title: 'Question Submitted', message: result.message, variant: 'success' });
     } catch (err) {
@@ -201,630 +453,1058 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
     }
   };
 
-  const myBatchSubmissions = polls.filter(
-    p =>
-      p.submittedByUserId === syncedUser.id ||
-      (syncedUser.batchId && p.batchId === syncedUser.batchId)
-  );
+  const handleMarkNotificationRead = async (notificationId: string) => {
+    if (!syncedUser?.token || markingNotifId) return;
+    setMarkingNotifId(notificationId);
+    try {
+      await markNotificationReadBackend(syncedUser, notificationId);
+      setNotifications(prev =>
+        prev.map(n => (n.id === notificationId ? { ...n, is_read: true } : n))
+      );
+    } catch {
+      // ignore transient error
+    } finally {
+      setMarkingNotifId(null);
+    }
+  };
 
-  const permittedResultsPolls = polls.filter(
-    p =>
-      (p.status === 'Published' || p.status === 'Closed') &&
-      p.canViewResults
-  );
+  const handleSubmitDisruption = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submittingDisruption || !syncedUser?.token) return;
+    if (!disruptionDesc.trim()) {
+      showAppPopup({
+        title: 'Details Required',
+        message: 'Describe the batch scheduling issue or lab clash for Registrar review.',
+        variant: 'error'
+      });
+      return;
+    }
 
-  const filteredSubmissions = myBatchSubmissions.filter(p => {
-    if (statusFilter === 'ALL') return true;
-    return p.status === statusFilter;
-  });
+    setSubmittingDisruption(true);
+    try {
+      await reportDisruptionAndRescheduleBackend(syncedUser, {
+        institutionId: syncedUser.institutionId,
+        disruptionType: 'cohort_adjustment',
+        affectedResourceId: activeCohortObj?.id || syncedUser.batchId || syncedUser.batchCode || '',
+        affectedDays: disruptionDays,
+        affectedStartTimes: [],
+        description: disruptionDesc.trim(),
+        title: `${syncedUser.batchCode || 'Batch'} Scheduling Adjustment Request`,
+        autoGenerateProposal: false
+      });
+      setShowDisruptionModal(false);
+      setDisruptionDesc('');
+      await loadUpdates();
+      showAppPopup({
+        title: 'Coordination Request Sent',
+        message: 'Your batch scheduling disruption has been logged for Timetable Manager review.',
+        variant: 'success'
+      });
+    } catch (err) {
+      showAppPopup({
+        title: 'Submission Failed',
+        message: err instanceof Error ? err.message : 'Unable to submit batch disruption notice.',
+        variant: 'error'
+      });
+    } finally {
+      setSubmittingDisruption(false);
+    }
+  };
 
-  const statusTextStyle = (status: PollDTO['status']) => {
+  const statusBadgeTone = (
+    status: PollDTO['status']
+  ): 'warning' | 'cyan' | 'success' | 'error' | 'neutral' => {
     switch (status) {
       case 'Pending':
-        return { text: 'text-[#8B5E00]', dot: 'bg-[#8B5E00]' };
+        return 'warning';
       case 'Approved':
-        return { text: 'text-[#0D47A1]', dot: 'bg-[#0D47A1]' };
+        return 'cyan';
       case 'Published':
-        return { text: 'text-[#1B5E20]', dot: 'bg-[#1B5E20]' };
+        return 'success';
       case 'Rejected':
-        return { text: 'text-[#8B1E1E]', dot: 'bg-[#8B1E1E]' };
+        return 'error';
       case 'Closed':
-        return { text: 'text-[#57564F]', dot: 'bg-[#77766F]' };
+      default:
+        return 'neutral';
     }
   };
 
   return (
     <div className="space-y-6 pb-14">
-      {/* BR Identity & Batch Representation Header */}
-      <div className="bg-[#171717] text-white rounded-2xl p-5 sm:p-6">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="text-xs text-[#B8EEEE] font-semibold">
-              {syncedUser.brGenderRole === 'female'
-                ? 'Female Batch Representative'
-                : 'Male Batch Representative'}{' '}
-              · {syncedUser.batchCode || 'Assigned Batch'}
-            </div>
+      <PageHeader
+        kicker={`${
+          syncedUser.brGenderRole === 'female'
+            ? 'Female Batch Representative'
+            : 'Male Batch Representative'
+        } · ${syncedUser.batchCode || 'Assigned Batch'}`}
+        title="Batch Representative Workspace"
+        subtitle="Coordinate your assigned batch timetable, collect student preferences through approved polls, and report section scheduling disruptions."
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowDisruptionModal(true)}
+              leftIcon={<AlertTriangle className="w-4 h-4 text-[#ff4a22]" />}
+            >
+              Report Batch Issue
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setSubView('submit')}
+              leftIcon={<Plus className="w-4 h-4" />}
+            >
+              New Poll
+            </Button>
+            <Button
+              variant="primary"
+              fillStyle="filled"
+              size="sm"
+              onClick={handleOpenBatchMatrix}
+              leftIcon={<Calendar className="w-4 h-4" />}
+              rightIcon={<ArrowUpRight className="w-4 h-4" />}
+            >
+              Batch Timetable
+            </Button>
+          </>
+        }
+      />
 
-            <h1 className="font-serif-editorial text-2xl sm:text-3xl text-white tracking-tight">
-              Batch Representative Workspace
-            </h1>
-          </div>
-
-          {/* Sub-Navigation Switcher */}
-          <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white/10 border border-white/15 self-start lg:self-center shrink-0">
-            {(
-              [
-                { id: 'dashboard', label: 'Overview & Submit' },
-                { id: 'submissions', label: `Submissions (${myBatchSubmissions.length})` },
-                { id: 'results', label: `Results (${permittedResultsPolls.length})` }
-              ] as const
-            ).map(tab => {
-              const isSelected =
-                tab.id === 'dashboard'
-                  ? subView === 'dashboard' || subView === 'submit'
-                  : subView === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setSubView(tab.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                    isSelected
-                      ? 'bg-[#B8EEEE] text-[#171717]'
-                      : 'text-white/80 hover:text-white'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Compact 1-Line Batch & Co-Representative Summary Strip */}
+      {/* Batch Identity & Co-Representative Hero Strip */}
+      <SummaryCard
+        tone="navy"
+        kicker={`Batch-Scoped Governance · ${activeTerm?.name || 'Current Term'}`}
+        title={
+          assignedBatch
+            ? `${assignedBatch.code} — ${assignedBatch.name}`
+            : `${syncedUser.batchCode || 'Assigned Batch'} Coordination Hub`
+        }
+        description="Your permissions are scoped strictly to your assigned batch cohort. Submit poll questions for Registrar approval and monitor batch class timings."
+        action={
+          <Badge tone="cyan" dot>
+            {brBatchCohorts.length > 0
+              ? `${brBatchCohorts.length} Section${brBatchCohorts.length === 1 ? '' : 's'} Assigned`
+              : 'Batch Scoped'}
+          </Badge>
+        }
+      >
         {assignedBatch && (
-          <div className="flex flex-wrap items-center gap-3 mt-4 pt-3.5 border-t border-white/15 text-xs text-white/80">
-            <span>
-              <strong className="text-white font-mono-tabular">{assignedBatch.code}</strong> ({assignedBatch.studentCount} Students)
+          <div className="pt-4 border-t border-white/12 flex flex-wrap items-center gap-4 text-[12px] text-[#f9f0e5]/82">
+            <span className="inline-flex items-center gap-1.5">
+              <Users className="w-3.5 h-3.5 text-[#c9fcff]" />
+              <span>
+                Enrolled Batch Size:{' '}
+                <strong className="font-mono-tabular text-[#c9fcff]">
+                  {assignedBatch.studentCount} Students
+                </strong>
+              </span>
             </span>
             <span className="text-white/30">·</span>
             <span>
-              Male BR: <strong className="text-[#B8EEEE]">{assignedBatch.maleRepresentative?.name || 'Unassigned'}</strong>
+              Male BR:{' '}
+              <strong className="text-[#f9f0e5]">
+                {assignedBatch.maleRepresentative?.name || 'Unassigned'}
+              </strong>
             </span>
             <span className="text-white/30">·</span>
             <span>
-              Female BR: <strong className="text-[#F2D8FA]">{assignedBatch.femaleRepresentative?.name || 'Unassigned'}</strong>
+              Female BR:{' '}
+              <strong className="text-[#f9f0e5]">
+                {assignedBatch.femaleRepresentative?.name || 'Unassigned'}
+              </strong>
             </span>
           </div>
         )}
+      </SummaryCard>
+
+      {/* 4 Coordination Metrics */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <MetricCard
+          label="Live & Approved Polls"
+          value={liveOrApprovedCount}
+          sublabel={`${myBatchSubmissions.length} total submitted`}
+          accentTone="orange"
+          icon={<Vote className="w-5 h-5" />}
+        />
+        <MetricCard
+          label="Batch Votes Cast"
+          value={totalBatchVotesCast}
+          sublabel="Across batch polls"
+          accentTone="navy"
+          icon={<BarChart3 className="w-5 h-5" />}
+        />
+        <MetricCard
+          label="Pending Review"
+          value={pendingCount}
+          sublabel="Awaiting Registrar approval"
+          accentTone="violet"
+          icon={<Clock className="w-5 h-5" />}
+        />
+        <MetricCard
+          label="Schedule & Alerts"
+          value={unreadNotifsCount + scheduleUpdates.length}
+          sublabel={`${unreadNotifsCount} unread · ${scheduleUpdates.length} timetable note${scheduleUpdates.length === 1 ? '' : 's'}`}
+          accentTone="cyan"
+          icon={<Calendar className="w-5 h-5" />}
+        />
       </div>
 
+      {/* Primary Workspace Tabs */}
+      <SegmentedTabs<BrWorkspaceTab>
+        value={subView}
+        onChange={setSubView}
+        layoutId="br-workspace-tabs"
+        items={[
+          { id: 'dashboard', label: 'Batch Overview' },
+          { id: 'submit', label: 'Create Poll' },
+          { id: 'submissions', label: 'Submissions', badge: myBatchSubmissions.length },
+          { id: 'results', label: 'Voting Results', badge: permittedResultsPolls.length },
+          {
+            id: 'coordination',
+            label: 'Timetable Coordination',
+            badge: scheduleUpdates.length || undefined
+          }
+        ]}
+      />
+
       {error && (
-        <div className="p-4 rounded-2xl bg-[#FDE8E8] border border-[#F5B5B5] text-[#8B1E1E] text-xs flex items-center gap-2.5">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
-        </div>
+        <StatusCard status="error" title="Workspace Sync Warning" description={error} />
       )}
 
-      {/* VIEW 1 & 2: BR DASHBOARD OR SUBMIT A QUESTION */}
-      {(subView === 'dashboard' || subView === 'submit') && loading && polls.length === 0 && batches.length === 0 ? (
-        <DashboardSkeleton showHero={false} metricCount={3} cardCount={2} />
-      ) : (subView === 'dashboard' || subView === 'submit') && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          {/* Left 7 Columns: Submit New Batch Question Form */}
-          <div className="lg:col-span-7 bg-white border border-[#E4E2DA] rounded-2xl p-5 sm:p-6 shadow-xs space-y-5">
-            <div className="border-b border-[#E4E2DA] pb-3.5">
-              <h2 className="font-serif-editorial text-2xl text-[#171717]">
-                Submit a Batch Question
-              </h2>
-            </div>
-
-            {submitBanner && (
-              <div
-                className={`p-4 rounded-2xl border text-xs font-medium flex items-center gap-2.5 ${
-                  submitBanner.type === 'success'
-                    ? 'bg-[#E8F8E0] border-[#A5E087] text-[#1B5E20]'
-                    : 'bg-[#FDE8E8] border-[#F5B5B5] text-[#8B1E1E]'
-                }`}
-              >
-                {submitBanner.type === 'success' ? (
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                ) : (
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                )}
-                <span>{submitBanner.text}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleSubmitQuestion} className="space-y-4">
-
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                  Question Title *
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g., Preferred Continuous 3-Hour Lab Slot for Microprocessors"
-                  value={title}
-                  onChange={e => setTitle(e.target.value)}
-                  className="input-field h-11 text-xs"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                  Detailed Description & Academic Context *
-                </label>
-                <textarea
-                  rows={3}
-                  required
-                  placeholder="Explain why this question is being raised and how the result will guide the batch timetable or academic schedule..."
-                  value={description}
-                  onChange={e => setDescription(e.target.value)}
-                  className="input-field py-2.5 text-xs leading-relaxed"
-                />
-              </div>
-
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-semibold text-[#171717]">
-                    Answer Options (Minimum 2 Required) *
-                  </label>
-                  {options.length < 6 && (
-                    <button
-                      type="button"
-                      onClick={handleAddOption}
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#171717] hover:underline cursor-pointer"
+      {/* TAB 1: BATCH OVERVIEW */}
+      {subView === 'dashboard' &&
+        (loading && polls.length === 0 && batches.length === 0 ? (
+          <DashboardSkeleton showHero={false} metricCount={3} cardCount={2} />
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div className="lg:col-span-7 space-y-6">
+              {brBatchCohorts.length > 1 && (
+                <div className="rounded-2xl border border-[#062b42]/12 bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-[12.5px] font-semibold text-[#062b42]">
+                    Active Section Preview
+                  </span>
+                  <div className="w-full sm:w-64 min-w-0 sm:shrink-0">
+                    <Select
+                      size="sm"
+                      aria-label="Select section in batch"
+                      value={activeCohortObj?.id || ''}
+                      onChange={e => setSelectedCohortId(e.target.value)}
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Add Option</span>
-                    </button>
-                  )}
-                </div>
-
-                <div className="space-y-2">
-                  {options.map((opt, idx) => (
-                    <div key={idx} className="flex items-center gap-2">
-                      <span className="w-7 h-9 rounded-lg bg-[#F7F6EF] border border-[#E4E2DA] text-xs font-mono-tabular font-semibold flex items-center justify-center shrink-0">
-                        {idx + 1}
-                      </span>
-                      <input
-                        type="text"
-                        required
-                        placeholder={`Answer option ${idx + 1}`}
-                        value={opt}
-                        onChange={e => handleOptionChange(idx, e.target.value)}
-                        className="input-field h-9 text-xs flex-1"
-                      />
-                      {options.length > 2 && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveOption(idx)}
-                          className="p-2 rounded-lg text-[#77766F] hover:text-[#8B1E1E] hover:bg-[#FDE8E8] transition-colors cursor-pointer shrink-0"
-                          title="Remove option"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-                <div>
-                  <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                    Proposed Voting Start Date (Optional)
-                  </label>
-                  <input
-                    type="date"
-                    value={startAtDate}
-                    onChange={e => setStartAtDate(e.target.value)}
-                    className="input-field h-10 text-xs"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                    Proposed Voting Deadline (Optional)
-                  </label>
-                  <input
-                    type="date"
-                    value={endAtDate}
-                    onChange={e => setEndAtDate(e.target.value)}
-                    className="input-field h-10 text-xs"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                    Recommended Voter Participation Scope
-                  </label>
-                  <select
-                    value={targetScope}
-                    onChange={e =>
-                      setTargetScope(e.target.value as 'all_batches' | 'submitting_batch')
-                    }
-                    className="input-field h-10 text-xs"
-                  >
-                    <option value="submitting_batch">
-                      My Batch Only ({syncedUser.batchCode || 'Assigned Batch'})
-                    </option>
-                    <option value="all_batches">Open to All University Batches</option>
-                  </select>
-                </div>
-
-                {store.terms.length > 0 && (
-                  <div>
-                    <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                      Academic Term Scope
-                    </label>
-                    <select
-                      value={selectedTermId}
-                      onChange={e => setSelectedTermId(e.target.value)}
-                      className="input-field h-10 text-xs"
-                    >
-                      {store.terms.map(t => (
-                        <option key={t.id} value={t.id}>
-                          {t.name} ({t.code})
+                      {brBatchCohorts.map(c => (
+                        <option key={c.id} value={c.id}>
+                          {c.code} — {c.name}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                   </div>
-                )}
-              </div>
+                </div>
+              )}
 
-              <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1.5">
-                  Timetable Optimization Category
-                </label>
-                <select
-                  value={pollCategory}
-                  onChange={e => setPollCategory(e.target.value as PollCategory)}
-                  className="input-field h-10 text-xs"
-                >
-                  <option value="preferred_lecture_timing">Preferred Lecture Timing Window</option>
-                  <option value="preferred_free_day">Preferred Free / Light Day</option>
-                  <option value="lab_timing_preferences">Lab Session Window Preference</option>
-                  <option value="break_schedule_preference">Break &amp; Daily Compactness Preference</option>
-                  <option value="alternative_scheduling">Alternative Scheduling Proposal</option>
-                  <option value="general_suggestion">General Academic Suggestion (Advisory Only)</option>
-                </select>
-              </div>
+              <PersonalSchedulePanel
+                title={`Assigned Batch Schedule${activeCohortObj ? ` · ${activeCohortObj.code}` : ''}`}
+                subtitle="Today's classes, continuous lab durations, and approved schedule changes."
+                items={normalizedCohortSessions}
+                workingDays={workingDays}
+                roleKind="br"
+                isDraftTimetable={latestScenario?.status === 'draft'}
+                onOpenFullMatrix={handleOpenBatchMatrix}
+                fullMatrixLabel="Open Batch Matrix"
+              />
+            </div>
 
-              <button
-                type="submit"
-                disabled={isSubmitting || syncedUser.systemRole !== 'br'}
-                className="w-full btn-primary py-3 text-xs sm:text-sm font-semibold justify-center disabled:opacity-50 disabled:cursor-not-allowed"
+            <div className="lg:col-span-5 space-y-6">
+              {/* Authorized Student Preference Consensus */}
+              <Card
+                title="Authorized Preference Summary"
+                subtitle="Aggregated strictly from revealed batch poll results approved for visibility."
+                action={
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => setSubView('results')}
+                  >
+                    All Results
+                  </Button>
+                }
               >
-                <InlineButtonLoader loading={isSubmitting} loadingText="Submitting...">
-                  <Send className="w-4 h-4" />
-                  <span>Submit Question</span>
-                </InlineButtonLoader>
-              </button>
-            </form>
-          </div>
-
-          {/* Right 5 Columns: Batch Question Status Tracker */}
-          <div className="lg:col-span-5">
-            <div className="bg-white border border-[#E4E2DA] rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="font-serif-editorial text-xl text-[#171717]">
-                  Submission Tracker
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setSubView('submissions')}
-                  className="text-xs font-semibold text-[#171717] hover:underline cursor-pointer"
-                >
-                  View All ({myBatchSubmissions.length})
-                </button>
-              </div>
-
-              <div className="border border-[#E4E2DA] rounded-xl grid grid-cols-3 divide-x divide-[#E4E2DA] text-center">
-                <div className="p-2.5">
-                  <div className="text-lg font-bold font-mono-tabular text-[#8B5E00]">
-                    {myBatchSubmissions.filter(p => p.status === 'Pending').length}
-                  </div>
-                  <div className="text-[10.5px] font-medium text-[#77766F]">Pending</div>
-                </div>
-                <div className="p-2.5">
-                  <div className="text-lg font-bold font-mono-tabular text-[#1B5E20]">
-                    {
-                      myBatchSubmissions.filter(
-                        p => p.status === 'Published' || p.status === 'Approved'
-                      ).length
+                {authorizedPreferenceConsensus.length === 0 ? (
+                  <EmptyState
+                    icon={<BarChart3 className="w-5 h-5" />}
+                    title="No Revealed Preference Polls Yet"
+                    description="Once Registrar-approved polls unlock results for your batch, preference consensus will appear here."
+                    action={
+                      <Button variant="primary" size="xs" onClick={() => setSubView('submit')}>
+                        Create Batch Poll
+                      </Button>
                     }
-                  </div>
-                  <div className="text-[10.5px] font-medium text-[#77766F]">Live / Approved</div>
-                </div>
-                <div className="p-2.5">
-                  <div className="text-lg font-bold font-mono-tabular text-[#8B1E1E]">
-                    {myBatchSubmissions.filter(p => p.status === 'Rejected').length}
-                  </div>
-                  <div className="text-[10.5px] font-medium text-[#77766F]">Rejected</div>
-                </div>
-              </div>
-
-              <div className="divide-y divide-[#E4E2DA] border-t border-[#E4E2DA]">
-                {loading ? (
-                  <div className="py-3 space-y-3">
-                    {[1, 2].map(n => (
-                      <div key={n} className="space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <SkeletonBlock className="h-3 w-20 rounded-md" />
-                          <SkeletonBlock className="h-3 w-12 rounded-md" />
+                  />
+                ) : (
+                  <div className="space-y-2.5">
+                    {authorizedPreferenceConsensus.slice(0, 4).map(item => (
+                      <div
+                        key={item.pollId}
+                        className="rounded-2xl border border-[#062b42]/12 bg-[#fcf7f1] p-3.5 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <Badge tone="violet">{item.categoryLabel}</Badge>
+                          <span className="font-mono-tabular text-[11px] text-[#062b42]/65">
+                            {item.totalVotes} votes
+                          </span>
                         </div>
-                        <SkeletonBlock className="h-4 w-4/5 rounded-md" />
+                        <div className="text-[12.5px] font-semibold text-[#062b42] line-clamp-1">
+                          {item.title}
+                        </div>
+                        <div className="text-[12px] text-[#062b42]/78 flex items-center justify-between gap-2">
+                          <span className="truncate font-medium">Top: {item.leadingOption}</span>
+                          <span className="font-mono-tabular font-bold text-[#ff4a22] shrink-0">
+                            {item.leadingPct}%
+                          </span>
+                        </div>
                       </div>
                     ))}
                   </div>
-                ) : (
-                  myBatchSubmissions.slice(0, 4).map(item => {
-                    const st = statusTextStyle(item.status);
-                    return (
-                    <div key={item.id} className="py-3 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className={`inline-flex items-center gap-1.5 font-semibold ${st.text}`}>
-                          <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
-                          {item.status}
-                        </span>
-                        <span className="text-[11px] font-mono-tabular text-[#77766F]">
-                          {item.totalVotes} votes
-                        </span>
-                      </div>
-
-                      <div className="text-xs font-semibold text-[#171717] leading-snug">
-                        {item.title}
-                      </div>
-
-                      {item.status === 'Rejected' && item.rejectionReason && (
-                        <div className="text-[11px] text-[#8B1E1E]">
-                          <strong>Feedback:</strong> {item.rejectionReason}
-                        </div>
-                      )}
-                    </div>
-                    );
-                  })
                 )}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+              </Card>
 
-      {/* VIEW 3: MY SUBMISSIONS */}
-      {subView === 'submissions' && (
-        <div className="space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-[#E4E2DA] rounded-2xl p-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(['ALL', 'Pending', 'Approved', 'Published', 'Closed', 'Rejected'] as const).map(
-                st => (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => setStatusFilter(st)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
-                      statusFilter === st
-                        ? 'bg-[#171717] text-white'
-                        : 'text-[#57564F] hover:bg-[#F7F6EF]'
-                    }`}
+              {/* Recent Poll Submissions Snapshot */}
+              <Card
+                title="Recent Poll Submissions"
+                subtitle="Registrar review status across your batch questions."
+                action={
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => setSubView('submissions')}
                   >
-                    {st === 'ALL' ? 'All Submissions' : st}
-                  </button>
-                )
-              )}
-            </div>
+                    Manage ({myBatchSubmissions.length})
+                  </Button>
+                }
+              >
+                {myBatchSubmissions.length === 0 ? (
+                  <EmptyState
+                    icon={<FileText className="w-5 h-5" />}
+                    title="No Polls Submitted Yet"
+                    description="Create your first question to gather structured scheduling preferences from students."
+                    action={
+                      <Button variant="primary" size="xs" onClick={() => setSubView('submit')}>
+                        Submit Question
+                      </Button>
+                    }
+                  />
+                ) : (
+                  <div className="divide-y divide-[#062b42]/10 border border-[#062b42]/12 rounded-2xl overflow-hidden bg-[#fcf7f1]">
+                    {myBatchSubmissions.slice(0, 4).map(item => (
+                      <div key={item.id} className="p-3.5 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <Badge tone={statusBadgeTone(item.status)} dot>
+                            {item.status}
+                          </Badge>
+                          <span className="text-[11px] font-mono-tabular text-[#062b42]/62">
+                            {item.totalVotes} votes
+                          </span>
+                        </div>
+                        <div className="text-[13px] font-semibold text-[#062b42] line-clamp-1">
+                          {item.title}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Card>
 
-            <button
-              type="button"
-              onClick={() => setSubView('submit')}
-              className="btn-primary py-2 px-4 text-xs font-semibold"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Submit New Question</span>
-            </button>
+              {/* Batch Notifications Preview */}
+              <RoleNotificationsCard
+                title="Batch Notices"
+                subtitle="Latest timetable publications and alerts."
+                notifications={notifications.slice(0, 3)}
+                loading={loadingUpdates}
+                markingId={markingNotifId}
+                onMarkRead={handleMarkNotificationRead}
+                onRefresh={loadUpdates}
+              />
+            </div>
           </div>
+        ))}
 
-          {loading && polls.length === 0 ? (
-            <TableSkeleton showHeader={true} rows={4} columns={4} />
-          ) : filteredSubmissions.length === 0 ? (
-            <div className="bg-white border border-[#E4E2DA] rounded-2xl p-10 text-center space-y-2">
-              <FileText className="w-7 h-7 text-[#77766F] mx-auto" />
-              <div className="text-sm font-semibold text-[#171717]">No submissions found</div>
-            </div>
-          ) : (
-            <div className="space-y-5">
-              {filteredSubmissions.map(poll => {
-                const st = statusTextStyle(poll.status);
-                return (
-                <div
-                  key={poll.id}
-                  className="bg-white border border-[#E4E2DA] rounded-2xl p-5 sm:p-6 shadow-xs space-y-4"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E4E2DA]">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className={`inline-flex items-center gap-1.5 font-bold ${st.text}`}>
-                        <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
-                        {poll.status}
-                      </span>
-                      <span className="text-[#E4E2DA]">·</span>
-                      <span className="font-bold text-[#171717]">{poll.batchCode}</span>
-                      <span className="text-[#E4E2DA]">·</span>
-                      <span className="text-[#57564F]">
-                        {poll.submittedByName}
-                      </span>
-                    </div>
+      {/* TAB 2: CREATE POLL FORM */}
+      {subView === 'submit' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-7">
+            <Card
+              title="Submit a Batch Question"
+              subtitle="Questions enter Registrar review before opening to eligible students in your batch."
+            >
+              <div className="space-y-4">
+                {submitBanner && (
+                  <StatusCard
+                    status={submitBanner.type === 'success' ? 'success' : 'error'}
+                    title={
+                      submitBanner.type === 'success'
+                        ? 'Poll Submitted Successfully'
+                        : 'Check Poll Fields'
+                    }
+                    description={submitBanner.text}
+                  />
+                )}
 
-                    <div className="flex items-center gap-3 text-xs text-[#77766F] font-mono-tabular">
-                      <span>{poll.totalVotes} Votes</span>
-                      {poll.endAt && (
-                        <span className="inline-flex items-center gap-1">
-                          <Calendar className="w-3.5 h-3.5" />
-                          <span>Due {new Date(poll.endAt).toLocaleDateString()}</span>
-                        </span>
-                      )}
-                      {poll.status === 'Published' &&
-                        syncedUser.batchId === poll.batchId && (
-                          <button
-                            type="button"
-                            disabled={closingPollId === poll.id}
-                            onClick={() => handleClosePoll(poll.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EDEAE0] hover:bg-[#E4E2DA] text-[#171717] font-sans text-[11px] font-semibold cursor-pointer disabled:opacity-60"
-                          >
-                            <InlineButtonLoader loading={closingPollId === poll.id} loadingText="Closing...">
-                              <Lock className="w-3 h-3" />
-                              <span>Close Poll</span>
-                            </InlineButtonLoader>
-                          </button>
-                        )}
-                    </div>
-                  </div>
+                <form onSubmit={handleSubmitQuestion} className="space-y-4">
+                  <FormField label="Question Title" htmlFor="br-poll-title" required>
+                    <Input
+                      id="br-poll-title"
+                      type="text"
+                      required
+                      placeholder="e.g., Preferred Continuous 3-Hour Lab Slot for Microprocessors"
+                      value={title}
+                      onChange={e => setTitle(e.target.value)}
+                    />
+                  </FormField>
 
-                  <div className="space-y-1">
-                    <h3 className="font-serif-editorial text-xl sm:text-2xl text-[#171717]">{poll.title}</h3>
-                    <p className="text-xs sm:text-sm text-[#57564F]">{poll.description}</p>
-                  </div>
+                  <FormField
+                    label="Detailed Description & Academic Context"
+                    htmlFor="br-poll-desc"
+                    required
+                  >
+                    <Textarea
+                      id="br-poll-desc"
+                      rows={3}
+                      required
+                      placeholder="Explain why this question is raised and how it guides your batch timetable..."
+                      value={description}
+                      onChange={e => setDescription(e.target.value)}
+                    />
+                  </FormField>
 
-                  {poll.status === 'Rejected' && poll.rejectionReason && (
-                    <div className="p-3.5 rounded-xl bg-[#FDE8E8]/60 border border-[#F5B5B5] text-xs text-[#8B1E1E] flex items-start gap-2">
-                      <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                      <div>
-                        <strong>Rejected:</strong> {poll.rejectionReason}
-                      </div>
-                    </div>
-                  )}
-
-                  {poll.status === 'Pending' && (
-                    <div className="text-xs text-[#8B5E00] flex items-center gap-1.5 font-medium">
-                      <Clock className="w-3.5 h-3.5 shrink-0" />
-                      <span>Awaiting Registrar review before opening to students</span>
-                    </div>
-                  )}
-
-                  {poll.batchBreakdown && poll.batchBreakdown.length > 0 && (
-                    <div className="space-y-1.5">
-                      <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F]">
-                        Batch Participation vs Enrolled Students
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {poll.batchBreakdown.map(b => (
-                          <div key={b.batchId} className="px-3 py-2 rounded-xl bg-[#F7F6EF] border border-[#E4E2DA] text-xs space-y-1">
-                            <div className="flex items-center justify-between">
-                              <span className="font-semibold text-[#171717]">{b.batchCode}</span>
-                              <span className="font-mono-tabular text-[#57564F]">
-                                {b.votesCast}/{b.studentCount} ({b.participationRate}%)
-                              </span>
-                            </div>
-                            <div className="w-full h-1 rounded-full bg-[#E4E2DA] overflow-hidden">
-                              <div
-                                className="h-full bg-[#171717]"
-                                style={{ width: `${Math.min(100, b.participationRate)}%` }}
-                              />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="space-y-2">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#77766F] flex items-center gap-1.5">
-                      <BarChart3 className="w-3.5 h-3.5" />
-                      <span>Options</span>
-                    </div>
-                    <div className="border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] overflow-hidden">
-                      {poll.options.map(opt => (
-                        <div
-                          key={opt.id}
-                          className="px-3.5 py-2.5 flex items-center justify-between gap-4 text-xs"
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[12px] font-semibold text-[#062b42]">
+                        Answer Options (2–6 Distinct Choices) *
+                      </label>
+                      {options.length < 6 && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="xs"
+                          onClick={handleAddOption}
+                          leftIcon={<Plus className="w-3.5 h-3.5" />}
                         >
-                          <span className="font-medium text-[#171717]">{opt.label}</span>
-                          {opt.votes !== null ? (
-                            <span className="font-mono-tabular font-semibold text-[#171717] shrink-0">
-                              {opt.percentage}% ({opt.votes})
-                            </span>
-                          ) : (
-                            <span className="text-[11px] text-[#77766F]">Pending</span>
+                          Add Option
+                        </Button>
+                      )}
+                    </div>
+
+                    <div className="space-y-2">
+                      {options.map((opt, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <span className="w-8 h-[42px] rounded-2xl bg-[#f9f0e5] border border-[#062b42]/14 text-[12px] font-mono-tabular font-semibold text-[#062b42] flex items-center justify-center shrink-0">
+                            {idx + 1}
+                          </span>
+                          <Input
+                            type="text"
+                            required
+                            placeholder={`Answer option ${idx + 1}`}
+                            value={opt}
+                            onChange={e => handleOptionChange(idx, e.target.value)}
+                            className="flex-1"
+                          />
+                          {options.length > 2 && (
+                            <IconButton
+                              aria-label={`Remove option ${idx + 1}`}
+                              variant="destructive"
+                              size="md"
+                              icon={<Trash2 className="w-4 h-4" />}
+                              onClick={() => handleRemoveOption(idx)}
+                            />
                           )}
                         </div>
                       ))}
                     </div>
                   </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                    <FormField label="Voting Start Date" htmlFor="br-start-date">
+                      <Input
+                        id="br-start-date"
+                        type="date"
+                        value={startAtDate}
+                        onChange={e => setStartAtDate(e.target.value)}
+                      />
+                    </FormField>
+
+                    <FormField label="Voting Closing Deadline" htmlFor="br-end-date">
+                      <Input
+                        id="br-end-date"
+                        type="date"
+                        value={endAtDate}
+                        onChange={e => setEndAtDate(e.target.value)}
+                      />
+                    </FormField>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <FormField label="Voter Participation Scope" htmlFor="br-target-scope">
+                      <div className="w-full min-w-0">
+                        <Select
+                          id="br-target-scope"
+                          value={targetScope}
+                          onChange={e =>
+                            setTargetScope(e.target.value as 'all_batches' | 'submitting_batch')
+                          }
+                        >
+                          <option value="submitting_batch">
+                            My Batch Only ({syncedUser.batchCode || 'Assigned Batch'})
+                          </option>
+                          <option value="all_batches">Open to All Batches</option>
+                        </Select>
+                      </div>
+                    </FormField>
+
+                    {store.terms.length > 0 && (
+                      <FormField label="Academic Term Scope" htmlFor="br-term-scope">
+                        <div className="w-full min-w-0">
+                          <Select
+                            id="br-term-scope"
+                            value={selectedTermId}
+                            onChange={e => setSelectedTermId(e.target.value)}
+                          >
+                            {store.terms.map(t => (
+                              <option key={t.id} value={t.id}>
+                                {t.name} ({t.code})
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                      </FormField>
+                    )}
+                  </div>
+
+                  <FormField label="Timetable Optimization Category" htmlFor="br-poll-category">
+                    <div className="w-full min-w-0">
+                      <Select
+                        id="br-poll-category"
+                        value={pollCategory}
+                        onChange={e => setPollCategory(e.target.value as PollCategory)}
+                      >
+                        <option value="preferred_lecture_timing">
+                          Preferred Lecture Timing Window
+                        </option>
+                        <option value="preferred_free_day">Preferred Free / Light Day</option>
+                        <option value="lab_timing_preferences">Lab Session Window Preference</option>
+                        <option value="break_schedule_preference">
+                          Break &amp; Daily Compactness Preference
+                        </option>
+                        <option value="alternative_scheduling">Alternative Scheduling Proposal</option>
+                        <option value="general_suggestion">
+                          General Academic Suggestion (Advisory Only)
+                        </option>
+                      </Select>
+                    </div>
+                  </FormField>
+
+                  <div className="pt-2">
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      fillStyle="filled"
+                      fullWidth
+                      loading={isSubmitting}
+                      loadingText="Submitting Question..."
+                      disabled={syncedUser.systemRole !== 'br'}
+                      leftIcon={<Send className="w-4 h-4" />}
+                    >
+                      Submit Poll Question
+                    </Button>
+                  </div>
+                </form>
+              </div>
+            </Card>
+          </div>
+
+          <div className="lg:col-span-5 space-y-5">
+            <Card
+              title="Submission Tracker"
+              subtitle="Overview of your batch questions awaiting or running voting."
+              action={
+                <Button variant="secondary" size="xs" onClick={() => setSubView('submissions')}>
+                  View All ({myBatchSubmissions.length})
+                </Button>
+              }
+            >
+              <div className="space-y-4">
+                <div className="border border-[#062b42]/12 rounded-2xl grid grid-cols-3 divide-x divide-[#062b42]/12 bg-[#fcf7f1] text-center">
+                  <div className="p-3">
+                    <div className="text-[20px] font-bold font-mono-tabular text-[#d97706]">
+                      {pendingCount}
+                    </div>
+                    <div className="text-[11px] font-medium text-[#062b42]/68">Pending</div>
+                  </div>
+                  <div className="p-3">
+                    <div className="text-[20px] font-bold font-mono-tabular text-[#14532d]">
+                      {liveOrApprovedCount}
+                    </div>
+                    <div className="text-[11px] font-medium text-[#062b42]/68">Live</div>
+                  </div>
+                  <div className="p-3">
+                    <div className="text-[20px] font-bold font-mono-tabular text-[#991b1b]">
+                      {myBatchSubmissions.filter(p => p.status === 'Rejected').length}
+                    </div>
+                    <div className="text-[11px] font-medium text-[#062b42]/68">Rejected</div>
+                  </div>
                 </div>
-                );
-              })}
+
+                {myBatchSubmissions.length === 0 ? (
+                  <p className="text-[12.5px] text-[#062b42]/65">
+                    Submitted questions will list here with live review and vote counts.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#062b42]/10 border border-[#062b42]/12 rounded-2xl overflow-hidden bg-white">
+                    {myBatchSubmissions.slice(0, 4).map(item => (
+                      <div key={item.id} className="p-3.5 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <Badge tone={statusBadgeTone(item.status)} dot>
+                            {item.status}
+                          </Badge>
+                          <span className="text-[11px] font-mono-tabular text-[#062b42]/60">
+                            {item.totalVotes} votes
+                          </span>
+                        </div>
+                        <div className="text-[13px] font-semibold text-[#062b42] leading-snug">
+                          {item.title}
+                        </div>
+                        {item.status === 'Rejected' && item.rejectionReason && (
+                          <div className="text-[11.5px] text-[#991b1b]">
+                            <strong>Feedback:</strong> {item.rejectionReason}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </Card>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: POLL SUBMISSIONS MANAGEMENT */}
+      {subView === 'submissions' && (
+        <div className="space-y-5">
+          <FilterBar
+            filters={
+              <SegmentedTabs<string>
+                value={statusFilter}
+                onChange={setStatusFilter}
+                layoutId="br-submissions-filter"
+                items={[
+                  { id: 'ALL', label: 'All', badge: myBatchSubmissions.length },
+                  { id: 'Pending', label: 'Pending', badge: pendingCount },
+                  { id: 'Published', label: 'Published', badge: liveOrApprovedCount },
+                  {
+                    id: 'Closed',
+                    label: 'Closed',
+                    badge: myBatchSubmissions.filter(p => p.status === 'Closed').length
+                  },
+                  {
+                    id: 'Rejected',
+                    label: 'Rejected',
+                    badge: myBatchSubmissions.filter(p => p.status === 'Rejected').length
+                  }
+                ]}
+              />
+            }
+            actions={
+              <Button
+                variant="primary"
+                fillStyle="filled"
+                size="xs"
+                onClick={() => setSubView('submit')}
+                leftIcon={<Plus className="w-3.5 h-3.5" />}
+              >
+                New Question
+              </Button>
+            }
+          />
+
+          {loading && polls.length === 0 ? (
+            <TableSkeleton showHeader={true} rows={4} columns={4} />
+          ) : filteredSubmissions.length === 0 ? (
+            <EmptyState
+              icon={<FileText className="w-5 h-5" />}
+              title="No Submissions Match Filter"
+              description="Submit a new batch question or clear your status filter."
+              action={
+                <Button variant="primary" size="xs" onClick={() => setSubView('submit')}>
+                  Create Poll Question
+                </Button>
+              }
+            />
+          ) : (
+            <div className="space-y-5">
+              {filteredSubmissions.map(poll => (
+                <Card key={poll.id}>
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-[#062b42]/10">
+                      <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                        <Badge tone={statusBadgeTone(poll.status)} dot>
+                          {poll.status}
+                        </Badge>
+                        <span className="font-mono-tabular font-bold text-[#062b42]">
+                          {poll.batchCode}
+                        </span>
+                        <span className="text-[#062b42]/45">·</span>
+                        <span className="text-[#062b42]/72">{poll.submittedByName}</span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3 text-[12px] text-[#062b42]/70 font-mono-tabular">
+                        <span>{poll.totalVotes} Votes</span>
+                        {poll.endAt && (
+                          <span className="inline-flex items-center gap-1">
+                            <Calendar className="w-3.5 h-3.5 text-[#ff4a22]" />
+                            <span>Due {new Date(poll.endAt).toLocaleDateString()}</span>
+                          </span>
+                        )}
+                        {poll.status === 'Published' && syncedUser.batchId === poll.batchId && (
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            loading={closingPollId === poll.id}
+                            loadingText="Closing..."
+                            onClick={() => handleClosePoll(poll.id)}
+                            leftIcon={<Lock className="w-3.5 h-3.5" />}
+                          >
+                            Close Poll
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <h3 className="font-serif-editorial text-[22px] text-[#062b42] leading-snug">
+                        {poll.title}
+                      </h3>
+                      <p className="text-[13px] text-[#062b42]/74 leading-relaxed">
+                        {poll.description}
+                      </p>
+                    </div>
+
+                    {poll.status === 'Rejected' && poll.rejectionReason && (
+                      <StatusCard
+                        status="error"
+                        title="Registrar Rejection Feedback"
+                        description={poll.rejectionReason}
+                      />
+                    )}
+
+                    {poll.status === 'Pending' && (
+                      <StatusCard
+                        status="warning"
+                        title="Awaiting Registrar Approval"
+                        description="Eligible batch students will be able to vote once the Registrar approves and publishes this poll."
+                      />
+                    )}
+
+                    {poll.batchBreakdown && poll.batchBreakdown.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/65">
+                          Batch Participation vs Enrolled Students
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {poll.batchBreakdown.map(b => (
+                            <div
+                              key={b.batchId}
+                              className="px-4 py-3 rounded-2xl bg-[#fcf7f1] border border-[#062b42]/12 space-y-2"
+                            >
+                              <div className="flex items-center justify-between text-[12px]">
+                                <span className="font-semibold text-[#062b42]">{b.batchCode}</span>
+                                <span className="font-mono-tabular text-[#062b42]/75">
+                                  {b.votesCast}/{b.studentCount} ({b.participationRate}%)
+                                </span>
+                              </div>
+                              <ProgressBar value={b.participationRate} size="sm" tone="navy" />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="border border-[#062b42]/12 rounded-2xl divide-y divide-[#062b42]/10 overflow-hidden bg-white">
+                      {poll.options.map(opt => (
+                        <div
+                          key={opt.id}
+                          className="px-4 py-2.5 flex items-center justify-between gap-4 text-[12.5px]"
+                        >
+                          <span className="font-medium text-[#062b42]">{opt.label}</span>
+                          {opt.votes !== null ? (
+                            <span className="font-mono-tabular font-semibold text-[#062b42] shrink-0">
+                              {opt.percentage}% ({opt.votes})
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-[#062b42]/55">Hidden until reveal</span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </Card>
+              ))}
             </div>
           )}
         </div>
       )}
 
-      {/* VIEW 4: VOTING STATUS & PERMITTED VOTING RESULTS */}
+      {/* TAB 4: VOTING RESULTS */}
       {subView === 'results' && (
         <div className="space-y-5">
           {loading && polls.length === 0 ? (
             <TableSkeleton showHeader={true} rows={4} columns={4} />
-          ) : permittedResultsPolls.map(poll => {
-            const st = statusTextStyle(poll.status);
-            return (
-            <div
-              key={poll.id}
-              className="bg-white border border-[#E4E2DA] rounded-2xl p-5 sm:p-6 shadow-xs space-y-4"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E4E2DA]">
-                <div className="flex items-center gap-2 text-xs">
-                  <span className={`inline-flex items-center gap-1.5 font-bold ${st.text}`}>
-                    <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
-                    {poll.status}
-                  </span>
-                  <span className="text-[#E4E2DA]">·</span>
-                  <span className="font-bold text-[#171717]">{poll.batchCode}</span>
-                  <span className="text-[#E4E2DA]">·</span>
-                  <span className="text-[#57564F]">
-                    {poll.submittedByName} ({poll.brGenderRole} BR)
-                  </span>
-                </div>
-                <div className="text-xs font-mono-tabular font-bold text-[#171717]">
-                  {poll.totalVotes} Votes
-                </div>
-              </div>
-
-              <div>
-                <h3 className="font-serif-editorial text-xl sm:text-2xl text-[#171717]">{poll.title}</h3>
-                <p className="text-xs text-[#57564F] mt-1">{poll.description}</p>
-              </div>
-
-              <div className="border border-[#E4E2DA] rounded-xl divide-y divide-[#E4E2DA] overflow-hidden">
-                {poll.options.map(opt => {
-                  const pct = opt.percentage ?? 0;
-                  return (
-                    <div
-                      key={opt.id}
-                      className="relative overflow-hidden bg-white px-3.5 py-2.5"
-                    >
-                      <div
-                        className="absolute inset-y-0 left-0 bg-[#B8EEEE]/35 pointer-events-none"
-                        style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
-                      />
-                      <div className="relative z-10 flex items-center justify-between gap-4 text-xs">
-                        <span className="font-medium text-[#171717]">{opt.label}</span>
-                        <span className="font-mono-tabular font-semibold text-[#171717] shrink-0">
-                          {opt.percentage ?? 0}% ({opt.votes ?? 0})
-                        </span>
-                      </div>
+          ) : permittedResultsPolls.length === 0 ? (
+            <EmptyState
+              icon={<BarChart3 className="w-5 h-5" />}
+              title="No Permitted Poll Results Available"
+              description="Results appear here once batch polls unlock visibility or close voting."
+            />
+          ) : (
+            permittedResultsPolls.map(poll => (
+              <Card key={poll.id}>
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-[#062b42]/10">
+                    <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                      <Badge tone={statusBadgeTone(poll.status)} dot>
+                        {poll.status}
+                      </Badge>
+                      <span className="font-mono-tabular font-bold text-[#062b42]">
+                        {poll.batchCode}
+                      </span>
+                      <span className="text-[#062b42]/70">
+                        · {poll.submittedByName} ({poll.brGenderRole} BR)
+                      </span>
                     </div>
-                  );
-                })}
-              </div>
-            </div>
-            );
-          })}
+                    <Badge tone="navy">{poll.totalVotes} Total Votes</Badge>
+                  </div>
+
+                  <div>
+                    <h3 className="font-serif-editorial text-[22px] text-[#062b42]">
+                      {poll.title}
+                    </h3>
+                    <p className="text-[13px] text-[#062b42]/74 mt-1">{poll.description}</p>
+                  </div>
+
+                  <div className="border border-[#062b42]/12 rounded-2xl divide-y divide-[#062b42]/10 overflow-hidden bg-white">
+                    {poll.options.map(opt => {
+                      const pct = opt.percentage ?? 0;
+                      return (
+                        <div key={opt.id} className="relative overflow-hidden px-4 py-3">
+                          <div
+                            className="absolute inset-y-0 left-0 bg-[#c9fcff]/65 pointer-events-none transition-all duration-500"
+                            style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+                          />
+                          <div className="relative z-10 flex items-center justify-between gap-4 text-[13px]">
+                            <span className="font-semibold text-[#062b42]">{opt.label}</span>
+                            <span className="font-mono-tabular font-bold text-[#062b42] shrink-0">
+                              {opt.percentage ?? 0}% ({opt.votes ?? 0})
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </Card>
+            ))
+          )}
         </div>
       )}
+
+      {/* TAB 5: TIMETABLE COORDINATION */}
+      {subView === 'coordination' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-7 space-y-6">
+            {brBatchCohorts.length > 1 && (
+              <Card title="Batch Sections" subtitle="Switch between assigned sections in your batch.">
+                <div className="w-full sm:w-80 min-w-0">
+                  <Select
+                    size="sm"
+                    value={activeCohortObj?.id || ''}
+                    onChange={e => setSelectedCohortId(e.target.value)}
+                  >
+                    {brBatchCohorts.map(c => (
+                      <option key={c.id} value={c.id}>
+                        {c.code} — {c.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </Card>
+            )}
+
+            <PersonalSchedulePanel
+              title={`Section Schedule${activeCohortObj ? ` · ${activeCohortObj.code}` : ''}`}
+              subtitle="Coordinated lectures, continuous laboratories, and rescheduled notices."
+              items={normalizedCohortSessions}
+              workingDays={workingDays}
+              roleKind="br"
+              isDraftTimetable={latestScenario?.status === 'draft'}
+              onOpenFullMatrix={handleOpenBatchMatrix}
+              fullMatrixLabel="Full Batch Matrix"
+            />
+          </div>
+
+          <div className="lg:col-span-5 space-y-6">
+            <Card
+              title="Scheduling Disruptions & Changes"
+              subtitle="Approved class adjustments or reported batch issues."
+              action={
+                <Button
+                  variant="primary"
+                  size="xs"
+                  onClick={() => setShowDisruptionModal(true)}
+                  leftIcon={<AlertTriangle className="w-3.5 h-3.5" />}
+                >
+                  Report Issue
+                </Button>
+              }
+            >
+              {scheduleUpdates.length === 0 && relevantDisruptions.length === 0 ? (
+                <EmptyState
+                  icon={<CheckCircle2 className="w-5 h-5" />}
+                  title="No Batch Disruptions Reported"
+                  description="Your batch timetable currently has no active disruptions or unplaced sessions."
+                />
+              ) : (
+                <div className="space-y-3">
+                  {scheduleUpdates.map(upd => {
+                    const badge = formatChangeTypeBadge(upd.changeType);
+                    return (
+                      <div
+                        key={upd.id}
+                        className="rounded-2xl border border-[#062b42]/12 bg-[#fcf7f1] p-3.5 space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono-tabular text-[12px] font-bold text-[#062b42]">
+                            {upd.courseCode}
+                          </span>
+                          {badge && <Badge tone={badge.tone}>{badge.label}</Badge>}
+                        </div>
+                        <div className="text-[13px] font-semibold text-[#062b42]">
+                          {upd.summary}
+                        </div>
+                        {upd.reason && (
+                          <p className="text-[12px] text-[#062b42]/70">{upd.reason}</p>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {relevantDisruptions.map(dis => (
+                    <InfoPanel
+                      key={dis.id}
+                      title={`${dis.title || 'Batch Scheduling Notice'} (${dis.status})`}
+                    >
+                      <p>{dis.description}</p>
+                      {dis.affected_days?.length > 0 && (
+                        <div className="mt-1 font-mono-tabular text-[11px]">
+                          Affected Days: {dis.affected_days.join(', ')}
+                        </div>
+                      )}
+                    </InfoPanel>
+                  ))}
+                </div>
+              )}
+            </Card>
+
+            <RoleNotificationsCard
+              notifications={notifications}
+              loading={loadingUpdates}
+              markingId={markingNotifId}
+              onMarkRead={handleMarkNotificationRead}
+              onRefresh={loadUpdates}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* BR Batch Scheduling Disruption Modal */}
+      <Modal
+        open={showDisruptionModal}
+        onClose={() => {
+          if (!submittingDisruption) setShowDisruptionModal(false);
+        }}
+        title="Report Batch Scheduling Issue"
+        subtitle="Log a cohort room conflict, back-to-back lab overload, or batch adjustment notice for Timetable Manager review."
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={submittingDisruption}
+              onClick={() => setShowDisruptionModal(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              fillStyle="filled"
+              size="sm"
+              loading={submittingDisruption}
+              loadingText="Submitting..."
+              onClick={handleSubmitDisruption}
+              leftIcon={<Send className="w-3.5 h-3.5" />}
+            >
+              Submit Report
+            </Button>
+          </>
+        }
+      >
+        <form onSubmit={handleSubmitDisruption} className="space-y-4">
+          <div className="space-y-2">
+            <label className="block text-[12px] font-semibold text-[#062b42]">
+              Affected Day(s)
+            </label>
+            <div className="flex flex-wrap gap-2">
+              {workingDays.map(day => {
+                const selected = disruptionDays.includes(day);
+                return (
+                  <button
+                    key={day}
+                    type="button"
+                    onClick={() =>
+                      setDisruptionDays(prev =>
+                        prev.includes(day)
+                          ? prev.length > 1
+                            ? prev.filter(d => d !== day)
+                            : prev
+                          : [...prev, day]
+                      )
+                    }
+                    className={`px-3 py-1.5 rounded-xl text-[12px] font-semibold border cursor-pointer transition-colors ${
+                      selected
+                        ? 'bg-[#ff4a22] text-[#f9f0e5] border-[#ff4a22]'
+                        : 'bg-[#fcf7f1] text-[#062b42]/75 border-[#062b42]/14'
+                    }`}
+                  >
+                    {day}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <FormField
+            label="Scheduling Issue & Proposed Adjustment"
+            htmlFor="br-disruption-desc"
+            required
+          >
+            <Textarea
+              id="br-disruption-desc"
+              rows={3}
+              required
+              placeholder="Describe the section clash, room capacity constraint, or timing conflict..."
+              value={disruptionDesc}
+              onChange={e => setDisruptionDesc(e.target.value)}
+            />
+          </FormField>
+        </form>
+      </Modal>
     </div>
   );
 };

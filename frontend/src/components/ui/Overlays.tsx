@@ -184,71 +184,113 @@ export const DropdownMenu: React.FC<DropdownMenuProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number; openUp: boolean } | null>(null);
+
+  const updatePosition = useCallback(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const menuWidth = 224; // w-56
+    const estimatedHeight = Math.min(280, items.length * 42 + 16);
+    const openUp =
+      window.innerHeight - rect.bottom < estimatedHeight + 12 && rect.top > estimatedHeight;
+    const rawLeft = align === 'right' ? rect.right - menuWidth : rect.left;
+    const left = Math.max(12, Math.min(window.innerWidth - menuWidth - 12, rawLeft));
+    const top = openUp ? rect.top - 8 : rect.bottom + 8;
+    setMenuPos({ top, left, openUp });
+  }, [align, items.length]);
 
   useEffect(() => {
     if (!open) return;
+    updatePosition();
     const onMouseDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        rootRef.current &&
+        !rootRef.current.contains(target) &&
+        (!menuRef.current || !menuRef.current.contains(target))
+      ) {
         setOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
     };
+    const onReposition = () => updatePosition();
     document.addEventListener('mousedown', onMouseDown);
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', onReposition, true);
+    window.addEventListener('resize', onReposition);
     return () => {
       document.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', onReposition, true);
+      window.removeEventListener('resize', onReposition);
     };
-  }, [open]);
+  }, [open, updatePosition]);
+
+  const menuNode = (
+    <AnimatePresence>
+      {open && menuPos && (
+        <motion.div
+          ref={menuRef}
+          variants={sgPopoverVariants}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          role="menu"
+          style={{
+            top: menuPos.top,
+            left: menuPos.left,
+            transform: menuPos.openUp ? 'translateY(-100%)' : undefined
+          }}
+          className="fixed w-56 rounded-2xl bg-white border border-[#062b42]/14 shadow-[0_20px_50px_-16px_rgba(6,43,66,0.28)] p-1.5 z-[95]"
+        >
+          {items.map(item => (
+            <button
+              key={item.id}
+              type="button"
+              role="menuitem"
+              disabled={item.disabled}
+              onClick={() => {
+                if (item.disabled) return;
+                setOpen(false);
+                item.onSelect();
+              }}
+              className={`w-full flex items-start gap-2.5 px-3 py-2 rounded-xl text-left text-[13px] transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                item.destructive
+                  ? 'text-[#dc2626] hover:bg-[#fee2e2]/70'
+                  : 'text-[#062b42] hover:bg-[#f9f0e5]'
+              }`}
+            >
+              {item.icon && <span className="mt-0.5 shrink-0">{item.icon}</span>}
+              <span className="min-w-0">
+                <span className="block font-medium truncate">{item.label}</span>
+                {item.description && (
+                  <span className="block text-[11px] opacity-70 truncate">
+                    {item.description}
+                  </span>
+                )}
+              </span>
+            </button>
+          ))}
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
 
   return (
     <div ref={rootRef} className={`relative inline-block ${className}`}>
-      <div onClick={() => setOpen(prev => !prev)}>{trigger}</div>
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            variants={sgPopoverVariants}
-            initial="hidden"
-            animate="visible"
-            exit="exit"
-            role="menu"
-            className={`absolute ${
-              align === 'right' ? 'right-0' : 'left-0'
-            } top-full mt-2 w-56 rounded-2xl bg-white border border-[#062b42]/14 shadow-[0_20px_50px_-16px_rgba(6,43,66,0.28)] p-1.5 z-[55]`}
-          >
-            {items.map(item => (
-              <button
-                key={item.id}
-                type="button"
-                role="menuitem"
-                disabled={item.disabled}
-                onClick={() => {
-                  if (item.disabled) return;
-                  setOpen(false);
-                  item.onSelect();
-                }}
-                className={`w-full flex items-start gap-2.5 px-3 py-2 rounded-xl text-left text-[13px] transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                  item.destructive
-                    ? 'text-[#dc2626] hover:bg-[#fee2e2]/70'
-                    : 'text-[#062b42] hover:bg-[#f9f0e5]'
-                }`}
-              >
-                {item.icon && <span className="mt-0.5 shrink-0">{item.icon}</span>}
-                <span className="min-w-0">
-                  <span className="block font-medium truncate">{item.label}</span>
-                  {item.description && (
-                    <span className="block text-[11px] opacity-70 truncate">
-                      {item.description}
-                    </span>
-                  )}
-                </span>
-              </button>
-            ))}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <div
+        onClick={() => {
+          if (!open) updatePosition();
+          setOpen(prev => !prev);
+        }}
+      >
+        {trigger}
+      </div>
+      {typeof document !== 'undefined' ? createPortal(menuNode, document.body) : null}
     </div>
   );
 };

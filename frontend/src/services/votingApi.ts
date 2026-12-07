@@ -3035,6 +3035,30 @@ export async function runTimetableValidationApi(
   });
 }
 
+export interface AuditLogDTO {
+  id: string;
+  institution_id: string;
+  actor_user_id?: string | null;
+  actor_name?: string | null;
+  actor_role?: string | null;
+  action: string;
+  entity_type: string;
+  entity_id?: string | null;
+  summary: string;
+  previous_value?: unknown;
+  new_value?: unknown;
+  created_at?: string | null;
+}
+
+export async function fetchAuditLogsApi(
+  user: AuthenticatedVotingUser,
+  universityId?: string
+): Promise<{ auditLogs: AuditLogDTO[] }> {
+  const uni = universityId || user.institutionId;
+  const q = uni ? `?universityId=${encodeURIComponent(uni)}` : '';
+  return authorizedFetch(`/api/audit-logs${q}`, user);
+}
+
 // =========================================================================
 // Phase 5: Super Admin, 10-Stage Onboarding, User Roles & Password Tokens
 // =========================================================================

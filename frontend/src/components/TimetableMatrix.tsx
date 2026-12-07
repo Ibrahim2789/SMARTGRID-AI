@@ -59,7 +59,10 @@ import {
   updateSectionSlotBackend,
   swapSectionsBackend,
   patchTimetableEntriesBackend,
-  publishTimetableBackend
+  publishTimetableBackend,
+  fetchReschedulingProposalsBackend,
+  fetchReschedulingProposalDetailBackend,
+  ReschedulingComparisonRowDTO
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
 import {
@@ -72,6 +75,7 @@ import {
 } from '../utils/userTimetableScope';
 import { TimetableSkeleton } from './loading';
 import { Badge, Button, FlowerMark, Modal, SearchInput, Select } from './ui';
+import { formatChangeTypeBadge, getTodayDayOfWeek } from './role-workspaces/roleScheduleHelpers';
 
 interface TimetableMatrixProps {
   onNavigate?: (route: RouteType) => void;
@@ -250,6 +254,45 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
   const [isExportingSheets, setIsExportingSheets] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const exportDropdownRef = useRef<HTMLDivElement>(null);
+  const [roleScheduleChanges, setRoleScheduleChanges] = useState<
+    Record<string, ReschedulingComparisonRowDTO>
+  >({});
+  const [mobileSelectedDay, setMobileSelectedDay] = useState<DayOfWeek>(() => {
+    const t = getTodayDayOfWeek();
+    return t === 'Sat' || t === 'Sun' ? 'Mon' : t;
+  });
+
+  useEffect(() => {
+    if (isAdmin || !currentUser?.token) return;
+    let cancelled = false;
+    fetchReschedulingProposalsBackend(currentUser, currentUser.institutionId)
+      .then(async proposals => {
+        if (cancelled) return;
+        const approved = proposals
+          .filter(p => p.status === 'approved' || p.status === 'published')
+          .slice(0, 4);
+        if (approved.length === 0) return;
+        const details = await Promise.all(
+          approved.map(p =>
+            fetchReschedulingProposalDetailBackend(currentUser, p.id).catch(() => null)
+          )
+        );
+        if (cancelled) return;
+        const map: Record<string, ReschedulingComparisonRowDTO> = {};
+        details.forEach(d => {
+          (d?.comparisonRows || []).forEach(row => {
+            if (row.changeType && row.changeType !== 'unchanged' && !map[row.sectionId]) {
+              map[row.sectionId] = row;
+            }
+          });
+        });
+        setRoleScheduleChanges(map);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin, currentUser]);
 
   // Interactive Drag-and-Drop and Slot Swap State (Admin-only)
   const [draggedClassItem, setDraggedClassItem] = useState<ClassItem | null>(null);
@@ -1917,18 +1960,21 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                   >
                     <ChevronLeft className="w-4 h-4" />
                   </button>
-                  <Select
-                    size="sm"
-                    value={effectiveCohortId}
-                    onChange={e => handleSelectCohort(e.target.value)}
-                    className="w-[240px]"
-                  >
-                    {brBatchCohorts.map(g => (
-                      <option key={g.id} value={g.id}>
-                        {g.code} — {g.name}
-                      </option>
-                    ))}
-                  </Select>
+                  {brBatchCohorts.length > 0 && (
+                    <div className="w-[240px] min-w-0">
+                      <Select
+                        size="sm"
+                        value={effectiveCohortId}
+                        onChange={e => handleSelectCohort(e.target.value)}
+                      >
+                        {brBatchCohorts.map(g => (
+                          <option key={g.id} value={g.id}>
+                            {g.code} — {g.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                  )}
                   <button
                     type="button"
                     onClick={handleNextCohort}
@@ -1942,7 +1988,13 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                 <div className="text-xs text-[#062b42]/70">
                   Assigned Batch Section:{' '}
                   <strong className="text-[#062b42] font-mono-tabular">
-                    {activeGroupObj ? `${activeGroupObj.code} (${activeGroupObj.homeRoom})` : currentUser?.batchCode}
+                    {activeGroupObj
+                      ? `${activeGroupObj.code}${
+                          activeGroupObj.homeRoom || store.rooms.find(r => r.id === (activeGroupObj as { homeRoomId?: string }).homeRoomId)?.code
+                            ? ` (${activeGroupObj.homeRoom || store.rooms.find(r => r.id === (activeGroupObj as { homeRoomId?: string }).homeRoomId)?.code})`
+                            : ''
+                        }`
+                      : currentUser?.batchCode}
                   </strong>
                 </div>
               )
@@ -1952,7 +2004,13 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
               <div className="text-xs text-[#062b42]/70">
                 Personal Class Schedule ·{' '}
                 <strong className="text-[#062b42] font-mono-tabular">
-                  {activeGroupObj ? `${activeGroupObj.code} · Home Room ${activeGroupObj.homeRoom}` : `${currentUser?.batchCode || ''} ${currentUser?.section || ''}`}
+                  {activeGroupObj
+                    ? `${activeGroupObj.code} · Home Room ${
+                        activeGroupObj.homeRoom ||
+                        store.rooms.find(r => r.id === (activeGroupObj as { homeRoomId?: string }).homeRoomId)?.code ||
+                        'Assigned per Session'
+                      }`
+                    : `${currentUser?.batchCode || ''} ${currentUser?.section || ''}`}
                 </strong>
               </div>
             )}
@@ -2072,6 +2130,17 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                       cls.hasConflict ? 'ring-2 ring-[#dc2626]/40' : ''
                     }`}
                   >
+                    {(() => {
+                      const delta = roleScheduleChanges[cls.id];
+                      const badge = delta ? formatChangeTypeBadge(delta.changeType) : null;
+                      return badge ? (
+                        <div className="pb-1">
+                          <Badge tone={badge.tone} dot>
+                            {badge.label}
+                          </Badge>
+                        </div>
+                      ) : null;
+                    })()}
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="inline-flex items-center gap-1.5 font-mono-tabular font-bold text-[#062b42]">
                         <span>{cls.code}</span>
@@ -2106,7 +2175,108 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
           </div>
         </div>
       ) : (
-        <div className="bg-white border border-[#062b42]/12 rounded-[22px] w-full overflow-hidden shadow-[0_10px_28px_-14px_rgba(6,43,66,0.12)]">
+        <div className="space-y-4">
+          {!isAdmin && (
+            <div className="md:hidden bg-white border border-[#062b42]/12 rounded-[22px] p-4 space-y-3.5 shadow-[0_8px_24px_-12px_rgba(6,43,66,0.12)]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/65">
+                  Daily Mobile View
+                </span>
+                <span className="text-[11px] font-mono-tabular text-[#062b42]/65">
+                  {activeFilteredSections.length} weekly slots
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {days.map(d => {
+                  const active = (days.includes(mobileSelectedDay) ? mobileSelectedDay : days[0]) === d;
+                  const count = (visibleItemsByDay.get(d) || []).length;
+                  return (
+                    <button
+                      key={`mob-day-${d}`}
+                      type="button"
+                      onClick={() => setMobileSelectedDay(d)}
+                      className={`px-3 py-1.5 rounded-xl text-[12px] font-semibold border cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
+                        active
+                          ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42]'
+                          : 'bg-[#fcf7f1] text-[#062b42]/75 border-[#062b42]/14'
+                      }`}
+                    >
+                      <span>{d}</span>
+                      <span className="font-mono-tabular text-[10px] opacity-80">{count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {(() => {
+                const effDay = days.includes(mobileSelectedDay) ? mobileSelectedDay : days[0];
+                const mobItems = [...(visibleItemsByDay.get(effDay) || [])].sort(
+                  (a, b) => (a.startMinutes ?? 540) - (b.startMinutes ?? 540)
+                );
+                if (mobItems.length === 0) {
+                  return (
+                    <div className="rounded-2xl border border-dashed border-[#062b42]/18 bg-[#fcf7f1] p-5 text-center text-[12.5px] text-[#062b42]/68">
+                      No sessions scheduled for {effDay}.
+                    </div>
+                  );
+                }
+                return (
+                  <div className="space-y-2.5">
+                    {mobItems.map(cls => {
+                      const pastel = getCoursePastel(cls.code);
+                      const isLab =
+                        cls.sessionType === 'Lab' ||
+                        Boolean(cls.spanSlots && cls.spanSlots > 1) ||
+                        cls.componentType === 'lab';
+                      const start24 = cls.startTime24 || minutesToTime24(cls.startMinutes ?? 540);
+                      const end24 =
+                        cls.endTime24 ||
+                        minutesToTime24((cls.startMinutes ?? 540) + (cls.durationMinutes ?? 50));
+                      const durMins = cls.durationMinutes || computedTiming.periodLengthMinutes;
+                      const delta = roleScheduleChanges[cls.id];
+                      const changeBadge = delta ? formatChangeTypeBadge(delta.changeType) : null;
+                      return (
+                        <div
+                          key={`mob-${effDay}-${cls.id}`}
+                          onClick={() => handleClassClick(cls)}
+                          style={{
+                            backgroundColor: pastel.bg,
+                            borderColor: cls.hasConflict ? '#dc2626' : pastel.border
+                          }}
+                          className="rounded-2xl border p-3.5 text-[#062b42] space-y-2 cursor-pointer"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 font-mono-tabular text-[12px] font-bold">
+                              <span>{cls.code}</span>
+                              {isLab && (
+                                <Badge tone="violet">LAB · {durMins}m</Badge>
+                              )}
+                              {changeBadge && (
+                                <Badge tone={changeBadge.tone} dot>
+                                  {changeBadge.label}
+                                </Badge>
+                              )}
+                            </span>
+                            <span className="font-mono-tabular text-[12px] font-semibold">
+                              {start24}–{end24}
+                            </span>
+                          </div>
+                          <div className="font-serif-editorial text-[16px] leading-snug">
+                            {cls.title}
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[11.5px] text-[#062b42]/80 pt-1.5 border-t border-[#062b42]/10">
+                            <span className="font-mono-tabular font-semibold">{cls.room}</span>
+                            <span className="truncate">{isFaculty ? cls.cohort : cls.prof}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+        <div className={`${!isAdmin ? 'hidden md:block' : ''} bg-white border border-[#062b42]/12 rounded-[22px] w-full overflow-hidden shadow-[0_10px_28px_-14px_rgba(6,43,66,0.12)]`}>
           <div className="overflow-x-auto">
             <div className={visibleDays.length >= 5 ? 'min-w-[780px]' : 'w-full'}>
               {/* Day Header Bar */}
@@ -2470,6 +2640,12 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                                   )}
                                 </span>
                                 <span className="inline-flex items-center gap-0.5 shrink-0">
+                                  {roleScheduleChanges[cls.id] && (
+                                    <span
+                                      className="w-2 h-2 rounded-full bg-[#ff4a22] shrink-0"
+                                      title={`Schedule updated: ${roleScheduleChanges[cls.id].changeType}`}
+                                    />
+                                  )}
                                   {cls.hasConflict && (
                                     <AlertCircle className="w-2.5 h-2.5 text-[#dc2626] shrink-0" />
                                   )}
@@ -2521,6 +2697,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
               </div>
             </div>
           </div>
+        </div>
         </div>
       )}
 

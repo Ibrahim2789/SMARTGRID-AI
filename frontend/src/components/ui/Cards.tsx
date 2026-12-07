@@ -39,7 +39,7 @@ export const Card: React.FC<CardProps> = ({
   >
     {(title || subtitle || action) && (
       <header className="px-5 sm:px-6 pt-5 pb-4 border-b border-[#062b42]/10 flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 space-y-0.5">
+        <div className="flex-1 min-w-[180px] space-y-0.5">
           {title && (
             <h3 className="font-serif-editorial text-[19px] sm:text-[21px] font-normal text-[#062b42] tracking-[-0.02em] leading-snug">
               {title}
