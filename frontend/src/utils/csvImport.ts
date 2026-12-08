@@ -1178,9 +1178,9 @@ export function validateImportPreviewLocal(params: {
       let maxWk = staffRole === 'lab_engineer' ? 18 : 15;
       if (wkRaw) {
         try {
-          maxWk = parseStrictInt(wkRaw, 'Max weekly hours', 1, 45);
+          maxWk = parseStrictInt(wkRaw, 'Max weekly hours', 1, 50);
         } catch (e) {
-          addErr('maxWeeklyHours', 'invalid_type', (e as Error).message, 'Enter integer 1–45.');
+          addErr('maxWeeklyHours', 'invalid_type', (e as Error).message, 'Enter integer 1–50.');
         }
       }
       if (dayRaw) {
@@ -1562,9 +1562,9 @@ export function validateImportPreviewLocal(params: {
       }
       if (mappedData.maxWeeklyHours) {
         try {
-          parseStrictInt(mappedData.maxWeeklyHours, 'Max weekly hours', 1, 45);
+          parseStrictInt(mappedData.maxWeeklyHours, 'Max weekly hours', 1, 50);
         } catch (e) {
-          addErr('maxWeeklyHours', 'invalid_type', (e as Error).message, 'Enter integer 1–45.');
+          addErr('maxWeeklyHours', 'invalid_type', (e as Error).message, 'Enter integer 1–50.');
         }
       }
       if (mappedData.maxDailyClasses) {

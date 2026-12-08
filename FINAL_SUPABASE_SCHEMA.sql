@@ -389,7 +389,7 @@ CREATE TABLE IF NOT EXISTS public.instructors (
     staff_role TEXT NOT NULL DEFAULT 'faculty' CHECK (staff_role IN ('faculty', 'lab_engineer')),
     staff_code TEXT,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
-    max_weekly_hours INTEGER NOT NULL DEFAULT 30 CHECK (max_weekly_hours BETWEEN 1 AND 45),
+    max_weekly_hours INTEGER NOT NULL DEFAULT 30 CHECK (max_weekly_hours BETWEEN 1 AND 50),
     max_daily_classes INTEGER NOT NULL DEFAULT 4 CHECK (max_daily_classes BETWEEN 1 AND 10),
     specializations TEXT[] DEFAULT ARRAY[]::TEXT[],
     qualified_course_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -435,7 +435,7 @@ CREATE TABLE IF NOT EXISTS public.instructor_preferences (
     preferred_end_time TEXT DEFAULT '16:00',
     avoid_back_to_back_more_than INTEGER NOT NULL DEFAULT 2 CHECK (avoid_back_to_back_more_than BETWEEN 1 AND 10),
     prefer_compact_schedule BOOLEAN NOT NULL DEFAULT TRUE,
-    max_weekly_hours INTEGER DEFAULT 30 CHECK (max_weekly_hours IS NULL OR max_weekly_hours BETWEEN 1 AND 45),
+    max_weekly_hours INTEGER DEFAULT 30 CHECK (max_weekly_hours IS NULL OR max_weekly_hours BETWEEN 1 AND 50),
     notes TEXT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

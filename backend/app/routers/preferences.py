@@ -583,8 +583,8 @@ async def save_instructor_preference(request: Request) -> Dict[str, Any]:
             else:
                 new_inst_id = f"inst-fac-{uuid.uuid4().hex[:8]}"
                 init_weekly = int(body.get("maxWeeklyHours") or 30)
-                if init_weekly < 1 or init_weekly > 45:
-                    raise HTTPException(status_code=400, detail={"error": "maxWeeklyHours must be between 1 and 45."})
+                if init_weekly < 1 or init_weekly > 50:
+                    raise HTTPException(status_code=400, detail={"error": "maxWeeklyHours must be between 1 and 50."})
                 inserted_inst = client.insert(
                     "instructors",
                     {
@@ -610,8 +610,8 @@ async def save_instructor_preference(request: Request) -> Dict[str, Any]:
 
         instructor_id = inst_row["id"]
         max_weekly = int(body.get("maxWeeklyHours") if body.get("maxWeeklyHours") not in (None, "") else (inst_row.get("max_weekly_hours") or 30))
-        if max_weekly < 1 or max_weekly > 45:
-            raise HTTPException(status_code=400, detail={"error": "maxWeeklyHours must be between 1 and 45."})
+        if max_weekly < 1 or max_weekly > 50:
+            raise HTTPException(status_code=400, detail={"error": "maxWeeklyHours must be between 1 and 50."})
 
         notes_clean = str(body.get("notes") or "").strip()[:500]
         prefer_compact = bool(body.get("preferCompactSchedule", True))

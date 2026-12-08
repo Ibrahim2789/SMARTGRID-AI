@@ -1054,7 +1054,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
                       <input
                         type="range"
                         min={1}
-                        max={40}
+                        max={50}
                         step={1}
                         value={maxWeeklyHours}
                         onChange={e => setMaxWeeklyHours(Number(e.target.value))}

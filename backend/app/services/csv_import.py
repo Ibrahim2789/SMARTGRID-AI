@@ -1890,9 +1890,9 @@ def validate_and_stage_import(
             max_weekly = 30
             if max_wk_raw:
                 try:
-                    max_weekly = parse_strict_int(max_wk_raw, "Max weekly hours", min_val=1, max_val=45)
+                    max_weekly = parse_strict_int(max_wk_raw, "Max weekly hours", min_val=1, max_val=50)
                 except ValueError as exc:
-                    add_err("maxWeeklyHours", "invalid_type", str(exc), "Enter an integer between 1 and 45.")
+                    add_err("maxWeeklyHours", "invalid_type", str(exc), "Enter an integer between 1 and 50.")
 
             max_daily = 4
             if max_day_raw:
@@ -3158,9 +3158,9 @@ def validate_and_stage_import(
             max_weekly_val = 30
             if max_wk_raw:
                 try:
-                    max_weekly_val = parse_strict_int(max_wk_raw, "Max weekly hours", min_val=1, max_val=45)
+                    max_weekly_val = parse_strict_int(max_wk_raw, "Max weekly hours", min_val=1, max_val=50)
                 except ValueError as exc:
-                    add_err("maxWeeklyHours", "invalid_type", str(exc), "Enter integer 1–45.")
+                    add_err("maxWeeklyHours", "invalid_type", str(exc), "Enter integer 1–50.")
             max_daily_val = 4
             if max_day_raw:
                 try:
