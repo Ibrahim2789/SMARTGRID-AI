@@ -2821,7 +2821,7 @@ def load_university_optimization_inputs(
         prior_hours = (cross_locks.get("instructor_weekly_hours") or {}).get(iid, 0.0)
         eff_max_weekly = max(
             0.0,
-            float(inst.get("max_weekly_hours") or 18) - float(prior_hours),
+            float(inst.get("max_weekly_hours") or 30) - float(prior_hours),
         )
         ipref = inst_prefs_by_iid.get(iid) or {}
         max_consec = ipref.get("max_consecutive_hours") or ipref.get("avoid_back_to_back_more_than") or inst.get("max_consecutive_hours")

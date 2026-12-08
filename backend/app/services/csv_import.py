@@ -1157,7 +1157,7 @@ def validate_and_stage_import(
         role_label = "Lab Engineer" if expected_role == "lab_engineer" else "Instructor"
         role_title_default = "Lab Engineer" if expected_role == "lab_engineer" else "Assistant Professor"
         id_prefix = "inst-lab-" if expected_role == "lab_engineer" else "inst-fac-"
-        max_wk_def = 18 if expected_role == "lab_engineer" else 15
+        max_wk_def = 30
         primary_field = name_field if (name_raw or not fallback_raw) else fallback_field
 
         if email and not EMAIL_RE.match(email):
@@ -1887,7 +1887,7 @@ def validate_and_stage_import(
             if not mapped_vals.get("title", "") and staff_role == "lab_engineer":
                 title = "Lab Engineer"
 
-            max_weekly = 18 if staff_role == "lab_engineer" else 15
+            max_weekly = 30
             if max_wk_raw:
                 try:
                     max_weekly = parse_strict_int(max_wk_raw, "Max weekly hours", min_val=1, max_val=45)
@@ -3155,7 +3155,7 @@ def validate_and_stage_import(
                 staff_role = "lab_engineer"
             else:
                 add_err("staffRole", "invalid_type", f"Unsupported staff role '{staff_role_raw}'.", "Allowed values: faculty or lab_engineer.")
-            max_weekly_val = 18 if staff_role == "lab_engineer" else 15
+            max_weekly_val = 30
             if max_wk_raw:
                 try:
                     max_weekly_val = parse_strict_int(max_wk_raw, "Max weekly hours", min_val=1, max_val=45)

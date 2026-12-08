@@ -91,6 +91,8 @@ import {
   createSectionBackend,
   deleteSectionBackend,
   autoGenerateSectionsBackend,
+  bulkDeleteCatalogBackend,
+  BulkCatalogEntity,
   fetchStudentsBackend,
   BackendStudentDirectoryDTO
 } from '../services/votingApi';
@@ -283,7 +285,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     departmentId: store.departments[0]?.id || 'dept-cs',
     subDepartment: '',
     qualifiedCourseIds: [] as string[],
-    maxWeeklyHours: 12
+    maxWeeklyHours: 30
   });
 
   const [progForm, setProgForm] = useState({
@@ -333,6 +335,37 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
   const [isAddingSection, setIsAddingSection] = useState(false);
   const [deletingEntityId, setDeletingEntityId] = useState<string | null>(null);
   const [isSavingAvailability, setIsSavingAvailability] = useState(false);
+  const [bulkDeleteTarget, setBulkDeleteTarget] = useState<{
+    entity: BulkCatalogEntity;
+    label: string;
+    ids: string[];
+    description: string;
+  } | null>(null);
+  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
+
+  const handleConfirmBulkDelete = async () => {
+    if (!bulkDeleteTarget || isBulkDeleting) return;
+    const authUser = requireAuthUser();
+    if (!authUser) return;
+    const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
+    setIsBulkDeleting(true);
+    try {
+      const res = await bulkDeleteCatalogBackend(authUser, {
+        universityId: uniId,
+        entity: bulkDeleteTarget.entity,
+        ids: bulkDeleteTarget.ids
+      });
+      const removedIds = res.deletedIds?.length ? res.deletedIds : bulkDeleteTarget.ids;
+      institutionalStore.bulkRemoveCatalogEntities(bulkDeleteTarget.entity, removedIds);
+      triggerBackgroundWorkspaceSync(authUser, uniId);
+      showToast(`Deleted ${res.deletedCount ?? removedIds.length} ${bulkDeleteTarget.label.toLowerCase()}.`);
+      setBulkDeleteTarget(null);
+    } catch (err) {
+      showError(err instanceof Error ? err.message : `Unable to bulk delete ${bulkDeleteTarget.label.toLowerCase()}.`);
+    } finally {
+      setIsBulkDeleting(false);
+    }
+  };
 
   const showToast = (msg: string) => {
     showAppPopup({
@@ -883,7 +916,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         departmentId: (isDeptAdmin && authorizedDeptId) || store.departments[0]?.id || 'dept-cs',
         subDepartment: '',
         qualifiedCourseIds: [],
-        maxWeeklyHours: 12
+        maxWeeklyHours: 30
       });
     }
     setSideDrawerOpen(true);
@@ -1923,14 +1956,33 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   className="w-56"
                 />
                 {isUniAdmin && (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => handleOpenAddDept()}
-                    leftIcon={<Plus className="w-3.5 h-3.5" />}
-                  >
-                    Add Department
-                  </Button>
+                  <>
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      disabled={filteredDepartments.length === 0 || isMutating || isBulkDeleting}
+                      onClick={() =>
+                        setBulkDeleteTarget({
+                          entity: 'departments',
+                          label: 'Departments',
+                          ids: filteredDepartments.map(d => d.id),
+                          description:
+                            'This will permanently remove all listed departments along with their linked academic programs and courses.'
+                        })
+                      }
+                      leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+                    >
+                      Delete All
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => handleOpenAddDept()}
+                      leftIcon={<Plus className="w-3.5 h-3.5" />}
+                    >
+                      Add Department
+                    </Button>
+                  </>
                 )}
               </div>
             }
@@ -2131,14 +2183,33 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   CSV Template
                 </Button>
                 {isUniAdmin && (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => handleOpenAddRoom()}
-                    leftIcon={<Plus className="w-3.5 h-3.5" />}
-                  >
-                    Add Classroom / Lab
-                  </Button>
+                  <>
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      disabled={filteredRooms.length === 0 || isMutating || isBulkDeleting}
+                      onClick={() =>
+                        setBulkDeleteTarget({
+                          entity: 'classrooms',
+                          label: 'Classrooms & Labs',
+                          ids: filteredRooms.map(r => r.id),
+                          description:
+                            'This will permanently remove all listed lecture classrooms and laboratories not tied to a published timetable.'
+                        })
+                      }
+                      leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+                    >
+                      Delete All
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => handleOpenAddRoom()}
+                      leftIcon={<Plus className="w-3.5 h-3.5" />}
+                    >
+                      Add Classroom / Lab
+                    </Button>
+                  </>
                 )}
               </div>
             }
@@ -2428,6 +2499,23 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   leftIcon={<Download className="w-3.5 h-3.5" />}
                 >
                   CSV Template
+                </Button>
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  disabled={filteredCourses.length === 0 || isMutating || isBulkDeleting}
+                  onClick={() =>
+                    setBulkDeleteTarget({
+                      entity: 'courses',
+                      label: 'Courses',
+                      ids: filteredCourses.map(c => c.id),
+                      description:
+                        'This will permanently remove all listed courses and their linked course section mappings.'
+                    })
+                  }
+                  leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+                >
+                  Delete All
                 </Button>
                 <Button
                   variant="primary"
@@ -2761,14 +2849,33 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
             title={`Instructors & Lab Engineers (${filteredInstructors.length})`}
             subtitle="Teaching load quotas, subject qualifications, and slot-level availability matrices."
             action={
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => handleOpenAddInstructor()}
-                leftIcon={<Plus className="w-3.5 h-3.5" />}
-              >
-                Add Instructor
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  disabled={filteredInstructors.length === 0 || isMutating || isBulkDeleting}
+                  onClick={() =>
+                    setBulkDeleteTarget({
+                      entity: 'instructors',
+                      label: 'Instructors & Lab Engineers',
+                      ids: filteredInstructors.map(i => i.id),
+                      description:
+                        'This will permanently remove all listed faculty and lab engineer profiles not assigned to a published timetable.'
+                    })
+                  }
+                  leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+                >
+                  Delete All
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => handleOpenAddInstructor()}
+                  leftIcon={<Plus className="w-3.5 h-3.5" />}
+                >
+                  Add Instructor
+                </Button>
+              </div>
             }
             footer={
               <div className="flex justify-between">
@@ -3118,14 +3225,33 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
             title={`Academic Fields & Degree Programs (${filteredPrograms.length})`}
             subtitle="Degree programs belonging to departments (e.g. SEECS → BS Computer Science)."
             action={
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => handleOpenAddProgram()}
-                leftIcon={<Plus className="w-3.5 h-3.5" />}
-              >
-                Add Field / Program
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  disabled={filteredPrograms.length === 0 || isMutating || isBulkDeleting}
+                  onClick={() =>
+                    setBulkDeleteTarget({
+                      entity: 'programs',
+                      label: 'Fields & Degree Programs',
+                      ids: filteredPrograms.map(p => p.id),
+                      description:
+                        'This will permanently delete all listed academic fields/programs and their associated batch metadata.'
+                    })
+                  }
+                  leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+                >
+                  Delete All
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => handleOpenAddProgram()}
+                  leftIcon={<Plus className="w-3.5 h-3.5" />}
+                >
+                  Add Field / Program
+                </Button>
+              </div>
             }
             footer={
               <div className="flex justify-end">
@@ -3289,14 +3415,33 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
             title={`Academic Batches (${filteredAcademicBatches.length})`}
             subtitle="Distinct intake batches (e.g. 2K25, 2K24) organized by Department and Field / Program."
             action={
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => handleOpenAddAcademicBatch()}
-                leftIcon={<Plus className="w-3.5 h-3.5" />}
-              >
-                Add Batch
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  disabled={filteredAcademicBatches.length === 0 || isMutating || isBulkDeleting}
+                  onClick={() =>
+                    setBulkDeleteTarget({
+                      entity: 'academicBatches',
+                      label: 'Academic Batches',
+                      ids: filteredAcademicBatches.map(b => b.id),
+                      description:
+                        'Batches that still contain sections must have their sections deleted first before removal.'
+                    })
+                  }
+                  leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+                >
+                  Delete All
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => handleOpenAddAcademicBatch()}
+                  leftIcon={<Plus className="w-3.5 h-3.5" />}
+                >
+                  Add Batch
+                </Button>
+              </div>
             }
             footer={
               <div className="flex justify-between">
@@ -3516,14 +3661,33 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
             title={`Academic Sections (${filteredGroups.length})`}
             subtitle="Individual student sections linked to their parent Batch, Field / Program, and Department."
             action={
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => handleOpenAddGroup()}
-                leftIcon={<Plus className="w-3.5 h-3.5" />}
-              >
-                Add Section
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  disabled={filteredGroups.length === 0 || isMutating || isBulkDeleting}
+                  onClick={() =>
+                    setBulkDeleteTarget({
+                      entity: 'batches',
+                      label: 'Academic Sections',
+                      ids: filteredGroups.map(g => g.id),
+                      description:
+                        'This will permanently delete all listed student sections and any linked course section mappings.'
+                    })
+                  }
+                  leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+                >
+                  Delete All
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => handleOpenAddGroup()}
+                  leftIcon={<Plus className="w-3.5 h-3.5" />}
+                >
+                  Add Section
+                </Button>
+              </div>
             }
             footer={
               <div className="flex justify-between">
@@ -3933,41 +4097,60 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
             title={`Course Section Mappings (${filteredSections.length})`}
             subtitle="Bind courses, instructors, and degree cohorts into scheduled lecture and 3-hour lab blocks."
             action={
-              <Button
-                variant="secondary"
-                size="sm"
-                loading={isAutoGeneratingSections}
-                loadingText="Mapping Sections..."
-                disabled={isMutating || isAutoGeneratingSections}
-                onClick={async () => {
-                  if (isAutoGeneratingSections) return;
-                  const authUser = requireAuthUser();
-                  if (!authUser) return;
-                  const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
-                  setIsAutoGeneratingSections(true);
-                  try {
-                    const res = await autoGenerateSectionsBackend(authUser, {
-                      universityId: uniId,
-                      termId: activeTerm?.id
-                    });
-                    if (res.createdCount > 0) {
-                      await syncWorkspaceFromSupabase(authUser, uniId);
-                    }
-                    showToast(
-                      res.createdCount > 0
-                        ? `Auto-generated ${res.createdCount} curriculum sections in Supabase.`
-                        : 'All catalog courses already have active sections.'
-                    );
-                  } catch (err) {
-                    showError(err instanceof Error ? err.message : 'Unable to auto-generate sections.');
-                  } finally {
-                    setIsAutoGeneratingSections(false);
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  disabled={filteredSections.length === 0 || isMutating || isAutoGeneratingSections || isBulkDeleting}
+                  onClick={() =>
+                    setBulkDeleteTarget({
+                      entity: 'sections',
+                      label: 'Course Section Mappings',
+                      ids: filteredSections.map(s => s.id),
+                      description:
+                        'This will permanently delete all listed course section mappings not belonging to a published timetable.'
+                    })
                   }
-                }}
-                leftIcon={<Layers className="w-3.5 h-3.5" />}
-              >
-                Auto-Map Missing Sections
-              </Button>
+                  leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+                >
+                  Delete All
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={isAutoGeneratingSections}
+                  loadingText="Mapping Sections..."
+                  disabled={isMutating || isAutoGeneratingSections}
+                  onClick={async () => {
+                    if (isAutoGeneratingSections) return;
+                    const authUser = requireAuthUser();
+                    if (!authUser) return;
+                    const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
+                    setIsAutoGeneratingSections(true);
+                    try {
+                      const res = await autoGenerateSectionsBackend(authUser, {
+                        universityId: uniId,
+                        termId: activeTerm?.id
+                      });
+                      if (res.createdCount > 0) {
+                        await syncWorkspaceFromSupabase(authUser, uniId);
+                      }
+                      showToast(
+                        res.createdCount > 0
+                          ? `Auto-generated ${res.createdCount} curriculum sections in Supabase.`
+                          : 'All catalog courses already have active sections.'
+                      );
+                    } catch (err) {
+                      showError(err instanceof Error ? err.message : 'Unable to auto-generate sections.');
+                    } finally {
+                      setIsAutoGeneratingSections(false);
+                    }
+                  }}
+                  leftIcon={<Layers className="w-3.5 h-3.5" />}
+                >
+                  Auto-Map Missing Sections
+                </Button>
+              </div>
             }
             footer={
               <div className="flex justify-between">
@@ -5829,6 +6012,53 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 </table>
               </div>
             </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* =========================================================
+          BULK DELETE CONFIRMATION MODAL
+         ========================================================= */}
+      <Modal
+        open={Boolean(bulkDeleteTarget)}
+        onClose={() => {
+          if (!isBulkDeleting) setBulkDeleteTarget(null);
+        }}
+        title={bulkDeleteTarget ? `Delete All ${bulkDeleteTarget.ids.length} ${bulkDeleteTarget.label}?` : 'Confirm Bulk Delete'}
+        subtitle="Permanent catalog action with published-timetable safeguard"
+        size="sm"
+        footer={
+          <div className="flex items-center justify-end gap-2.5 w-full">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={isBulkDeleting}
+              onClick={() => setBulkDeleteTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              fillStyle="filled"
+              size="sm"
+              loading={isBulkDeleting}
+              loadingText="Deleting..."
+              leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+              onClick={handleConfirmBulkDelete}
+            >
+              Delete All ({bulkDeleteTarget?.ids.length || 0})
+            </Button>
+          </div>
+        }
+      >
+        {bulkDeleteTarget && (
+          <div className="space-y-3">
+            <Alert variant="error" title="Irreversible Deletion">
+              {bulkDeleteTarget.description}
+            </Alert>
+            <p className="text-xs text-[#062b42]/75 leading-relaxed">
+              <strong>{bulkDeleteTarget.ids.length}</strong> record(s) matching the current tab view will be removed from Supabase. Items referenced by an active published timetable will be blocked to protect live schedules.
+            </p>
           </div>
         )}
       </Modal>

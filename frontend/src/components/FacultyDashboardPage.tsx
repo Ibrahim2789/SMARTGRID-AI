@@ -151,7 +151,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
     matchedInstructor?.preferCompactSchedule ?? true
   );
   const [maxWeeklyHours, setMaxWeeklyHours] = useState<number>(
-    matchedInstructor?.maxWeeklyHours || 16
+    matchedInstructor?.maxWeeklyHours || 30
   );
   const [maxDailyClasses, setMaxDailyClasses] = useState<number>(
     matchedInstructor?.maxDailyClasses || 3
@@ -238,7 +238,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
     setPreferredStartTime(matchedInstructor.preferredStartTime || '09:00');
     setPreferredEndTime(matchedInstructor.preferredEndTime || '17:00');
     setPreferCompactSchedule(matchedInstructor.preferCompactSchedule ?? true);
-    setMaxWeeklyHours(matchedInstructor.maxWeeklyHours || 16);
+    setMaxWeeklyHours(matchedInstructor.maxWeeklyHours || 30);
     setMaxDailyClasses(matchedInstructor.maxDailyClasses || 3);
     setMaxConsecutiveHours(matchedInstructor.maxConsecutiveHours || 3);
     setNotes(matchedInstructor.notes || '');

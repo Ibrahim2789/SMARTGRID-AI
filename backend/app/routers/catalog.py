@@ -26,6 +26,7 @@ from app.deps import (
     resolve_batch_department_id,
     resolve_matching_batches_for_course,
     resolve_program_for_batch,
+    safe_delete_optional,
     safe_json_loads,
     safe_select_optional,
     sanitize_building_id,
@@ -1980,7 +1981,7 @@ async def create_instructor(request: Request) -> Dict[str, Any]:
                 "sub_department": str(body.get("subDepartment") or "") or None,
                 "qualified_course_ids": qual_ids,
                 "specializations": specializations,
-                "max_weekly_hours": int(body.get("maxWeeklyHours") or 15),
+                "max_weekly_hours": int(body.get("maxWeeklyHours") or 30),
                 "max_daily_classes": int(body.get("maxConsecutiveHours") or body.get("maxDailyClasses") or body.get("maxLecturesPerDay") or 3),
                 "created_at": now_iso(),
             },
@@ -2927,3 +2928,359 @@ def list_students(request: Request) -> Dict[str, Any]:
         raise_supabase_http_error(err)
 
     return {"students": enriched}
+
+
+_BULK_CATALOG_ENTITIES = {
+    "departments",
+    "classrooms",
+    "courses",
+    "instructors",
+    "programs",
+    "academicBatches",
+    "batches",
+    "sections",
+}
+
+
+def _chunked_ids(items: List[str], size: int = 80) -> List[List[str]]:
+    return [items[i : i + size] for i in range(0, len(items), size)]
+
+
+@router.post("/api/catalog/bulk-delete")
+async def bulk_delete_catalog(request: Request) -> Dict[str, Any]:
+    body = await parse_json_body(request)
+    entity = str(body.get("entity") or "").strip()
+    if entity not in _BULK_CATALOG_ENTITIES:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": f"Unsupported bulk-delete catalog entity '{entity}'."},
+        )
+
+    allowed_roles = (
+        CATALOG_MANAGER_ROLES
+        if entity in ("departments", "classrooms")
+        else DEPARTMENT_SCOPED_MANAGER_ROLES
+    )
+    auth_user = require_auth_user(request, allowed_roles=allowed_roles)
+    uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
+
+    raw_ids = body.get("ids")
+    has_explicit_ids = isinstance(raw_ids, list)
+    requested_ids: List[str] = []
+    if has_explicit_ids:
+        seen_req = set()
+        for raw in raw_ids:
+            sid = str(raw or "").strip()
+            if sid and sid not in seen_req:
+                seen_req.add(sid)
+                requested_ids.append(sid)
+        if not requested_ids:
+            return {"message": "Nothing to delete.", "entity": entity, "deletedIds": [], "deletedCount": 0}
+    requested_set = set(requested_ids)
+
+    is_dept_scoped = is_department_admin(auth_user)
+    auth_depts = set(get_authorized_department_ids(auth_user)) if is_dept_scoped else set()
+    if is_dept_scoped and not auth_depts:
+        raise HTTPException(status_code=403, detail={"error": "No authorized department assigned."})
+
+    client = require_supabase_client()
+    deleted_ids: List[str] = []
+
+    try:
+        if entity == "departments":
+            rows = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
+            targets = [r for r in rows if r.get("id") and (not has_explicit_ids or str(r["id"]) in requested_set)]
+            if not targets:
+                return {"message": "No matching departments to delete.", "entity": entity, "deletedIds": [], "deletedCount": 0}
+            target_ids = [str(r["id"]) for r in targets]
+            target_set = set(target_ids)
+            _, pub_entries = _load_published_timetable_entries(client, uni_id)
+            if any(str(e.get("department_id") or "") in target_set for e in pub_entries):
+                raise HTTPException(
+                    status_code=409,
+                    detail={"error": "Cannot delete departments that have classes in an active published timetable."},
+                )
+            for chunk in _chunked_ids(target_ids):
+                client.delete("departments", {"institution_id": f"eq.{uni_id}", "id": f"in.({','.join(chunk)})"})
+            deleted_ids = target_ids
+
+        elif entity == "classrooms":
+            fetched = run_parallel(
+                {
+                    "classrooms": lambda: client.select("classrooms", filters={"institution_id": f"eq.{uni_id}"}, select="id,code"),
+                    "laboratories": lambda: client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}, select="id,code"),
+                }
+            )
+            cls_targets = [r for r in fetched["classrooms"] if r.get("id") and (not has_explicit_ids or str(r["id"]) in requested_set)]
+            lab_targets = [r for r in fetched["laboratories"] if r.get("id") and (not has_explicit_ids or str(r["id"]) in requested_set)]
+            target_ids = [str(r["id"]) for r in cls_targets] + [str(r["id"]) for r in lab_targets]
+            if not target_ids:
+                return {"message": "No matching classrooms or labs to delete.", "entity": entity, "deletedIds": [], "deletedCount": 0}
+            target_set = set(target_ids)
+            _, pub_entries = _load_published_timetable_entries(client, uni_id)
+            if any(
+                str(e.get("classroom_id") or "") in target_set
+                or str(e.get("laboratory_id") or "") in target_set
+                or str(e.get("room_id") or "") in target_set
+                for e in pub_entries
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail={"error": "Cannot delete rooms assigned to an active published timetable."},
+                )
+            for chunk in _chunked_ids(target_ids):
+                safe_delete_optional(client, "room_equipment_capacities", {"institution_id": f"eq.{uni_id}", "room_id": f"in.({','.join(chunk)})"})
+            for chunk in _chunked_ids([str(r["id"]) for r in cls_targets]):
+                client.delete("classrooms", {"institution_id": f"eq.{uni_id}", "id": f"in.({','.join(chunk)})"})
+            for chunk in _chunked_ids([str(r["id"]) for r in lab_targets]):
+                client.delete("laboratories", {"institution_id": f"eq.{uni_id}", "id": f"in.({','.join(chunk)})"})
+            deleted_ids = target_ids
+
+        elif entity == "courses":
+            rows = client.select("courses", filters={"institution_id": f"eq.{uni_id}"})
+            targets = [r for r in rows if r.get("id") and (not has_explicit_ids or str(r["id"]) in requested_set)]
+            if is_dept_scoped:
+                if has_explicit_ids:
+                    for r in targets:
+                        assert_department_access(auth_user, r.get("department_id"), "courses")
+                else:
+                    targets = [r for r in targets if str(r.get("department_id") or "") in auth_depts]
+            if not targets:
+                return {"message": "No matching courses to delete.", "entity": entity, "deletedIds": [], "deletedCount": 0}
+            target_ids = [str(r["id"]) for r in targets]
+            target_set = set(target_ids)
+            target_codes = {str(r.get("code") or "").strip().upper() for r in targets if r.get("code")}
+            _, pub_entries = _load_published_timetable_entries(client, uni_id)
+            if pub_entries:
+                all_sessions = client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"}, select="id,course_id")
+                target_cs_ids = {str(s["id"]) for s in all_sessions if s.get("id") and str(s.get("course_id") or "") in target_set}
+                if any(
+                    str(e.get("course_session_id") or "") in target_cs_ids
+                    or (str(e.get("course_code") or "").strip().upper() in target_codes)
+                    for e in pub_entries
+                ):
+                    raise HTTPException(
+                        status_code=409,
+                        detail={"error": "Cannot delete courses scheduled in an active published timetable."},
+                    )
+            for chunk in _chunked_ids(target_ids):
+                client.delete("courses", {"institution_id": f"eq.{uni_id}", "id": f"in.({','.join(chunk)})"})
+            deleted_ids = target_ids
+
+        elif entity == "instructors":
+            rows = client.select("instructors", filters={"institution_id": f"eq.{uni_id}"})
+            targets = [r for r in rows if r.get("id") and (not has_explicit_ids or str(r["id"]) in requested_set)]
+            if is_dept_scoped:
+                if has_explicit_ids:
+                    for r in targets:
+                        assert_department_access(auth_user, r.get("department_id"), "instructors")
+                else:
+                    targets = [r for r in targets if str(r.get("department_id") or "") in auth_depts]
+            if not targets:
+                return {"message": "No matching instructors to delete.", "entity": entity, "deletedIds": [], "deletedCount": 0}
+            target_ids = [str(r["id"]) for r in targets]
+            target_set = set(target_ids)
+            _, pub_entries = _load_published_timetable_entries(client, uni_id)
+            if any(
+                str(e.get("instructor_id") or "") in target_set
+                or str(e.get("lab_engineer_id") or "") in target_set
+                for e in pub_entries
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail={"error": "Cannot delete instructors assigned to classes in an active published timetable."},
+                )
+            for chunk in _chunked_ids(target_ids):
+                client.delete("instructors", {"institution_id": f"eq.{uni_id}", "id": f"in.({','.join(chunk)})"})
+            deleted_ids = target_ids
+
+        elif entity == "programs":
+            rows = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
+            targets = [r for r in rows if r.get("id") and (not has_explicit_ids or str(r["id"]) in requested_set)]
+            if is_dept_scoped:
+                if has_explicit_ids:
+                    for r in targets:
+                        assert_department_access(auth_user, r.get("department_id"), "academic programs")
+                else:
+                    targets = [r for r in targets if str(r.get("department_id") or "") in auth_depts]
+            if not targets:
+                return {"message": "No matching academic programs to delete.", "entity": entity, "deletedIds": [], "deletedCount": 0}
+            target_ids = [str(r["id"]) for r in targets]
+            target_set = set(target_ids)
+            _, pub_entries = _load_published_timetable_entries(client, uni_id)
+            if pub_entries:
+                prog_batches = client.select("batches", filters={"institution_id": f"eq.{uni_id}"}, select="id,program_id")
+                prog_batch_ids = {str(b["id"]) for b in prog_batches if b.get("id") and str(b.get("program_id") or "") in target_set}
+                if any(str(e.get("batch_id") or "") in prog_batch_ids for e in pub_entries):
+                    raise HTTPException(
+                        status_code=409,
+                        detail={"error": "Cannot delete academic programs whose cohorts appear in an active published timetable."},
+                    )
+            for chunk in _chunked_ids(target_ids):
+                client.delete("academic_programs", {"institution_id": f"eq.{uni_id}", "id": f"in.({','.join(chunk)})"})
+            deleted_ids = target_ids
+
+        elif entity == "academicBatches":
+            fetched = run_parallel(
+                {
+                    "db_ab": lambda: safe_select_optional(client, "academic_batches", filters={"institution_id": f"eq.{uni_id}"}),
+                    "sections": lambda: client.select("batches", filters={"institution_id": f"eq.{uni_id}"}),
+                    "depts": lambda: client.select("departments", filters={"institution_id": f"eq.{uni_id}"}),
+                    "progs": lambda: client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"}),
+                }
+            )
+            meta = get_institution_meta(client, uni_id)
+            meta_batches = meta.get("academicBatches") if isinstance(meta.get("academicBatches"), list) else []
+            by_id: Dict[str, Dict[str, Any]] = {}
+            for r in fetched["db_ab"]:
+                if r.get("id"):
+                    by_id[str(r["id"])] = r
+            for mb in meta_batches:
+                if isinstance(mb, dict) and mb.get("id"):
+                    by_id.setdefault(str(mb["id"]), mb)
+            for b in fetched["sections"]:
+                r_dept = resolve_batch_department_id(b, fetched["depts"], fetched["progs"])
+                r_prog = resolve_program_for_batch(b, fetched["progs"], r_dept)
+                pid = str(b.get("program_id") or (r_prog or {}).get("id") or "")
+                bcode = str(b.get("batch_code") or (str(b.get("code") or "").split("-")[0]) or "").strip().upper()
+                syn_id = str(b.get("academic_batch_id") or "") or _deterministic_batch_slug(pid or r_dept or "gen", bcode)
+                if syn_id not in by_id:
+                    by_id[syn_id] = {"id": syn_id, "department_id": r_dept, "program_id": pid, "batch_code": bcode}
+
+            targets = [rec for rid, rec in by_id.items() if not has_explicit_ids or rid in requested_set]
+            if is_dept_scoped:
+                if has_explicit_ids:
+                    for rec in targets:
+                        assert_department_access(auth_user, rec.get("department_id") or rec.get("departmentId"), "academic batches")
+                else:
+                    targets = [rec for rec in targets if str(rec.get("department_id") or rec.get("departmentId") or "") in auth_depts]
+            if not targets:
+                return {"message": "No matching batches to delete.", "entity": entity, "deletedIds": [], "deletedCount": 0}
+
+            target_ids = [str(rec["id"]) for rec in targets]
+            target_set = set(target_ids)
+            for rec in targets:
+                rid = str(rec["id"])
+                prog_id = str(rec.get("program_id") or rec.get("programId") or "")
+                b_code = str(rec.get("batch_code") or rec.get("batchCode") or "").strip().upper()
+                has_child = any(
+                    str(b.get("academic_batch_id") or "") == rid
+                    or (
+                        b_code
+                        and str(b.get("batch_code") or (str(b.get("code") or "").split("-")[0]) or "").strip().upper() == b_code
+                        and (not prog_id or str(b.get("program_id") or "") == prog_id)
+                    )
+                    for b in fetched["sections"]
+                )
+                if has_child:
+                    raise HTTPException(
+                        status_code=409,
+                        detail={"error": f"Cannot delete batch '{b_code or rid}' while sections still belong to it. Delete sections first."},
+                    )
+
+            if _has_academic_batches_table(client):
+                for chunk in _chunked_ids(target_ids):
+                    safe_delete_optional(client, "academic_batches", {"institution_id": f"eq.{uni_id}", "id": f"in.({','.join(chunk)})"})
+
+            def _del_meta_bulk(m: Dict[str, Any]) -> Dict[str, Any]:
+                cur = list(m.get("academicBatches") or []) if isinstance(m.get("academicBatches"), list) else []
+                m["academicBatches"] = [x for x in cur if isinstance(x, dict) and str(x.get("id") or "") not in target_set]
+                return m
+
+            update_institution_meta(client, uni_id, _del_meta_bulk)
+            deleted_ids = target_ids
+
+        elif entity == "batches":
+            fetched = run_parallel(
+                {
+                    "rows": lambda: client.select("batches", filters={"institution_id": f"eq.{uni_id}"}),
+                    "depts": lambda: client.select("departments", filters={"institution_id": f"eq.{uni_id}"}),
+                    "progs": lambda: client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"}),
+                }
+            )
+            targets = [r for r in fetched["rows"] if r.get("id") and (not has_explicit_ids or str(r["id"]) in requested_set)]
+            if is_dept_scoped:
+                if has_explicit_ids:
+                    for r in targets:
+                        assert_department_access(
+                            auth_user,
+                            resolve_batch_department_id(r, fetched["depts"], fetched["progs"]),
+                            "batches and cohorts",
+                        )
+                else:
+                    targets = [
+                        r
+                        for r in targets
+                        if resolve_batch_department_id(r, fetched["depts"], fetched["progs"]) in auth_depts
+                    ]
+            if not targets:
+                return {"message": "No matching sections to delete.", "entity": entity, "deletedIds": [], "deletedCount": 0}
+            target_ids = [str(r["id"]) for r in targets]
+            target_set = set(target_ids)
+            _, pub_entries = _load_published_timetable_entries(client, uni_id)
+            if any(str(e.get("batch_id") or "") in target_set for e in pub_entries):
+                raise HTTPException(
+                    status_code=409,
+                    detail={"error": "Cannot delete academic sections that have classes in an active published timetable."},
+                )
+            for chunk in _chunked_ids(target_ids):
+                client.delete("batches", {"institution_id": f"eq.{uni_id}", "id": f"in.({','.join(chunk)})"})
+            deleted_ids = target_ids
+
+        elif entity == "sections":
+            fetched = run_parallel(
+                {
+                    "rows": lambda: client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"}),
+                    "courses": lambda: client.select("courses", filters={"institution_id": f"eq.{uni_id}"}, select="id,department_id"),
+                }
+            )
+            course_dept = {str(c["id"]): str(c.get("department_id") or "") for c in fetched["courses"] if c.get("id")}
+            targets = [r for r in fetched["rows"] if r.get("id") and (not has_explicit_ids or str(r["id"]) in requested_set)]
+            if is_dept_scoped:
+                if has_explicit_ids:
+                    for r in targets:
+                        assert_department_access(
+                            auth_user,
+                            course_dept.get(str(r.get("course_id") or "")),
+                            "course sections",
+                        )
+                else:
+                    targets = [
+                        r
+                        for r in targets
+                        if course_dept.get(str(r.get("course_id") or ""), "") in auth_depts
+                    ]
+            if not targets:
+                return {"message": "No matching course section mappings to delete.", "entity": entity, "deletedIds": [], "deletedCount": 0}
+            target_ids = [str(r["id"]) for r in targets]
+            target_set = set(target_ids)
+            _, pub_entries = _load_published_timetable_entries(client, uni_id)
+            if any(str(e.get("course_session_id") or "") in target_set for e in pub_entries):
+                raise HTTPException(
+                    status_code=409,
+                    detail={"error": "Cannot delete course section mappings belonging to an active published timetable."},
+                )
+            for chunk in _chunked_ids(target_ids):
+                client.delete("course_sessions", {"institution_id": f"eq.{uni_id}", "id": f"in.({','.join(chunk)})"})
+            deleted_ids = target_ids
+
+        invalidate_onboarding_cache(uni_id)
+        write_audit_log(
+            client,
+            uni_id,
+            auth_user,
+            "delete",
+            entity,
+            "bulk",
+            f"Bulk deleted {len(deleted_ids)} {entity} record(s).",
+        )
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    return {
+        "message": f"Deleted {len(deleted_ids)} record(s).",
+        "entity": entity,
+        "deletedIds": deleted_ids,
+        "deletedCount": len(deleted_ids),
+    }
+

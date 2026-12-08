@@ -396,7 +396,7 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
                 "name": ins["name"],
                 "email": ins.get("email") or "",
                 "title": ins.get("designation") or "Assistant Professor",
-                "maxWeeklyHours": int(pref.get("max_weekly_hours") or ins.get("max_weekly_hours") or 18),
+                "maxWeeklyHours": int(pref.get("max_weekly_hours") or ins.get("max_weekly_hours") or 30),
                 "maxConsecutiveHours": int(pref.get("avoid_back_to_back_more_than") or ins.get("max_daily_classes") or 3),
                 "maxDailyClasses": int(ins.get("max_daily_classes") or 3),
                 "preferredDays": pref.get("preferred_days") or ["Mon", "Tue", "Wed", "Thu", "Fri"],
@@ -1521,7 +1521,7 @@ async def save_onboarding_step(id: str, request: Request) -> Dict[str, Any]:
                     "department_id": d_id,
                     "designation": str(item.get("designation") or ("Lab Engineer" if role_str == "lab_engineer" else "Faculty Member")),
                     "staff_role": role_str if role_str in ("faculty", "lab_engineer") else "faculty",
-                    "max_weekly_hours": int(item.get("maxWeeklyHours") or 16),
+                    "max_weekly_hours": int(item.get("maxWeeklyHours") or 30),
                     "max_daily_classes": int(item.get("maxDailyClasses") or 4),
                     "is_active": True,
                 }

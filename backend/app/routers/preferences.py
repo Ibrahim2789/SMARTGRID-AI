@@ -499,7 +499,7 @@ def get_instructor_preferences(request: Request) -> Dict[str, Any]:
                 "preferred_end_time": (r.get("preferred_end_time") if r else None) or "17:00",
                 "avoid_back_to_back_more_than": (r.get("avoid_back_to_back_more_than") if r else None) or 2,
                 "max_consecutive_hours": (r.get("avoid_back_to_back_more_than") if r else None) or 2,
-                "max_weekly_hours": (r.get("max_weekly_hours") if r else None) or ins.get("max_weekly_hours") or 14,
+                "max_weekly_hours": (r.get("max_weekly_hours") if r else None) or ins.get("max_weekly_hours") or 30,
                 "max_daily_classes": ins.get("max_daily_classes") or 3,
                 "prefer_compact_schedule": bool(r.get("prefer_compact_schedule", True)) if r else True,
                 "notes": (r.get("notes") if r else "") or "",
@@ -582,7 +582,7 @@ async def save_instructor_preference(request: Request) -> Dict[str, Any]:
                     )
             else:
                 new_inst_id = f"inst-fac-{uuid.uuid4().hex[:8]}"
-                init_weekly = int(body.get("maxWeeklyHours") or 14)
+                init_weekly = int(body.get("maxWeeklyHours") or 30)
                 if init_weekly < 1 or init_weekly > 45:
                     raise HTTPException(status_code=400, detail={"error": "maxWeeklyHours must be between 1 and 45."})
                 inserted_inst = client.insert(
@@ -609,7 +609,7 @@ async def save_instructor_preference(request: Request) -> Dict[str, Any]:
             )
 
         instructor_id = inst_row["id"]
-        max_weekly = int(body.get("maxWeeklyHours") if body.get("maxWeeklyHours") not in (None, "") else (inst_row.get("max_weekly_hours") or 14))
+        max_weekly = int(body.get("maxWeeklyHours") if body.get("maxWeeklyHours") not in (None, "") else (inst_row.get("max_weekly_hours") or 30))
         if max_weekly < 1 or max_weekly > 45:
             raise HTTPException(status_code=400, detail={"error": "maxWeeklyHours must be between 1 and 45."})
 

@@ -1551,6 +1551,68 @@ export const institutionalStore = {
     notifyListeners();
   },
 
+  bulkRemoveCatalogEntities(
+    entity:
+      | 'departments'
+      | 'classrooms'
+      | 'courses'
+      | 'instructors'
+      | 'programs'
+      | 'academicBatches'
+      | 'batches'
+      | 'sections',
+    ids: string[]
+  ) {
+    if (!ids.length) return;
+    const idSet = new Set(ids);
+    if (entity === 'departments') {
+      currentStore = {
+        ...currentStore,
+        departments: currentStore.departments.filter(d => !idSet.has(d.id))
+      };
+    } else if (entity === 'classrooms') {
+      currentStore = {
+        ...currentStore,
+        rooms: currentStore.rooms.filter(r => !idSet.has(r.id))
+      };
+    } else if (entity === 'courses') {
+      currentStore = {
+        ...currentStore,
+        courses: currentStore.courses.filter(c => !idSet.has(c.id)),
+        sections: currentStore.sections.filter(s => !idSet.has(s.courseId))
+      };
+    } else if (entity === 'instructors') {
+      currentStore = {
+        ...currentStore,
+        instructors: currentStore.instructors.filter(i => !idSet.has(i.id))
+      };
+    } else if (entity === 'programs') {
+      currentStore = {
+        ...currentStore,
+        programs: currentStore.programs.filter(p => !idSet.has(p.id)),
+        academicBatches: (currentStore.academicBatches || []).filter(b => !idSet.has(b.programId))
+      };
+    } else if (entity === 'academicBatches') {
+      currentStore = {
+        ...currentStore,
+        academicBatches: (currentStore.academicBatches || []).filter(b => !idSet.has(b.id))
+      };
+    } else if (entity === 'batches') {
+      currentStore = {
+        ...currentStore,
+        studentGroups: currentStore.studentGroups.filter(g => !idSet.has(g.id)),
+        sections: currentStore.sections.filter(s => !idSet.has(s.studentGroupId))
+      };
+    } else if (entity === 'sections') {
+      currentStore = {
+        ...currentStore,
+        sections: currentStore.sections.filter(s => !idSet.has(s.id))
+      };
+    }
+    this.addAuditLog('delete', entity, 'bulk', `Bulk removed ${ids.length} ${entity} record(s).`);
+    notifyListeners();
+  },
+
   recordImportHistory(entry: Omit<LocalImportHistoryRecord, 'id' | 'institutionId' | 'createdAt'>): LocalImportHistoryRecord {
     const record: LocalImportHistoryRecord = {
       ...entry,
@@ -1942,7 +2004,7 @@ export const institutionalStore = {
             name,
             email,
             title: inst.title?.trim() || (inferredRole === 'lab_engineer' ? 'Lab Engineer' : 'Assistant Professor'),
-            maxWeeklyHours: Math.max(1, Number(inst.maxWeeklyHours) || (inferredRole === 'lab_engineer' ? 18 : 14)),
+            maxWeeklyHours: Math.max(1, Number(inst.maxWeeklyHours) || 30),
             maxConsecutiveHours: 3,
             preferredDays:
               currentStore.timeStructure.workingDays?.length > 0

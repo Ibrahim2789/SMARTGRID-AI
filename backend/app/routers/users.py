@@ -340,7 +340,7 @@ async def create_institution_user(request: Request) -> Dict[str, Any]:
                         "email": email,
                         "designation": "Faculty Member",
                         "staff_role": "faculty",
-                        "max_weekly_hours": 14,
+                        "max_weekly_hours": 30,
                         "max_daily_classes": 3,
                         "created_at": current_iso,
                     },

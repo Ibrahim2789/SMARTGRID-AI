@@ -686,7 +686,7 @@ def evaluate_timetable_fitness(
             by_day[g.day].append((g.start_min, g.end_min))
             total_hrs += s.duration_minutes / 60.0
 
-        max_weekly = float(inst.get("max_weekly_hours") or inst.get("maxWeeklyHours") or 18)
+        max_weekly = float(inst.get("max_weekly_hours") or inst.get("maxWeeklyHours") or 30)
         if total_hrs > max_weekly:
             ov = (total_hrs - max_weekly) * 8.0
             i_score -= ov

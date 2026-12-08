@@ -348,7 +348,7 @@ def compute_staff_workloads(
     staff_state: Dict[str, Dict[str, Any]] = {}
     for ins in instructors:
         d_obj = dept_by_id.get(ins.get("department_id") or "", {})
-        max_w = max(1, int(ins.get("max_weekly_hours") or 18))
+        max_w = max(1, int(ins.get("max_weekly_hours") or 30))
         staff_state[ins["id"]] = {
             "id": ins["id"],
             "staffCode": ins.get("staff_code") or ins["id"][-6:].upper(),
@@ -611,7 +611,7 @@ def validate_offering_assignment(
 
         # Weekly workload limit
         curr_w = float(w_info.get("currentWeeklyHours") or 0.0)
-        max_w = float(w_info.get("maxWeeklyHours") or staff.get("max_weekly_hours") or 18)
+        max_w = float(w_info.get("maxWeeklyHours") or staff.get("max_weekly_hours") or 30)
         if curr_w > max_w:
             payload = {
                 "code": "workload_exceeded",

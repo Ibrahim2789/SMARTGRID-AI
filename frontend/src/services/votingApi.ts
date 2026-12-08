@@ -3027,6 +3027,26 @@ export async function deleteSectionBackend(
   });
 }
 
+export type BulkCatalogEntity =
+  | 'departments'
+  | 'classrooms'
+  | 'courses'
+  | 'instructors'
+  | 'programs'
+  | 'academicBatches'
+  | 'batches'
+  | 'sections';
+
+export async function bulkDeleteCatalogBackend(
+  currentUser: AuthenticatedVotingUser,
+  payload: { universityId?: string; entity: BulkCatalogEntity; ids: string[] }
+): Promise<{ message: string; entity: BulkCatalogEntity; deletedIds: string[]; deletedCount: number }> {
+  return authorizedFetch('/api/catalog/bulk-delete', currentUser, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
 export async function autoGenerateSectionsBackend(
   currentUser: AuthenticatedVotingUser,
   payload?: { universityId?: string; termId?: string }

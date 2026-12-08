@@ -280,14 +280,14 @@ export const CATEGORY_SCHEMAS: Record<ImportCategory, CategorySchemaDef> = {
       { key: 'title', label: 'Academic Designation / Title', group: 'Instructors', required: false, type: 'string', sample: 'Associate Professor', synonyms: ['title', 'designation', 'rank', 'position', 'academic_rank'] },
       { key: 'staffRole', label: 'Staff Role (faculty/lab_engineer)', group: 'Instructors', required: false, type: 'enum', sample: 'faculty', synonyms: ['staff_role', 'role_type', 'role', 'instructor_role'] },
       { key: 'subDepartment', label: 'Sub-Department / Wing', group: 'Instructors', required: false, type: 'string', sample: 'Artificial Intelligence', synonyms: ['sub_department', 'subdepartment', 'track', 'wing', 'specialization'] },
-      { key: 'maxWeeklyHours', label: 'Max Weekly Hours', group: 'Instructors', required: false, type: 'int', sample: '14', synonyms: ['max_weekly_hours', 'weekly_hours', 'max_hours', 'workload_cap', 'weekly_cap'] },
+      { key: 'maxWeeklyHours', label: 'Max Weekly Hours', group: 'Instructors', required: false, type: 'int', sample: '30', synonyms: ['max_weekly_hours', 'weekly_hours', 'max_hours', 'workload_cap', 'weekly_cap'] },
       { key: 'maxDailyClasses', label: 'Max Daily Classes', group: 'Instructors', required: false, type: 'int', sample: '3', synonyms: ['max_daily_classes', 'max_lectures_per_day', 'daily_cap', 'max_daily'] },
       { key: 'qualifiedCourses', label: 'Qualified Course Codes', group: 'Instructors', required: false, type: 'list', sample: 'CS-101; CS-201', synonyms: ['qualified_courses', 'eligible_courses', 'subjects', 'can_teach', 'specializations'] }
     ],
     templateHeaders: ['name', 'email', 'department_code', 'title', 'staff_role', 'sub_department', 'max_weekly_hours', 'max_daily_classes', 'qualified_courses'],
     templateRows: [
-      ['Dr. Sarah Chen', '', 'CS', 'Associate Professor', 'faculty', 'Artificial Intelligence', '14', '3', ''],
-      ['Engr. Bilal Tariq', 'bilal.tariq@university.edu', 'CS', 'Senior Lab Engineer', 'lab_engineer', 'Systems', '18', '4', '']
+      ['Dr. Sarah Chen', '', 'CS', 'Associate Professor', 'faculty', 'Artificial Intelligence', '30', '3', ''],
+      ['Engr. Bilal Tariq', 'bilal.tariq@university.edu', 'CS', 'Senior Lab Engineer', 'lab_engineer', 'Systems', '30', '4', '']
     ]
   },
   courses: {
@@ -437,7 +437,7 @@ export const CATEGORY_SCHEMAS: Record<ImportCategory, CategorySchemaDef> = {
       { key: 'instructorTitle', label: 'Instructor Designation / Title', group: 'Instructors', required: false, type: 'string', sample: 'Associate Professor', synonyms: ['instructor_title', 'designation', 'rank', 'position', 'academic_rank'] },
       { key: 'staffRole', label: 'Staff Role (faculty/lab_engineer)', group: 'Instructors', required: false, type: 'enum', sample: 'faculty', synonyms: ['staff_role', 'role_type', 'instructor_role'] },
       { key: 'instructorSubDepartment', label: 'Instructor Sub-Department / Wing', group: 'Instructors', required: false, type: 'string', sample: 'Artificial Intelligence', synonyms: ['instructor_sub_department', 'instructor_subdepartment', 'wing'] },
-      { key: 'maxWeeklyHours', label: 'Max Weekly Hours', group: 'Instructors', required: false, type: 'int', sample: '14', synonyms: ['max_weekly_hours', 'weekly_hours', 'max_hours', 'workload_cap', 'weekly_cap'] },
+      { key: 'maxWeeklyHours', label: 'Max Weekly Hours', group: 'Instructors', required: false, type: 'int', sample: '30', synonyms: ['max_weekly_hours', 'weekly_hours', 'max_hours', 'workload_cap', 'weekly_cap'] },
       { key: 'maxDailyClasses', label: 'Max Daily Classes', group: 'Instructors', required: false, type: 'int', sample: '3', synonyms: ['max_daily_classes', 'max_lectures_per_day', 'daily_cap', 'max_daily'] },
       { key: 'qualifiedCourses', label: 'Qualified Course Codes', group: 'Instructors', required: false, type: 'list', sample: 'CS-101; CS-201', synonyms: ['qualified_courses', 'eligible_courses', 'subjects', 'can_teach', 'specializations'] },
 
