@@ -55,7 +55,6 @@ import {
   Card,
   Checkbox,
   EmptyState,
-  IconButton,
   Modal,
   PageHeader,
   Pagination,
@@ -68,28 +67,20 @@ import {
   fetchInstitutionWorkspace,
   createDepartmentBackend,
   updateDepartmentBackend,
-  deleteDepartmentBackend,
   createProgramBackend,
   updateProgramBackend,
-  deleteProgramBackend,
   createAcademicBatchBackend,
   updateAcademicBatchBackend,
-  deleteAcademicBatchBackend,
   createClassroomBackend,
   updateClassroomBackend,
-  deleteClassroomBackend,
   createCourseBackend,
   updateCourseBackend,
-  deleteCourseBackend,
   createInstructorBackend,
   updateInstructorBackend,
   updateInstructorAvailabilityBackend,
-  deleteInstructorBackend,
   createBatchCatalogBackend,
   updateBatchBackend,
-  deleteBatchBackend,
   createSectionBackend,
-  deleteSectionBackend,
   autoGenerateSectionsBackend,
   bulkDeleteCatalogBackend,
   BulkCatalogEntity,
@@ -134,6 +125,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     onStepChange?.(cleanIdx);
     setSideDrawerOpen(false);
     setExpandedRowId(null);
+    setSelectedRowIds([]);
   };
 
   const [sideDrawerOpen, setSideDrawerOpen] = useState(false);
@@ -333,15 +325,90 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
   const [isMutating, setIsMutating] = useState(false);
   const [isAutoGeneratingSections, setIsAutoGeneratingSections] = useState(false);
   const [isAddingSection, setIsAddingSection] = useState(false);
-  const [deletingEntityId, setDeletingEntityId] = useState<string | null>(null);
   const [isSavingAvailability, setIsSavingAvailability] = useState(false);
+  const [selectedRowIds, setSelectedRowIds] = useState<string[]>([]);
+  const selectedIdSet = useMemo(() => new Set(selectedRowIds), [selectedRowIds]);
   const [bulkDeleteTarget, setBulkDeleteTarget] = useState<{
+    mode: 'selected' | 'all';
     entity: BulkCatalogEntity;
     label: string;
     ids: string[];
     description: string;
   } | null>(null);
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
+
+  useEffect(() => {
+    setSelectedRowIds([]);
+  }, [store.institutionProfile?.id]);
+
+  const toggleRowSelection = (id: string) => {
+    setSelectedRowIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  };
+
+  const togglePageSelection = (pageIds: string[]) => {
+    if (pageIds.length === 0) return;
+    const allSelectedOnPage = pageIds.every(id => selectedIdSet.has(id));
+    if (allSelectedOnPage) {
+      const pageSet = new Set(pageIds);
+      setSelectedRowIds(prev => prev.filter(id => !pageSet.has(id)));
+    } else {
+      setSelectedRowIds(prev => Array.from(new Set([...prev, ...pageIds])));
+    }
+  };
+
+  const renderSelectionBar = (
+    entity: BulkCatalogEntity,
+    label: string,
+    allVisibleIds: string[],
+    description: string
+  ) => {
+    const validSelectedIds = allVisibleIds.filter(id => selectedIdSet.has(id));
+    if (validSelectedIds.length === 0) return null;
+    const allSelected = validSelectedIds.length === allVisibleIds.length;
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-[14px] bg-[#fff5f0] border border-[#ff4a22]/25 text-xs text-[#062b42]">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="font-semibold font-mono-tabular">
+            {validSelectedIds.length} of {allVisibleIds.length} {label.toLowerCase()} selected
+          </span>
+          {!allSelected && (
+            <button
+              type="button"
+              onClick={() => setSelectedRowIds(allVisibleIds)}
+              className="font-semibold text-[#ff4a22] hover:underline cursor-pointer"
+            >
+              Select all {allVisibleIds.length} rows
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setSelectedRowIds([])}
+            className="text-[#062b42]/65 hover:text-[#062b42] font-medium cursor-pointer"
+          >
+            Clear selection
+          </button>
+        </div>
+        <Button
+          variant="destructive"
+          fillStyle="filled"
+          size="xs"
+          disabled={isMutating || isBulkDeleting}
+          onClick={() =>
+            setBulkDeleteTarget({
+              mode: 'selected',
+              entity,
+              label,
+              ids: validSelectedIds,
+              description
+            })
+          }
+          leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+        >
+          Delete Selected ({validSelectedIds.length})
+        </Button>
+      </div>
+    );
+  };
 
   const handleConfirmBulkDelete = async () => {
     if (!bulkDeleteTarget || isBulkDeleting) return;
@@ -357,6 +424,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       });
       const removedIds = res.deletedIds?.length ? res.deletedIds : bulkDeleteTarget.ids;
       institutionalStore.bulkRemoveCatalogEntities(bulkDeleteTarget.entity, removedIds);
+      const removedSet = new Set(removedIds);
+      setSelectedRowIds(prev => prev.filter(id => !removedSet.has(id)));
       triggerBackgroundWorkspaceSync(authUser, uniId);
       showToast(`Deleted ${res.deletedCount ?? removedIds.length} ${bulkDeleteTarget.label.toLowerCase()}.`);
       setBulkDeleteTarget(null);
@@ -1963,6 +2032,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       disabled={filteredDepartments.length === 0 || isMutating || isBulkDeleting}
                       onClick={() =>
                         setBulkDeleteTarget({
+                          mode: 'all',
                           entity: 'departments',
                           label: 'Departments',
                           ids: filteredDepartments.map(d => d.id),
@@ -1972,7 +2042,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       }
                       leftIcon={<Trash2 className="w-3.5 h-3.5" />}
                     >
-                      Delete All
+                      Delete All Rows
                     </Button>
                     <Button
                       variant="primary"
@@ -2000,19 +2070,44 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
             }
           >
             <div className="space-y-6">
+              {isUniAdmin &&
+                renderSelectionBar(
+                  'departments',
+                  'Departments',
+                  filteredDepartments.map(d => d.id),
+                  'This will permanently remove the selected departments along with their linked academic programs and courses.'
+                )}
+
               {/* Compact Horizontal Table of Departments */}
               <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                        {isUniAdmin && (
+                          <th className="py-3 pl-4 pr-2 w-10">
+                            <Checkbox
+                              checked={
+                                filteredDepartments.length > 0 &&
+                                filteredDepartments.every(d => selectedIdSet.has(d.id))
+                              }
+                              indeterminate={
+                                filteredDepartments.some(d => selectedIdSet.has(d.id)) &&
+                                !filteredDepartments.every(d => selectedIdSet.has(d.id))
+                              }
+                              disabled={filteredDepartments.length === 0}
+                              onChange={() => togglePageSelection(filteredDepartments.map(d => d.id))}
+                              ariaLabel="Select all departments"
+                            />
+                          </th>
+                        )}
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] w-28">Code</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Department Name &amp; Teacher Sub-Departments</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] hidden md:table-cell">Academic School</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right font-mono-tabular">Courses</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right font-mono-tabular">Staff</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right font-mono-tabular">Sections</th>
-                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-28">Actions</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-24">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#062b42]/8">
@@ -2025,9 +2120,24 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         const groupCount = store.studentGroups.filter(
                           g => progIds.has(g.programId) || g.departmentCode === dept.code
                         ).length;
+                        const isSelected = selectedIdSet.has(dept.id);
 
                         return (
-                          <tr key={dept.id} className="hover:bg-[#fcf7f1] transition-colors">
+                          <tr
+                            key={dept.id}
+                            className={`transition-colors ${
+                              isSelected ? 'bg-[#fff5f0]/75' : 'hover:bg-[#fcf7f1]'
+                            }`}
+                          >
+                            {isUniAdmin && (
+                              <td className="py-3 pl-4 pr-2">
+                                <Checkbox
+                                  checked={isSelected}
+                                  onChange={() => toggleRowSelection(dept.id)}
+                                  ariaLabel={`Select department ${dept.code}`}
+                                />
+                              </td>
+                            )}
                             <td className="py-3 px-4">
                               <Badge tone="navy" className="font-mono-tabular font-bold">
                                 {dept.code}
@@ -2055,40 +2165,14 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                             </td>
                             <td className="py-3 px-4 text-right">
                               {isUniAdmin ? (
-                                <div className="inline-flex items-center justify-end gap-1.5">
-                                  <Button
-                                    variant="ghost"
-                                    size="xs"
-                                    onClick={() => handleOpenAddDept(dept)}
-                                    title="Edit department"
-                                  >
-                                    Edit
-                                  </Button>
-                                  <IconButton
-                                    aria-label={`Delete department ${dept.code}`}
-                                    variant="destructive"
-                                    size="sm"
-                                    loading={deletingEntityId === dept.id}
-                                    onClick={async () => {
-                                      if (deletingEntityId) return;
-                                      const authUser = requireAuthUser();
-                                      if (!authUser) return;
-                                      setDeletingEntityId(dept.id);
-                                      try {
-                                        await deleteDepartmentBackend(authUser, dept.id);
-                                        institutionalStore.deleteDepartment(dept.id);
-                                        triggerBackgroundWorkspaceSync(authUser);
-                                        showToast(`Deleted department ${dept.code} from Supabase.`);
-                                      } catch (err) {
-                                        showError(err instanceof Error ? err.message : 'Unable to delete department.');
-                                      } finally {
-                                        setDeletingEntityId(null);
-                                      }
-                                    }}
-                                    icon={<Trash2 className="w-3.5 h-3.5" />}
-                                    title="Delete department"
-                                  />
-                                </div>
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  onClick={() => handleOpenAddDept(dept)}
+                                  title="Edit department"
+                                >
+                                  Edit
+                                </Button>
                               ) : (
                                 <Badge tone="neutral">Read-only</Badge>
                               )}
@@ -2096,6 +2180,17 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                           </tr>
                         );
                       })}
+                      {filteredDepartments.length === 0 && (
+                        <tr>
+                          <td colSpan={isUniAdmin ? 8 : 7} className="p-6">
+                            <EmptyState
+                              icon={<Building2 className="w-5 h-5" />}
+                              title="No departments found"
+                              description="Add an academic department or adjust your search query."
+                            />
+                          </td>
+                        </tr>
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -2190,6 +2285,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       disabled={filteredRooms.length === 0 || isMutating || isBulkDeleting}
                       onClick={() =>
                         setBulkDeleteTarget({
+                          mode: 'all',
                           entity: 'classrooms',
                           label: 'Classrooms & Labs',
                           ids: filteredRooms.map(r => r.id),
@@ -2199,7 +2295,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       }
                       leftIcon={<Trash2 className="w-3.5 h-3.5" />}
                     >
-                      Delete All
+                      Delete All Rows
                     </Button>
                     <Button
                       variant="primary"
@@ -2235,6 +2331,14 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
             }
           >
             <div className="space-y-5">
+              {isUniAdmin &&
+                renderSelectionBar(
+                  'classrooms',
+                  'Classrooms & Labs',
+                  filteredRooms.map(r => r.id),
+                  'This will permanently remove the selected lecture classrooms and laboratories not tied to a published timetable.'
+                )}
+
               {/* Search & Compact Filters Bar */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <SearchInput
@@ -2286,11 +2390,30 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               </div>
 
               {/* Compact Horizontal Rooms & Labs Table */}
+              {(() => {
+                const roomPageItems = filteredRooms.slice((roomPage - 1) * PAGE_SIZE, roomPage * PAGE_SIZE);
+                const roomPageIds = roomPageItems.map(r => r.id);
+                const allRoomsOnPageSelected =
+                  roomPageIds.length > 0 && roomPageIds.every(id => selectedIdSet.has(id));
+                const someRoomsOnPageSelected =
+                  roomPageIds.some(id => selectedIdSet.has(id)) && !allRoomsOnPageSelected;
+                return (
               <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                        {isUniAdmin && (
+                          <th className="py-3 pl-4 pr-2 w-10">
+                            <Checkbox
+                              checked={allRoomsOnPageSelected}
+                              indeterminate={someRoomsOnPageSelected}
+                              disabled={roomPageIds.length === 0}
+                              onChange={() => togglePageSelection(roomPageIds)}
+                              ariaLabel="Select all rooms on this page"
+                            />
+                          </th>
+                        )}
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
                           <button
                             type="button"
@@ -2360,17 +2483,29 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#062b42]/8">
-                      {filteredRooms
-                        .slice((roomPage - 1) * PAGE_SIZE, roomPage * PAGE_SIZE)
-                        .map(room => {
+                      {roomPageItems.map(room => {
                           const assignedCount = store.sections.filter(
                             s => s.assignedSlot?.roomId === room.id
                           ).length;
                           const isExpanded = expandedRowId === room.id;
+                          const isSelected = selectedIdSet.has(room.id);
 
                           return (
                             <React.Fragment key={room.id}>
-                              <tr className="hover:bg-[#fcf7f1] transition-colors">
+                              <tr
+                                className={`transition-colors ${
+                                  isSelected ? 'bg-[#fff5f0]/75' : 'hover:bg-[#fcf7f1]'
+                                }`}
+                              >
+                                {isUniAdmin && (
+                                  <td className="py-3 pl-4 pr-2">
+                                    <Checkbox
+                                      checked={isSelected}
+                                      onChange={() => toggleRowSelection(room.id)}
+                                      ariaLabel={`Select room ${room.code}`}
+                                    />
+                                  </td>
+                                )}
                                 <td className="py-3 px-4 font-mono-tabular font-bold text-[#062b42]">
                                   {room.code}
                                 </td>
@@ -2416,46 +2551,20 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                       {isExpanded ? 'Hide' : 'Details'}
                                     </Button>
                                     {isUniAdmin && (
-                                      <>
-                                        <Button
-                                          variant="ghost"
-                                          size="xs"
-                                          onClick={() => handleOpenAddRoom(room)}
-                                        >
-                                          Edit
-                                        </Button>
-                                        <IconButton
-                                          aria-label={`Delete room ${room.code}`}
-                                          variant="destructive"
-                                          size="sm"
-                                          loading={deletingEntityId === room.id}
-                                          onClick={async () => {
-                                            if (deletingEntityId) return;
-                                            const authUser = requireAuthUser();
-                                            if (!authUser) return;
-                                            setDeletingEntityId(room.id);
-                                            try {
-                                              await deleteClassroomBackend(authUser, room.id);
-                                              institutionalStore.deleteRoom(room.id);
-                                              triggerBackgroundWorkspaceSync(authUser);
-                                              showToast(`Deleted room ${room.code} from Supabase.`);
-                                            } catch (err) {
-                                              showError(err instanceof Error ? err.message : 'Unable to delete room.');
-                                            } finally {
-                                              setDeletingEntityId(null);
-                                            }
-                                          }}
-                                          icon={<Trash2 className="w-3.5 h-3.5" />}
-                                          title="Delete room"
-                                        />
-                                      </>
+                                      <Button
+                                        variant="ghost"
+                                        size="xs"
+                                        onClick={() => handleOpenAddRoom(room)}
+                                      >
+                                        Edit
+                                      </Button>
                                     )}
                                   </div>
                                 </td>
                               </tr>
                               {isExpanded && (
                                 <tr className="bg-[#fcf7f1]">
-                                  <td colSpan={6} className="py-2.5 px-4 text-xs text-[#062b42]/75">
+                                  <td colSpan={isUniAdmin ? 7 : 6} className="py-2.5 px-4 text-xs text-[#062b42]/75">
                                     <span className="font-semibold text-[#062b42]">Equipment &amp; Specs:</span>{' '}
                                     {room.equipment.join(' · ') || 'Standard AV & Whiteboard'} · Accessible:{' '}
                                     {room.isAccessible ? 'Yes' : 'No'}
@@ -2467,7 +2576,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         })}
                       {filteredRooms.length === 0 && (
                         <tr>
-                          <td colSpan={6} className="p-6">
+                          <td colSpan={isUniAdmin ? 7 : 6} className="p-6">
                             <EmptyState
                               icon={<DoorOpen className="w-5 h-5" />}
                               title="No rooms match your filter"
@@ -2481,6 +2590,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 </div>
                 {renderPagination(roomPage, filteredRooms.length, setRoomPage)}
               </div>
+                );
+              })()}
             </div>
           </Card>
         )}
@@ -2506,6 +2617,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   disabled={filteredCourses.length === 0 || isMutating || isBulkDeleting}
                   onClick={() =>
                     setBulkDeleteTarget({
+                      mode: 'all',
                       entity: 'courses',
                       label: 'Courses',
                       ids: filteredCourses.map(c => c.id),
@@ -2515,7 +2627,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   }
                   leftIcon={<Trash2 className="w-3.5 h-3.5" />}
                 >
-                  Delete All
+                  Delete All Rows
                 </Button>
                 <Button
                   variant="primary"
@@ -2549,6 +2661,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
             }
           >
             <div className="space-y-5">
+              {renderSelectionBar(
+                'courses',
+                'Courses',
+                filteredCourses.map(c => c.id),
+                'This will permanently remove the selected courses and their linked course section mappings.'
+              )}
+
               {/* Search & Compact Filters Bar */}
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <SearchInput
@@ -2614,11 +2733,28 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               </div>
 
               {/* Compact Horizontal Courses Table */}
+              {(() => {
+                const coursePageItems = filteredCourses.slice((coursePage - 1) * PAGE_SIZE, coursePage * PAGE_SIZE);
+                const coursePageIds = coursePageItems.map(c => c.id);
+                const allCoursesOnPageSelected =
+                  coursePageIds.length > 0 && coursePageIds.every(id => selectedIdSet.has(id));
+                const someCoursesOnPageSelected =
+                  coursePageIds.some(id => selectedIdSet.has(id)) && !allCoursesOnPageSelected;
+                return (
               <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                        <th className="py-3 pl-4 pr-2 w-10">
+                          <Checkbox
+                            checked={allCoursesOnPageSelected}
+                            indeterminate={someCoursesOnPageSelected}
+                            disabled={coursePageIds.length === 0}
+                            onChange={() => togglePageSelection(coursePageIds)}
+                            ariaLabel="Select all courses on this page"
+                          />
+                        </th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
                           <button
                             type="button"
@@ -2672,9 +2808,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#062b42]/8">
-                      {filteredCourses
-                        .slice((coursePage - 1) * PAGE_SIZE, coursePage * PAGE_SIZE)
-                        .map(course => {
+                      {coursePageItems.map(course => {
+                          const isSelected = selectedIdSet.has(course.id);
                           const dept = store.departments.find(d => d.id === course.departmentId);
                           const courseSections = store.sections.filter(s => s.courseId === course.id);
                           const primaryInst =
@@ -2717,7 +2852,19 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                 : `${course.creditHours} Lec Cr (${course.weeklyContactHours}h/wk)`;
 
                           return (
-                            <tr key={course.id} className="hover:bg-[#fcf7f1] transition-colors">
+                            <tr
+                              key={course.id}
+                              className={`transition-colors ${
+                                isSelected ? 'bg-[#fff5f0]/75' : 'hover:bg-[#fcf7f1]'
+                              }`}
+                            >
+                              <td className="py-3 pl-4 pr-2">
+                                <Checkbox
+                                  checked={isSelected}
+                                  onChange={() => toggleRowSelection(course.id)}
+                                  ariaLabel={`Select course ${course.code}`}
+                                />
+                              </td>
                               <td className="py-3 px-4">
                                 <div className="flex items-baseline gap-2">
                                   <span className="font-mono-tabular font-bold text-[#062b42] shrink-0">
@@ -2786,46 +2933,20 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                 </div>
                               </td>
                               <td className="py-3 px-4 text-right">
-                                <div className="inline-flex items-center justify-end gap-1.5">
-                                  <Button
-                                    variant="ghost"
-                                    size="xs"
-                                    onClick={() => handleOpenAddCourse(course)}
-                                  >
-                                    Edit
-                                  </Button>
-                                  <IconButton
-                                    aria-label={`Delete course ${course.code}`}
-                                    variant="destructive"
-                                    size="sm"
-                                    loading={deletingEntityId === course.id}
-                                    onClick={async () => {
-                                      if (deletingEntityId) return;
-                                      const authUser = requireAuthUser();
-                                      if (!authUser) return;
-                                      setDeletingEntityId(course.id);
-                                      try {
-                                        await deleteCourseBackend(authUser, course.id);
-                                        institutionalStore.deleteCourse(course.id);
-                                        triggerBackgroundWorkspaceSync(authUser);
-                                        showToast(`Deleted course ${course.code} from Supabase.`);
-                                      } catch (err) {
-                                        showError(err instanceof Error ? err.message : 'Unable to delete course.');
-                                      } finally {
-                                        setDeletingEntityId(null);
-                                      }
-                                    }}
-                                    icon={<Trash2 className="w-3.5 h-3.5" />}
-                                    title="Delete course"
-                                  />
-                                </div>
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  onClick={() => handleOpenAddCourse(course)}
+                                >
+                                  Edit
+                                </Button>
                               </td>
                             </tr>
                           );
                         })}
                       {filteredCourses.length === 0 && (
                         <tr>
-                          <td colSpan={5} className="p-6">
+                          <td colSpan={6} className="p-6">
                             <EmptyState
                               icon={<BookOpen className="w-5 h-5" />}
                               title="No courses match your filter"
@@ -2839,6 +2960,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 </div>
                 {renderPagination(coursePage, filteredCourses.length, setCoursePage)}
               </div>
+                );
+              })()}
             </div>
           </Card>
         )}
@@ -2856,6 +2979,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   disabled={filteredInstructors.length === 0 || isMutating || isBulkDeleting}
                   onClick={() =>
                     setBulkDeleteTarget({
+                      mode: 'all',
                       entity: 'instructors',
                       label: 'Instructors & Lab Engineers',
                       ids: filteredInstructors.map(i => i.id),
@@ -2865,7 +2989,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   }
                   leftIcon={<Trash2 className="w-3.5 h-3.5" />}
                 >
-                  Delete All
+                  Delete All Rows
                 </Button>
                 <Button
                   variant="primary"
@@ -2899,6 +3023,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
             }
           >
             <div className="space-y-5">
+              {renderSelectionBar(
+                'instructors',
+                'Instructors & Lab Engineers',
+                filteredInstructors.map(i => i.id),
+                'This will permanently remove the selected faculty and lab engineer profiles not assigned to a published timetable.'
+              )}
+
               {/* Search & Compact Filters Bar */}
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <SearchInput
@@ -2989,11 +3120,28 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               </div>
 
               {/* Compact Horizontal Instructors Table */}
+              {(() => {
+                const instPageItems = filteredInstructors.slice((instructorPage - 1) * PAGE_SIZE, instructorPage * PAGE_SIZE);
+                const instPageIds = instPageItems.map(i => i.id);
+                const allInstOnPageSelected =
+                  instPageIds.length > 0 && instPageIds.every(id => selectedIdSet.has(id));
+                const someInstOnPageSelected =
+                  instPageIds.some(id => selectedIdSet.has(id)) && !allInstOnPageSelected;
+                return (
               <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                        <th className="py-3 pl-4 pr-2 w-10">
+                          <Checkbox
+                            checked={allInstOnPageSelected}
+                            indeterminate={someInstOnPageSelected}
+                            disabled={instPageIds.length === 0}
+                            onChange={() => togglePageSelection(instPageIds)}
+                            ariaLabel="Select all instructors on this page"
+                          />
+                        </th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
                           <button
                             type="button"
@@ -3048,9 +3196,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#062b42]/8">
-                      {filteredInstructors
-                        .slice((instructorPage - 1) * PAGE_SIZE, instructorPage * PAGE_SIZE)
-                        .map(inst => {
+                      {instPageItems.map(inst => {
+                          const isSelected = selectedIdSet.has(inst.id);
                           const dept = store.departments.find(d => d.id === inst.departmentId);
                           const instSections = store.sections.filter(
                             s => s.instructorId === inst.id || s.labEngineerId === inst.id
@@ -3066,7 +3213,19 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                             .filter(Boolean);
 
                           return (
-                            <tr key={inst.id} className="hover:bg-[#fcf7f1] transition-colors">
+                            <tr
+                              key={inst.id}
+                              className={`transition-colors ${
+                                isSelected ? 'bg-[#fff5f0]/75' : 'hover:bg-[#fcf7f1]'
+                              }`}
+                            >
+                              <td className="py-3 pl-4 pr-2">
+                                <Checkbox
+                                  checked={isSelected}
+                                  onChange={() => toggleRowSelection(inst.id)}
+                                  ariaLabel={`Select instructor ${inst.name}`}
+                                />
+                              </td>
                               <td className="py-3 px-4">
                                 <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[#062b42]">
                                   <span>{inst.name}</span>
@@ -3170,30 +3329,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                   >
                                     Edit
                                   </Button>
-                                  <IconButton
-                                    aria-label={`Delete instructor ${inst.name}`}
-                                    variant="destructive"
-                                    size="sm"
-                                    loading={deletingEntityId === inst.id}
-                                    onClick={async () => {
-                                      if (deletingEntityId) return;
-                                      const authUser = requireAuthUser();
-                                      if (!authUser) return;
-                                      setDeletingEntityId(inst.id);
-                                      try {
-                                        await deleteInstructorBackend(authUser, inst.id);
-                                        institutionalStore.deleteInstructor(inst.id);
-                                        triggerBackgroundWorkspaceSync(authUser);
-                                        showToast(`Removed instructor ${inst.name} from Supabase.`);
-                                      } catch (err) {
-                                        showError(err instanceof Error ? err.message : 'Unable to delete instructor.');
-                                      } finally {
-                                        setDeletingEntityId(null);
-                                      }
-                                    }}
-                                    icon={<Trash2 className="w-3.5 h-3.5" />}
-                                    title="Delete instructor"
-                                  />
                                 </div>
                               </td>
                             </tr>
@@ -3201,7 +3336,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         })}
                       {filteredInstructors.length === 0 && (
                         <tr>
-                          <td colSpan={6} className="p-6">
+                          <td colSpan={7} className="p-6">
                             <EmptyState
                               icon={<Users className="w-5 h-5" />}
                               title="No instructors match your filter"
@@ -3215,6 +3350,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 </div>
                 {renderPagination(instructorPage, filteredInstructors.length, setInstructorPage)}
               </div>
+                );
+              })()}
             </div>
           </Card>
         )}
@@ -3232,6 +3369,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   disabled={filteredPrograms.length === 0 || isMutating || isBulkDeleting}
                   onClick={() =>
                     setBulkDeleteTarget({
+                      mode: 'all',
                       entity: 'programs',
                       label: 'Fields & Degree Programs',
                       ids: filteredPrograms.map(p => p.id),
@@ -3241,7 +3379,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   }
                   leftIcon={<Trash2 className="w-3.5 h-3.5" />}
                 >
-                  Delete All
+                  Delete All Rows
                 </Button>
                 <Button
                   variant="primary"
@@ -3267,6 +3405,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
             }
           >
             <div className="space-y-5">
+              {renderSelectionBar(
+                'programs',
+                'Fields & Degree Programs',
+                filteredPrograms.map(p => p.id),
+                'This will permanently delete the selected academic fields/programs and their associated batch metadata.'
+              )}
+
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <SearchInput
                   size="sm"
@@ -3299,27 +3444,55 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 </Select>
               </div>
 
+              {(() => {
+                const progPageItems = filteredPrograms.slice((progPage - 1) * PAGE_SIZE, progPage * PAGE_SIZE);
+                const progPageIds = progPageItems.map(p => p.id);
+                const allProgsOnPageSelected =
+                  progPageIds.length > 0 && progPageIds.every(id => selectedIdSet.has(id));
+                const someProgsOnPageSelected =
+                  progPageIds.some(id => selectedIdSet.has(id)) && !allProgsOnPageSelected;
+                return (
               <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                        <th className="py-3 pl-4 pr-2 w-10">
+                          <Checkbox
+                            checked={allProgsOnPageSelected}
+                            indeterminate={someProgsOnPageSelected}
+                            disabled={progPageIds.length === 0}
+                            onChange={() => togglePageSelection(progPageIds)}
+                            ariaLabel="Select all fields/programs on this page"
+                          />
+                        </th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] w-28">Code</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Field / Program Name</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Parent Department</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Level &amp; Semesters</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right">Batches</th>
-                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-44">Actions</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-36">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#062b42]/8">
-                      {filteredPrograms
-                        .slice((progPage - 1) * PAGE_SIZE, progPage * PAGE_SIZE)
-                        .map(prog => {
+                      {progPageItems.map(prog => {
                           const dept = store.departments.find(d => d.id === prog.departmentId);
                           const progBatches = (store.academicBatches || []).filter(b => b.programId === prog.id);
+                          const isSelected = selectedIdSet.has(prog.id);
                           return (
-                            <tr key={prog.id} className="hover:bg-[#fcf7f1] transition-colors">
+                            <tr
+                              key={prog.id}
+                              className={`transition-colors ${
+                                isSelected ? 'bg-[#fff5f0]/75' : 'hover:bg-[#fcf7f1]'
+                              }`}
+                            >
+                              <td className="py-3 pl-4 pr-2">
+                                <Checkbox
+                                  checked={isSelected}
+                                  onChange={() => toggleRowSelection(prog.id)}
+                                  ariaLabel={`Select program ${prog.code}`}
+                                />
+                              </td>
                               <td className="py-3 px-4">
                                 <Badge tone="navy" className="font-mono-tabular font-bold">
                                   {prog.code}
@@ -3360,30 +3533,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                   >
                                     Edit
                                   </Button>
-                                  <IconButton
-                                    aria-label={`Delete program ${prog.code}`}
-                                    variant="destructive"
-                                    size="sm"
-                                    loading={deletingEntityId === prog.id}
-                                    onClick={async () => {
-                                      if (deletingEntityId) return;
-                                      const authUser = requireAuthUser();
-                                      if (!authUser) return;
-                                      setDeletingEntityId(prog.id);
-                                      try {
-                                        await deleteProgramBackend(authUser, prog.id);
-                                        institutionalStore.deleteProgram(prog.id);
-                                        triggerBackgroundWorkspaceSync(authUser);
-                                        showToast(`Deleted field/program ${prog.code}.`);
-                                      } catch (err) {
-                                        showError(err instanceof Error ? err.message : 'Unable to delete program.');
-                                      } finally {
-                                        setDeletingEntityId(null);
-                                      }
-                                    }}
-                                    icon={<Trash2 className="w-3.5 h-3.5" />}
-                                    title="Delete field/program"
-                                  />
                                 </div>
                               </td>
                             </tr>
@@ -3391,7 +3540,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         })}
                       {filteredPrograms.length === 0 && (
                         <tr>
-                          <td colSpan={6} className="p-6">
+                          <td colSpan={7} className="p-6">
                             <EmptyState
                               icon={<Layers className="w-5 h-5" />}
                               title="No fields or programs match your filter"
@@ -3405,6 +3554,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 </div>
                 {renderPagination(progPage, filteredPrograms.length, setProgPage)}
               </div>
+                );
+              })()}
             </div>
           </Card>
         )}
@@ -3422,6 +3573,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   disabled={filteredAcademicBatches.length === 0 || isMutating || isBulkDeleting}
                   onClick={() =>
                     setBulkDeleteTarget({
+                      mode: 'all',
                       entity: 'academicBatches',
                       label: 'Academic Batches',
                       ids: filteredAcademicBatches.map(b => b.id),
@@ -3431,7 +3583,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   }
                   leftIcon={<Trash2 className="w-3.5 h-3.5" />}
                 >
-                  Delete All
+                  Delete All Rows
                 </Button>
                 <Button
                   variant="primary"
@@ -3465,6 +3617,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
             }
           >
             <div className="space-y-5">
+              {renderSelectionBar(
+                'academicBatches',
+                'Academic Batches',
+                filteredAcademicBatches.map(b => b.id),
+                'Selected batches that still contain sections must have their sections deleted first before removal.'
+              )}
+
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <SearchInput
                   size="sm"
@@ -3507,7 +3666,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       setBatchProgFilter(e.target.value);
                       setBatchPage(1);
                     }}
-                    className="w-56"
+                    className="w-52"
                   >
                     <option value="ALL">All Fields / Programs</option>
                     {store.programs
@@ -3521,23 +3680,38 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 </div>
               </div>
 
+              {(() => {
+                const batchPageItems = filteredAcademicBatches.slice((batchPage - 1) * PAGE_SIZE, batchPage * PAGE_SIZE);
+                const batchPageIds = batchPageItems.map(b => b.id);
+                const allBatchesOnPageSelected =
+                  batchPageIds.length > 0 && batchPageIds.every(id => selectedIdSet.has(id));
+                const someBatchesOnPageSelected =
+                  batchPageIds.some(id => selectedIdSet.has(id)) && !allBatchesOnPageSelected;
+                return (
               <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                        <th className="py-3 pl-4 pr-2 w-10">
+                          <Checkbox
+                            checked={allBatchesOnPageSelected}
+                            indeterminate={someBatchesOnPageSelected}
+                            disabled={batchPageIds.length === 0}
+                            onChange={() => togglePageSelection(batchPageIds)}
+                            ariaLabel="Select all batches on this page"
+                          />
+                        </th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Batch Name &amp; Code</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Department</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Field / Program</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Year &amp; Semester</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Belonging Sections</th>
-                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-52">Actions</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-40">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#062b42]/8">
-                      {filteredAcademicBatches
-                        .slice((batchPage - 1) * PAGE_SIZE, batchPage * PAGE_SIZE)
-                        .map(batch => {
+                      {batchPageItems.map(batch => {
                           const prog = store.programs.find(p => p.id === batch.programId);
                           const dept = store.departments.find(
                             d => d.id === (batch.departmentId || prog?.departmentId)
@@ -3549,8 +3723,21 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                 (g.batchCode || g.code.split('-')[0] || '').toUpperCase() ===
                                   batch.batchCode.toUpperCase())
                           );
+                          const isSelected = selectedIdSet.has(batch.id);
                           return (
-                            <tr key={batch.id} className="hover:bg-[#fcf7f1] transition-colors">
+                            <tr
+                              key={batch.id}
+                              className={`transition-colors ${
+                                isSelected ? 'bg-[#fff5f0]/75' : 'hover:bg-[#fcf7f1]'
+                              }`}
+                            >
+                              <td className="py-3 pl-4 pr-2">
+                                <Checkbox
+                                  checked={isSelected}
+                                  onChange={() => toggleRowSelection(batch.id)}
+                                  ariaLabel={`Select batch ${batch.batchCode}`}
+                                />
+                              </td>
                               <td className="py-3 px-4">
                                 <div className="font-mono-tabular font-bold text-[#062b42]">
                                   {batch.batchCode}
@@ -3606,30 +3793,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                   >
                                     Edit
                                   </Button>
-                                  <IconButton
-                                    aria-label={`Delete batch ${batch.batchCode}`}
-                                    variant="destructive"
-                                    size="sm"
-                                    loading={deletingEntityId === batch.id}
-                                    onClick={async () => {
-                                      if (deletingEntityId) return;
-                                      const authUser = requireAuthUser();
-                                      if (!authUser) return;
-                                      setDeletingEntityId(batch.id);
-                                      try {
-                                        await deleteAcademicBatchBackend(authUser, batch.id);
-                                        institutionalStore.deleteAcademicBatch(batch.id);
-                                        triggerBackgroundWorkspaceSync(authUser);
-                                        showToast(`Deleted batch ${batch.batchCode}.`);
-                                      } catch (err) {
-                                        showError(err instanceof Error ? err.message : 'Unable to delete batch.');
-                                      } finally {
-                                        setDeletingEntityId(null);
-                                      }
-                                    }}
-                                    icon={<Trash2 className="w-3.5 h-3.5" />}
-                                    title="Delete batch"
-                                  />
                                 </div>
                               </td>
                             </tr>
@@ -3637,7 +3800,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         })}
                       {filteredAcademicBatches.length === 0 && (
                         <tr>
-                          <td colSpan={6} className="p-6">
+                          <td colSpan={7} className="p-6">
                             <EmptyState
                               icon={<Layers className="w-5 h-5" />}
                               title="No batches match your filter"
@@ -3651,6 +3814,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 </div>
                 {renderPagination(batchPage, filteredAcademicBatches.length, setBatchPage)}
               </div>
+                );
+              })()}
             </div>
           </Card>
         )}
@@ -3668,6 +3833,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   disabled={filteredGroups.length === 0 || isMutating || isBulkDeleting}
                   onClick={() =>
                     setBulkDeleteTarget({
+                      mode: 'all',
                       entity: 'batches',
                       label: 'Academic Sections',
                       ids: filteredGroups.map(g => g.id),
@@ -3677,7 +3843,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   }
                   leftIcon={<Trash2 className="w-3.5 h-3.5" />}
                 >
-                  Delete All
+                  Delete All Rows
                 </Button>
                 <Button
                   variant="primary"
@@ -3711,6 +3877,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
             }
           >
             <div className="space-y-5">
+              {renderSelectionBar(
+                'batches',
+                'Academic Sections',
+                filteredGroups.map(g => g.id),
+                'This will permanently delete the selected student sections and any linked course section mappings.'
+              )}
+
               {/* Search & Cascading Hierarchy Filters */}
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <SearchInput
@@ -3812,11 +3985,28 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               </div>
 
               {/* Separate Section Management Table */}
+              {(() => {
+                const groupPageItems = filteredGroups.slice((groupPage - 1) * PAGE_SIZE, groupPage * PAGE_SIZE);
+                const groupPageIds = groupPageItems.map(g => g.id);
+                const allGroupsOnPageSelected =
+                  groupPageIds.length > 0 && groupPageIds.every(id => selectedIdSet.has(id));
+                const someGroupsOnPageSelected =
+                  groupPageIds.some(id => selectedIdSet.has(id)) && !allGroupsOnPageSelected;
+                return (
               <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
+                        <th className="py-3 pl-4 pr-2 w-10">
+                          <Checkbox
+                            checked={allGroupsOnPageSelected}
+                            indeterminate={someGroupsOnPageSelected}
+                            disabled={groupPageIds.length === 0}
+                            onChange={() => togglePageSelection(groupPageIds)}
+                            ariaLabel="Select all sections on this page"
+                          />
+                        </th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
                           <button
                             type="button"
@@ -3887,9 +4077,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#062b42]/8">
-                      {filteredGroups
-                        .slice((groupPage - 1) * PAGE_SIZE, groupPage * PAGE_SIZE)
-                        .map(grp => {
+                      {groupPageItems.map(grp => {
+                          const isSelected = selectedIdSet.has(grp.id);
                           const h = resolveSectionHierarchy(grp);
                           const semLabel = grp.semester
                             ? `Sem ${grp.semester} (Yr ${grp.year})`
@@ -3902,7 +4091,19 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                             .filter(Boolean);
 
                           return (
-                            <tr key={grp.id} className="hover:bg-[#fcf7f1] transition-colors">
+                            <tr
+                              key={grp.id}
+                              className={`transition-colors ${
+                                isSelected ? 'bg-[#fff5f0]/75' : 'hover:bg-[#fcf7f1]'
+                              }`}
+                            >
+                              <td className="py-3 pl-4 pr-2">
+                                <Checkbox
+                                  checked={isSelected}
+                                  onChange={() => toggleRowSelection(grp.id)}
+                                  ariaLabel={`Select section ${grp.code}`}
+                                />
+                              </td>
                               <td className="py-3 px-4">
                                 <div className="font-mono-tabular font-bold text-[#062b42]">
                                   Section {h.sectionName}
@@ -3965,30 +4166,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                   >
                                     Edit
                                   </Button>
-                                  <IconButton
-                                    aria-label={`Delete section ${grp.code}`}
-                                    variant="destructive"
-                                    size="sm"
-                                    loading={deletingEntityId === grp.id}
-                                    onClick={async () => {
-                                      if (deletingEntityId) return;
-                                      const authUser = requireAuthUser();
-                                      if (!authUser) return;
-                                      setDeletingEntityId(grp.id);
-                                      try {
-                                        await deleteBatchBackend(authUser, grp.id);
-                                        institutionalStore.deleteStudentGroup(grp.id);
-                                        triggerBackgroundWorkspaceSync(authUser);
-                                        showToast(`Deleted Section ${h.sectionName} (${h.batchCode}).`);
-                                      } catch (err) {
-                                        showError(err instanceof Error ? err.message : 'Unable to delete section.');
-                                      } finally {
-                                        setDeletingEntityId(null);
-                                      }
-                                    }}
-                                    icon={<Trash2 className="w-3.5 h-3.5" />}
-                                    title="Delete section"
-                                  />
                                 </div>
                               </td>
                             </tr>
@@ -3996,7 +4173,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         })}
                       {filteredGroups.length === 0 && (
                         <tr>
-                          <td colSpan={7} className="p-6">
+                          <td colSpan={8} className="p-6">
                             <EmptyState
                               icon={<Layers className="w-5 h-5" />}
                               title="No sections match your filter"
@@ -4010,6 +4187,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 </div>
                 {renderPagination(groupPage, filteredGroups.length, setGroupPage)}
               </div>
+                );
+              })()}
 
               {/* Registered Students Directory (GET /api/students) */}
               <div className="pt-4 border-t border-[#062b42]/10 space-y-3">
@@ -4104,6 +4283,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   disabled={filteredSections.length === 0 || isMutating || isAutoGeneratingSections || isBulkDeleting}
                   onClick={() =>
                     setBulkDeleteTarget({
+                      mode: 'all',
                       entity: 'sections',
                       label: 'Course Section Mappings',
                       ids: filteredSections.map(s => s.id),
@@ -4113,7 +4293,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   }
                   leftIcon={<Trash2 className="w-3.5 h-3.5" />}
                 >
-                  Delete All
+                  Delete All Rows
                 </Button>
                 <Button
                   variant="secondary"
@@ -4334,24 +4514,45 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 </div>
               </div>
 
+              {renderSelectionBar(
+                'sections',
+                'Course Section Mappings',
+                filteredSections.map(s => s.id),
+                'This will permanently delete the selected course section mappings not belonging to a published timetable.'
+              )}
+
               {/* Sections Horizontal Table */}
+              {(() => {
+                const secPageItems = filteredSections.slice((sectionPage - 1) * PAGE_SIZE, sectionPage * PAGE_SIZE);
+                const secPageIds = secPageItems.map(s => s.id);
+                const allSecOnPageSelected =
+                  secPageIds.length > 0 && secPageIds.every(id => selectedIdSet.has(id));
+                const someSecOnPageSelected =
+                  secPageIds.some(id => selectedIdSet.has(id)) && !allSecOnPageSelected;
+                return (
               <div className="border border-[#062b42]/12 rounded-[18px] overflow-hidden bg-white">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs border-collapse">
                     <thead className="bg-[#f9f0e5]/85 text-[#062b42]/75 border-b border-[#062b42]/12">
                       <tr>
+                        <th className="py-3 pl-4 pr-2 w-10">
+                          <Checkbox
+                            checked={allSecOnPageSelected}
+                            indeterminate={someSecOnPageSelected}
+                            disabled={secPageIds.length === 0}
+                            onChange={() => togglePageSelection(secPageIds)}
+                            ariaLabel="Select all course section mappings on this page"
+                          />
+                        </th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Course Code &amp; Title</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Assigned Staff</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Batch &amp; Section</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Type</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Assigned Timetable Slot</th>
-                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px] text-right w-20">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#062b42]/8">
-                      {filteredSections
-                        .slice((sectionPage - 1) * PAGE_SIZE, sectionPage * PAGE_SIZE)
-                        .map(sec => {
+                      {secPageItems.map(sec => {
                           const course = store.courses.find(c => c.id === sec.courseId);
                           const inst = store.instructors.find(i => i.id === sec.instructorId);
                           const grp = store.studentGroups.find(g => g.id === sec.studentGroupId);
@@ -4360,8 +4561,21 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                             .filter(Boolean);
                           const room = store.rooms.find(r => r.id === sec.assignedSlot?.roomId);
                           const isLab = sec.sessionType === 'Lab' || (sec.spanSlots && sec.spanSlots > 1);
+                          const isSelected = selectedIdSet.has(sec.id);
                           return (
-                            <tr key={sec.id} className="hover:bg-[#fcf7f1] transition-colors">
+                            <tr
+                              key={sec.id}
+                              className={`transition-colors ${
+                                isSelected ? 'bg-[#fff5f0]/75' : 'hover:bg-[#fcf7f1]'
+                              }`}
+                            >
+                              <td className="py-2.5 pl-4 pr-2">
+                                <Checkbox
+                                  checked={isSelected}
+                                  onChange={() => toggleRowSelection(sec.id)}
+                                  ariaLabel={`Select mapping ${course?.code || sec.id}`}
+                                />
+                              </td>
                               <td className="py-2.5 px-4 font-semibold text-[#062b42]">
                                 <span className="font-mono-tabular font-bold mr-2">
                                   {course?.code}
@@ -4397,32 +4611,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                   <Badge tone="neutral">Pending solver</Badge>
                                 )}
                               </td>
-                              <td className="py-2.5 px-4 text-right">
-                                <IconButton
-                                  aria-label={`Delete section ${course?.code || ''}`}
-                                  variant="destructive"
-                                  size="sm"
-                                  loading={deletingEntityId === sec.id}
-                                  onClick={async () => {
-                                    if (deletingEntityId) return;
-                                    const authUser = requireAuthUser();
-                                    if (!authUser) return;
-                                    setDeletingEntityId(sec.id);
-                                    try {
-                                      await deleteSectionBackend(authUser, sec.id);
-                                      institutionalStore.deleteSection(sec.id);
-                                      triggerBackgroundWorkspaceSync(authUser);
-                                      showToast('Deleted course section from Supabase.');
-                                    } catch (err) {
-                                      showError(err instanceof Error ? err.message : 'Unable to delete section.');
-                                    } finally {
-                                      setDeletingEntityId(null);
-                                    }
-                                  }}
-                                  icon={<Trash2 className="w-3.5 h-3.5" />}
-                                  title="Delete section"
-                                />
-                              </td>
                             </tr>
                           );
                         })}
@@ -4442,6 +4630,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 </div>
                 {renderPagination(sectionPage, filteredSections.length, setSectionPage)}
               </div>
+                );
+              })()}
             </div>
           </Card>
         )}
@@ -6024,7 +6214,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         onClose={() => {
           if (!isBulkDeleting) setBulkDeleteTarget(null);
         }}
-        title={bulkDeleteTarget ? `Delete All ${bulkDeleteTarget.ids.length} ${bulkDeleteTarget.label}?` : 'Confirm Bulk Delete'}
+        title={
+          bulkDeleteTarget
+            ? bulkDeleteTarget.mode === 'selected'
+              ? `Delete ${bulkDeleteTarget.ids.length} Selected ${bulkDeleteTarget.label}?`
+              : `Delete All ${bulkDeleteTarget.ids.length} ${bulkDeleteTarget.label}?`
+            : 'Confirm Deletion'
+        }
         subtitle="Permanent catalog action with published-timetable safeguard"
         size="sm"
         footer={
@@ -6046,7 +6242,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               leftIcon={<Trash2 className="w-3.5 h-3.5" />}
               onClick={handleConfirmBulkDelete}
             >
-              Delete All ({bulkDeleteTarget?.ids.length || 0})
+              {bulkDeleteTarget?.mode === 'selected'
+                ? `Delete Selected (${bulkDeleteTarget?.ids.length || 0})`
+                : `Delete All Rows (${bulkDeleteTarget?.ids.length || 0})`}
             </Button>
           </div>
         }
@@ -6057,7 +6255,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
               {bulkDeleteTarget.description}
             </Alert>
             <p className="text-xs text-[#062b42]/75 leading-relaxed">
-              <strong>{bulkDeleteTarget.ids.length}</strong> record(s) matching the current tab view will be removed from Supabase. Items referenced by an active published timetable will be blocked to protect live schedules.
+              <strong>{bulkDeleteTarget.ids.length}</strong>{' '}
+              {bulkDeleteTarget.mode === 'selected' ? 'selected' : 'listed'} record(s) will be permanently removed from Supabase. Items referenced by an active published timetable will be blocked to protect live schedules.
             </p>
           </div>
         )}

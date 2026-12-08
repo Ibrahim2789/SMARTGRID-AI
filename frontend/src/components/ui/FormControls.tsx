@@ -1,5 +1,5 @@
 import React, { useId, useState } from 'react';
-import { Check, ChevronDown, Eye, EyeOff, Search, X } from 'lucide-react';
+import { Check, ChevronDown, Eye, EyeOff, Minus, Search, X } from 'lucide-react';
 import { motion } from 'motion/react';
 
 export interface FormFieldProps {
@@ -217,51 +217,61 @@ Select.displayName = 'Select';
 
 export interface CheckboxProps {
   checked: boolean;
+  indeterminate?: boolean;
   onChange: (checked: boolean) => void;
   label?: React.ReactNode;
   description?: string;
   disabled?: boolean;
   id?: string;
+  ariaLabel?: string;
   className?: string;
 }
 
 export const Checkbox: React.FC<CheckboxProps> = ({
   checked,
+  indeterminate = false,
   onChange,
   label,
   description,
   disabled = false,
   id,
+  ariaLabel,
   className = ''
 }) => {
   const autoId = useId();
   const inputId = id || autoId;
+  const isVisualActive = checked || indeterminate;
 
   return (
     <label
       htmlFor={inputId}
-      className={`inline-flex items-start gap-2.5 select-none ${
+      className={`inline-flex items-start ${label || description ? 'gap-2.5' : ''} select-none ${
         disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
       } ${className}`}
     >
-      <span className="relative flex items-center justify-center mt-0.5 shrink-0">
+      <span className={`relative flex items-center justify-center ${label || description ? 'mt-0.5' : ''} shrink-0`}>
         <input
           id={inputId}
           type="checkbox"
           checked={checked}
           disabled={disabled}
+          aria-label={ariaLabel}
           onChange={e => onChange(e.target.checked)}
           className="peer sr-only"
         />
         <span
           aria-hidden="true"
           className={`w-[18px] h-[18px] rounded-[6px] border flex items-center justify-center transition-all duration-150 peer-focus-visible:ring-2 peer-focus-visible:ring-[#062b42] peer-focus-visible:ring-offset-1 ${
-            checked
+            isVisualActive
               ? 'bg-[#ff4a22] border-[#ff4a22] text-[#f9f0e5]'
               : 'bg-white border-[#062b42]/28 hover:border-[#062b42]/55'
           }`}
         >
-          {checked && <Check className="w-3 h-3 stroke-[3]" />}
+          {checked ? (
+            <Check className="w-3 h-3 stroke-[3]" />
+          ) : indeterminate ? (
+            <Minus className="w-3 h-3 stroke-[3]" />
+          ) : null}
         </span>
       </span>
       {(label || description) && (
