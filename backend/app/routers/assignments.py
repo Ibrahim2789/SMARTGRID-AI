@@ -11,6 +11,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.database.http_pool import run_parallel
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     CATALOG_MANAGER_ROLES,
@@ -102,12 +103,16 @@ def _persist_offering_change(
     batch = offering["batch"]
     hier = offering["hierarchy"]
 
-    def _apply_patch(rows: List[Dict[str, Any]], patch_fields: Dict[str, Any]) -> None:
+    write_tasks: List[Any] = []
+
+    def _queue_patch(rows: List[Dict[str, Any]], patch_fields: Dict[str, Any]) -> None:
         for row in rows:
             sid = str(row["id"])
             snapshot = {k: row.get(k) for k in patch_fields.keys()}
             rollback_records.append(("update", sid, snapshot))
-            client.update("course_sessions", {"id": f"eq.{sid}"}, patch_fields)
+            write_tasks.append(
+                lambda s=sid, p=dict(patch_fields): client.update("course_sessions", {"id": f"eq.{s}"}, p)
+            )
 
     # Lecture rows update
     if lec_rows and (set_instructor or set_lab_engineer or set_assigned_lab):
@@ -119,7 +124,7 @@ def _persist_offering_change(
         }
         if set_instructor:
             lec_patch["instructor_id"] = next_inst_id or None
-        _apply_patch(lec_rows, lec_patch)
+        _queue_patch(lec_rows, lec_patch)
 
     # Lab rows update or materialize if course requires lab but lab session row was not yet materialized
     if lab_rows and (set_lab_engineer or set_assigned_lab or set_instructor):
@@ -135,7 +140,7 @@ def _persist_offering_change(
             lab_patch["lab_engineer_id"] = next_eng_id or None
         if set_assigned_lab:
             lab_patch["assigned_lab_id"] = next_lab_id or None
-        _apply_patch(lab_rows, lab_patch)
+        _queue_patch(lab_rows, lab_patch)
     elif not lab_rows and offering["labCredits"] > 0 and (set_lab_engineer or set_assigned_lab):
         new_lab_id = f"sec-{uuid.uuid4().hex[:8]}"
         new_lab_row = {
@@ -164,7 +169,10 @@ def _persist_offering_change(
             "created_at": now,
         }
         rollback_records.append(("insert", new_lab_id, None))
-        client.insert("course_sessions", new_lab_row)
+        write_tasks.append(lambda row_data=new_lab_row: client.insert("course_sessions", row_data))
+
+    if write_tasks:
+        run_parallel({f"op_{idx}": fn for idx, fn in enumerate(write_tasks)})
 
     return rollback_records
 
@@ -704,27 +712,31 @@ async def apply_bulk_assignment(request: Request) -> Dict[str, Any]:
                 },
             )
 
-        for row in plan["_internal_rows"]:
-            internal = row["_internal"]
-            if not internal["willChangeFields"]:
-                continue
-            grp = internal["grp"]
-            val = internal["validation"]
-            changes = _persist_offering_change(
-                client,
-                uni_id,
-                auth_user,
-                grp,
-                next_inst_id=internal["effInst"],
-                next_eng_id=internal["effEng"],
-                next_lab_id=internal["effLab"],
-                validation=val,
-                set_instructor="instructorId" in internal["willChangeFields"],
-                set_lab_engineer="labEngineerId" in internal["willChangeFields"],
-                set_assigned_lab="assignedLabId" in internal["willChangeFields"],
+        changed_rows = [row for row in plan["_internal_rows"] if row["_internal"]["willChangeFields"]]
+        if changed_rows:
+            results_map = run_parallel(
+                {
+                    f"bulk_{idx}": (
+                        lambda r=row: _persist_offering_change(
+                            client,
+                            uni_id,
+                            auth_user,
+                            r["_internal"]["grp"],
+                            next_inst_id=r["_internal"]["effInst"],
+                            next_eng_id=r["_internal"]["effEng"],
+                            next_lab_id=r["_internal"]["effLab"],
+                            validation=r["_internal"]["validation"],
+                            set_instructor="instructorId" in r["_internal"]["willChangeFields"],
+                            set_lab_engineer="labEngineerId" in r["_internal"]["willChangeFields"],
+                            set_assigned_lab="assignedLabId" in r["_internal"]["willChangeFields"],
+                        )
+                    )
+                    for idx, row in enumerate(changed_rows)
+                }
             )
-            rollback_log.extend(changes)
-            applied_count += 1
+            for idx in range(len(changed_rows)):
+                rollback_log.extend(results_map.get(f"bulk_{idx}") or [])
+            applied_count = len(changed_rows)
 
         write_audit_log(
             client,

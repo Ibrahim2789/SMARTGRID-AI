@@ -798,8 +798,11 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
         markSessionActive({ ...user, onboardingCompleted: true });
       }
 
-      const freshWorkspace = await fetchInstitutionWorkspace(user, targetInstitutionId);
-      institutionalStore.hydrateFromWorkspacePayload(targetInstitutionId, freshWorkspace, user.id);
+      void fetchInstitutionWorkspace(user, targetInstitutionId)
+        .then(freshWorkspace => {
+          institutionalStore.hydrateFromWorkspacePayload(targetInstitutionId, freshWorkspace, user.id);
+        })
+        .catch(() => {});
 
       setCompletedInstId(targetInstitutionId);
       setIsCompleted(true);

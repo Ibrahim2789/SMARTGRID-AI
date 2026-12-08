@@ -174,19 +174,13 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
       window.clearTimeout(constraintWeightTimersRef.current[ruleId]);
     }
     constraintWeightTimersRef.current[ruleId] = window.setTimeout(() => {
-      void updateConstraintBackend(authUser, ruleId, { weight: nextWeight })
-        .then(async () => {
-          const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
-          const ws = await fetchInstitutionWorkspace(authUser, uniId);
-          institutionalStore.hydrateFromWorkspacePayload(uniId, ws, authUser.id);
-        })
-        .catch(err => {
-          showAppPopup({
-            title: 'Save Failed',
-            message: err instanceof Error ? err.message : 'Unable to save constraint weight.',
-            variant: 'error'
-          });
+      void updateConstraintBackend(authUser, ruleId, { weight: nextWeight }).catch(err => {
+        showAppPopup({
+          title: 'Save Failed',
+          message: err instanceof Error ? err.message : 'Unable to save constraint weight.',
+          variant: 'error'
         });
+      });
     }, 300);
   };
 
@@ -206,9 +200,6 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
         enabled: nextEnabled,
         isEnabled: nextEnabled
       });
-      const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
-      const ws = await fetchInstitutionWorkspace(authUser, uniId);
-      institutionalStore.hydrateFromWorkspacePayload(uniId, ws, authUser.id);
     } catch (err) {
       institutionalStore.toggleConstraint(ruleId, !nextEnabled);
       showAppPopup({
@@ -394,8 +385,11 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
         status: (sem.status as 'draft' | 'active' | 'archived') || (newSemActive ? 'active' : 'draft'),
         weeksCount: Number(sem.weeksCount || newSemWeeks || 16)
       });
-      const workspace = await fetchInstitutionWorkspace(authUser, targetInstId);
-      institutionalStore.hydrateFromWorkspacePayload(targetInstId, workspace, authUser.id);
+      void fetchInstitutionWorkspace(authUser, targetInstId)
+        .then(workspace => {
+          institutionalStore.hydrateFromWorkspacePayload(targetInstId, workspace, authUser.id);
+        })
+        .catch(() => {});
       showToast(`Added academic semester "${semName}" (${semCode}) to Supabase.`);
       setNewSemName('');
       setNewSemCode('');

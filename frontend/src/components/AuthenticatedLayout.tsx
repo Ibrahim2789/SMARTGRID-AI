@@ -273,13 +273,15 @@ export const AuthenticatedLayout: React.FC<AuthenticatedLayoutProps> = ({
 
   useEffect(() => {
     void loadNotifications();
-    fetchInstitutionsApi(currentUser?.token)
-      .then(list => {
-        if (list.length > 0) {
-          institutionalStore.registerRemoteInstitutions(list, Boolean(currentUser?.token));
-        }
-      })
-      .catch(() => {});
+    if (institutionalStore.getAvailableInstitutions().length === 0) {
+      fetchInstitutionsApi(currentUser?.token)
+        .then(list => {
+          if (list.length > 0) {
+            institutionalStore.registerRemoteInstitutions(list, Boolean(currentUser?.token));
+          }
+        })
+        .catch(() => {});
+    }
   }, [loadNotifications, currentUser?.token]);
 
   useEffect(() => {

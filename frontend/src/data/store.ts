@@ -37,7 +37,8 @@ import {
   BackendOptimizationAssignment,
   BackendOptimizationEntry,
   BackendFitnessBreakdown,
-  getStoredUser
+  getStoredUser,
+  clearWorkspaceSnapshotCache
 } from '../services/votingApi';
 
 export function collapseSplitSectionsForSolver(
@@ -670,6 +671,7 @@ export const institutionalStore = {
   },
 
   resetWorkspaceSession() {
+    clearWorkspaceSnapshotCache();
     institutionStoresMap.clear();
     registeredInstitutionsMap.clear();
     currentInstitutionId = '';

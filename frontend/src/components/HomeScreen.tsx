@@ -237,8 +237,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         });
       }
 
-      const workspace = await fetchInstitutionWorkspace(currentUser, instId);
-      institutionalStore.hydrateFromWorkspacePayload(instId, workspace, currentUser.id);
+      void fetchInstitutionWorkspace(currentUser, instId)
+        .then(workspace => {
+          institutionalStore.hydrateFromWorkspacePayload(instId, workspace, currentUser.id);
+        })
+        .catch(() => {});
       isQuickSolvingRef.current = false;
       setIsQuickSolving(false);
       onNavigate('timetables');

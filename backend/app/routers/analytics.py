@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
+from app.database.http_pool import run_parallel
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     assert_department_access,
@@ -39,18 +40,36 @@ def get_analytics_overview(request: Request) -> Dict[str, Any]:
         department_id = requested_dept
 
     client = require_supabase_client()
+    from app.services.assignment_validation import (
+        build_assignment_workspace_payload,
+        load_institution_assignment_context,
+    )
 
     try:
-        latest_run = client.select_one(
-            "optimization_runs",
-            filters={"institution_id": f"eq.{uni_id}"},
-            order="created_at.desc",
+        wave = run_parallel(
+            {
+                "ctx": lambda: load_institution_assignment_context(client, uni_id),
+                "latest_run": lambda: client.select_one(
+                    "optimization_runs",
+                    filters={"institution_id": f"eq.{uni_id}"},
+                    order="created_at.desc",
+                ),
+                "inst_polls": lambda: client.select(
+                    "polls",
+                    filters={"institution_id": f"eq.{uni_id}"},
+                    select="id,batch_id",
+                ),
+            }
         )
-        all_depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
-        all_progs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
-        all_batches = client.select("batches", filters={"institution_id": f"eq.{uni_id}"})
-        all_courses = client.select("courses", filters={"institution_id": f"eq.{uni_id}"})
-        all_instructors = client.select("instructors", filters={"institution_id": f"eq.{uni_id}"})
+        ctx = wave["ctx"]
+        latest_run = wave["latest_run"]
+        inst_polls = wave["inst_polls"]
+
+        all_depts = ctx["departments"]
+        all_progs = ctx["programs"]
+        all_batches = ctx["batches"]
+        all_courses = ctx["courses"]
+        all_instructors = ctx["instructors"]
 
         if department_id:
             scoped_batches = [
@@ -69,18 +88,14 @@ def get_analytics_overview(request: Request) -> Dict[str, Any]:
             total_batches = len(scoped_batches)
             total_courses = len(scoped_courses)
             total_instructors = len(scoped_instructors)
-            inst_polls = client.select("polls", filters={"institution_id": f"eq.{uni_id}"}, select="id,batch_id")
             dept_poll_ids = [p["id"] for p in inst_polls if str(p.get("batch_id") or "") in scoped_batch_ids]
         else:
             total_batches = len(all_batches)
             total_courses = len(all_courses)
             total_instructors = len(all_instructors)
-            inst_polls = client.select("polls", filters={"institution_id": f"eq.{uni_id}"}, select="id")
             dept_poll_ids = [p["id"] for p in inst_polls if p.get("id")]
 
-        total_rooms = client.count("classrooms", filters={"institution_id": f"eq.{uni_id}"}) + client.count(
-            "laboratories", filters={"institution_id": f"eq.{uni_id}"}
-        )
+        total_rooms = len(ctx["classrooms"]) + len(ctx["laboratories"])
         total_votes = (
             client.count("poll_votes", filters={"poll_id": f"in.({','.join(dept_poll_ids)})"})
             if dept_poll_ids
@@ -96,12 +111,6 @@ def get_analytics_overview(request: Request) -> Dict[str, Any]:
     assignment_readiness: Dict[str, Any] = {}
     staff_workload_summary: list[Dict[str, Any]] = []
     try:
-        from app.services.assignment_validation import (
-            build_assignment_workspace_payload,
-            load_institution_assignment_context,
-        )
-
-        ctx = load_institution_assignment_context(client, uni_id)
         ws = build_assignment_workspace_payload(ctx, department_id=department_id)
         assignment_readiness = ws.get("summary") or {}
         dept_code_match = next((d.get("code") for d in all_depts if d.get("id") == department_id), "") if department_id else ""

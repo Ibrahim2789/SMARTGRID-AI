@@ -404,12 +404,18 @@ export const DisruptionReschedulingPanel: React.FC<DisruptionReschedulingPanelPr
         proposalDetail.id,
         reviewNotes.trim() || undefined
       );
-      const ws = await fetchInstitutionWorkspace(authUser, instId);
-      institutionalStore.hydrateFromWorkspacePayload(instId, ws, authUser.id);
       setInspectingProposalId(null);
       setProposalDetail(null);
+      if (onApprovedRefresh) {
+        onApprovedRefresh();
+      } else {
+        void fetchInstitutionWorkspace(authUser, instId)
+          .then(ws => {
+            institutionalStore.hydrateFromWorkspacePayload(instId, ws, authUser.id);
+          })
+          .catch(() => {});
+      }
       await loadOperationalData();
-      onApprovedRefresh?.();
       showAppPopup({
         title: 'Proposal Approved & Published',
         message: String(

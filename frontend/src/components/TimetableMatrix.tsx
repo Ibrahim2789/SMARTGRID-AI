@@ -512,8 +512,11 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
             fresh.institutionProfile?.id ||
             user.institutionId ||
             institutionalStore.getCurrentInstitutionId();
-          const workspace = await fetchInstitutionWorkspace(user, instId);
-          institutionalStore.hydrateFromWorkspacePayload(instId, workspace, user.id);
+          void fetchInstitutionWorkspace(user, instId)
+            .then(workspace => {
+              institutionalStore.hydrateFromWorkspacePayload(instId, workspace, user.id);
+            })
+            .catch(() => {});
         }
         showAppPopup({
           title: res.metrics.conflictCount === 0 ? 'Timetable Re-Optimized & Saved' : 'Re-Optimized Draft Saved in Supabase',
@@ -1703,8 +1706,12 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                           user.institutionId ||
                           institutionalStore.getCurrentInstitutionId();
                         await publishTimetableBackend(user, latestScenario.id);
-                        const freshWorkspace = await fetchInstitutionWorkspace(user, instId);
-                        institutionalStore.hydrateFromWorkspacePayload(instId, freshWorkspace, user.id);
+                        institutionalStore.restoreScenario(latestScenario.id);
+                        void fetchInstitutionWorkspace(user, instId)
+                          .then(freshWorkspace => {
+                            institutionalStore.hydrateFromWorkspacePayload(instId, freshWorkspace, user.id);
+                          })
+                          .catch(() => {});
                         showAppPopup({
                           title: 'Timetable Published',
                           message: `"${latestScenario.name}" is now published in Supabase.`,

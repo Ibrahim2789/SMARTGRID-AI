@@ -16,7 +16,9 @@ import uuid
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
+from app.database.http_pool import run_parallel
 from app.deps import (
+    get_institution_row_cached,
     resolve_batch_department_id,
     resolve_matching_batches_for_course,
     resolve_program_for_batch,
@@ -147,58 +149,43 @@ def load_institution_assignment_context(
     uni_id: str,
 ) -> Dict[str, Any]:
     """Load all normalized institutional tables needed for assignment management and validation."""
-    inst = client.select_one("institutions", filters={"id": f"eq.{uni_id}"}) or {}
-    departments = client.select("departments", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc")
-    programs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc")
-    semesters = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, order="name.asc")
-    batches = client.select("batches", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc")
-    courses = client.select("courses", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc")
-    instructors = client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}, order="name.asc")
-    avails = client.select("instructor_availability", filters={"institution_id": f"eq.{uni_id}"})
-    prefs = client.select("instructor_preferences", filters={"institution_id": f"eq.{uni_id}"})
-    classrooms = client.select("classrooms", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc")
-    laboratories = client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc")
-    equip_rows = client.select("room_equipment_capacities", filters={"institution_id": f"eq.{uni_id}"})
-    course_sessions = client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"}, order="created_at.asc")
-    enrollments = safe_select_optional(client, "course_enrollments", filters={"institution_id": f"eq.{uni_id}"})
-    versions = safe_select_optional(
-        client,
-        "timetable_versions",
-        filters={"institution_id": f"eq.{uni_id}"},
-        order="created_at.desc",
+    wave = run_parallel(
+        {
+            "institution": lambda: get_institution_row_cached(client, uni_id) or {},
+            "departments": lambda: client.select("departments", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc"),
+            "programs": lambda: client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc"),
+            "semesters": lambda: client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, order="name.asc"),
+            "batches": lambda: client.select("batches", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc"),
+            "courses": lambda: client.select("courses", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc"),
+            "instructors": lambda: client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}, order="name.asc"),
+            "availability": lambda: client.select("instructor_availability", filters={"institution_id": f"eq.{uni_id}"}),
+            "preferences": lambda: client.select("instructor_preferences", filters={"institution_id": f"eq.{uni_id}"}),
+            "classrooms": lambda: client.select("classrooms", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc"),
+            "laboratories": lambda: client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc"),
+            "equipment": lambda: client.select("room_equipment_capacities", filters={"institution_id": f"eq.{uni_id}"}),
+            "course_sessions": lambda: client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"}, order="created_at.asc"),
+            "enrollments": lambda: safe_select_optional(client, "course_enrollments", filters={"institution_id": f"eq.{uni_id}"}),
+            "timetable_versions": lambda: safe_select_optional(
+                client,
+                "timetable_versions",
+                filters={"institution_id": f"eq.{uni_id}"},
+                order="created_at.desc",
+            ),
+            "timetable_entries": lambda: safe_select_optional(
+                client,
+                "timetable_entries",
+                filters={"institution_id": f"eq.{uni_id}"},
+            ),
+            "audit_logs": lambda: safe_select_optional(
+                client,
+                "audit_logs",
+                filters={"institution_id": f"eq.{uni_id}"},
+                order="created_at.desc",
+                limit=100,
+            ),
+        }
     )
-    entries = safe_select_optional(
-        client,
-        "timetable_entries",
-        filters={"institution_id": f"eq.{uni_id}"},
-    )
-    audit_logs = safe_select_optional(
-        client,
-        "audit_logs",
-        filters={"institution_id": f"eq.{uni_id}"},
-        order="created_at.desc",
-        limit=100,
-    )
-
-    return {
-        "institution": inst,
-        "departments": departments,
-        "programs": programs,
-        "semesters": semesters,
-        "batches": batches,
-        "courses": courses,
-        "instructors": instructors,
-        "availability": avails,
-        "preferences": prefs,
-        "classrooms": classrooms,
-        "laboratories": laboratories,
-        "equipment": equip_rows,
-        "course_sessions": course_sessions,
-        "enrollments": enrollments,
-        "timetable_versions": versions,
-        "timetable_entries": entries,
-        "audit_logs": audit_logs,
-    }
+    return wave
 
 
 def _build_offering_groups(

@@ -529,8 +529,12 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
     setRestoringScenarioId(scenarioId);
     try {
       await restoreTimetableBackend(authUser, scenarioId);
-      const workspace = await fetchInstitutionWorkspace(authUser, instId);
-      institutionalStore.hydrateFromWorkspacePayload(instId, workspace, authUser.id);
+      institutionalStore.restoreScenario(scenarioId);
+      void fetchInstitutionWorkspace(authUser, instId)
+        .then(workspace => {
+          institutionalStore.hydrateFromWorkspacePayload(instId, workspace, authUser.id);
+        })
+        .catch(() => {});
       triggerNotice(`Restored ${version} (${scenarioName}) as the active published timetable baseline in Supabase.`);
     } catch (err: any) {
       showAppPopup({

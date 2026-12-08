@@ -486,7 +486,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
         variant: 'success'
       });
       await loadWorkspace(true);
-      await syncStoreWithInstitution();
+      void syncStoreWithInstitution().catch(() => {});
     } catch (err) {
       if (err instanceof AssignmentApiError && err.status === 409 && err.data?.requiresConfirmation) {
         const impact = err.data.timetableImpact as AssignmentTimetableImpactDTO | undefined;
@@ -536,7 +536,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
         variant: 'info'
       });
       await loadWorkspace(true);
-      await syncStoreWithInstitution();
+      void syncStoreWithInstitution().catch(() => {});
     } catch (err) {
       if (err instanceof AssignmentApiError && err.status === 409 && err.data?.requiresConfirmation) {
         setImpactConfirm({
@@ -571,7 +571,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
         variant: res.createdCount > 0 ? 'success' : 'info'
       });
       await loadWorkspace(true);
-      await syncStoreWithInstitution();
+      void syncStoreWithInstitution().catch(() => {});
     } catch (err) {
       showAppPopup({
         title: 'Sync Failed',
@@ -666,7 +666,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
         variant: 'success'
       });
       await loadWorkspace(true);
-      await syncStoreWithInstitution();
+      void syncStoreWithInstitution().catch(() => {});
     } catch (err) {
       if (err instanceof AssignmentApiError && err.status === 409 && err.data?.requiresConfirmation) {
         setImpactConfirm({
@@ -705,7 +705,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
         variant: 'info'
       });
       await loadWorkspace(true);
-      await syncStoreWithInstitution();
+      void syncStoreWithInstitution().catch(() => {});
     } catch (err) {
       if (err instanceof AssignmentApiError && err.status === 409 && err.data?.requiresConfirmation) {
         setImpactConfirm({
@@ -788,7 +788,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
         variant: 'success'
       });
       await loadWorkspace(true);
-      await syncStoreWithInstitution();
+      void syncStoreWithInstitution().catch(() => {});
     } catch (err) {
       if (err instanceof AssignmentApiError && err.status === 409 && err.data?.requiresConfirmation) {
         setImpactConfirm({

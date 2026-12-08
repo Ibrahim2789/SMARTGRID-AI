@@ -12,6 +12,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Set
 
+from app.database.http_pool import run_parallel
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 
 ALLOWED_POLL_CATEGORIES = {
@@ -515,10 +516,17 @@ def aggregate_approved_voting_preferences(
     if client is None:
         client = require_supabase_client()
     try:
-        polls = client.select(
-            "polls",
-            filters={"institution_id": f"eq.{institution_id}"},
+        wave1 = run_parallel(
+            {
+                "polls": lambda: client.select("polls", filters={"institution_id": f"eq.{institution_id}"}),
+                "meta_rows": lambda: client.select(
+                    "feedback",
+                    filters={"institution_id": f"eq.{institution_id}", "category": "like.poll_meta:%"},
+                    order="created_at.desc",
+                ),
+            }
         )
+        polls = wave1["polls"]
         if not polls:
             return {
                 "batchPreferences": {},
@@ -529,11 +537,7 @@ def aggregate_approved_voting_preferences(
                 "advisorySuggestions": [],
             }
 
-        meta_rows = client.select(
-            "feedback",
-            filters={"institution_id": f"eq.{institution_id}", "category": "like.poll_meta:%"},
-            order="created_at.desc",
-        )
+        meta_rows = wave1["meta_rows"]
         meta_by_poll: Dict[str, Dict[str, Any]] = {}
         for mr in meta_rows:
             cat = str(mr.get("category") or "")
@@ -577,21 +581,28 @@ def aggregate_approved_voting_preferences(
             )
 
         poll_ids_filter = f"in.({','.join(approved_closed_ids)})"
-        options = client.select(
-            "poll_options",
-            filters={"poll_id": poll_ids_filter},
-            select="id,poll_id,label,sort_order",
+        wave2 = run_parallel(
+            {
+                "options": lambda: client.select(
+                    "poll_options",
+                    filters={"poll_id": poll_ids_filter},
+                    select="id,poll_id,label,sort_order",
+                ),
+                "votes": lambda: client.select(
+                    "poll_votes",
+                    filters={"poll_id": poll_ids_filter},
+                    select="poll_id,option_id,student_user_id,batch_id",
+                ),
+                "batches": lambda: client.select(
+                    "batches",
+                    filters={"institution_id": f"eq.{institution_id}"},
+                    select="id,code,student_count",
+                ),
+            }
         )
-        votes = client.select(
-            "poll_votes",
-            filters={"poll_id": poll_ids_filter},
-            select="poll_id,option_id,student_user_id,batch_id",
-        )
-        batches = client.select(
-            "batches",
-            filters={"institution_id": f"eq.{institution_id}"},
-            select="id,code,student_count",
-        )
+        options = wave2["options"]
+        votes = wave2["votes"]
+        batches = wave2["batches"]
         if scoped_batch_ids is not None:
             batches = [b for b in batches if str(b.get("id") or "") in scoped_batch_ids]
             votes = [v for v in votes if str(v.get("batch_id") or "") in scoped_batch_ids]

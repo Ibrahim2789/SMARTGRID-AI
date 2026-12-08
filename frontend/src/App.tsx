@@ -1,31 +1,67 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
 import { MotionConfig, AnimatePresence, motion } from 'motion/react';
 import { RouteType } from './components/SmartGridNav';
 import { PublicLandingPage } from './components/PublicLandingPage';
 import { AuthPage } from './components/AuthPage';
 import { AuthenticatedLayout } from './components/AuthenticatedLayout';
-import { HomeScreen } from './components/HomeScreen';
-import { SetupFlow } from './components/SetupFlow';
-import { CourseAssignmentsWorkspace } from './components/CourseAssignmentsWorkspace';
-import { GenerateScreen } from './components/GenerateScreen';
-import { TimetableMatrix } from './components/TimetableMatrix';
-import { FeedbackScreen } from './components/FeedbackScreen';
-import { AcademicConfigurationPage } from './components/AcademicConfigurationPage';
-import { SettingsScreen } from './components/SettingsScreen';
-import { StudentVotingPage } from './components/StudentVotingPage';
-import { StudentDashboardPage } from './components/StudentDashboardPage';
-import { BrDashboardPage } from './components/BrDashboardPage';
-import { AdminVotingManagementPage } from './components/AdminVotingManagementPage';
-import { FacultyDashboardPage } from './components/FacultyDashboardPage';
-import { AccountProfilePage } from './components/AccountProfilePage';
-import { ValidationReportsPage } from './components/ValidationReportsPage';
-import { UniversityOnboardingModal } from './components/UniversityOnboardingModal';
-import { SuperAdminDashboardPage } from './components/SuperAdminDashboardPage';
-import { UserManagementPage } from './components/UserManagementPage';
 import { ToastPopupHost, showAppPopup } from './components/ToastPopupHost';
-import { AppLoadingScreen } from './components/loading';
-import { DisruptionReschedulingPanel } from './components/DisruptionReschedulingPanel';
+import { AppLoadingScreen, PageSkeleton } from './components/loading';
 import { Button, PageHeader } from './components/ui';
+
+const HomeScreen = lazy(() => import('./components/HomeScreen').then(m => ({ default: m.HomeScreen })));
+const SetupFlow = lazy(() => import('./components/SetupFlow').then(m => ({ default: m.SetupFlow })));
+const CourseAssignmentsWorkspace = lazy(() =>
+  import('./components/CourseAssignmentsWorkspace').then(m => ({ default: m.CourseAssignmentsWorkspace }))
+);
+const GenerateScreen = lazy(() =>
+  import('./components/GenerateScreen').then(m => ({ default: m.GenerateScreen }))
+);
+const TimetableMatrix = lazy(() =>
+  import('./components/TimetableMatrix').then(m => ({ default: m.TimetableMatrix }))
+);
+const FeedbackScreen = lazy(() =>
+  import('./components/FeedbackScreen').then(m => ({ default: m.FeedbackScreen }))
+);
+const AcademicConfigurationPage = lazy(() =>
+  import('./components/AcademicConfigurationPage').then(m => ({ default: m.AcademicConfigurationPage }))
+);
+const SettingsScreen = lazy(() =>
+  import('./components/SettingsScreen').then(m => ({ default: m.SettingsScreen }))
+);
+const StudentVotingPage = lazy(() =>
+  import('./components/StudentVotingPage').then(m => ({ default: m.StudentVotingPage }))
+);
+const StudentDashboardPage = lazy(() =>
+  import('./components/StudentDashboardPage').then(m => ({ default: m.StudentDashboardPage }))
+);
+const BrDashboardPage = lazy(() =>
+  import('./components/BrDashboardPage').then(m => ({ default: m.BrDashboardPage }))
+);
+const AdminVotingManagementPage = lazy(() =>
+  import('./components/AdminVotingManagementPage').then(m => ({ default: m.AdminVotingManagementPage }))
+);
+const FacultyDashboardPage = lazy(() =>
+  import('./components/FacultyDashboardPage').then(m => ({ default: m.FacultyDashboardPage }))
+);
+const AccountProfilePage = lazy(() =>
+  import('./components/AccountProfilePage').then(m => ({ default: m.AccountProfilePage }))
+);
+const ValidationReportsPage = lazy(() =>
+  import('./components/ValidationReportsPage').then(m => ({ default: m.ValidationReportsPage }))
+);
+const UniversityOnboardingModal = lazy(() =>
+  import('./components/UniversityOnboardingModal').then(m => ({ default: m.UniversityOnboardingModal }))
+);
+const SuperAdminDashboardPage = lazy(() =>
+  import('./components/SuperAdminDashboardPage').then(m => ({ default: m.SuperAdminDashboardPage }))
+);
+const UserManagementPage = lazy(() =>
+  import('./components/UserManagementPage').then(m => ({ default: m.UserManagementPage }))
+);
+const DisruptionReschedulingPanel = lazy(() =>
+  import('./components/DisruptionReschedulingPanel').then(m => ({ default: m.DisruptionReschedulingPanel }))
+);
+
 import {
   AuthenticatedVotingUser,
   verifyBackendSession,
@@ -33,7 +69,8 @@ import {
   markSessionActive,
   isCurrentlySignedOut,
   fetchInstitutionsApi,
-  fetchInstitutionWorkspace
+  fetchInstitutionWorkspace,
+  getCachedWorkspaceSnapshot
 } from './services/votingApi';
 import {
   getCurrentSupabaseSession,
@@ -169,6 +206,10 @@ export default function App() {
       const parsed: AuthenticatedVotingUser | null = saved ? JSON.parse(saved) : null;
       if (parsed?.institutionId) {
         institutionalStore.switchInstitution(parsed.institutionId);
+        const cachedWs = getCachedWorkspaceSnapshot(parsed.id || parsed.email, parsed.institutionId);
+        if (cachedWs) {
+          institutionalStore.hydrateFromWorkspacePayload(parsed.institutionId, cachedWs, parsed.id);
+        }
       }
       return parsed;
     } catch {
@@ -187,7 +228,16 @@ export default function App() {
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [setupStep, setSetupStep] = useState(0);
   const [isBootstrapping, setIsBootstrapping] = useState<boolean>(() => {
-    if (currentUser?.token) return true;
+    if (currentUser?.token) {
+      // Only show full-screen splash if no cached snapshot exists; otherwise render immediately and refresh in background
+      if (currentUser.institutionId) {
+        const hasCached = Boolean(
+          getCachedWorkspaceSnapshot(currentUser.id || currentUser.email, currentUser.institutionId)
+        );
+        if (hasCached) return false;
+      }
+      return false;
+    }
     if (typeof window !== 'undefined') {
       const hash = window.location.hash || '';
       const search = window.location.search || '';
@@ -298,12 +348,27 @@ export default function App() {
     }
   }, []);
 
-  // Hydrate institution list + full relational Supabase workspace cleanly
+  // Hydrate institution list + full relational Supabase workspace cleanly (stale-while-revalidate + parallel)
   const hydrateBackendWorkspace = useCallback(async (user: AuthenticatedVotingUser | null) => {
     const instId = user?.institutionId || institutionalStore.getCurrentInstitutionId();
-    institutionalStore.setWorkspaceLoadState({ isLoading: true, error: null });
+    const cachedSnapshot =
+      user?.token && instId
+        ? getCachedWorkspaceSnapshot(user.id || user.email, instId)
+        : null;
+    const alreadyHydratedForInst =
+      Boolean(instId) && institutionalStore.getWorkspaceLoadState().hydratedInstitutionId === instId;
+
+    if (cachedSnapshot && !alreadyHydratedForInst && instId) {
+      institutionalStore.hydrateFromWorkspacePayload(instId, cachedSnapshot, user?.id);
+    } else if (!alreadyHydratedForInst) {
+      institutionalStore.setWorkspaceLoadState({ isLoading: true, error: null });
+    }
+
     try {
-      const remoteInsts = await fetchInstitutionsApi(user?.token);
+      const [remoteInsts, workspace] = await Promise.all([
+        fetchInstitutionsApi(user?.token),
+        user?.token && instId ? fetchInstitutionWorkspace(user, instId) : Promise.resolve(null)
+      ]);
       if (remoteInsts.length > 0) {
         institutionalStore.registerRemoteInstitutions(
           remoteInsts.map(r => ({
@@ -313,9 +378,8 @@ export default function App() {
           Boolean(user?.token)
         );
       }
-      if (user?.token && instId) {
-        const workspace = await fetchInstitutionWorkspace(user, instId);
-        institutionalStore.hydrateFromWorkspacePayload(instId, workspace, user.id);
+      if (workspace && instId) {
+        institutionalStore.hydrateFromWorkspacePayload(instId, workspace, user?.id);
       } else {
         institutionalStore.setWorkspaceLoadState({ isLoading: false, error: null });
       }
@@ -361,16 +425,30 @@ export default function App() {
         return;
       }
 
-      const verifiedUser = await verifyBackendSession(candidateToken);
+      // Run session verification and workspace hydration in parallel when user/institution is already known
+      const preHydratePromise =
+        currentUser?.institutionId
+          ? hydrateBackendWorkspace({ ...currentUser, token: candidateToken })
+          : Promise.resolve();
+
+      const [verifiedUser] = await Promise.all([
+        verifyBackendSession(candidateToken),
+        preHydratePromise
+      ]);
       if (cancelled || isCurrentlySignedOut()) return;
 
       if (!verifiedUser) {
         persistUser(null);
+        institutionalStore.resetWorkspaceSession();
         setShowAuthPage(false);
         if (window.location.hash && !window.location.hash.includes('reset-token=')) {
           window.location.hash = '';
         }
       } else {
+        const needsRehydrate =
+          !currentUser?.institutionId ||
+          verifiedUser.institutionId !== currentUser.institutionId ||
+          verifiedUser.id !== currentUser.id;
         if (verifiedUser.institutionId) {
           institutionalStore.switchInstitution(verifiedUser.institutionId);
         }
@@ -384,8 +462,10 @@ export default function App() {
           }
           return safeRoute;
         });
-        setBootstrapStatus('Loading university workspace...');
-        await hydrateBackendWorkspace(verifiedUser);
+        if (needsRehydrate) {
+          setBootstrapStatus('Loading university workspace...');
+          await hydrateBackendWorkspace(verifiedUser);
+        }
       }
     };
 
@@ -699,6 +779,7 @@ export default function App() {
         }
       }}
     >
+      <Suspense fallback={<PageSkeleton />}>
       {/* =========================================================
           SUPER ADMIN CONSOLE & MULTI-UNIVERSITY WORKSPACE MANAGEMENT
          ========================================================= */}
@@ -912,6 +993,7 @@ export default function App() {
           }}
         />
       )}
+      </Suspense>
     </AuthenticatedLayout>
     <ToastPopupHost />
     </MotionConfig>

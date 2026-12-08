@@ -5,13 +5,13 @@ voting enrichment, and optimization catalog loading helpers for SmartGrid AI rou
 
 from __future__ import annotations
 
-import json
-import re
-import uuid
-from collections import defaultdict
 import hashlib
 import hmac
+import json
+import re
 import secrets
+import uuid
+from collections import defaultdict
 from typing import Any, Callable, Dict, List, NoReturn, Optional, Set, Tuple
 
 from app.core.config import settings
@@ -24,6 +24,7 @@ from app.core.supabase_auth import (
     supabase_admin_create_user,
     verify_supabase_access_token,
 )
+from app.database.http_pool import CACHE_MISS, TTLCache, run_parallel, submit_background
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from database import now_iso, sign_auth_token, verify_auth_token
 from fastapi_compat import HTTPException, Request
@@ -209,9 +210,16 @@ def enforce_department_scope_on_generation(
     # Verify any custom batchIds belong to authorized department
     req_batch_ids = scope_in.get("batchIds") or body.get("batchIds") or []
     if req_batch_ids and client is not None and uni_id:
-        db_depts = safe_select_optional(client, "departments", filters={"institution_id": f"eq.{uni_id}"})
-        db_progs = safe_select_optional(client, "academic_programs", filters={"institution_id": f"eq.{uni_id}"})
-        db_batches = safe_select_optional(client, "batches", filters={"institution_id": f"eq.{uni_id}"})
+        fetched = run_parallel(
+            {
+                "depts": lambda: safe_select_optional(client, "departments", filters={"institution_id": f"eq.{uni_id}"}),
+                "progs": lambda: safe_select_optional(client, "academic_programs", filters={"institution_id": f"eq.{uni_id}"}),
+                "batches": lambda: safe_select_optional(client, "batches", filters={"institution_id": f"eq.{uni_id}"}),
+            }
+        )
+        db_depts = fetched["depts"]
+        db_progs = fetched["progs"]
+        db_batches = fetched["batches"]
         batch_map = {str(b.get("id")): b for b in db_batches if b.get("id")}
         for bid in req_batch_ids:
             b_row = batch_map.get(str(bid))
@@ -282,6 +290,58 @@ def safe_delete_optional(
         raise
 
 
+_INST_META_CACHE = TTLCache(default_ttl=20.0, max_entries=512)
+_INST_ROW_CACHE = TTLCache(default_ttl=15.0, max_entries=512)
+_ONBOARDING_CACHE = TTLCache(default_ttl=20.0, max_entries=512)
+_AUTH_CTX_CACHE = TTLCache(default_ttl=10.0, max_entries=1024)
+
+
+def invalidate_onboarding_cache(institution_id: Optional[str] = None) -> None:
+    if institution_id:
+        _ONBOARDING_CACHE.invalidate(f"ob:{institution_id}")
+    else:
+        _ONBOARDING_CACHE.clear()
+
+
+def invalidate_institution_cache(institution_id: Optional[str] = None) -> None:
+    if institution_id:
+        _INST_META_CACHE.invalidate(f"meta:{institution_id}")
+        _INST_ROW_CACHE.invalidate(f"inst:{institution_id}")
+        _ONBOARDING_CACHE.invalidate(f"ob:{institution_id}")
+        _AUTH_CTX_CACHE.invalidate_prefix(f"u_inst:{institution_id}:")
+        # Fallback for entries stored under u:<key> associated with any institution
+        _AUTH_CTX_CACHE.clear()
+    else:
+        _INST_META_CACHE.clear()
+        _INST_ROW_CACHE.clear()
+        _ONBOARDING_CACHE.clear()
+        _AUTH_CTX_CACHE.clear()
+
+
+def invalidate_auth_cache_for_user(user_id: Optional[str] = None, auth_uid: Optional[str] = None) -> None:
+    if auth_uid:
+        _AUTH_CTX_CACHE.invalidate(f"uid:{auth_uid}")
+    if user_id:
+        _AUTH_CTX_CACHE.invalidate(f"uid:{user_id}")
+    if not auth_uid and not user_id:
+        _AUTH_CTX_CACHE.clear()
+
+
+def get_institution_row_cached(client: Any, institution_id: str) -> Optional[Dict[str, Any]]:
+    if not institution_id or client is None:
+        return None
+    cache_key = f"inst:{institution_id}"
+    cached = _INST_ROW_CACHE.get(cache_key)
+    if cached is not CACHE_MISS:
+        return dict(cached) if isinstance(cached, dict) else None
+    try:
+        row = client.select_one("institutions", filters={"id": f"eq.{institution_id}"})
+    except SupabaseQueryError:
+        row = None
+    _INST_ROW_CACHE.set(cache_key, row)
+    return dict(row) if isinstance(row, dict) else None
+
+
 def write_audit_log(
     client: Any,
     institution_id: str,
@@ -293,25 +353,22 @@ def write_audit_log(
     previous_value: Optional[str] = None,
     new_value: Optional[str] = None,
 ) -> None:
-    if not institution_id:
+    if not institution_id or client is None:
         return
-    safe_insert_optional(
-        client,
-        "audit_logs",
-        {
-            "id": f"aud-{uuid.uuid4().hex[:10]}",
-            "institution_id": institution_id,
-            "user_id": auth_user.get("userId"),
-            "user_name": auth_user.get("name") or "Administrator",
-            "action": action,
-            "entity_type": entity_type,
-            "entity_id": str(entity_id),
-            "summary": summary,
-            "previous_value": previous_value,
-            "new_value": new_value,
-            "created_at": now_iso(),
-        },
-    )
+    row = {
+        "id": f"aud-{uuid.uuid4().hex[:10]}",
+        "institution_id": institution_id,
+        "user_id": auth_user.get("userId"),
+        "user_name": auth_user.get("name") or "Administrator",
+        "action": action,
+        "entity_type": entity_type,
+        "entity_id": str(entity_id),
+        "summary": summary,
+        "previous_value": previous_value,
+        "new_value": new_value,
+        "created_at": now_iso(),
+    }
+    submit_background(safe_insert_optional, client, "audit_logs", row)
 
 
 def safe_json_loads(raw: Any, default: Any) -> Any:
@@ -329,19 +386,25 @@ def hash_reset_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
-def get_institution_meta(client: Any, institution_id: str) -> Dict[str, Any]:
+def get_institution_meta(client: Any, institution_id: str, *, use_cache: bool = True) -> Dict[str, Any]:
     if not institution_id or client is None:
         return {}
+    cache_key = f"meta:{institution_id}"
+    if use_cache:
+        cached = _INST_META_CACHE.get(cache_key)
+        if cached is not CACHE_MISS:
+            return dict(cached)
     try:
         row = client.select_one("institution_data", filters={"institution_id": f"eq.{institution_id}"})
         payload = (row or {}).get("payload")
         if isinstance(payload, dict):
-            return dict(payload)
-        parsed = safe_json_loads(payload, {})
-        return dict(parsed) if isinstance(parsed, dict) else {}
-    except SupabaseQueryError as err:
-        if is_missing_table_error(err):
-            return {}
+            result = dict(payload)
+        else:
+            parsed = safe_json_loads(payload, {})
+            result = dict(parsed) if isinstance(parsed, dict) else {}
+        _INST_META_CACHE.set(cache_key, result)
+        return dict(result)
+    except SupabaseQueryError:
         return {}
 
 
@@ -350,7 +413,7 @@ def update_institution_meta(
     institution_id: str,
     mutator: Callable[[Dict[str, Any]], Dict[str, Any]],
 ) -> Dict[str, Any]:
-    current = get_institution_meta(client, institution_id)
+    current = get_institution_meta(client, institution_id, use_cache=False)
     updated = mutator(dict(current))
     safe_insert_optional(
         client,
@@ -363,6 +426,8 @@ def update_institution_meta(
         upsert=True,
         on_conflict="institution_id",
     )
+    _INST_META_CACHE.set(f"meta:{institution_id}", dict(updated))
+    invalidate_onboarding_cache(institution_id)
     return updated
 
 
@@ -374,12 +439,7 @@ def is_institution_active(
 ) -> bool:
     if not institution_id:
         return True
-    row = inst_row
-    if row is None and client is not None:
-        try:
-            row = client.select_one("institutions", filters={"id": f"eq.{institution_id}"})
-        except SupabaseQueryError:
-            row = None
+    row = inst_row if inst_row is not None else get_institution_row_cached(client, institution_id)
     if row and row.get("is_active") is not None:
         return bool(row.get("is_active"))
     m = meta if meta is not None else get_institution_meta(client, institution_id)
@@ -394,25 +454,53 @@ def compute_onboarding_status(
     institution_id: str,
     inst_row: Optional[Dict[str, Any]] = None,
     meta: Optional[Dict[str, Any]] = None,
+    preloaded: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    use_cache: bool = True,
 ) -> Dict[str, Any]:
     """Evaluate persisted 10-stage university onboarding readiness from real DB state."""
-    row = inst_row or (
-        client.select_one("institutions", filters={"id": f"eq.{institution_id}"})
-        if client is not None and institution_id
-        else None
-    ) or {}
-    m = meta if meta is not None else get_institution_meta(client, institution_id)
+    if institution_id and use_cache and preloaded is None:
+        cached = _ONBOARDING_CACHE.get(f"ob:{institution_id}")
+        if cached is not CACHE_MISS:
+            return dict(cached)
+
+    preload = preloaded or {}
+    parallel_tasks: Dict[str, Callable[[], Any]] = {}
+    if inst_row is None and client is not None and institution_id:
+        parallel_tasks["inst_row"] = lambda: get_institution_row_cached(client, institution_id)
+    if meta is None and client is not None and institution_id:
+        parallel_tasks["meta"] = lambda: get_institution_meta(client, institution_id)
+
+    table_selects = {
+        "departments": ("departments", "id"),
+        "academic_programs": ("academic_programs", "id"),
+        "batches": ("batches", "id"),
+        "classrooms": ("classrooms", "id"),
+        "laboratories": ("laboratories", "id"),
+        "semesters": ("semesters", "id,status,is_active"),
+        "instructors": ("instructors", "id"),
+        "courses": ("courses", "id"),
+        "users": ("users", "id,role,is_active"),
+    }
+    for key, (tbl, sel) in table_selects.items():
+        if key not in preload:
+            parallel_tasks[key] = (
+                lambda t=tbl, s=sel: safe_select_optional(client, t, filters={"institution_id": f"eq.{institution_id}"}, select=s)
+            )
+
+    fetched = run_parallel(parallel_tasks) if parallel_tasks else {}
+    row = (inst_row if inst_row is not None else fetched.get("inst_row")) or {}
+    m = meta if meta is not None else (fetched.get("meta") or {})
     ob_meta = dict(m.get("onboardingState") or {}) if isinstance(m.get("onboardingState"), dict) else {}
 
-    depts = safe_select_optional(client, "departments", filters={"institution_id": f"eq.{institution_id}"})
-    progs = safe_select_optional(client, "academic_programs", filters={"institution_id": f"eq.{institution_id}"})
-    batches = safe_select_optional(client, "batches", filters={"institution_id": f"eq.{institution_id}"})
-    rooms = safe_select_optional(client, "classrooms", filters={"institution_id": f"eq.{institution_id}"})
-    labs = safe_select_optional(client, "laboratories", filters={"institution_id": f"eq.{institution_id}"})
-    sems = safe_select_optional(client, "semesters", filters={"institution_id": f"eq.{institution_id}"})
-    instructors = safe_select_optional(client, "instructors", filters={"institution_id": f"eq.{institution_id}"})
-    courses = safe_select_optional(client, "courses", filters={"institution_id": f"eq.{institution_id}"})
-    users = safe_select_optional(client, "users", filters={"institution_id": f"eq.{institution_id}"})
+    depts = preload["departments"] if "departments" in preload else fetched.get("departments", [])
+    progs = preload["academic_programs"] if "academic_programs" in preload else fetched.get("academic_programs", [])
+    batches = preload["batches"] if "batches" in preload else fetched.get("batches", [])
+    rooms = preload["classrooms"] if "classrooms" in preload else fetched.get("classrooms", [])
+    labs = preload["laboratories"] if "laboratories" in preload else fetched.get("laboratories", [])
+    sems = preload["semesters"] if "semesters" in preload else fetched.get("semesters", [])
+    instructors = preload["instructors"] if "instructors" in preload else fetched.get("instructors", [])
+    courses = preload["courses"] if "courses" in preload else fetched.get("courses", [])
+    users = preload["users"] if "users" in preload else fetched.get("users", [])
 
     admin_users = [
         u for u in users
@@ -526,7 +614,7 @@ def compute_onboarding_status(
     current_step = max(1, min(len(ONBOARDING_STAGES), saved_step))
     missing_items = [msg for st in steps_out for msg in st["missing"] if st["key"] != "readiness_review"]
 
-    return {
+    result = {
         "institutionId": institution_id,
         "completed": bool(is_completed),
         "readyToComplete": all_prereqs_ready,
@@ -549,15 +637,24 @@ def compute_onboarding_status(
         "updatedAt": ob_meta.get("updatedAt"),
         "completedAt": ob_meta.get("completedAt"),
     }
+    if institution_id:
+        _ONBOARDING_CACHE.set(f"ob:{institution_id}", result)
+    return result
 
 
 def require_scheduling_ready_institution(client: Any, institution_id: str) -> Dict[str, Any]:
     if not institution_id:
         raise HTTPException(status_code=400, detail={"error": "Institution context is required."})
-    inst_row = client.select_one("institutions", filters={"id": f"eq.{institution_id}"})
+    fetched = run_parallel(
+        {
+            "inst": lambda: get_institution_row_cached(client, institution_id),
+            "meta": lambda: get_institution_meta(client, institution_id),
+        }
+    )
+    inst_row = fetched["inst"]
     if not inst_row:
         raise HTTPException(status_code=404, detail={"error": "University not found."})
-    meta = get_institution_meta(client, institution_id)
+    meta = fetched["meta"]
     if not is_institution_active(client, institution_id, inst_row=inst_row, meta=meta):
         raise HTTPException(
             status_code=403,
@@ -582,6 +679,8 @@ def get_user_department_scope(
     client: Any,
     user_row: Dict[str, Any],
     meta: Optional[Dict[str, Any]] = None,
+    departments_by_id: Optional[Dict[str, Dict[str, Any]]] = None,
+    instructors_by_email: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Tuple[Optional[str], List[str], Optional[str]]:
     inst_id = str(user_row.get("institution_id") or "").strip()
     m = meta if meta is not None else (get_institution_meta(client, inst_id) if inst_id else {})
@@ -601,12 +700,18 @@ def get_user_department_scope(
             if s and s not in dept_ids:
                 dept_ids.append(s)
 
-    if not dept_ids and inst_id and client is not None and user_row.get("email"):
-        inst_match = client.select_one(
-            "instructors",
-            filters={"institution_id": f"eq.{inst_id}", "email": f"ilike.{user_row['email']}"},
-            select="department_id",
-        )
+    email_key = str(user_row.get("email") or "").strip().lower()
+    if not dept_ids and inst_id and email_key:
+        if instructors_by_email is not None:
+            inst_match = instructors_by_email.get(email_key)
+        elif client is not None:
+            inst_match = client.select_one(
+                "instructors",
+                filters={"institution_id": f"eq.{inst_id}", "email": f"ilike.{email_key}"},
+                select="department_id",
+            )
+        else:
+            inst_match = None
         if inst_match and inst_match.get("department_id"):
             did = str(inst_match["department_id"]).strip()
             if did:
@@ -614,12 +719,17 @@ def get_user_department_scope(
 
     primary_id = dept_ids[0] if dept_ids else None
     dept_name = None
-    if primary_id and client is not None and inst_id:
-        d_row = client.select_one(
-            "departments",
-            filters={"id": f"eq.{primary_id}", "institution_id": f"eq.{inst_id}"},
-            select="name,code",
-        )
+    if primary_id and inst_id:
+        if departments_by_id is not None:
+            d_row = departments_by_id.get(primary_id)
+        elif client is not None:
+            d_row = client.select_one(
+                "departments",
+                filters={"id": f"eq.{primary_id}", "institution_id": f"eq.{inst_id}"},
+                select="name,code",
+            )
+        else:
+            d_row = None
         if d_row:
             dept_name = f"{d_row.get('name') or ''} ({d_row.get('code') or ''})".strip()
     return primary_id, dept_ids, dept_name
@@ -797,52 +907,67 @@ def _build_user_auth_context_from_row(
     user: Dict[str, Any],
     external_token: Optional[str] = None,
 ) -> Dict[str, Any]:
-    batch_map: Dict[str, Dict[str, Any]] = {}
+    inst_id = str(user.get("institution_id") or "").strip()
+
+    tasks: Dict[str, Callable[[], Any]] = {}
     if user.get("batch_id"):
-        b_row = client.select_one(
+        tasks["user_batch"] = lambda: client.select_one(
             "batches",
             filters={"id": f"eq.{user['batch_id']}"},
             select="id,code,name,department_code",
         )
-        if b_row:
-            batch_map[b_row["id"]] = b_row
-
-    br_assignment: Optional[Dict[str, Any]] = None
     if user.get("role") == "br":
-        br_row = client.select_one(
+        tasks["br_row"] = lambda: client.select_one(
             "br_assignments",
             filters={"user_id": f"eq.{user['id']}", "is_active": "eq.true"},
             select="id,batch_id,gender_role",
         )
-        if br_row:
-            if br_row["batch_id"] not in batch_map:
-                b_row = client.select_one(
-                    "batches",
-                    filters={"id": f"eq.{br_row['batch_id']}"},
-                    select="id,code,name,department_code",
-                )
-                if b_row:
-                    batch_map[b_row["id"]] = b_row
-            b_info = batch_map.get(br_row["batch_id"], {})
-            br_assignment = {
-                **br_row,
-                "batch_code": b_info.get("code"),
-                "batch_name": b_info.get("name"),
-                "department_code": b_info.get("department_code"),
-            }
+    if inst_id:
+        tasks["inst_row"] = lambda: get_institution_row_cached(client, inst_id)
+        tasks["meta"] = lambda: get_institution_meta(client, inst_id)
+
+    fetched = run_parallel(tasks) if tasks else {}
+    batch_map: Dict[str, Dict[str, Any]] = {}
+    b_row = fetched.get("user_batch")
+    if b_row:
+        batch_map[b_row["id"]] = b_row
+
+    br_assignment: Optional[Dict[str, Any]] = None
+    br_row = fetched.get("br_row")
+    if br_row:
+        if br_row["batch_id"] not in batch_map:
+            b_row2 = client.select_one(
+                "batches",
+                filters={"id": f"eq.{br_row['batch_id']}"},
+                select="id,code,name,department_code",
+            )
+            if b_row2:
+                batch_map[b_row2["id"]] = b_row2
+        b_info = batch_map.get(br_row["batch_id"], {})
+        br_assignment = {
+            **br_row,
+            "batch_code": b_info.get("code"),
+            "batch_name": b_info.get("name"),
+            "department_code": b_info.get("department_code"),
+        }
 
     user_batch = batch_map.get(user.get("batch_id") or "", {})
     effective_batch_id = br_assignment["batch_id"] if br_assignment else user.get("batch_id")
     effective_batch_code = br_assignment["batch_code"] if br_assignment else user_batch.get("code")
     effective_batch_name = br_assignment["batch_name"] if br_assignment else user_batch.get("name")
     effective_br_gender = br_assignment["gender_role"] if br_assignment else None
-    inst_id = str(user.get("institution_id") or "").strip()
 
-    inst_row = client.select_one("institutions", filters={"id": f"eq.{inst_id}"}) if inst_id else None
-    meta = get_institution_meta(client, inst_id) if inst_id else {}
+    inst_row = fetched.get("inst_row")
+    meta = fetched.get("meta") or {}
     inst_active = is_institution_active(client, inst_id, inst_row=inst_row, meta=meta) if inst_id else True
-    ob_status = compute_onboarding_status(client, inst_id, inst_row=inst_row, meta=meta) if inst_id else {"completed": True}
-    primary_dept_id, dept_ids, dept_name = get_user_department_scope(client, user, meta=meta)
+    post_tasks: Dict[str, Callable[[], Any]] = {
+        "scope": lambda: get_user_department_scope(client, user, meta=meta),
+    }
+    if inst_id:
+        post_tasks["ob"] = lambda: compute_onboarding_status(client, inst_id, inst_row=inst_row, meta=meta)
+    post = run_parallel(post_tasks)
+    ob_status = post.get("ob", {"completed": True})
+    primary_dept_id, dept_ids, dept_name = post["scope"]
 
     canonical_role = normalize_system_role(user.get("role"))
     if external_token:
@@ -929,6 +1054,7 @@ def require_auth_user(request: Request, allowed_roles: Optional[List[str]] = Non
     client = require_supabase_client()
     payload: Dict[str, Any]
     db_user: Optional[Dict[str, Any]] = None
+    cache_uid_key = ""
 
     if is_supabase_auth_required():
         require_supabase_auth_ready()
@@ -944,6 +1070,29 @@ def require_auth_user(request: Request, allowed_roles: Optional[List[str]] = Non
             )
 
         auth_uid = supa_user["id"]
+        cache_uid_key = f"uid:{auth_uid}"
+        cached_ctx = _AUTH_CTX_CACHE.get(cache_uid_key)
+        if cached_ctx is not CACHE_MISS:
+            payload = dict(cached_ctx)
+            inst_id = str(payload.get("institutionId") or "").strip()
+            if inst_id and payload.get("role") != "super_admin":
+                if not is_institution_active(client, inst_id):
+                    raise HTTPException(
+                        status_code=403,
+                        detail={
+                            "error": "This university has been deactivated by the Platform Administrator. Access is temporarily suspended."
+                        },
+                    )
+            normalized_allowed = {normalize_system_role(r) for r in (allowed_roles or [])}
+            if normalized_allowed and payload["role"] not in normalized_allowed:
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "error": f"Access denied. Required role: {' or '.join(allowed_roles)}. Your current role is {payload['role']}."
+                    },
+                )
+            return payload
+
         try:
             db_user = client.select_one("users", filters={"auth_user_id": f"eq.{auth_uid}"})
         except SupabaseQueryError as err:
@@ -967,8 +1116,32 @@ def require_auth_user(request: Request, allowed_roles: Optional[List[str]] = Non
         if not verified:
             raise HTTPException(status_code=401, detail={"error": "Invalid or expired authentication session."})
         payload = verified
+        uid = str(payload.get("userId") or "")
+        cache_uid_key = f"uid:{uid}" if uid else ""
+        if cache_uid_key:
+            cached_ctx = _AUTH_CTX_CACHE.get(cache_uid_key)
+            if cached_ctx is not CACHE_MISS:
+                out_payload = dict(cached_ctx)
+                inst_id = str(out_payload.get("institutionId") or "").strip()
+                if inst_id and out_payload.get("role") != "super_admin":
+                    if not is_institution_active(client, inst_id):
+                        raise HTTPException(
+                            status_code=403,
+                            detail={
+                                "error": "This university has been deactivated by the Platform Administrator. Access is temporarily suspended."
+                            },
+                        )
+                normalized_allowed = {normalize_system_role(r) for r in (allowed_roles or [])}
+                if normalized_allowed and out_payload["role"] not in normalized_allowed:
+                    raise HTTPException(
+                        status_code=403,
+                        detail={
+                            "error": f"Access denied. Required role: {' or '.join(allowed_roles)}. Your current role is {out_payload['role']}."
+                        },
+                    )
+                return out_payload
         try:
-            db_user = client.select_one("users", filters={"id": f"eq.{payload.get('userId')}"})
+            db_user = client.select_one("users", filters={"id": f"eq.{uid}"})
         except SupabaseQueryError as err:
             raise_supabase_http_error(err)
 
@@ -981,10 +1154,23 @@ def require_auth_user(request: Request, allowed_roles: Optional[List[str]] = Non
 
         canonical_role = normalize_system_role(db_user.get("role"))
         inst_id = str(db_user.get("institution_id") or payload.get("institutionId") or "").strip()
-        meta = get_institution_meta(client, inst_id) if inst_id else {}
+
+        ctx_tasks: Dict[str, Callable[[], Any]] = {}
+        if inst_id:
+            ctx_tasks["meta"] = lambda: get_institution_meta(client, inst_id)
+            if canonical_role != "super_admin":
+                ctx_tasks["inst_row"] = lambda: get_institution_row_cached(client, inst_id)
+        if canonical_role == "br":
+            ctx_tasks["br_assign"] = lambda: client.select_one(
+                "br_assignments",
+                filters={"user_id": f"eq.{db_user['id']}", "is_active": "eq.true"},
+                select="batch_id,gender_role",
+            )
+        ctx_fetched = run_parallel(ctx_tasks) if ctx_tasks else {}
+        meta = ctx_fetched.get("meta") or {}
 
         if inst_id and canonical_role != "super_admin":
-            if not is_institution_active(client, inst_id, meta=meta):
+            if not is_institution_active(client, inst_id, inst_row=ctx_fetched.get("inst_row"), meta=meta):
                 raise HTTPException(
                     status_code=403,
                     detail={
@@ -993,11 +1179,7 @@ def require_auth_user(request: Request, allowed_roles: Optional[List[str]] = Non
                 )
 
         if canonical_role == "br":
-            active_assign = client.select_one(
-                "br_assignments",
-                filters={"user_id": f"eq.{db_user['id']}", "is_active": "eq.true"},
-                select="batch_id,gender_role",
-            )
+            active_assign = ctx_fetched.get("br_assign")
             payload["batchId"] = active_assign["batch_id"] if active_assign else None
             payload["brGenderRole"] = active_assign["gender_role"] if active_assign else None
         else:
@@ -1014,6 +1196,11 @@ def require_auth_user(request: Request, allowed_roles: Optional[List[str]] = Non
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
+    if cache_uid_key:
+        _AUTH_CTX_CACHE.set(cache_uid_key, dict(payload))
+    if db_user.get("id"):
+        _AUTH_CTX_CACHE.set(f"uid:{db_user['id']}", dict(payload))
+
     normalized_allowed = {normalize_system_role(r) for r in (allowed_roles or [])}
     if normalized_allowed and payload["role"] not in normalized_allowed:
         raise HTTPException(
@@ -1023,38 +1210,89 @@ def require_auth_user(request: Request, allowed_roles: Optional[List[str]] = Non
             },
         )
 
-    return payload
+    return dict(payload)
 
 
-def build_enriched_polls_for_user(auth_user: Dict[str, Any]) -> List[Dict[str, Any]]:
+def build_enriched_polls_for_user(
+    auth_user: Dict[str, Any],
+    poll_id: Optional[str] = None,
+    preloaded: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
     current_iso = now_iso()
     user_inst_id = auth_user.get("institutionId") or ""
     role = normalize_system_role(auth_user.get("role"))
     client = require_supabase_client()
+    preload = preloaded or {}
 
     try:
-        # Auto-close expired published polls (ignore RLS error only if caller lacks write permissions)
-        try:
-            client.update(
-                "polls",
-                {"status": "eq.Published", "end_at": f"lt.{current_iso}"},
-                {"status": "Closed", "closed_at": current_iso, "updated_at": current_iso},
-            )
-        except SupabaseQueryError as close_err:
-            if close_err.status_code not in (401, 403):
-                raise
+        poll_filters: Dict[str, str] = {"institution_id": f"eq.{user_inst_id}"}
+        if poll_id:
+            poll_filters["id"] = f"eq.{poll_id}"
 
-        all_inst_polls = client.select(
-            "polls",
-            filters={"institution_id": f"eq.{user_inst_id}"},
-            order="created_at.desc",
-        )
-        if all_inst_polls:
-            meta_rows = client.select(
+        meta_cat_filter = f"eq.poll_meta:{poll_id}" if poll_id else "like.poll_meta:%"
+        wave1_tasks: Dict[str, Callable[[], Any]] = {
+            "polls": lambda: client.select("polls", filters=poll_filters, order="created_at.desc"),
+            "meta_rows": lambda: client.select(
                 "feedback",
-                filters={"institution_id": f"eq.{user_inst_id}", "category": "like.poll_meta:%"},
+                filters={"institution_id": f"eq.{user_inst_id}", "category": meta_cat_filter},
                 order="created_at.desc",
+            ),
+        }
+        if "batches" not in preload:
+            wave1_tasks["batches"] = lambda: client.select(
+                "batches",
+                filters={"institution_id": f"eq.{user_inst_id}"},
+                select="id,code,name,department_code,department_id,program_id,student_count",
             )
+        if role == "br" and "br_assignments" not in preload:
+            my_user_id = auth_user.get("userId")
+            wave1_tasks["br_assignments"] = lambda: client.select(
+                "br_assignments",
+                filters={"user_id": f"eq.{my_user_id}", "is_active": "eq.true"},
+                select="batch_id",
+            )
+        elif role == "department_admin":
+            if "departments" not in preload:
+                wave1_tasks["departments"] = lambda: safe_select_optional(
+                    client, "departments", filters={"institution_id": f"eq.{user_inst_id}"}
+                )
+            if "academic_programs" not in preload:
+                wave1_tasks["academic_programs"] = lambda: safe_select_optional(
+                    client, "academic_programs", filters={"institution_id": f"eq.{user_inst_id}"}
+                )
+
+        wave1 = run_parallel(wave1_tasks)
+        all_inst_polls = wave1["polls"]
+        batches = preload["batches"] if "batches" in preload else wave1["batches"]
+
+        # Only trigger auto-close write when expired published polls actually exist
+        expired_poll_ids = [
+            str(p["id"])
+            for p in all_inst_polls
+            if p.get("status") == "Published" and p.get("end_at") and str(p["end_at"]) < current_iso
+        ]
+        if expired_poll_ids:
+            for p in all_inst_polls:
+                if str(p.get("id")) in expired_poll_ids:
+                    p["status"] = "Closed"
+                    p["closed_at"] = current_iso
+                    p["updated_at"] = current_iso
+
+            def _close_expired_bg() -> None:
+                try:
+                    client.update(
+                        "polls",
+                        {"id": f"in.({','.join(expired_poll_ids)})", "status": "eq.Published"},
+                        {"status": "Closed", "closed_at": current_iso, "updated_at": current_iso},
+                    )
+                except SupabaseQueryError as close_err:
+                    if close_err.status_code not in (401, 403):
+                        pass
+
+            submit_background(_close_expired_bg)
+
+        if all_inst_polls:
+            meta_rows = wave1["meta_rows"]
             meta_by_poll: Dict[str, Dict[str, Any]] = {}
             for mr in meta_rows:
                 cat = str(mr.get("category") or "")
@@ -1082,11 +1320,7 @@ def build_enriched_polls_for_user(auth_user: Dict[str, Any]) -> List[Dict[str, A
         elif role == "br":
             my_batch_id = auth_user.get("batchId") or ""
             my_user_id = auth_user.get("userId")
-            br_assign_rows = client.select(
-                "br_assignments",
-                filters={"user_id": f"eq.{my_user_id}", "is_active": "eq.true"},
-                select="batch_id",
-            )
+            br_assign_rows = preload.get("br_assignments") if "br_assignments" in preload else wave1.get("br_assignments", [])
             my_br_batches = {str(r["batch_id"]) for r in br_assign_rows if r.get("batch_id")}
             if my_batch_id:
                 my_br_batches.add(str(my_batch_id))
@@ -1099,12 +1333,11 @@ def build_enriched_polls_for_user(auth_user: Dict[str, Any]) -> List[Dict[str, A
             ]
         elif role == "department_admin":
             auth_depts = set(get_authorized_department_ids(auth_user))
-            depts_list = safe_select_optional(client, "departments", filters={"institution_id": f"eq.{user_inst_id}"})
-            progs_list = safe_select_optional(client, "academic_programs", filters={"institution_id": f"eq.{user_inst_id}"})
-            all_b_rows = client.select("batches", filters={"institution_id": f"eq.{user_inst_id}"})
+            depts_list = preload.get("departments") if "departments" in preload else wave1.get("departments", [])
+            progs_list = preload.get("academic_programs") if "academic_programs" in preload else wave1.get("academic_programs", [])
             dept_batch_ids = {
                 str(b["id"])
-                for b in all_b_rows
+                for b in batches
                 if b.get("id") and resolve_batch_department_id(b, depts_list, progs_list) in auth_depts
             }
             raw_polls = [
@@ -1119,25 +1352,25 @@ def build_enriched_polls_for_user(auth_user: Dict[str, Any]) -> List[Dict[str, A
         if not raw_polls:
             return []
 
-        batches = client.select(
-            "batches",
-            filters={"institution_id": f"eq.{user_inst_id}"},
-            select="id,code,name,department_code,student_count",
-        )
         batch_by_id = {b["id"]: b for b in batches}
-
         poll_ids_filter = f"in.({','.join(p['id'] for p in raw_polls)})"
-        all_options = client.select(
-            "poll_options",
-            filters={"poll_id": poll_ids_filter},
-            select="id,poll_id,label,sort_order",
-            order="sort_order.asc",
+        wave2 = run_parallel(
+            {
+                "options": lambda: client.select(
+                    "poll_options",
+                    filters={"poll_id": poll_ids_filter},
+                    select="id,poll_id,label,sort_order",
+                    order="sort_order.asc",
+                ),
+                "votes": lambda: client.select(
+                    "poll_votes",
+                    filters={"poll_id": poll_ids_filter},
+                    select="poll_id,option_id,student_user_id,batch_id,created_at",
+                ),
+            }
         )
-        all_votes = client.select(
-            "poll_votes",
-            filters={"poll_id": poll_ids_filter},
-            select="poll_id,option_id,student_user_id,batch_id,created_at",
-        )
+        all_options = wave2["options"]
+        all_votes = wave2["votes"]
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -1842,66 +2075,50 @@ def load_university_optimization_inputs(
             raise_supabase_http_error(err)
 
     try:
-        inst_row = (
-            client.select_one("institutions", filters={"id": f"eq.{university_id}"})
-            if university_id
-            else None
-        ) or {}
-
-        db_courses = (
-            client.select("courses", filters={"institution_id": f"eq.{university_id}"}, order="code.asc")
-            if university_id
-            else []
-        )
-        db_sessions = (
-            client.select("course_sessions", filters={"institution_id": f"eq.{university_id}"})
-            if university_id
-            else []
-        )
-        db_classrooms = (
-            client.select("classrooms", filters={"institution_id": f"eq.{university_id}"}, order="name.asc")
-            if university_id
-            else []
-        )
-        db_labs = (
-            client.select("laboratories", filters={"institution_id": f"eq.{university_id}"}, order="name.asc")
-            if university_id
-            else []
-        )
-        db_equip = (
-            client.select("room_equipment_capacities", filters={"institution_id": f"eq.{university_id}"})
-            if university_id
-            else []
-        )
-        db_batches = (
-            client.select("batches", filters={"institution_id": f"eq.{university_id}"}, order="code.asc")
-            if university_id
-            else []
-        )
-        db_instructors = (
-            client.select("instructors", filters={"institution_id": f"eq.{university_id}"}, order="name.asc")
-            if university_id
-            else []
-        )
-        db_departments = (
-            client.select("departments", filters={"institution_id": f"eq.{university_id}"}, order="code.asc")
-            if university_id
-            else []
-        )
-        db_programs = (
-            client.select("academic_programs", filters={"institution_id": f"eq.{university_id}"})
-            if university_id
-            else []
-        )
-        db_semesters = (
-            client.select("semesters", filters={"institution_id": f"eq.{university_id}"})
-            if university_id
-            else []
-        )
+        if university_id:
+            fetched = run_parallel(
+                {
+                    "inst_row": lambda: get_institution_row_cached(client, university_id),
+                    "courses": lambda: client.select("courses", filters={"institution_id": f"eq.{university_id}"}, order="code.asc"),
+                    "sessions": lambda: client.select("course_sessions", filters={"institution_id": f"eq.{university_id}"}),
+                    "classrooms": lambda: client.select("classrooms", filters={"institution_id": f"eq.{university_id}"}, order="name.asc"),
+                    "labs": lambda: client.select("laboratories", filters={"institution_id": f"eq.{university_id}"}, order="name.asc"),
+                    "equip": lambda: client.select("room_equipment_capacities", filters={"institution_id": f"eq.{university_id}"}),
+                    "batches": lambda: client.select("batches", filters={"institution_id": f"eq.{university_id}"}, order="code.asc"),
+                    "instructors": lambda: client.select("instructors", filters={"institution_id": f"eq.{university_id}"}, order="name.asc"),
+                    "departments": lambda: client.select("departments", filters={"institution_id": f"eq.{university_id}"}, order="code.asc"),
+                    "programs": lambda: client.select("academic_programs", filters={"institution_id": f"eq.{university_id}"}),
+                    "semesters": lambda: client.select("semesters", filters={"institution_id": f"eq.{university_id}"}),
+                    "enrollments": lambda: client.select("course_enrollments", filters={"institution_id": f"eq.{university_id}"}),
+                    "student_prefs": lambda: client.select("student_preferences", filters={"institution_id": f"eq.{university_id}"}),
+                    "inst_prefs": lambda: client.select("instructor_preferences", filters={"institution_id": f"eq.{university_id}"}),
+                    "inst_avails": lambda: client.select("instructor_availability", filters={"institution_id": f"eq.{university_id}"}),
+                    "constraints": lambda: client.select("scheduling_constraints", filters={"institution_id": f"eq.{university_id}"}),
+                }
+            )
+            inst_row = fetched["inst_row"] or {}
+            db_courses = fetched["courses"]
+            db_sessions = fetched["sessions"]
+            db_classrooms = fetched["classrooms"]
+            db_labs = fetched["labs"]
+            db_equip = fetched["equip"]
+            db_batches = fetched["batches"]
+            db_instructors = fetched["instructors"]
+            db_departments = fetched["departments"]
+            db_programs = fetched["programs"]
+            db_semesters = fetched["semesters"]
+            db_enrollments = fetched["enrollments"]
+            raw_student_prefs = fetched["student_prefs"]
+            db_inst_prefs = fetched["inst_prefs"]
+            db_inst_avails = fetched["inst_avails"]
+            db_constraints = fetched["constraints"]
+        else:
+            inst_row = {}
+            db_courses = db_sessions = db_classrooms = db_labs = db_equip = []
+            db_batches = db_instructors = db_departments = db_programs = db_semesters = []
+            db_enrollments = raw_student_prefs = db_inst_prefs = db_inst_avails = db_constraints = []
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
-
-    db_enrollments = _select_for_uni("course_enrollments", {"institution_id": f"eq.{university_id}"})
 
     # Compute canonical generation scope (for stateless overrides without DB batches, allow empty)
     has_stateless_catalog = allow_payload_overrides and any(
@@ -1932,7 +2149,7 @@ def load_university_optimization_inputs(
             continue
         enrolled_batches_by_course[cid].add(bid)
 
-    raw_student_prefs = _select_for_uni("student_preferences", {"institution_id": f"eq.{university_id}"})
+    raw_student_prefs = raw_student_prefs if university_id else []
     manual_by_batch: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for sp in raw_student_prefs:
         b_id = str(sp.get("batch_id") or sp.get("batchId") or "").strip()
@@ -2128,10 +2345,6 @@ def load_university_optimization_inputs(
                     }
 
     db_student_prefs = list(consolidated_by_batch.values())
-
-    db_inst_prefs = _select_for_uni("instructor_preferences", {"institution_id": f"eq.{university_id}"})
-    db_inst_avails = _select_for_uni("instructor_availability", {"institution_id": f"eq.{university_id}"})
-    db_constraints = _select_for_uni("scheduling_constraints", {"institution_id": f"eq.{university_id}"})
 
     def _norm_rule_key(row: Dict[str, Any]) -> str:
         raw = str(row.get("rule_code") or row.get("code") or row.get("rule_name") or row.get("name") or "").strip().lower()

@@ -9,6 +9,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.database.http_pool import run_parallel
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     ADMIN_ROLES,
@@ -89,17 +90,25 @@ def _sync_sections_from_version_entries(client: Any, uni_id: str, entries: List[
     sessions = client.select(
         "course_sessions",
         filters={"institution_id": f"eq.{uni_id}"},
-        select="id,is_locked",
+        select="id,is_locked,assigned_day,assigned_start_time,assigned_room_id",
     )
-    session_ids = {s["id"] for s in sessions}
+    sess_by_id = {s["id"]: s for s in sessions if s.get("id")}
     seen: set[str] = set()
+    update_tasks = []
     for e in entries:
         sec_id = str(e.get("course_session_id") or "")
-        if not sec_id or sec_id in seen or sec_id not in session_ids:
+        if not sec_id or sec_id in seen or sec_id not in sess_by_id:
             continue
         seen.add(sec_id)
+        cur = sess_by_id[sec_id]
         is_lab = str(e.get("session_type") or "").lower() == "lab" or str(e.get("component_type") or "").lower() == "lab"
         resolved_room = e.get("classroom_id") or e.get("laboratory_id") or e.get("room_id")
+        if (
+            cur.get("assigned_day") == e.get("day_of_week")
+            and cur.get("assigned_start_time") == e.get("start_time")
+            and cur.get("assigned_room_id") == resolved_room
+        ):
+            continue
         slot_json = {
             "day": e.get("day_of_week"),
             "startTime24": e.get("start_time"),
@@ -111,15 +120,26 @@ def _sync_sections_from_version_entries(client: Any, uni_id: str, entries: List[
             "spanSlots": 3 if is_lab else 1,
             "slotSource": e.get("slot_source") or "regular",
         }
-        client.update(
-            "course_sessions",
-            {"id": f"eq.{sec_id}", "institution_id": f"eq.{uni_id}"},
+        patch = {
+            "assigned_day": e.get("day_of_week"),
+            "assigned_start_time": e.get("start_time"),
+            "assigned_room_id": resolved_room,
+            "assigned_slot_json": slot_json,
+        }
+        update_tasks.append((sec_id, patch))
+
+    if update_tasks:
+        run_parallel(
             {
-                "assigned_day": e.get("day_of_week"),
-                "assigned_start_time": e.get("start_time"),
-                "assigned_room_id": resolved_room,
-                "assigned_slot_json": slot_json,
-            },
+                f"sync_{idx}": (
+                    lambda s=sid, p=patch_data: client.update(
+                        "course_sessions",
+                        {"id": f"eq.{s}", "institution_id": f"eq.{uni_id}"},
+                        p,
+                    )
+                )
+                for idx, (sid, patch_data) in enumerate(update_tasks)
+            }
         )
 
 
@@ -127,14 +147,21 @@ def load_version_generation_scope(
     client: Any,
     uni_id: str,
     version_row: Dict[str, Any],
+    *,
+    preloaded_opt_runs: Optional[List[Dict[str, Any]]] = None,
+    preloaded_catalog: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], str]:
     version_id = str(version_row.get("id") or "")
     ver_sem_id = str(version_row.get("semester_id") or "").strip()
 
-    opt_runs = client.select(
-        "optimization_runs",
-        filters={"timetable_version_id": f"eq.{version_id}"},
-        select="id,parameters",
+    opt_runs = (
+        preloaded_opt_runs
+        if preloaded_opt_runs is not None
+        else client.select(
+            "optimization_runs",
+            filters={"timetable_version_id": f"eq.{version_id}"},
+            select="id,parameters",
+        )
     )
     for run in opt_runs:
         params = run.get("parameters")
@@ -151,12 +178,28 @@ def load_version_generation_scope(
             raw_scope.setdefault("batchIds", [])
             return raw_scope, "persisted_run"
 
-    inst_row = client.select_one("institutions", filters={"id": f"eq.{uni_id}"}) or {}
-    db_departments = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
-    db_batches = client.select("batches", filters={"institution_id": f"eq.{uni_id}"})
-    db_programs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
-    db_semesters = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"})
-    entries = client.select("timetable_entries", filters={"timetable_version_id": f"eq.{version_id}"})
+    cat = preloaded_catalog or {}
+    fetch_tasks: Dict[str, Any] = {
+        "entries": lambda: client.select("timetable_entries", filters={"timetable_version_id": f"eq.{version_id}"}),
+    }
+    if "inst_row" not in cat:
+        fetch_tasks["inst_row"] = lambda: client.select_one("institutions", filters={"id": f"eq.{uni_id}"}) or {}
+    if "departments" not in cat:
+        fetch_tasks["departments"] = lambda: client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
+    if "batches" not in cat:
+        fetch_tasks["batches"] = lambda: client.select("batches", filters={"institution_id": f"eq.{uni_id}"})
+    if "programs" not in cat:
+        fetch_tasks["programs"] = lambda: client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
+    if "semesters" not in cat:
+        fetch_tasks["semesters"] = lambda: client.select("semesters", filters={"institution_id": f"eq.{uni_id}"})
+
+    fetched = run_parallel(fetch_tasks)
+    inst_row = cat.get("inst_row") if "inst_row" in cat else fetched["inst_row"]
+    db_departments = cat.get("departments") if "departments" in cat else fetched["departments"]
+    db_batches = cat.get("batches") if "batches" in cat else fetched["batches"]
+    db_programs = cat.get("programs") if "programs" in cat else fetched["programs"]
+    db_semesters = cat.get("semesters") if "semesters" in cat else fetched["semesters"]
+    entries = fetched["entries"]
 
     entry_batch_ids: List[str] = []
     for e in entries:
@@ -300,15 +343,29 @@ def find_cross_scope_published_conflicts(
     if target_scope.get("primaryTermId"):
         target_terms.add(str(target_scope["primaryTermId"]).strip())
 
+    cand_pub_versions = [
+        pv for pv in pub_versions
+        if pv.get("id")
+        and (not exclude_version_id or str(pv.get("id")) != exclude_version_id)
+        and (not target_terms or not str(pv.get("semester_id") or "").strip() or str(pv.get("semester_id")).strip() in target_terms)
+    ]
+    opt_runs_by_ver: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    if cand_pub_versions:
+        pv_in = f"in.({','.join(str(pv['id']) for pv in cand_pub_versions)})"
+        for run in client.select("optimization_runs", filters={"timetable_version_id": pv_in}, select="id,timetable_version_id,parameters"):
+            vid = str(run.get("timetable_version_id") or "")
+            if vid:
+                opt_runs_by_ver[vid].append(run)
+
     sibling_versions: Dict[str, Dict[str, Any]] = {}
-    for pv in pub_versions:
-        pid = str(pv.get("id") or "")
-        if not pid or (exclude_version_id and pid == exclude_version_id):
-            continue
-        pv_sem = str(pv.get("semester_id") or "").strip()
-        if target_terms and pv_sem and pv_sem not in target_terms:
-            continue
-        pv_scope, _ = load_version_generation_scope(client, uni_id, pv)
+    for pv in cand_pub_versions:
+        pid = str(pv["id"])
+        pv_scope, _ = load_version_generation_scope(
+            client,
+            uni_id,
+            pv,
+            preloaded_opt_runs=opt_runs_by_ver.get(pid, []),
+        )
         # Skip published versions that will be completely superseded (overlapping batch scopes)
         if scopes_overlap(target_scope, pv_scope):
             continue
@@ -393,17 +450,34 @@ def _archive_overlapping_published_versions(
         "timetable_versions",
         filters={"institution_id": f"eq.{uni_id}", "status": "eq.published"},
     )
-    for pv in pub_versions:
-        pid = str(pv.get("id") or "")
-        if not pid or pid == target_version_id:
-            continue
-        pv_scope, _ = load_version_generation_scope(client, uni_id, pv)
+    other_pubs = [pv for pv in pub_versions if pv.get("id") and str(pv["id"]) != target_version_id]
+    if not other_pubs:
+        return
+    opt_runs_by_ver: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    pv_in = f"in.({','.join(str(pv['id']) for pv in other_pubs)})"
+    for run in client.select("optimization_runs", filters={"timetable_version_id": pv_in}, select="id,timetable_version_id,parameters"):
+        vid = str(run.get("timetable_version_id") or "")
+        if vid:
+            opt_runs_by_ver[vid].append(run)
+
+    to_archive: List[str] = []
+    for pv in other_pubs:
+        pid = str(pv["id"])
+        pv_scope, _ = load_version_generation_scope(
+            client,
+            uni_id,
+            pv,
+            preloaded_opt_runs=opt_runs_by_ver.get(pid, []),
+        )
         if scopes_overlap(target_scope, pv_scope):
-            client.update(
-                "timetable_versions",
-                {"id": f"eq.{pid}"},
-                {"status": "archived", "updated_at": current_iso},
-            )
+            to_archive.append(pid)
+
+    if to_archive:
+        client.update(
+            "timetable_versions",
+            {"id": f"in.({','.join(to_archive)})"},
+            {"status": "archived", "updated_at": current_iso},
+        )
 
 
 @router.get("/api/timetables")
@@ -423,12 +497,18 @@ def list_timetable_versions(request: Request) -> Dict[str, Any]:
             return {"timetables": []}
 
         v_ids = f"in.({','.join(v['id'] for v in versions)})"
-        entries_rows = client.select("timetable_entries", filters={"timetable_version_id": v_ids})
-        opt_runs = client.select(
-            "optimization_runs",
-            filters={"timetable_version_id": v_ids},
-            select="timetable_version_id,assignments_snapshot",
+        fetched = run_parallel(
+            {
+                "entries": lambda: client.select("timetable_entries", filters={"timetable_version_id": v_ids}),
+                "opt_runs": lambda: client.select(
+                    "optimization_runs",
+                    filters={"timetable_version_id": v_ids},
+                    select="timetable_version_id,assignments_snapshot,parameters",
+                ),
+            }
         )
+        entries_rows = fetched["entries"]
+        opt_runs = fetched["opt_runs"]
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -717,17 +797,16 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
         if not updates_list:
             raise HTTPException(status_code=400, detail={"error": "No entry updates supplied."})
 
-        version_entries = client.select("timetable_entries", filters={"timetable_version_id": f"eq.{versionId}"})
-        valid_classroom_ids = {
-            r["id"]
-            for r in safe_select_optional(client, "classrooms", filters={"institution_id": f"eq.{target_uni_id}"}, select="id")
-            if r.get("id")
-        }
-        valid_lab_ids = {
-            l["id"]
-            for l in safe_select_optional(client, "laboratories", filters={"institution_id": f"eq.{target_uni_id}"}, select="id")
-            if l.get("id")
-        }
+        fetched_edit = run_parallel(
+            {
+                "version_entries": lambda: client.select("timetable_entries", filters={"timetable_version_id": f"eq.{versionId}"}),
+                "classrooms": lambda: safe_select_optional(client, "classrooms", filters={"institution_id": f"eq.{target_uni_id}"}, select="id"),
+                "labs": lambda: safe_select_optional(client, "laboratories", filters={"institution_id": f"eq.{target_uni_id}"}, select="id"),
+            }
+        )
+        version_entries = fetched_edit["version_entries"]
+        valid_classroom_ids = {r["id"] for r in fetched_edit["classrooms"] if r.get("id")}
+        valid_lab_ids = {l["id"] for l in fetched_edit["labs"] if l.get("id")}
 
         allow_unlock = bool(body.get("unlock", False) or body.get("force", False))
         simulated_entries = copy.deepcopy(version_entries)
@@ -976,41 +1055,66 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
                         pass
 
         try:
-            for op in planned_ops:
+            op_tasks: Dict[str, Any] = {}
+            for idx, op in enumerate(planned_ops):
                 e_patch = op["entry_patch"]
-                s_patch = op["sec_patch"]
                 op_eid = op["target_entry_id"]
                 op_sid = op["sec_id"]
                 if e_patch:
                     if op_eid:
-                        client.update(
-                            "timetable_entries",
-                            {"timetable_version_id": f"eq.{versionId}", "id": f"eq.{op_eid}"},
-                            e_patch,
-                        )
                         if op_eid not in mutated_entry_ids:
                             mutated_entry_ids.append(op_eid)
-                    elif op_sid:
-                        client.update(
-                            "timetable_entries",
-                            {"timetable_version_id": f"eq.{versionId}", "course_session_id": f"eq.{op_sid}"},
-                            e_patch,
+                        op_tasks[f"entry_{idx}"] = (
+                            lambda eid=op_eid, p=e_patch: client.update(
+                                "timetable_entries",
+                                {"timetable_version_id": f"eq.{versionId}", "id": f"eq.{eid}"},
+                                p,
+                            )
                         )
-                if s_patch and op_sid and is_published_ver:
-                    if op_sid not in mutated_sessions_backup:
-                        orig_s = client.select_one("course_sessions", filters={"id": f"eq.{op_sid}", "institution_id": f"eq.{target_uni_id}"})
-                        if orig_s:
-                            mutated_sessions_backup[op_sid] = orig_s
-                    client.update(
+                    elif op_sid:
+                        op_tasks[f"entry_s_{idx}"] = (
+                            lambda sid=op_sid, p=e_patch: client.update(
+                                "timetable_entries",
+                                {"timetable_version_id": f"eq.{versionId}", "course_session_id": f"eq.{sid}"},
+                                p,
+                            )
+                        )
+
+            if is_published_ver:
+                sec_ids_to_backup = list({
+                    op["sec_id"]
+                    for op in planned_ops
+                    if op["sec_patch"] and op["sec_id"]
+                })
+                if sec_ids_to_backup:
+                    orig_sessions = client.select(
                         "course_sessions",
-                        {"id": f"eq.{op_sid}", "institution_id": f"eq.{target_uni_id}"},
-                        s_patch,
+                        filters={"institution_id": f"eq.{target_uni_id}", "id": f"in.({','.join(sec_ids_to_backup)})"},
                     )
+                    for orig_s in orig_sessions:
+                        if orig_s.get("id"):
+                            mutated_sessions_backup[str(orig_s["id"])] = orig_s
+                for idx, op in enumerate(planned_ops):
+                    if op["sec_patch"] and op["sec_id"]:
+                        op_tasks[f"sec_{idx}"] = (
+                            lambda sid=op["sec_id"], p=op["sec_patch"]: client.update(
+                                "course_sessions",
+                                {"id": f"eq.{sid}", "institution_id": f"eq.{target_uni_id}"},
+                                p,
+                            )
+                        )
 
-            updated_entries = client.select("timetable_entries", filters={"timetable_version_id": f"eq.{versionId}"})
+            if op_tasks:
+                run_parallel(op_tasks)
 
-            # Keep optimization_runs.assignments_snapshot synchronized when it holds a list of entries
-            opt_runs = client.select("optimization_runs", filters={"timetable_version_id": f"eq.{versionId}"})
+            post_fetch = run_parallel(
+                {
+                    "entries": lambda: client.select("timetable_entries", filters={"timetable_version_id": f"eq.{versionId}"}),
+                    "opt_runs": lambda: client.select("optimization_runs", filters={"timetable_version_id": f"eq.{versionId}"}),
+                }
+            )
+            updated_entries = post_fetch["entries"]
+            opt_runs = post_fetch["opt_runs"]
             for run in opt_runs:
                 snap = run.get("assignments_snapshot")
                 if isinstance(snap, list):
@@ -1317,19 +1421,25 @@ def list_validation_reports(request: Request) -> Dict[str, Any]:
     uni_id = scoped_uni_id(auth_user, get_query_param(request, "universityId", ""))
     client = require_supabase_client()
     try:
-        versions = client.select(
-            "timetable_versions",
-            filters={"institution_id": f"eq.{uni_id}"},
-            select="id,name,status,semester_id,overall_fitness_score,hard_violations_count,created_at",
-            order="created_at.desc",
-            limit=50,
+        fetched = run_parallel(
+            {
+                "versions": lambda: client.select(
+                    "timetable_versions",
+                    filters={"institution_id": f"eq.{uni_id}"},
+                    select="id,name,status,semester_id,overall_fitness_score,hard_violations_count,created_at",
+                    order="created_at.desc",
+                    limit=50,
+                ),
+                "reports": lambda: client.select(
+                    "timetable_validation_reports",
+                    filters={"institution_id": f"eq.{uni_id}"},
+                    order="validation_timestamp.desc",
+                    limit=50,
+                ),
+            }
         )
-        reports = client.select(
-            "timetable_validation_reports",
-            filters={"institution_id": f"eq.{uni_id}"},
-            order="validation_timestamp.desc",
-            limit=50,
-        )
+        versions = fetched["versions"]
+        reports = fetched["reports"]
 
         reported_version_ids = {str(r.get("timetable_version_id") or "") for r in reports}
         for v in versions:

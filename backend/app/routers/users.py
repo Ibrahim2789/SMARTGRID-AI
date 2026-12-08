@@ -13,6 +13,7 @@ from app.core.supabase_auth import (
     supabase_admin_delete_user,
     supabase_admin_update_user,
 )
+from app.database.http_pool import run_parallel
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     ADMIN_ROLES,
@@ -21,6 +22,8 @@ from app.deps import (
     get_query_param,
     get_user_department_scope,
     insert_public_user_profile,
+    invalidate_auth_cache_for_user,
+    invalidate_onboarding_cache,
     map_role_to_display_role,
     normalize_system_role,
     parse_json_body,
@@ -107,9 +110,17 @@ def _serialize_user_safe(
     u: Dict[str, Any],
     meta: Dict[str, Any],
     batch_by_id: Dict[str, Dict[str, Any]],
+    departments_by_id: Optional[Dict[str, Dict[str, Any]]] = None,
+    instructors_by_email: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     norm_role = normalize_system_role(u.get("role"))
-    primary_dept, dept_ids, dept_name = get_user_department_scope(client, u, meta=meta)
+    primary_dept, dept_ids, dept_name = get_user_department_scope(
+        client,
+        u,
+        meta=meta,
+        departments_by_id=departments_by_id,
+        instructors_by_email=instructors_by_email,
+    )
     batch = batch_by_id.get(str(u.get("batch_id") or "")) or {}
     return {
         "id": u["id"],
@@ -144,16 +155,37 @@ def list_institution_users(request: Request) -> Dict[str, Any]:
 
     client = require_supabase_client()
     try:
-        raw_users = client.select("users", filters={"institution_id": f"eq.{uni_id}"}, order="created_at.desc")
-        meta = get_institution_meta(client, uni_id)
-        batches = safe_select_optional(client, "batches", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name")
-        batch_by_id = {b["id"]: b for b in batches if b.get("id")}
+        wave = run_parallel(
+            {
+                "users": lambda: client.select("users", filters={"institution_id": f"eq.{uni_id}"}, order="created_at.desc"),
+                "meta": lambda: get_institution_meta(client, uni_id),
+                "batches": lambda: safe_select_optional(client, "batches", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name"),
+                "departments": lambda: safe_select_optional(client, "departments", filters={"institution_id": f"eq.{uni_id}"}, select="id,name,code"),
+                "instructors": lambda: safe_select_optional(client, "instructors", filters={"institution_id": f"eq.{uni_id}"}, select="email,department_id"),
+            }
+        )
+        raw_users = wave["users"]
+        meta = wave["meta"]
+        batch_by_id = {b["id"]: b for b in wave["batches"] if b.get("id")}
+        departments_by_id = {str(d["id"]): d for d in wave["departments"] if d.get("id")}
+        instructors_by_email = {
+            str(ins.get("email") or "").strip().lower(): ins
+            for ins in wave["instructors"]
+            if ins.get("email")
+        }
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
     users_out: List[Dict[str, Any]] = []
     for u in raw_users:
-        dto = _serialize_user_safe(client, u, meta, batch_by_id)
+        dto = _serialize_user_safe(
+            client,
+            u,
+            meta,
+            batch_by_id,
+            departments_by_id=departments_by_id,
+            instructors_by_email=instructors_by_email,
+        )
         if role_filter and role_filter != "all" and dto["systemRole"] != normalize_system_role(role_filter):
             continue
         if dept_filter and dept_filter != "all":
@@ -325,6 +357,8 @@ async def create_institution_user(request: Request) -> Dict[str, Any]:
             f"Provisioned {target_role} account for '{name}' ({email})",
         )
 
+        invalidate_onboarding_cache(uni_id)
+        invalidate_auth_cache_for_user(user_id=user_id, auth_uid=created_auth_uid)
         meta = get_institution_meta(client, uni_id)
         batches = safe_select_optional(client, "batches", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name")
         batch_by_id = {b["id"]: b for b in batches if b.get("id")}
@@ -471,10 +505,18 @@ async def update_institution_user(userId: str, request: Request) -> Dict[str, An
             f"Updated account settings/role for '{target_user.get('name')}'",
         )
 
-        refreshed = client.select_one("users", filters={"id": f"eq.{userId}"}) or target_user
-        meta = get_institution_meta(client, uni_id) if uni_id else {}
-        batches = safe_select_optional(client, "batches", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name") if uni_id else []
-        batch_by_id = {b["id"]: b for b in batches if b.get("id")}
+        invalidate_onboarding_cache(uni_id)
+        invalidate_auth_cache_for_user(user_id=userId, auth_uid=str(target_user.get("auth_user_id") or "") or None)
+        post_wave = run_parallel(
+            {
+                "refreshed": lambda: client.select_one("users", filters={"id": f"eq.{userId}"}),
+                "meta": lambda: get_institution_meta(client, uni_id) if uni_id else {},
+                "batches": lambda: safe_select_optional(client, "batches", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name") if uni_id else [],
+            }
+        )
+        refreshed = post_wave["refreshed"] or target_user
+        meta = post_wave["meta"]
+        batch_by_id = {b["id"]: b for b in post_wave["batches"] if b.get("id")}
         user_dto = _serialize_user_safe(client, refreshed, meta, batch_by_id)
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)

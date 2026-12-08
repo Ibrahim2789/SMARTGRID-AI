@@ -7,6 +7,7 @@ import uuid
 from collections import defaultdict
 from typing import Any, Dict, List, Optional
 
+from app.database.http_pool import run_parallel
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     CATALOG_MANAGER_ROLES,
@@ -17,6 +18,7 @@ from app.deps import (
     get_authorized_department_ids,
     get_institution_meta,
     get_query_param,
+    invalidate_onboarding_cache,
     is_department_admin,
     parse_json_body,
     raise_supabase_http_error,
@@ -457,6 +459,7 @@ async def create_semester(request: Request) -> Dict[str, Any]:
             if isinstance(active_ids, list) and sem_id not in active_ids:
                 active_ids.append(sem_id)
                 client.update("institutions", {"id": f"eq.{uni_id}"}, {"active_term_ids": active_ids})
+        invalidate_onboarding_cache(uni_id)
         write_audit_log(client, uni_id, auth_user, "create", "term", sem_id, f"Created semester {name} ({code})")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
@@ -522,6 +525,7 @@ def delete_semester(semesterId: str, request: Request) -> Dict[str, Any]:
         active_ids = safe_json_loads((inst or {}).get("active_term_ids"), [])
         if isinstance(active_ids, list) and semesterId in active_ids:
             client.update("institutions", {"id": f"eq.{uni_id}"}, {"active_term_ids": [x for x in active_ids if x != semesterId]})
+        invalidate_onboarding_cache(uni_id)
         write_audit_log(client, uni_id, auth_user, "delete", "term", semesterId, f"Deleted semester {existing.get('name')}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
@@ -598,6 +602,7 @@ async def create_department(request: Request) -> Dict[str, Any]:
             on_conflict="institution_id,code",
         )
         created = inserted[0] if inserted else None
+        invalidate_onboarding_cache(uni_id)
         write_audit_log(client, uni_id, auth_user, "create", "department", created["id"] if created else dept_id, f"Saved department {code} ({name})")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
@@ -649,6 +654,7 @@ def delete_department(deptId: str, request: Request) -> Dict[str, Any]:
                 detail={"error": f"Cannot delete department '{existing.get('code')}' while it has classes in an active published timetable."},
             )
         client.delete("departments", {"id": f"eq.{deptId}"})
+        invalidate_onboarding_cache(uni_id)
         write_audit_log(client, uni_id, auth_user, "delete", "department", deptId, f"Deleted department {existing.get('code')}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
@@ -726,6 +732,7 @@ async def create_program(request: Request) -> Dict[str, Any]:
             on_conflict="institution_id,code",
         )
         created = inserted[0] if inserted else None
+        invalidate_onboarding_cache(uni_id)
         write_audit_log(client, uni_id, auth_user, "create", "program", created["id"] if created else prog_id, f"Saved program {code} ({name})")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
@@ -835,11 +842,20 @@ def list_academic_batches(request: Request) -> Dict[str, Any]:
     uni_id = scoped_uni_id(auth_user, get_query_param(request, "universityId", ""))
     client = require_supabase_client()
     try:
-        depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
-        progs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
-        sections_rows = client.select("batches", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc")
-        db_ab = safe_select_optional(client, "academic_batches", filters={"institution_id": f"eq.{uni_id}"}, order="batch_code.asc")
-        meta = get_institution_meta(client, uni_id)
+        fetched = run_parallel(
+            {
+                "depts": lambda: client.select("departments", filters={"institution_id": f"eq.{uni_id}"}),
+                "progs": lambda: client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"}),
+                "sections_rows": lambda: client.select("batches", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc"),
+                "db_ab": lambda: safe_select_optional(client, "academic_batches", filters={"institution_id": f"eq.{uni_id}"}, order="batch_code.asc"),
+                "meta": lambda: get_institution_meta(client, uni_id),
+            }
+        )
+        depts = fetched["depts"]
+        progs = fetched["progs"]
+        sections_rows = fetched["sections_rows"]
+        db_ab = fetched["db_ab"]
+        meta = fetched["meta"]
         meta_ab = meta.get("academicBatches") if isinstance(meta.get("academicBatches"), list) else []
 
         combined: Dict[str, Dict[str, Any]] = {}
@@ -1100,6 +1116,7 @@ async def update_academic_batch(academicBatchId: str, request: Request) -> Dict[
             update_institution_meta(client, uni_id, _upd_meta)
 
         # Cascade batch hierarchy updates to child section rows in `batches`
+        child_updates = []
         for sec_row in sections_rows:
             matches_ab = str(sec_row.get("academic_batch_id") or "") == academicBatchId
             matches_legacy = (
@@ -1116,8 +1133,16 @@ async def update_academic_batch(academicBatchId: str, request: Request) -> Dict[
                     "semester": next_sem,
                     "academic_year": next_ay,
                 }
-                client.update("batches", {"id": f"eq.{sec_row['id']}"}, sec_patch)
+                child_updates.append((sec_row["id"], sec_patch))
+        if child_updates:
+            run_parallel(
+                {
+                    f"sec_{idx}": (lambda sid=sec_id, p=patch_val: client.update("batches", {"id": f"eq.{sid}"}, p))
+                    for idx, (sec_id, patch_val) in enumerate(child_updates)
+                }
+            )
 
+        invalidate_onboarding_cache(uni_id)
         write_audit_log(client, uni_id, auth_user, "update", "academic_batch", academicBatchId, f"Updated batch {next_code}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
@@ -1217,28 +1242,34 @@ async def create_batch(request: Request) -> Dict[str, Any]:
     prog_id = str(body.get("programId") or "").strip() or None
     client = require_supabase_client()
     try:
+        req_academic_batch_id = str(body.get("academicBatchId") or "").strip() or None
+        preflight_tasks: Dict[str, Any] = {
+            "depts": lambda: client.select("departments", filters={"institution_id": f"eq.{uni_id}"}),
+            "progs": lambda: client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"}),
+            "sems": lambda: client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id"),
+            "dup": lambda: client.select_one("batches", filters={"institution_id": f"eq.{uni_id}", "code": f"eq.{code}"}, select="id"),
+        }
         if req_id:
-            existing_b = client.select_one("batches", filters={"id": f"eq.{req_id}", "institution_id": f"eq.{uni_id}"})
-            if existing_b:
-                depts_chk = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
-                progs_chk = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
-                assert_department_access(auth_user, resolve_batch_department_id(existing_b, depts_chk, progs_chk), "batches and cohorts")
-        _assert_no_duplicate_on_create(
-            client,
-            "batches",
-            uni_id,
-            req_id,
-            {"code": f"eq.{code}"},
-            f"A batch/cohort with code '{code}' already exists in this university.",
-        )
-        depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
-        progs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
-        sems = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id")
+            preflight_tasks["existing_b"] = lambda: client.select_one(
+                "batches", filters={"id": f"eq.{req_id}", "institution_id": f"eq.{uni_id}"}
+            )
+        preflight = run_parallel(preflight_tasks)
+
+        depts = preflight["depts"]
+        progs = preflight["progs"]
+        sems = preflight["sems"]
+        existing_b = preflight.get("existing_b")
+        if existing_b:
+            assert_department_access(auth_user, resolve_batch_department_id(existing_b, depts, progs), "batches and cohorts")
+        dup = preflight.get("dup")
+        if dup and (not req_id or str(dup.get("id") or "") != str(req_id)):
+            raise HTTPException(
+                status_code=409,
+                detail={"error": f"A batch/cohort with code '{code}' already exists in this university.", "existingId": dup.get("id")},
+            )
         valid_dept_ids = {d["id"] for d in depts if d.get("id")}
         prog_by_id = {p["id"]: p for p in progs if p.get("id")}
         valid_term_ids = {s["id"] for s in sems if s.get("id")}
-
-        req_academic_batch_id = str(body.get("academicBatchId") or "").strip() or None
         parent_ab = (
             _find_academic_batch_record(client, uni_id, academic_batch_id=req_academic_batch_id)
             if req_academic_batch_id
@@ -1345,6 +1376,7 @@ async def create_batch(request: Request) -> Dict[str, Any]:
             on_conflict="institution_id,code",
         )
         created = inserted[0] if inserted else None
+        invalidate_onboarding_cache(uni_id)
         write_audit_log(client, uni_id, auth_user, "create", "group", created["id"] if created else batch_id, f"Saved section {code}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
@@ -1473,6 +1505,7 @@ def delete_batch(batchId: str, request: Request) -> Dict[str, Any]:
                 detail={"error": f"Cannot delete cohort '{existing.get('code')}' while it has classes in an active published timetable."},
             )
         client.delete("batches", {"id": f"eq.{batchId}"})
+        invalidate_onboarding_cache(uni_id)
         write_audit_log(client, uni_id, auth_user, "delete", "group", batchId, f"Deleted batch {existing.get('code')}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
@@ -1489,9 +1522,16 @@ def list_courses(request: Request) -> Dict[str, Any]:
     uni_id = scoped_uni_id(auth_user, get_query_param(request, "universityId", ""))
     client = require_supabase_client()
     try:
-        rows = client.select("courses", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc")
-        sessions = client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"})
-        depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"}, select="id,code")
+        fetched = run_parallel(
+            {
+                "rows": lambda: client.select("courses", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc"),
+                "sessions": lambda: client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"}),
+                "depts": lambda: client.select("departments", filters={"institution_id": f"eq.{uni_id}"}, select="id,code"),
+            }
+        )
+        rows = fetched["rows"]
+        sessions = fetched["sessions"]
+        depts = fetched["depts"]
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -1717,9 +1757,10 @@ async def create_course(request: Request) -> Dict[str, Any]:
                             "created_at": current_iso,
                         }
                     )
-                for sess_row in sessions_to_save:
-                    client.insert("course_sessions", sess_row, upsert=True, on_conflict="id")
+                if sessions_to_save:
+                    client.insert("course_sessions", sessions_to_save, upsert=True, on_conflict="id")
 
+        invalidate_onboarding_cache(uni_id)
         write_audit_log(client, uni_id, auth_user, "create", "course", actual_course_id, f"Saved course {code} ({title})")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
@@ -1805,6 +1846,7 @@ def delete_course(courseId: str, request: Request) -> Dict[str, Any]:
                     detail={"error": f"Cannot delete course '{existing.get('code')}' while it is scheduled in an active published timetable."},
                 )
         client.delete("courses", {"id": f"eq.{courseId}"})
+        invalidate_onboarding_cache(uni_id)
         write_audit_log(client, uni_id, auth_user, "delete", "course", courseId, f"Deleted course {existing.get('code')}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
@@ -1821,10 +1863,18 @@ def list_instructors(request: Request) -> Dict[str, Any]:
     uni_id = scoped_uni_id(auth_user, get_query_param(request, "universityId", ""))
     client = require_supabase_client()
     try:
-        rows = client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}, order="name.asc")
-        depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"}, select="id,code")
-        prefs = client.select("instructor_preferences", filters={"institution_id": f"eq.{uni_id}"})
-        avails = client.select("instructor_availability", filters={"institution_id": f"eq.{uni_id}"})
+        fetched = run_parallel(
+            {
+                "rows": lambda: client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}, order="name.asc"),
+                "depts": lambda: client.select("departments", filters={"institution_id": f"eq.{uni_id}"}, select="id,code"),
+                "prefs": lambda: client.select("instructor_preferences", filters={"institution_id": f"eq.{uni_id}"}),
+                "avails": lambda: client.select("instructor_availability", filters={"institution_id": f"eq.{uni_id}"}),
+            }
+        )
+        rows = fetched["rows"]
+        depts = fetched["depts"]
+        prefs = fetched["prefs"]
+        avails = fetched["avails"]
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -1956,6 +2006,7 @@ async def create_instructor(request: Request) -> Dict[str, Any]:
         if isinstance(body.get("unavailableSlots"), list) and body["unavailableSlots"]:
             _sync_instructor_availability(client, uni_id, actual_inst_id, body["unavailableSlots"])
 
+        invalidate_onboarding_cache(uni_id)
         write_audit_log(client, uni_id, auth_user, "create", "instructor", actual_inst_id, f"Saved instructor {name}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
@@ -2058,6 +2109,7 @@ def delete_instructor(instId: str, request: Request) -> Dict[str, Any]:
                 detail={"error": f"Cannot delete instructor '{existing.get('name')}' while assigned to classes in an active published timetable."},
             )
         client.delete("instructors", {"id": f"eq.{instId}"})
+        invalidate_onboarding_cache(uni_id)
         write_audit_log(client, uni_id, auth_user, "delete", "instructor", instId, f"Deleted instructor {existing.get('name')}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
@@ -2074,9 +2126,16 @@ def list_classrooms(request: Request) -> Dict[str, Any]:
     uni_id = scoped_uni_id(auth_user, get_query_param(request, "universityId", ""))
     client = require_supabase_client()
     try:
-        classrooms = client.select("classrooms", filters={"institution_id": f"eq.{uni_id}"}, order="name.asc")
-        labs = client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}, order="name.asc")
-        equip = client.select("room_equipment_capacities", filters={"institution_id": f"eq.{uni_id}"})
+        fetched = run_parallel(
+            {
+                "classrooms": lambda: client.select("classrooms", filters={"institution_id": f"eq.{uni_id}"}, order="name.asc"),
+                "labs": lambda: client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}, order="name.asc"),
+                "equip": lambda: client.select("room_equipment_capacities", filters={"institution_id": f"eq.{uni_id}"}),
+            }
+        )
+        classrooms = fetched["classrooms"]
+        labs = fetched["labs"]
+        equip = fetched["equip"]
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -2209,6 +2268,7 @@ async def create_classroom(request: Request) -> Dict[str, Any]:
                     for item in equipment
                 ],
             )
+        invalidate_onboarding_cache(uni_id)
         write_audit_log(client, uni_id, auth_user, "create", "room", actual_id, f"Saved {room_kind} {code} ({name})")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
@@ -2312,6 +2372,7 @@ def delete_classroom(roomId: str, request: Request) -> Dict[str, Any]:
 
         client.delete("room_equipment_capacities", {"institution_id": f"eq.{uni_id}", "room_id": f"eq.{roomId}"})
         client.delete(table, {"id": f"eq.{roomId}"})
+        invalidate_onboarding_cache(uni_id)
         write_audit_log(client, uni_id, auth_user, "delete", "room", roomId, f"Deleted room {existing.get('code')}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
@@ -2508,15 +2569,25 @@ async def auto_generate_sections(request: Request) -> Dict[str, Any]:
     now = now_iso()
 
     try:
-        sems = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id")
+        fetched = run_parallel(
+            {
+                "sems": lambda: client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id"),
+                "courses": lambda: client.select("courses", filters={"institution_id": f"eq.{uni_id}"}),
+                "batches": lambda: client.select("batches", filters={"institution_id": f"eq.{uni_id}"}),
+                "departments": lambda: client.select("departments", filters={"institution_id": f"eq.{uni_id}"}),
+                "programs": lambda: client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"}),
+                "existing_sessions": lambda: client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"}),
+                "enrollments": lambda: client.select("course_enrollments", filters={"institution_id": f"eq.{uni_id}"}),
+            }
+        )
+        sems = fetched["sems"]
         term_id = sanitize_term_id(raw_term_id, {s["id"] for s in sems if s.get("id")})
-        courses = client.select("courses", filters={"institution_id": f"eq.{uni_id}"})
-        batches = client.select("batches", filters={"institution_id": f"eq.{uni_id}"})
-        departments = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
-        programs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
-        instructors = client.select("instructors", filters={"institution_id": f"eq.{uni_id}"})
-        existing_sessions = client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"})
-        enrollments = client.select("course_enrollments", filters={"institution_id": f"eq.{uni_id}"})
+        courses = fetched["courses"]
+        batches = fetched["batches"]
+        departments = fetched["departments"]
+        programs = fetched["programs"]
+        existing_sessions = fetched["existing_sessions"]
+        enrollments = fetched["enrollments"]
 
         if is_department_admin(auth_user):
             auth_dept_ids = set(get_authorized_department_ids(auth_user))
@@ -2798,15 +2869,23 @@ def list_students(request: Request) -> Dict[str, Any]:
         filters["batch_id"] = f"eq.{batch_id}"
 
     try:
-        rows = client.select(
-            "users",
-            filters=filters,
-            select="id,name,email,role,batch_id,registration_number,section,is_active,created_at",
-            order="name.asc",
+        fetched = run_parallel(
+            {
+                "rows": lambda: client.select(
+                    "users",
+                    filters=filters,
+                    select="id,name,email,role,batch_id,registration_number,section,is_active,created_at",
+                    order="name.asc",
+                ),
+                "depts": lambda: client.select("departments", filters={"institution_id": f"eq.{uni_id}"}),
+                "progs": lambda: client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"}),
+                "batches": lambda: client.select("batches", filters={"institution_id": f"eq.{uni_id}"}),
+            }
         )
-        depts = client.select("departments", filters={"institution_id": f"eq.{uni_id}"})
-        progs = client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"})
-        batches = client.select("batches", filters={"institution_id": f"eq.{uni_id}"})
+        rows = fetched["rows"]
+        depts = fetched["depts"]
+        progs = fetched["progs"]
+        batches = fetched["batches"]
         dept_by_id = {str(d["id"]): d for d in depts if d.get("id")}
         prog_by_id = {str(p["id"]): p for p in progs if p.get("id")}
         batch_by_id = {str(b["id"]): b for b in batches if b.get("id")}

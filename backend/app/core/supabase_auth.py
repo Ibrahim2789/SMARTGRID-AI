@@ -9,13 +9,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import threading
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from typing import Any, Dict, Optional
 
 from app.core.config import settings
+from app.database.http_pool import get_http_pool
 
 
 class SupabaseAuthError(Exception):
@@ -28,6 +27,7 @@ class SupabaseAuthError(Exception):
 
 # Short-lived in-memory cache of verified Supabase access tokens (keyed by SHA-256)
 # to avoid redundant /auth/v1/user round-trips across parallel dashboard API calls.
+_TOKEN_CACHE_LOCK = threading.RLock()
 _TOKEN_VERIFY_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
 _TOKEN_CACHE_TTL_SECONDS = 15.0
 _TOKEN_CACHE_MAX_ENTRIES = 512
@@ -105,42 +105,42 @@ def _auth_request(
         raise SupabaseAuthError(503, "SUPABASE_URL is not configured.", "supabase_not_configured")
     url = f"{base_url}/auth/v1/{path.lstrip('/')}"
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers=_build_auth_headers(api_key, bearer_token=bearer_token),
-        method=method.upper(),
-    )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8")
-            parsed = json.loads(raw) if raw else {}
-            return resp.status, parsed
-    except urllib.error.HTTPError as err:
-        raw_err = ""
-        parsed_err: Any = None
-        try:
-            raw_err = err.read().decode("utf-8")
-            parsed_err = json.loads(raw_err)
-        except Exception:
-            parsed_err = raw_err or str(err)
+        status, _, raw_bytes = get_http_pool().request(
+            method.upper(),
+            url,
+            headers=_build_auth_headers(api_key, bearer_token=bearer_token),
+            body=data,
+            timeout=timeout,
+        )
+        raw = raw_bytes.decode("utf-8") if raw_bytes else ""
+        if status >= 400:
+            parsed_err: Any = None
+            try:
+                parsed_err = json.loads(raw) if raw else None
+            except Exception:
+                parsed_err = raw or f"HTTP {status}"
 
-        msg = ""
-        err_code: Optional[str] = None
-        if isinstance(parsed_err, dict):
-            msg = str(
-                parsed_err.get("msg")
-                or parsed_err.get("message")
-                or parsed_err.get("error_description")
-                or parsed_err.get("error")
-                or ""
-            ).strip()
-            raw_code = parsed_err.get("error_code") or parsed_err.get("code")
-            if raw_code is not None:
-                err_code = str(raw_code)
-        if not msg:
-            msg = str(parsed_err or f"Supabase Auth HTTP {err.code}")
-        raise SupabaseAuthError(err.code, msg, err_code) from err
+            msg = ""
+            err_code: Optional[str] = None
+            if isinstance(parsed_err, dict):
+                msg = str(
+                    parsed_err.get("msg")
+                    or parsed_err.get("message")
+                    or parsed_err.get("error_description")
+                    or parsed_err.get("error")
+                    or ""
+                ).strip()
+                raw_code = parsed_err.get("error_code") or parsed_err.get("code")
+                if raw_code is not None:
+                    err_code = str(raw_code)
+            if not msg:
+                msg = str(parsed_err or f"Supabase Auth HTTP {status}")
+            raise SupabaseAuthError(status, msg, err_code)
+        parsed = json.loads(raw) if raw else {}
+        return status, parsed
+    except SupabaseAuthError:
+        raise
     except Exception as exc:
         raise SupabaseAuthError(502, f"Unable to reach Supabase Auth service: {exc}", "auth_unreachable") from exc
 
@@ -177,9 +177,10 @@ def verify_supabase_access_token(access_token: str) -> Optional[Dict[str, Any]]:
         return None
 
     cache_key = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    cached = _TOKEN_VERIFY_CACHE.get(cache_key)
-    if cached and cached[0] > now:
-        return cached[1]
+    with _TOKEN_CACHE_LOCK:
+        cached = _TOKEN_VERIFY_CACHE.get(cache_key)
+        if cached and cached[0] > now:
+            return cached[1]
 
     try:
         _, data = _auth_request(
@@ -191,7 +192,8 @@ def verify_supabase_access_token(access_token: str) -> Optional[Dict[str, Any]]:
         )
     except SupabaseAuthError as err:
         if err.status_code in (400, 401, 403, 404):
-            _TOKEN_VERIFY_CACHE.pop(cache_key, None)
+            with _TOKEN_CACHE_LOCK:
+                _TOKEN_VERIFY_CACHE.pop(cache_key, None)
             return None
         raise
 
@@ -203,9 +205,10 @@ def verify_supabase_access_token(access_token: str) -> Optional[Dict[str, Any]]:
     if exp is not None:
         ttl_until = min(ttl_until, exp)
 
-    if len(_TOKEN_VERIFY_CACHE) >= _TOKEN_CACHE_MAX_ENTRIES:
-        _TOKEN_VERIFY_CACHE.clear()
-    _TOKEN_VERIFY_CACHE[cache_key] = (ttl_until, normalized)
+    with _TOKEN_CACHE_LOCK:
+        if len(_TOKEN_VERIFY_CACHE) >= _TOKEN_CACHE_MAX_ENTRIES:
+            _TOKEN_VERIFY_CACHE.clear()
+        _TOKEN_VERIFY_CACHE[cache_key] = (ttl_until, normalized)
     return normalized
 
 
@@ -213,7 +216,8 @@ def invalidate_cached_token(access_token: str) -> None:
     if not access_token:
         return
     cache_key = hashlib.sha256(access_token.strip().encode("utf-8")).hexdigest()
-    _TOKEN_VERIFY_CACHE.pop(cache_key, None)
+    with _TOKEN_CACHE_LOCK:
+        _TOKEN_VERIFY_CACHE.pop(cache_key, None)
 
 
 def supabase_sign_in_with_password(email: str, password: str) -> Dict[str, Any]:

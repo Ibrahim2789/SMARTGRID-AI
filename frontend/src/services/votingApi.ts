@@ -201,6 +201,156 @@ export interface VotingOverviewResponse {
 let activeSessionEpoch = 0;
 let isSessionSignedOut = false;
 
+const WORKSPACE_CACHE_PREFIX = 'smartgrid_ws_v1::';
+const WORKSPACE_SNAPSHOT_MAX_AGE_MS = 10 * 60 * 1000;
+const memoryWorkspaceCache = new Map<string, { savedAt: number; workspace: Record<string, unknown> }>();
+const inFlightGetRequests = new Map<string, Promise<unknown>>();
+const apiGetCache = new Map<string, { expiresAt: number; data: unknown }>();
+let cachedInstitutionsList: { key: string; expiresAt: number; data: RegisteredInstitutionDTO[] } | null = null;
+const inFlightInstitutionsRequests = new Map<string, Promise<RegisteredInstitutionDTO[]>>();
+
+function getGetCacheTtlMs(url: string): number {
+  const path = url.split('?')[0];
+  if (path.endsWith('/workspace')) return 8000;
+  if (path === '/api/institutions') return 15000;
+  if (path === '/api/notifications') return 15000;
+  if (path === '/api/voting/overview') return 8000;
+  if (path.startsWith('/api/voting/admin/')) return 10000;
+  if (path.startsWith('/api/assignments/')) return 8000;
+  if (path === '/api/analytics/overview') return 12000;
+  if (path === '/api/timetables' || path.startsWith('/api/timetables/')) return 10000;
+  if (path === '/api/optimization/runs') return 10000;
+  if (path.startsWith('/api/rescheduling/')) return 8000;
+  if (path.startsWith('/api/preferences/')) return 10000;
+  if (path.startsWith('/api/super-admin/')) return 12000;
+  if (path === '/api/users' || path === '/api/audit-logs') return 10000;
+  if (
+    path === '/api/departments' ||
+    path === '/api/programs' ||
+    path === '/api/academic-batches' ||
+    path === '/api/courses' ||
+    path === '/api/instructors' ||
+    path === '/api/classrooms' ||
+    path === '/api/students'
+  ) {
+    return 10000;
+  }
+  return 0;
+}
+
+export function invalidateApiReadCache(prefixes?: string[]): void {
+  if (!prefixes || prefixes.length === 0) {
+    apiGetCache.clear();
+    cachedInstitutionsList = null;
+    return;
+  }
+  for (const key of Array.from(apiGetCache.keys())) {
+    const sepIdx = key.indexOf('::');
+    const url = sepIdx >= 0 ? key.slice(sepIdx + 2) : key;
+    if (prefixes.some(prefix => url.startsWith(prefix))) {
+      apiGetCache.delete(key);
+    }
+  }
+  if (prefixes.some(p => p.startsWith('/api/institutions') || p.startsWith('/api/super-admin'))) {
+    cachedInstitutionsList = null;
+  }
+}
+
+export function clearWorkspaceSnapshotCache(institutionId?: string): void {
+  if (!institutionId) {
+    memoryWorkspaceCache.clear();
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const k = sessionStorage.key(i);
+        if (k && k.startsWith(WORKSPACE_CACHE_PREFIX)) {
+          sessionStorage.removeItem(k);
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return;
+  }
+  const suffix = `::${institutionId}`;
+  for (const key of Array.from(memoryWorkspaceCache.keys())) {
+    if (key.endsWith(suffix)) {
+      memoryWorkspaceCache.delete(key);
+    }
+  }
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith(WORKSPACE_CACHE_PREFIX) && k.endsWith(suffix)) {
+        sessionStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getCachedWorkspaceSnapshot(
+  userId: string | undefined,
+  institutionId: string | undefined
+): Record<string, unknown> | null {
+  if (isSessionSignedOut || !userId || !institutionId) return null;
+  const key = `${WORKSPACE_CACHE_PREFIX}${userId}::${institutionId}`;
+  const mem = memoryWorkspaceCache.get(key);
+  if (mem && Date.now() - mem.savedAt <= WORKSPACE_SNAPSHOT_MAX_AGE_MS) {
+    return mem.workspace;
+  }
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number; workspace?: Record<string, unknown> };
+    if (
+      parsed &&
+      typeof parsed.savedAt === 'number' &&
+      Date.now() - parsed.savedAt <= WORKSPACE_SNAPSHOT_MAX_AGE_MS &&
+      parsed.workspace &&
+      typeof parsed.workspace === 'object'
+    ) {
+      memoryWorkspaceCache.set(key, { savedAt: parsed.savedAt, workspace: parsed.workspace });
+      return parsed.workspace;
+    }
+    sessionStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
+  return null;
+}
+
+export function setCachedWorkspaceSnapshot(
+  userId: string | undefined,
+  institutionId: string | undefined,
+  workspace: Record<string, unknown>
+): void {
+  if (isSessionSignedOut || !userId || !institutionId || !workspace || typeof workspace !== 'object') return;
+  const key = `${WORKSPACE_CACHE_PREFIX}${userId}::${institutionId}`;
+  const entry = { savedAt: Date.now(), workspace };
+  memoryWorkspaceCache.set(key, entry);
+  try {
+    const serialized = JSON.stringify(entry);
+    // Keep sessionStorage responsive (~2.5MB cap)
+    if (serialized.length <= 2_500_000) {
+      sessionStorage.setItem(key, serialized);
+    }
+  } catch {
+    // Clear older cached snapshots if sessionStorage quota is tight
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const k = sessionStorage.key(i);
+        if (k && k.startsWith(WORKSPACE_CACHE_PREFIX) && k !== key) {
+          sessionStorage.removeItem(k);
+        }
+      }
+      sessionStorage.setItem(key, JSON.stringify(entry));
+    } catch {
+      // Ignore storage quota failures; memory cache still holds snapshot
+    }
+  }
+}
+
 export function getActiveSessionEpoch(): number {
   return activeSessionEpoch;
 }
@@ -232,6 +382,11 @@ function saveStoredUser(user: AuthenticatedVotingUser, expectedEpoch?: number): 
 export function clearStoredUser(): void {
   activeSessionEpoch += 1;
   isSessionSignedOut = true;
+  apiGetCache.clear();
+  inFlightGetRequests.clear();
+  cachedInstitutionsList = null;
+  inFlightInstitutionsRequests.clear();
+  clearWorkspaceSnapshotCache();
   try {
     sessionStorage.removeItem('smartgrid_user');
   } catch {
@@ -242,6 +397,10 @@ export function clearStoredUser(): void {
 export function markSessionActive(user: AuthenticatedVotingUser): void {
   activeSessionEpoch += 1;
   isSessionSignedOut = false;
+  apiGetCache.clear();
+  inFlightGetRequests.clear();
+  cachedInstitutionsList = null;
+  inFlightInstitutionsRequests.clear();
   try {
     sessionStorage.setItem('smartgrid_user', JSON.stringify(user));
   } catch {
@@ -412,17 +571,51 @@ export async function resilientApiFetch(
   return fetch(input, requestInit);
 }
 
-export async function fetchInstitutionsApi(token?: string): Promise<RegisteredInstitutionDTO[]> {
+export async function fetchInstitutionsApi(
+  token?: string,
+  options?: { skipCache?: boolean }
+): Promise<RegisteredInstitutionDTO[]> {
   try {
     const authToken = token ?? getStoredUser()?.token;
-    const headers: Record<string, string> = {};
-    if (authToken) {
-      headers['Authorization'] = `Bearer ${authToken}`;
+    const cacheKey = `${activeSessionEpoch}:${authToken ? authToken.slice(-16) : 'anon'}`;
+    if (
+      !options?.skipCache &&
+      cachedInstitutionsList &&
+      cachedInstitutionsList.key === cacheKey &&
+      Date.now() < cachedInstitutionsList.expiresAt
+    ) {
+      return cachedInstitutionsList.data;
     }
-    const res = await resilientApiFetch('/api/institutions', { headers }, 8000);
-    const data = await res.json().catch(() => ({ institutions: [] }));
-    const list = Array.isArray(data.institutions) ? data.institutions : [];
-    return list.map((row: Record<string, unknown>) => normalizeInstitutionRow(row));
+    const existingFlight = inFlightInstitutionsRequests.get(cacheKey);
+    if (existingFlight) {
+      return existingFlight;
+    }
+
+    const reqPromise = (async () => {
+      const headers: Record<string, string> = {};
+      if (authToken) {
+        headers['Authorization'] = `Bearer ${authToken}`;
+      }
+      const res = await resilientApiFetch('/api/institutions', { headers }, 8000);
+      const data = await res.json().catch(() => ({ institutions: [] }));
+      const list = Array.isArray(data.institutions) ? data.institutions : [];
+      const normalized = list.map((row: Record<string, unknown>) => normalizeInstitutionRow(row));
+      if (res.ok) {
+        cachedInstitutionsList = {
+          key: cacheKey,
+          expiresAt: Date.now() + 15000,
+          data: normalized
+        };
+      }
+      return normalized;
+    })();
+
+    inFlightInstitutionsRequests.set(cacheKey, reqPromise);
+    try {
+      return await reqPromise;
+    } finally {
+      inFlightInstitutionsRequests.delete(cacheKey);
+    }
   } catch {
     return [];
   }
@@ -1116,95 +1309,165 @@ export class AssignmentApiError extends Error {
   }
 }
 
+function invalidateCachesAfterMutation(url: string): void {
+  const path = url.split('?')[0];
+  if (
+    path === '/api/assignments/validate' ||
+    path === '/api/assignments/bulk/preview' ||
+    path === '/api/optimization/validate'
+  ) {
+    return;
+  }
+  if (path.startsWith('/api/notifications/')) {
+    invalidateApiReadCache(['/api/notifications']);
+    return;
+  }
+  if (path.startsWith('/api/preferences/')) {
+    invalidateApiReadCache(['/api/preferences/', '/api/voting/', '/api/institutions/']);
+    clearWorkspaceSnapshotCache();
+    return;
+  }
+  if (path.startsWith('/api/voting/')) {
+    invalidateApiReadCache(['/api/voting/', '/api/notifications', '/api/analytics/', '/api/institutions/']);
+    clearWorkspaceSnapshotCache();
+    return;
+  }
+  invalidateApiReadCache();
+  clearWorkspaceSnapshotCache();
+}
+
 async function authorizedFetch<T>(
   url: string,
   currentUser: AuthenticatedVotingUser,
-  init?: RequestInit & { timeoutMs?: number }
+  init?: RequestInit & { timeoutMs?: number; skipCache?: boolean }
 ): Promise<T> {
   const epochAtStart = activeSessionEpoch;
   if (isSessionSignedOut) {
     throw new Error('Session signed out.');
   }
-  const token = await ensureBackendToken(currentUser);
-  const { timeoutMs, signal: externalSignal, ...restInit } = init || {};
+  const { timeoutMs, signal: externalSignal, skipCache, ...restInit } = init || {};
+  const method = String(restInit.method || 'GET').toUpperCase();
+  const userScopeKey = String(currentUser.id || currentUser.email || 'user');
+  const cacheKey = `${epochAtStart}:${userScopeKey}::${url}`;
+  const cacheTtlMs = method === 'GET' ? getGetCacheTtlMs(url) : 0;
 
-  const sendRequest = async (bearerToken: string): Promise<Response> => {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${bearerToken}`,
-      ...((init?.headers as Record<string, string>) || {})
-    };
-    const controller = new AbortController();
-    let timedOut = false;
-    let timerId: number | undefined;
-
-    const onExternalAbort = () => controller.abort();
-    if (externalSignal) {
-      if (externalSignal.aborted) {
-        controller.abort();
-      } else {
-        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  if (method === 'GET' && !externalSignal) {
+    if (!skipCache && cacheTtlMs > 0) {
+      const cached = apiGetCache.get(cacheKey);
+      if (cached && Date.now() < cached.expiresAt) {
+        return cached.data as T;
       }
     }
-    if (timeoutMs && timeoutMs > 0) {
-      timerId = window.setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-      }, timeoutMs);
+    if (!skipCache) {
+      const inFlight = inFlightGetRequests.get(cacheKey);
+      if (inFlight) {
+        return inFlight as Promise<T>;
+      }
+    }
+  }
+
+  const execute = async (): Promise<T> => {
+    const token = await ensureBackendToken(currentUser);
+
+    const sendRequest = async (bearerToken: string): Promise<Response> => {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${bearerToken}`,
+        ...((restInit.headers as Record<string, string>) || {})
+      };
+      const controller = new AbortController();
+      let timedOut = false;
+      let timerId: number | undefined;
+
+      const onExternalAbort = () => controller.abort();
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          controller.abort();
+        } else {
+          externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      }
+      if (timeoutMs && timeoutMs > 0) {
+        timerId = window.setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs);
+      }
+
+      try {
+        return await resilientApiFetch(url, {
+          ...restInit,
+          headers,
+          signal: controller.signal
+        });
+      } catch (err: any) {
+        if (timedOut) {
+          throw new Error('Request timed out. The server took too long to respond.');
+        }
+        throw err;
+      } finally {
+        if (timerId !== undefined) window.clearTimeout(timerId);
+        if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    };
+
+    let res = await sendRequest(token);
+
+    if (res.status === 401 && (await isSupabaseAuthEnabled())) {
+      const refreshed = await refreshSupabaseAccessToken();
+      if (refreshed) {
+        res = await sendRequest(refreshed);
+      }
     }
 
-    try {
-      return await resilientApiFetch(url, {
-        ...restInit,
-        headers,
-        signal: controller.signal
-      });
-    } catch (err: any) {
-      if (timedOut) {
-        throw new Error('Request timed out. The server took too long to respond.');
+    const data = await parseJsonPayloadOrThrow(res, `Request failed (${res.status})`).catch(err => {
+      if (!res.ok) {
+        throw new AssignmentApiError(
+          err instanceof Error ? err.message : `Request failed (${res.status})`,
+          res.status,
+          {}
+        );
       }
       throw err;
-    } finally {
-      if (timerId !== undefined) window.clearTimeout(timerId);
-      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+    });
+    if (isSessionSignedOut || epochAtStart !== activeSessionEpoch) {
+      throw new Error('Session changed or signed out.');
     }
+    if (!res.ok) {
+      const rawDetail =
+        data && typeof data === 'object' && 'detail' in data && typeof data.detail === 'object' && data.detail !== null
+          ? (data.detail as Record<string, unknown>)
+          : (data as Record<string, unknown>);
+      const message =
+        (typeof rawDetail?.error === 'string' && rawDetail.error) ||
+        (typeof data?.error === 'string' && data.error) ||
+        (typeof data?.detail === 'string' && data.detail) ||
+        `Request failed (${res.status})`;
+      throw new AssignmentApiError(message, res.status, rawDetail || {});
+    }
+
+    if (method === 'GET' && cacheTtlMs > 0) {
+      apiGetCache.set(cacheKey, { expiresAt: Date.now() + cacheTtlMs, data });
+    } else if (method !== 'GET') {
+      invalidateCachesAfterMutation(url);
+    }
+
+    return data as T;
   };
 
-  let res = await sendRequest(token);
-
-  if (res.status === 401 && (await isSupabaseAuthEnabled())) {
-    const refreshed = await refreshSupabaseAccessToken();
-    if (refreshed) {
-      res = await sendRequest(refreshed);
+  if (method === 'GET' && !externalSignal && !skipCache) {
+    const reqPromise = execute();
+    inFlightGetRequests.set(cacheKey, reqPromise);
+    try {
+      return await reqPromise;
+    } finally {
+      if (inFlightGetRequests.get(cacheKey) === reqPromise) {
+        inFlightGetRequests.delete(cacheKey);
+      }
     }
   }
 
-  const data = await parseJsonPayloadOrThrow(res, `Request failed (${res.status})`).catch(err => {
-    if (!res.ok) {
-      throw new AssignmentApiError(
-        err instanceof Error ? err.message : `Request failed (${res.status})`,
-        res.status,
-        {}
-      );
-    }
-    throw err;
-  });
-  if (isSessionSignedOut || epochAtStart !== activeSessionEpoch) {
-    throw new Error('Session changed or signed out.');
-  }
-  if (!res.ok) {
-    const rawDetail =
-      data && typeof data === 'object' && 'detail' in data && typeof data.detail === 'object' && data.detail !== null
-        ? (data.detail as Record<string, unknown>)
-        : (data as Record<string, unknown>);
-    const message =
-      (typeof rawDetail?.error === 'string' && rawDetail.error) ||
-      (typeof data?.error === 'string' && data.error) ||
-      (typeof data?.detail === 'string' && data.detail) ||
-      `Request failed (${res.status})`;
-    throw new AssignmentApiError(message, res.status, rawDetail || {});
-  }
-  return data as T;
+  return execute();
 }
 
 export async function updateOwnProfile(
@@ -2164,15 +2427,18 @@ export async function saveInstitutionDataApi(
 
 export async function fetchInstitutionWorkspace(
   currentUser: AuthenticatedVotingUser,
-  institutionId: string
+  institutionId: string,
+  options?: { skipCache?: boolean }
 ): Promise<Record<string, unknown>> {
   const res = await authorizedFetch<{ workspace: Record<string, unknown> }>(
     `/api/institutions/${encodeURIComponent(institutionId)}/workspace`,
-    currentUser
+    currentUser,
+    options?.skipCache ? { skipCache: true } : undefined
   );
   if (!res || typeof res.workspace !== 'object' || res.workspace === null) {
     throw new Error('Supabase workspace payload was empty.');
   }
+  setCachedWorkspaceSnapshot(currentUser.id || currentUser.email, institutionId, res.workspace);
   return res.workspace;
 }
 

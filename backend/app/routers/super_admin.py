@@ -5,15 +5,19 @@ from __future__ import annotations
 import re
 import time
 import uuid
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
+from collections import defaultdict
 from app.core.supabase_auth import supabase_admin_delete_user
+from app.database.http_pool import run_parallel
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     SUPER_ADMIN_ROLES,
     compute_onboarding_status,
     get_institution_meta,
     insert_public_user_profile,
+    invalidate_auth_cache_for_user,
+    invalidate_institution_cache,
     is_institution_active,
     normalize_system_role,
     parse_json_body,
@@ -21,6 +25,7 @@ from app.deps import (
     raise_supabase_http_error,
     require_auth_user,
     safe_insert_optional,
+    safe_json_loads,
     safe_select_optional,
     update_institution_meta,
     write_audit_log,
@@ -32,13 +37,55 @@ from fastapi_compat import APIRouter, HTTPException, Request
 router = APIRouter(tags=["super_admin"])
 
 
-def _build_university_summary(client: Any, inst: Dict[str, Any]) -> Dict[str, Any]:
+def _build_university_summary(
+    client: Any,
+    inst: Dict[str, Any],
+    *,
+    meta: Optional[Dict[str, Any]] = None,
+    users: Optional[List[Dict[str, Any]]] = None,
+    versions: Optional[List[Dict[str, Any]]] = None,
+    preloaded_onboarding: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+) -> Dict[str, Any]:
     inst_id = inst["id"]
-    meta = get_institution_meta(client, inst_id)
-    active = is_institution_active(client, inst_id, inst_row=inst, meta=meta)
-    ob = compute_onboarding_status(client, inst_id, inst_row=inst, meta=meta)
+    if meta is None or users is None or versions is None:
+        fetched = run_parallel(
+            {
+                **({"meta": lambda: get_institution_meta(client, inst_id)} if meta is None else {}),
+                **({"users": lambda: safe_select_optional(client, "users", filters={"institution_id": f"eq.{inst_id}"})} if users is None else {}),
+                **(
+                    {
+                        "versions": lambda: safe_select_optional(
+                            client,
+                            "timetable_versions",
+                            filters={"institution_id": f"eq.{inst_id}"},
+                            select="id,status",
+                        )
+                    }
+                    if versions is None
+                    else {}
+                ),
+            }
+        )
+        if meta is None:
+            meta = fetched["meta"]
+        if users is None:
+            users = fetched["users"]
+        if versions is None:
+            versions = fetched["versions"]
 
-    users = safe_select_optional(client, "users", filters={"institution_id": f"eq.{inst_id}"})
+    active = is_institution_active(client, inst_id, inst_row=inst, meta=meta)
+    ob = compute_onboarding_status(
+        client,
+        inst_id,
+        inst_row=inst,
+        meta=meta,
+        preloaded=(
+            {**(preloaded_onboarding or {}), "users": users}
+            if preloaded_onboarding is not None
+            else None
+        ),
+    )
+
     admins = [
         {
             "id": u["id"],
@@ -52,12 +99,6 @@ def _build_university_summary(client: Any, inst: Dict[str, Any]) -> Dict[str, An
         for u in users
         if normalize_system_role(u.get("role")) in ("admin", "university_admin", "timetable_manager")
     ]
-    versions = safe_select_optional(
-        client,
-        "timetable_versions",
-        filters={"institution_id": f"eq.{inst_id}"},
-        select="id,status",
-    )
     published_count = sum(1 for v in versions if v.get("status") == "published")
 
     return {
@@ -97,13 +138,80 @@ def _build_university_summary(client: Any, inst: Dict[str, Any]) -> Dict[str, An
     }
 
 
+def _group_by_inst(rows: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    grouped: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        iid = str(r.get("institution_id") or "").strip()
+        if iid:
+            grouped[iid].append(r)
+    return grouped
+
+
 @router.get("/api/super-admin/overview")
 def get_super_admin_overview(request: Request) -> Dict[str, Any]:
     require_auth_user(request, allowed_roles=SUPER_ADMIN_ROLES)
     client = require_supabase_client()
     try:
-        insts = client.select("institutions", order="created_at.asc")
-        universities = [_build_university_summary(client, inst) for inst in insts]
+        wave = run_parallel(
+            {
+                "insts": lambda: client.select("institutions", order="created_at.asc"),
+                "inst_data": lambda: safe_select_optional(client, "institution_data", select="institution_id,payload"),
+                "users": lambda: safe_select_optional(client, "users", select="id,name,email,role,is_active,must_reset_password,created_at,institution_id"),
+                "versions": lambda: safe_select_optional(client, "timetable_versions", select="id,status,institution_id"),
+                "departments": lambda: safe_select_optional(client, "departments", select="id,institution_id"),
+                "academic_programs": lambda: safe_select_optional(client, "academic_programs", select="id,institution_id"),
+                "batches": lambda: safe_select_optional(client, "batches", select="id,institution_id"),
+                "classrooms": lambda: safe_select_optional(client, "classrooms", select="id,institution_id"),
+                "laboratories": lambda: safe_select_optional(client, "laboratories", select="id,institution_id"),
+                "semesters": lambda: safe_select_optional(client, "semesters", select="id,status,is_active,institution_id"),
+                "instructors": lambda: safe_select_optional(client, "instructors", select="id,institution_id"),
+                "courses": lambda: safe_select_optional(client, "courses", select="id,institution_id"),
+            }
+        )
+        insts = wave["insts"]
+        meta_by_inst: Dict[str, Dict[str, Any]] = {}
+        for row in wave["inst_data"]:
+            iid = str(row.get("institution_id") or "").strip()
+            if not iid:
+                continue
+            payload = row.get("payload")
+            if isinstance(payload, dict):
+                meta_by_inst[iid] = dict(payload)
+            else:
+                parsed = safe_json_loads(payload, {})
+                meta_by_inst[iid] = dict(parsed) if isinstance(parsed, dict) else {}
+
+        users_by_inst = _group_by_inst(wave["users"])
+        versions_by_inst = _group_by_inst(wave["versions"])
+        depts_by_inst = _group_by_inst(wave["departments"])
+        progs_by_inst = _group_by_inst(wave["academic_programs"])
+        batches_by_inst = _group_by_inst(wave["batches"])
+        rooms_by_inst = _group_by_inst(wave["classrooms"])
+        labs_by_inst = _group_by_inst(wave["laboratories"])
+        sems_by_inst = _group_by_inst(wave["semesters"])
+        instructors_by_inst = _group_by_inst(wave["instructors"])
+        courses_by_inst = _group_by_inst(wave["courses"])
+
+        universities = [
+            _build_university_summary(
+                client,
+                inst,
+                meta=meta_by_inst.get(inst["id"], {}),
+                users=users_by_inst.get(inst["id"], []),
+                versions=versions_by_inst.get(inst["id"], []),
+                preloaded_onboarding={
+                    "departments": depts_by_inst.get(inst["id"], []),
+                    "academic_programs": progs_by_inst.get(inst["id"], []),
+                    "batches": batches_by_inst.get(inst["id"], []),
+                    "classrooms": rooms_by_inst.get(inst["id"], []),
+                    "laboratories": labs_by_inst.get(inst["id"], []),
+                    "semesters": sems_by_inst.get(inst["id"], []),
+                    "instructors": instructors_by_inst.get(inst["id"], []),
+                    "courses": courses_by_inst.get(inst["id"], []),
+                },
+            )
+            for inst in insts
+        ]
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -375,6 +483,7 @@ async def update_university_details(institutionId: str, request: Request) -> Dic
             institutionId,
             f"Super Admin updated institutional details for {patch.get('name') or existing.get('name')}",
         )
+        invalidate_institution_cache(institutionId)
         updated_row = client.select_one("institutions", filters={"id": f"eq.{institutionId}"}) or existing
         summary = _build_university_summary(client, updated_row)
     except SupabaseQueryError as err:
@@ -430,6 +539,7 @@ async def set_university_active_status(institutionId: str, request: Request) -> 
             institutionId,
             f"Super Admin {action_word} university '{existing.get('name')}' (all academic data & timetables preserved)",
         )
+        invalidate_institution_cache(institutionId)
         updated_row = client.select_one("institutions", filters={"id": f"eq.{institutionId}"}) or existing
         summary = _build_university_summary(client, updated_row)
     except SupabaseQueryError as err:

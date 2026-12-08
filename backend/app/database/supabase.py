@@ -9,13 +9,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from typing import Any, Dict, List, Optional, Set
 
 from app.core.config import settings
+from app.database.http_pool import get_http_pool
 
 
 class SupabaseQueryError(Exception):
@@ -26,6 +26,7 @@ class SupabaseQueryError(Exception):
         self.details = details
 
 
+_SCHEMA_LOCK = threading.RLock()
 _SCHEMA_CACHE: Dict[str, tuple[float, Dict[str, Set[str]]]] = {}
 _SCHEMA_ERROR_CACHE: Dict[str, Optional[str]] = {}
 _DYNAMIC_MISSING_COLS: Dict[tuple[str, str], Set[str]] = {}
@@ -63,21 +64,28 @@ class SupabaseRestClient:
 
     def get_live_schema(self, force: bool = False) -> Dict[str, Set[str]]:
         now = time.monotonic()
-        cached = _SCHEMA_CACHE.get(self.rest_url)
-        if not force and cached and (now - cached[0]) < _SCHEMA_TTL_SECONDS:
-            self.last_schema_error = _SCHEMA_ERROR_CACHE.get(self.rest_url)
-            return cached[1]
-        schema_map: Dict[str, Set[str]] = {}
-        last_err: Optional[str] = None
-        for accept_hdr in ("application/openapi+json", "application/json"):
-            req = urllib.request.Request(
-                f"{self.rest_url}/",
-                headers=self._headers(accept=accept_hdr, include_content_type=False),
-                method="GET",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=8.0) as resp:
-                    raw = resp.read().decode("utf-8")
+        with _SCHEMA_LOCK:
+            cached = _SCHEMA_CACHE.get(self.rest_url)
+            if not force and cached and (now - cached[0]) < _SCHEMA_TTL_SECONDS:
+                self.last_schema_error = _SCHEMA_ERROR_CACHE.get(self.rest_url)
+                return cached[1]
+            schema_map: Dict[str, Set[str]] = {}
+            last_err: Optional[str] = None
+            pool = get_http_pool()
+            for accept_hdr in ("application/openapi+json", "application/json"):
+                try:
+                    status, _, raw_bytes = pool.request(
+                        "GET",
+                        f"{self.rest_url}/",
+                        headers=self._headers(accept=accept_hdr, include_content_type=False),
+                        timeout=8.0,
+                    )
+                    raw = raw_bytes.decode("utf-8") if raw_bytes else ""
+                    if status >= 400:
+                        last_err = f"HTTP {status}: {raw[:200]}"
+                        if status in (401, 403):
+                            break
+                        continue
                     doc = json.loads(raw) if raw else {}
                     defs = doc.get("definitions") or (doc.get("components") or {}).get("schemas") or {}
                     if isinstance(defs, dict):
@@ -86,22 +94,18 @@ class SupabaseRestClient:
                                 schema_map[tbl_name] = set(spec["properties"].keys())
                     if schema_map:
                         break
-            except urllib.error.HTTPError as exc:
-                last_err = f"HTTPError: {exc}"
-                if exc.code in (401, 403):
-                    break
-            except Exception as exc:
-                last_err = f"{type(exc).__name__}: {exc}"
-        self.last_schema_error = None if schema_map else last_err
-        _SCHEMA_ERROR_CACHE[self.rest_url] = self.last_schema_error
-        if schema_map:
-            _SCHEMA_CACHE[self.rest_url] = (now, schema_map)
-        elif cached and cached[1]:
-            _SCHEMA_CACHE[self.rest_url] = (now, cached[1])
-            return cached[1]
-        else:
-            _SCHEMA_CACHE[self.rest_url] = (now, {})
-        return schema_map
+                except Exception as exc:
+                    last_err = f"{type(exc).__name__}: {exc}"
+            self.last_schema_error = None if schema_map else last_err
+            _SCHEMA_ERROR_CACHE[self.rest_url] = self.last_schema_error
+            if schema_map:
+                _SCHEMA_CACHE[self.rest_url] = (now, schema_map)
+            elif cached and cached[1]:
+                _SCHEMA_CACHE[self.rest_url] = (now, cached[1])
+                return cached[1]
+            else:
+                _SCHEMA_CACHE[self.rest_url] = (now, {})
+            return schema_map
 
     def get_table_columns(self, table: str) -> Optional[Set[str]]:
         schema_map = self.get_live_schema()
@@ -109,35 +113,38 @@ class SupabaseRestClient:
         return cols if cols else None
 
     def has_column(self, table: str, column: str) -> bool:
-        dyn = _DYNAMIC_MISSING_COLS.get((self.rest_url, table))
-        if dyn and column in dyn:
-            return False
+        with _SCHEMA_LOCK:
+            dyn = _DYNAMIC_MISSING_COLS.get((self.rest_url, table))
+            if dyn and column in dyn:
+                return False
         cols = self.get_table_columns(table)
         if cols:
             return column in cols
         cache_key = (self.rest_url, table, column)
-        if cache_key in _COLUMN_PROBE_CACHE:
-            return _COLUMN_PROBE_CACHE[cache_key]
+        with _SCHEMA_LOCK:
+            if cache_key in _COLUMN_PROBE_CACHE:
+                return _COLUMN_PROBE_CACHE[cache_key]
         try:
             self._request("GET", table, query={"select": column, "limit": "0"}, timeout=5.0)
-            _COLUMN_PROBE_CACHE[cache_key] = True
+            with _SCHEMA_LOCK:
+                _COLUMN_PROBE_CACHE[cache_key] = True
             return True
         except SupabaseQueryError as err:
             msg = err.message or ""
             if err.status_code == 400 and (_PG_MISSING_COL_RE.search(msg) or _MISSING_COL_RE.search(msg) or "does not exist" in msg.lower()):
                 self._drop_cached_column(table, column)
-                _COLUMN_PROBE_CACHE[cache_key] = False
                 return False
             return True
         except Exception:
             return True
 
     def _drop_cached_column(self, table: str, column: str) -> None:
-        _DYNAMIC_MISSING_COLS.setdefault((self.rest_url, table), set()).add(column)
-        _COLUMN_PROBE_CACHE[(self.rest_url, table, column)] = False
-        cached = _SCHEMA_CACHE.get(self.rest_url)
-        if cached and table in cached[1]:
-            cached[1][table].discard(column)
+        with _SCHEMA_LOCK:
+            _DYNAMIC_MISSING_COLS.setdefault((self.rest_url, table), set()).add(column)
+            _COLUMN_PROBE_CACHE[(self.rest_url, table, column)] = False
+            cached = _SCHEMA_CACHE.get(self.rest_url)
+            if cached and table in cached[1]:
+                cached[1][table].discard(column)
 
     def _filter_payload(self, table: str, payload: Any, drop_cols: Optional[Set[str]] = None) -> Any:
         cols = self.get_table_columns(table)
@@ -192,33 +199,29 @@ class SupabaseRestClient:
             url = f"{url}?{qs}"
 
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
-        req = urllib.request.Request(
+        status, resp_headers, raw_bytes = get_http_pool().request(
+            method.upper(),
             url,
-            data=data,
             headers=self._headers(prefer=prefer),
-            method=method.upper(),
+            body=data,
+            timeout=timeout,
         )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read().decode("utf-8")
-                parsed = json.loads(raw) if raw else None
-                resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-                return resp.status, resp_headers, parsed
-        except urllib.error.HTTPError as err:
-            raw_err = ""
+        raw = raw_bytes.decode("utf-8") if raw_bytes else ""
+        if status >= 400:
             parsed_err: Any = None
             try:
-                raw_err = err.read().decode("utf-8")
-                parsed_err = json.loads(raw_err)
+                parsed_err = json.loads(raw) if raw else None
             except Exception:
-                parsed_err = raw_err or str(err)
-
+                parsed_err = raw or f"HTTP {status}"
             msg = (
                 parsed_err.get("message")
                 if isinstance(parsed_err, dict) and parsed_err.get("message")
-                else str(parsed_err)
+                else str(parsed_err or f"HTTP {status}")
             )
-            raise SupabaseQueryError(err.code, msg, parsed_err) from err
+            raise SupabaseQueryError(status, msg, parsed_err)
+
+        parsed = json.loads(raw) if raw else None
+        return status, resp_headers, parsed
 
     def select(
         self,
@@ -1093,14 +1096,30 @@ def get_local_fallback_client() -> LocalInMemorySupabaseClient:
     return _LOCAL_FALLBACK_CLIENT
 
 
+_SUPABASE_CLIENT_SINGLETON: Optional[tuple[str, str, SupabaseRestClient]] = None
+_SUPABASE_CLIENT_LOCK = threading.Lock()
+
+
 def get_supabase_client() -> Optional[SupabaseRestClient]:
     """
     Returns an initialized SupabaseRestClient if valid Supabase HTTPS URL and key are available,
     or None if external Supabase credentials are not configured.
     """
+    global _SUPABASE_CLIENT_SINGLETON
     if not settings.is_supabase_configured:
         return None
-    return SupabaseRestClient(settings.effective_supabase_url, settings.effective_supabase_key)
+    url = settings.effective_supabase_url
+    key = settings.effective_supabase_key
+    cached = _SUPABASE_CLIENT_SINGLETON
+    if cached and cached[0] == url and cached[1] == key:
+        return cached[2]
+    with _SUPABASE_CLIENT_LOCK:
+        cached = _SUPABASE_CLIENT_SINGLETON
+        if cached and cached[0] == url and cached[1] == key:
+            return cached[2]
+        client = SupabaseRestClient(url, key)
+        _SUPABASE_CLIENT_SINGLETON = (url, key, client)
+        return client
 
 
 def require_supabase_client() -> Any:

@@ -15,6 +15,7 @@ from app.core.supabase_auth import (
     supabase_admin_delete_user,
     supabase_admin_update_user,
 )
+from app.database.http_pool import run_parallel
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     ADMIN_ROLES,
@@ -48,40 +49,79 @@ router = APIRouter(tags=["voting"])
 @router.get("/api/voting/overview")
 def get_voting_overview(request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request)
-    polls = build_enriched_polls_for_user(auth_user)
     user_inst_id = auth_user.get("institutionId") or ""
     client = require_supabase_client()
     is_admin = auth_user.get("role") in ADMIN_ROLES
+    dept_admin = is_department_admin(auth_user)
+    role_norm = str(auth_user.get("role") or "").lower()
 
     try:
-        batches = client.select(
-            "batches",
-            filters={"institution_id": f"eq.{user_inst_id}"},
-            order="year.desc,code.asc",
-        )
-        if is_department_admin(auth_user):
+        wave1_tasks: Dict[str, Any] = {
+            "batches": lambda: client.select(
+                "batches",
+                filters={"institution_id": f"eq.{user_inst_id}"},
+                order="year.desc,code.asc",
+            ),
+            "inst_polls": lambda: client.select(
+                "polls",
+                filters={"institution_id": f"eq.{user_inst_id}"},
+                select="id,batch_id,br_gender_role,submitted_by_user_id",
+            ),
+            "all_users": lambda: client.select(
+                "users",
+                filters={"institution_id": f"eq.{user_inst_id}"},
+                order="created_at.desc",
+            ),
+        }
+        if dept_admin:
+            wave1_tasks["depts"] = lambda: client.select("departments", filters={"institution_id": f"eq.{user_inst_id}"})
+            wave1_tasks["progs"] = lambda: client.select("academic_programs", filters={"institution_id": f"eq.{user_inst_id}"})
+        if role_norm == "br":
+            my_uid = auth_user.get("userId")
+            wave1_tasks["my_br_assigns"] = lambda: client.select(
+                "br_assignments",
+                filters={"user_id": f"eq.{my_uid}", "is_active": "eq.true"},
+                select="batch_id",
+            )
+
+        wave1 = run_parallel(wave1_tasks)
+        all_batches = wave1["batches"]
+        depts = wave1.get("depts", [])
+        progs = wave1.get("progs", [])
+        all_users = wave1["all_users"]
+        inst_polls = wave1["inst_polls"]
+
+        if dept_admin:
             auth_dept_ids = set(get_authorized_department_ids(auth_user))
-            depts = client.select("departments", filters={"institution_id": f"eq.{user_inst_id}"})
-            progs = client.select("academic_programs", filters={"institution_id": f"eq.{user_inst_id}"})
             batches = [
-                b for b in batches
+                b for b in all_batches
                 if resolve_batch_department_id(b, depts, progs) in auth_dept_ids
             ]
+        else:
+            batches = all_batches
+
         batch_ids = [b["id"] for b in batches]
         batch_id_set = set(batch_ids)
 
         active_assignments: List[Dict[str, Any]] = []
-        all_users: List[Dict[str, Any]] = []
+        all_votes: List[Dict[str, Any]] = []
         if batch_ids:
-            raw_assigns = client.select(
-                "br_assignments",
-                filters={"is_active": "eq.true", "batch_id": f"in.({','.join(batch_ids)})"},
+            batch_in = f"in.({','.join(batch_ids)})"
+            wave2 = run_parallel(
+                {
+                    "raw_assigns": lambda: client.select(
+                        "br_assignments",
+                        filters={"is_active": "eq.true", "batch_id": batch_in},
+                    ),
+                    "all_votes": lambda: client.select(
+                        "poll_votes",
+                        filters={"batch_id": batch_in},
+                        select="batch_id,student_user_id",
+                    ),
+                }
             )
-            all_users = client.select(
-                "users",
-                filters={"institution_id": f"eq.{user_inst_id}"},
-                order="created_at.desc",
-            )
+            raw_assigns = wave2["raw_assigns"]
+            all_votes = wave2["all_votes"]
             user_by_id = {u["id"]: u for u in all_users}
             for a in raw_assigns:
                 u = user_by_id.get(a["user_id"], {})
@@ -93,29 +133,16 @@ def get_voting_overview(request: Request) -> Dict[str, Any]:
                         "user_is_active": bool(u.get("is_active", True)),
                     }
                 )
-        elif is_admin:
-            all_users = client.select(
-                "users",
-                filters={"institution_id": f"eq.{user_inst_id}"},
-                order="created_at.desc",
-            )
-
-        inst_polls = client.select(
-            "polls",
-            filters={"institution_id": f"eq.{user_inst_id}"},
-            select="id,batch_id,br_gender_role,submitted_by_user_id",
-        )
-        all_votes = (
-            client.select(
-                "poll_votes",
-                filters={"batch_id": f"in.({','.join(batch_ids)})"},
-                select="batch_id,student_user_id",
-            )
-            if batch_ids
-            else []
-        )
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
+
+    preload_polls: Dict[str, Any] = {"batches": all_batches}
+    if dept_admin:
+        preload_polls["departments"] = depts
+        preload_polls["academic_programs"] = progs
+    if role_norm == "br":
+        preload_polls["br_assignments"] = wave1.get("my_br_assigns", [])
+    polls = build_enriched_polls_for_user(auth_user, preloaded=preload_polls)
 
     votes_per_batch: Dict[str, int] = defaultdict(int)
     voters_per_batch: Dict[str, Set[str]] = defaultdict(set)
@@ -277,11 +304,26 @@ async def cast_vote(pollId: str, request: Request) -> Dict[str, Any]:
                     status_code=403,
                     detail={"error": "This poll is restricted to selected batches."},
                 )
-        poll_meta_row = client.select_one(
-            "feedback",
-            filters={"institution_id": f"eq.{poll['institution_id']}", "category": f"eq.poll_meta:{pollId}"},
-            order="created_at.desc",
+        checks = run_parallel(
+            {
+                "poll_meta_row": lambda: client.select_one(
+                    "feedback",
+                    filters={"institution_id": f"eq.{poll['institution_id']}", "category": f"eq.poll_meta:{pollId}"},
+                    order="created_at.desc",
+                ),
+                "option_row": lambda: client.select_one(
+                    "poll_options",
+                    filters={"id": f"eq.{option_id}", "poll_id": f"eq.{pollId}"},
+                    select="id,label",
+                ),
+                "existing_vote": lambda: client.select_one(
+                    "poll_votes",
+                    filters={"poll_id": f"eq.{pollId}", "student_user_id": f"eq.{auth_user['userId']}"},
+                    select="id",
+                ),
+            }
         )
+        poll_meta_row = checks["poll_meta_row"]
         poll_meta = safe_json_loads((poll_meta_row or {}).get("comment"), {}) if poll_meta_row else {}
         if isinstance(poll_meta, dict) and poll_meta.get("section_code"):
             user_sec = str(auth_user.get("section") or "").strip().upper()
@@ -292,22 +334,14 @@ async def cast_vote(pollId: str, request: Request) -> Dict[str, Any]:
                     detail={"error": f"This poll is restricted to Section {req_sec} students."},
                 )
 
-        option_row = client.select_one(
-            "poll_options",
-            filters={"id": f"eq.{option_id}", "poll_id": f"eq.{pollId}"},
-            select="id,label",
-        )
+        option_row = checks["option_row"]
         if not option_row:
             raise HTTPException(
                 status_code=400,
                 detail={"error": "Selected option does not belong to this poll."},
             )
 
-        existing_vote = client.select_one(
-            "poll_votes",
-            filters={"poll_id": f"eq.{pollId}", "student_user_id": f"eq.{auth_user['userId']}"},
-            select="id",
-        )
+        existing_vote = checks["existing_vote"]
         if existing_vote:
             raise HTTPException(
                 status_code=409,
@@ -339,7 +373,7 @@ async def cast_vote(pollId: str, request: Request) -> Dict[str, Any]:
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
-    updated_polls = build_enriched_polls_for_user(auth_user)
+    updated_polls = build_enriched_polls_for_user(auth_user, poll_id=pollId)
     updated_poll = next((p for p in updated_polls if p["id"] == pollId), None)
 
     return {
@@ -537,7 +571,7 @@ async def submit_br_poll(request: Request) -> Dict[str, Any]:
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
-    updated_polls = build_enriched_polls_for_user(auth_user)
+    updated_polls = build_enriched_polls_for_user(auth_user, poll_id=poll_id)
     created_poll = next((p for p in updated_polls if p["id"] == poll_id), None)
 
     return {
@@ -601,7 +635,7 @@ def close_br_poll(pollId: str, request: Request) -> Dict[str, Any]:
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
-    updated_polls = build_enriched_polls_for_user(auth_user)
+    updated_polls = build_enriched_polls_for_user(auth_user, poll_id=pollId)
     updated_poll = next((p for p in updated_polls if p["id"] == pollId), None)
     return {
         "message": "Poll closed. Recorded votes are now locked.",
@@ -1015,7 +1049,7 @@ async def update_poll_status(pollId: str, request: Request) -> Dict[str, Any]:
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
-    updated_polls = build_enriched_polls_for_user(auth_user)
+    updated_polls = build_enriched_polls_for_user(auth_user, poll_id=pollId)
     updated_poll = next((p for p in updated_polls if p["id"] == pollId), None)
 
     return {
@@ -1114,7 +1148,7 @@ async def update_poll_optimizer_approval(pollId: str, request: Request) -> Dict[
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
-    updated_polls = build_enriched_polls_for_user(auth_user)
+    updated_polls = build_enriched_polls_for_user(auth_user, poll_id=pollId)
     updated_poll = next((p for p in updated_polls if p["id"] == pollId), None)
     return {
         "message": f"Poll optimizer approval status updated to {approval_status}.",

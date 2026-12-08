@@ -363,6 +363,10 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     institutionalStore.hydrateFromWorkspacePayload(targetUniId, workspace, authUser.id);
   };
 
+  const triggerBackgroundWorkspaceSync = (authUser: AuthenticatedVotingUser, uniId?: string) => {
+    void syncWorkspaceFromSupabase(authUser, uniId).catch(() => {});
+  };
+
   const renderPagination = (currentPage: number, totalItems: number, setPage: (p: number) => void) => {
     const totalPages = Math.ceil(totalItems / PAGE_SIZE) || 1;
     if (totalPages <= 1) return null;
@@ -507,10 +511,16 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           school: cleanSchool,
           subDepartments: cleanSubs
         });
-        await syncWorkspaceFromSupabase(authUser, uniId);
+        institutionalStore.updateDepartment(editingItem.id, {
+          code: cleanCode,
+          name: cleanName,
+          school: cleanSchool,
+          subDepartments: cleanSubs
+        });
+        triggerBackgroundWorkspaceSync(authUser, uniId);
         showToast(`Updated department ${cleanCode} in Supabase.`);
       } else {
-        await createDepartmentBackend(authUser, {
+        const res = await createDepartmentBackend(authUser, {
           universityId: uniId,
           code: cleanCode,
           name: cleanName,
@@ -518,7 +528,17 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           facultyGroup: cleanSchool,
           subDepartments: cleanSubs
         });
-        await syncWorkspaceFromSupabase(authUser, uniId);
+        const created = (res.department || {}) as Record<string, unknown>;
+        const deptId = String(created.id || `dept-${cleanCode.toLowerCase()}-${Date.now()}`);
+        institutionalStore.addDepartment({
+          id: deptId,
+          code: String(created.code || cleanCode),
+          name: String(created.name || cleanName),
+          school: String(created.school || cleanSchool || 'Academic Division'),
+          colorHex: String(created.colorHex || created.color_hex || '#1E3A8A'),
+          subDepartments: cleanSubs
+        });
+        triggerBackgroundWorkspaceSync(authUser, uniId);
         showToast(`Added department ${cleanName} to Supabase.`);
       }
       setSideDrawerOpen(false);
@@ -592,10 +612,20 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           isAvailable: editingItem.isAvailable ?? true,
           assignedLabEngineerId: assignedLabEng || null
         });
-        await syncWorkspaceFromSupabase(authUser, uniId);
+        institutionalStore.updateRoom(editingItem.id, {
+          code: cleanCode,
+          name: cleanName,
+          capacity: Number(roomForm.capacity),
+          type: roomForm.type,
+          equipment: eqList,
+          isAccessible: true,
+          isAvailable: editingItem.isAvailable ?? true,
+          assignedLabEngineerId: assignedLabEng
+        });
+        triggerBackgroundWorkspaceSync(authUser, uniId);
         showToast(`Updated room ${cleanCode} in Supabase.`);
       } else {
-        await createClassroomBackend(authUser, {
+        const res = await createClassroomBackend(authUser, {
           universityId: uniId,
           code: cleanCode,
           name: cleanName,
@@ -607,7 +637,20 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           isAvailable: true,
           assignedLabEngineerId: assignedLabEng
         });
-        await syncWorkspaceFromSupabase(authUser, uniId);
+        const created = (res.classroom || {}) as Record<string, unknown>;
+        institutionalStore.addRoom({
+          id: String(created.id || `room-${Date.now()}`),
+          buildingId: String(created.building_id || created.buildingId || store.buildings[0]?.id || ''),
+          code: String(created.code || cleanCode),
+          name: String(created.name || cleanName),
+          capacity: Number(created.capacity || roomForm.capacity),
+          type: (created.type as RoomType) || roomForm.type,
+          equipment: eqList,
+          isAccessible: true,
+          isAvailable: true,
+          assignedLabEngineerId: assignedLabEng
+        });
+        triggerBackgroundWorkspaceSync(authUser, uniId);
         showToast(`Added room ${cleanCode} (${roomForm.capacity} seats) to Supabase.`);
       }
       setSideDrawerOpen(false);
@@ -753,11 +796,53 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     try {
       if (editingItem) {
         await updateCourseBackend(authUser, editingItem.id, payload);
-        await syncWorkspaceFromSupabase(authUser, uniId);
+        institutionalStore.updateCourse(editingItem.id, {
+          code: cleanCode,
+          title: cleanTitle,
+          departmentId: courseForm.departmentId,
+          assignedBatchId: courseForm.assignedBatchId || undefined,
+          semester: Number(courseForm.semester) || undefined,
+          assignedInstructorId: assignedInst,
+          assignedLabEngineerId: assignedLabEng,
+          courseType: effectiveCourseType,
+          creditHours: totalCr,
+          lectureCredits: lecCr,
+          labCredits: labCr,
+          lectureHours: lecHours,
+          labHours: labHours,
+          weeklyContactHours,
+          requiredRoomType: effectiveRoomType,
+          labSessionMode: courseForm.labSessionMode,
+          isElective: courseForm.isElective,
+          electivePoolName: cleanPool
+        });
+        triggerBackgroundWorkspaceSync(authUser, uniId);
         showToast(`Updated course ${cleanCode} (${lecCr}+${labCr} Cr · ${weeklyContactHours}h/wk) in Supabase.`);
       } else {
-        await createCourseBackend(authUser, payload);
-        await syncWorkspaceFromSupabase(authUser, uniId);
+        const res = await createCourseBackend(authUser, payload);
+        const created = (res.course || {}) as Record<string, unknown>;
+        institutionalStore.addCourse({
+          id: String(created.id || `crs-${Date.now()}`),
+          departmentId: String(created.department_id || created.departmentId || courseForm.departmentId),
+          code: String(created.code || cleanCode),
+          title: String(created.title || cleanTitle),
+          courseType: effectiveCourseType,
+          creditHours: totalCr,
+          lectureCredits: lecCr,
+          labCredits: labCr,
+          lectureHours: lecHours,
+          labHours: labHours,
+          weeklyContactHours,
+          requiredRoomType: effectiveRoomType,
+          assignedInstructorId: assignedInst,
+          assignedLabEngineerId: assignedLabEng,
+          assignedBatchId: courseForm.assignedBatchId || undefined,
+          semester: Number(courseForm.semester) || undefined,
+          labSessionMode: courseForm.labSessionMode,
+          isElective: courseForm.isElective,
+          electivePoolName: cleanPool
+        });
+        triggerBackgroundWorkspaceSync(authUser, uniId);
         showToast(`Added course ${cleanCode} — ${cleanTitle} (${weeklyContactHours}h/wk) to Supabase.`);
       }
       setSideDrawerOpen(false);
@@ -844,16 +929,45 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     try {
       if (editingItem) {
         await updateInstructorBackend(authUser, editingItem.id, payload);
-        await syncWorkspaceFromSupabase(authUser, uniId);
+        institutionalStore.updateInstructor(editingItem.id, {
+          name: cleanName,
+          email: emailVal,
+          departmentId: instructorForm.departmentId,
+          subDepartment: cleanSubDept,
+          title: defaultTitle,
+          staffRole: instructorForm.staffRole,
+          staffCode: instructorForm.staffCode.trim() || undefined,
+          isActive: instructorForm.isActive,
+          qualifiedCourseIds: instructorForm.qualifiedCourseIds,
+          maxWeeklyHours: Number(instructorForm.maxWeeklyHours)
+        });
+        triggerBackgroundWorkspaceSync(authUser, uniId);
         showToast(`Updated profile for ${cleanName} in Supabase.`);
       } else {
-        await createInstructorBackend(authUser, {
+        const res = await createInstructorBackend(authUser, {
           ...payload,
           maxConsecutiveHours: 3,
           preferredDays: ['Mon', 'Wed', 'Fri'],
           unavailableSlots: []
         });
-        await syncWorkspaceFromSupabase(authUser, uniId);
+        const created = (res.instructor || {}) as Record<string, unknown>;
+        institutionalStore.addInstructor({
+          id: String(created.id || `inst-${Date.now()}`),
+          departmentId: instructorForm.departmentId,
+          subDepartment: cleanSubDept,
+          staffRole: instructorForm.staffRole,
+          staffCode: instructorForm.staffCode.trim() || undefined,
+          isActive: instructorForm.isActive,
+          qualifiedCourseIds: instructorForm.qualifiedCourseIds,
+          name: String(created.name || cleanName),
+          email: String(created.email || emailVal),
+          title: defaultTitle,
+          maxWeeklyHours: Number(instructorForm.maxWeeklyHours),
+          maxConsecutiveHours: 3,
+          preferredDays: ['Mon', 'Wed', 'Fri'],
+          unavailableSlots: []
+        });
+        triggerBackgroundWorkspaceSync(authUser, uniId);
         showToast(
           `Added ${instructorForm.staffRole === 'lab_engineer' ? 'Lab Engineer' : 'Faculty'} ${cleanName} to Supabase.`
         );
@@ -917,10 +1031,17 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           degreeLevel: progForm.degreeLevel,
           totalSemesters: Number(progForm.totalSemesters) || 8
         });
-        await syncWorkspaceFromSupabase(authUser, uniId);
+        institutionalStore.updateProgram(editingItem.id, {
+          departmentId: progForm.departmentId,
+          code: cleanCode,
+          name: cleanName,
+          degreeLevel: progForm.degreeLevel,
+          totalSemesters: Number(progForm.totalSemesters) || 8
+        });
+        triggerBackgroundWorkspaceSync(authUser, uniId);
         showToast(`Updated field/program ${cleanCode} — ${cleanName}.`);
       } else {
-        await createProgramBackend(authUser, {
+        const res = await createProgramBackend(authUser, {
           universityId: uniId,
           departmentId: progForm.departmentId,
           code: cleanCode,
@@ -928,7 +1049,16 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           degreeLevel: progForm.degreeLevel,
           totalSemesters: Number(progForm.totalSemesters) || 8
         });
-        await syncWorkspaceFromSupabase(authUser, uniId);
+        const created = (res.program || {}) as Record<string, unknown>;
+        institutionalStore.addProgram({
+          id: String(created.id || `prog-${Date.now()}`),
+          departmentId: progForm.departmentId,
+          code: String(created.code || cleanCode),
+          name: String(created.name || cleanName),
+          degreeLevel: progForm.degreeLevel,
+          totalSemesters: Number(progForm.totalSemesters) || 8
+        });
+        triggerBackgroundWorkspaceSync(authUser, uniId);
         showToast(`Added field/program ${cleanCode} — ${cleanName}.`);
       }
       setSideDrawerOpen(false);
@@ -1000,10 +1130,19 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           year: Number(batchForm.year) || 1,
           semester: Number(batchForm.semester) || 1
         });
-        await syncWorkspaceFromSupabase(authUser, uniId);
+        institutionalStore.updateAcademicBatch(editingItem.id, {
+          departmentId: batchForm.departmentId,
+          programId: batchForm.programId,
+          termId: activeTerm?.id,
+          batchCode: cleanCode,
+          name: cleanName,
+          year: Number(batchForm.year) || 1,
+          semester: Number(batchForm.semester) || 1
+        });
+        triggerBackgroundWorkspaceSync(authUser, uniId);
         showToast(`Updated batch ${cleanCode}.`);
       } else {
-        await createAcademicBatchBackend(authUser, {
+        const res = await createAcademicBatchBackend(authUser, {
           universityId: uniId,
           departmentId: batchForm.departmentId,
           programId: batchForm.programId,
@@ -1013,7 +1152,18 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           year: Number(batchForm.year) || 1,
           semester: Number(batchForm.semester) || 1
         });
-        await syncWorkspaceFromSupabase(authUser, uniId);
+        const created = (res.academicBatch || {}) as Record<string, unknown>;
+        institutionalStore.addAcademicBatch({
+          id: String(created.id || `ab-${Date.now()}`),
+          departmentId: batchForm.departmentId,
+          programId: batchForm.programId,
+          termId: activeTerm?.id,
+          batchCode: cleanCode,
+          name: cleanName,
+          year: Number(batchForm.year) || 1,
+          semester: Number(batchForm.semester) || 1
+        });
+        triggerBackgroundWorkspaceSync(authUser, uniId);
         showToast(`Created batch ${cleanCode} under ${prog?.code || 'selected field'}.`);
       }
       setSideDrawerOpen(false);
@@ -1155,7 +1305,21 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           studentCount: Number(groupForm.size),
           sharedCourseIds: groupForm.sharedCourseIds
         });
-        await syncWorkspaceFromSupabase(authUser, uniId);
+        institutionalStore.updateStudentGroup(editingItem.id, {
+          code: cleanCode,
+          name: cleanName,
+          departmentId: selectedDeptObj?.id || groupForm.departmentId || undefined,
+          programId: selectedProgObj?.id || groupForm.programId || editingItem.programId,
+          academicBatchId: selectedBatchObj?.id || groupForm.academicBatchId || undefined,
+          batchCode: cleanBatch,
+          departmentCode: selectedDeptObj?.code || cleanFieldCode,
+          section: cleanSection,
+          semester: Number(groupForm.semester),
+          year: Number(groupForm.year),
+          size: Number(groupForm.size),
+          sharedCourseIds: groupForm.sharedCourseIds
+        });
+        triggerBackgroundWorkspaceSync(authUser, uniId);
         showToast(`Updated Section ${cleanSection} (${cleanCode}) in Supabase.`);
         setSideDrawerOpen(false);
       } catch (err) {
@@ -1192,38 +1356,58 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     }
 
     setIsMutating(true);
-    const createdLabels: string[] = [];
     try {
-      for (const sec of toCreate) {
-        const fullCode = `${cleanBatch}-${cleanFieldCode}-${sec}`;
-        existingCodes.add(fullCode);
-        const cleanName = groupForm.name.trim()
-          ? toCreate.length > 1
-            ? `${groupForm.name.trim()} — Section ${sec}`
-            : groupForm.name.trim()
-          : `Section ${sec}`;
+      const results = await Promise.all(
+        toCreate.map(async sec => {
+          const fullCode = `${cleanBatch}-${cleanFieldCode}-${sec}`;
+          const cleanName = groupForm.name.trim()
+            ? toCreate.length > 1
+              ? `${groupForm.name.trim()} — Section ${sec}`
+              : groupForm.name.trim()
+            : `Section ${sec}`;
 
-        await createBatchCatalogBackend(authUser, {
-          universityId: uniId,
-          code: fullCode,
-          name: cleanName,
+          const res = await createBatchCatalogBackend(authUser, {
+            universityId: uniId,
+            code: fullCode,
+            name: cleanName,
+            departmentId: selectedDeptObj?.id || groupForm.departmentId || undefined,
+            programId: selectedProgObj?.id || groupForm.programId || undefined,
+            academicBatchId: selectedBatchObj?.id || groupForm.academicBatchId || undefined,
+            termId: activeTerm?.id,
+            batchCode: cleanBatch,
+            departmentCode: selectedDeptObj?.code || cleanFieldCode,
+            section: sec,
+            year: Number(groupForm.year),
+            semester: Number(groupForm.semester),
+            size: Number(groupForm.size),
+            studentCount: Number(groupForm.size),
+            sharedCourseIds: groupForm.sharedCourseIds
+          });
+          return { sec, fullCode, cleanName, created: (res.batch || {}) as Record<string, unknown> };
+        })
+      );
+
+      results.forEach(({ sec, fullCode, cleanName, created }) => {
+        institutionalStore.addStudentGroup({
+          id: String(created.id || `grp-${Date.now()}-${sec}`),
+          programId: selectedProgObj?.id || groupForm.programId || '',
           departmentId: selectedDeptObj?.id || groupForm.departmentId || undefined,
-          programId: selectedProgObj?.id || groupForm.programId || undefined,
           academicBatchId: selectedBatchObj?.id || groupForm.academicBatchId || undefined,
           termId: activeTerm?.id,
           batchCode: cleanBatch,
           departmentCode: selectedDeptObj?.code || cleanFieldCode,
           section: sec,
+          name: cleanName,
+          code: fullCode,
           year: Number(groupForm.year),
           semester: Number(groupForm.semester),
           size: Number(groupForm.size),
-          studentCount: Number(groupForm.size),
           sharedCourseIds: groupForm.sharedCourseIds
         });
-        createdLabels.push(`Section ${sec}`);
-      }
+      });
 
-      await syncWorkspaceFromSupabase(authUser, uniId);
+      const createdLabels = results.map(r => `Section ${r.sec}`);
+      triggerBackgroundWorkspaceSync(authUser, uniId);
       showToast(
         `Created ${createdLabels.length} section${createdLabels.length > 1 ? 's' : ''} under ${cleanBatch}: ${createdLabels.join(', ')}.`
       );
@@ -1256,13 +1440,14 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       extraCohorts.reduce((acc, gid) => acc + (store.studentGroups.find(g => g.id === gid)?.size || 0), 0);
     const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
 
+    const nextSectionNum = `0${store.sections.filter(s => s.courseId === courseId).length + 1}`;
     setIsAddingSection(true);
     try {
-      await createSectionBackend(authUser, {
+      const res = await createSectionBackend(authUser, {
         universityId: uniId,
         courseId,
         termId: activeTerm?.id,
-        sectionNumber: `0${store.sections.filter(s => s.courseId === courseId).length + 1}`,
+        sectionNumber: nextSectionNum,
         sessionType: isLab ? 'Lab' : 'Lecture',
         spanSlots: isLab ? 3 : 1,
         expectedEnrollment: totalExpected || Number(sectionForm.expectedEnrollment) || 35,
@@ -1270,7 +1455,21 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         studentGroupId,
         sharedGroupIds: extraCohorts.length > 0 ? extraCohorts : []
       });
-      await syncWorkspaceFromSupabase(authUser, uniId);
+      const created = (res.section || {}) as Record<string, unknown>;
+      institutionalStore.addSection({
+        id: String(created.id || `sec-${Date.now()}`),
+        courseId,
+        termId: activeTerm?.id || '',
+        sectionNumber: String(created.section_code || created.sectionNumber || nextSectionNum),
+        sessionType: isLab ? 'Lab' : 'Lecture',
+        componentType: isLab ? 'lab' : 'lecture',
+        spanSlots: isLab ? 3 : 1,
+        expectedEnrollment: totalExpected || Number(sectionForm.expectedEnrollment) || 35,
+        instructorId,
+        studentGroupId,
+        sharedGroupIds: extraCohorts.length > 0 ? extraCohorts : []
+      });
+      triggerBackgroundWorkspaceSync(authUser, uniId);
       const course = store.courses.find(c => c.id === courseId);
       const group = store.studentGroups.find(g => g.id === studentGroupId);
       showToast(
@@ -1826,7 +2025,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                       setDeletingEntityId(dept.id);
                                       try {
                                         await deleteDepartmentBackend(authUser, dept.id);
-                                        await syncWorkspaceFromSupabase(authUser);
+                                        institutionalStore.deleteDepartment(dept.id);
+                                        triggerBackgroundWorkspaceSync(authUser);
                                         showToast(`Deleted department ${dept.code} from Supabase.`);
                                       } catch (err) {
                                         showError(err instanceof Error ? err.message : 'Unable to delete department.');
@@ -2166,7 +2366,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                             setDeletingEntityId(room.id);
                                             try {
                                               await deleteClassroomBackend(authUser, room.id);
-                                              await syncWorkspaceFromSupabase(authUser);
+                                              institutionalStore.deleteRoom(room.id);
+                                              triggerBackgroundWorkspaceSync(authUser);
                                               showToast(`Deleted room ${room.code} from Supabase.`);
                                             } catch (err) {
                                               showError(err instanceof Error ? err.message : 'Unable to delete room.');
@@ -2518,7 +2719,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                       setDeletingEntityId(course.id);
                                       try {
                                         await deleteCourseBackend(authUser, course.id);
-                                        await syncWorkspaceFromSupabase(authUser);
+                                        institutionalStore.deleteCourse(course.id);
+                                        triggerBackgroundWorkspaceSync(authUser);
                                         showToast(`Deleted course ${course.code} from Supabase.`);
                                       } catch (err) {
                                         showError(err instanceof Error ? err.message : 'Unable to delete course.');
@@ -2873,7 +3075,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                       setDeletingEntityId(inst.id);
                                       try {
                                         await deleteInstructorBackend(authUser, inst.id);
-                                        await syncWorkspaceFromSupabase(authUser);
+                                        institutionalStore.deleteInstructor(inst.id);
+                                        triggerBackgroundWorkspaceSync(authUser);
                                         showToast(`Removed instructor ${inst.name} from Supabase.`);
                                       } catch (err) {
                                         showError(err instanceof Error ? err.message : 'Unable to delete instructor.');
@@ -3043,7 +3246,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                       setDeletingEntityId(prog.id);
                                       try {
                                         await deleteProgramBackend(authUser, prog.id);
-                                        await syncWorkspaceFromSupabase(authUser);
+                                        institutionalStore.deleteProgram(prog.id);
+                                        triggerBackgroundWorkspaceSync(authUser);
                                         showToast(`Deleted field/program ${prog.code}.`);
                                       } catch (err) {
                                         showError(err instanceof Error ? err.message : 'Unable to delete program.');
@@ -3269,7 +3473,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                       setDeletingEntityId(batch.id);
                                       try {
                                         await deleteAcademicBatchBackend(authUser, batch.id);
-                                        await syncWorkspaceFromSupabase(authUser);
+                                        institutionalStore.deleteAcademicBatch(batch.id);
+                                        triggerBackgroundWorkspaceSync(authUser);
                                         showToast(`Deleted batch ${batch.batchCode}.`);
                                       } catch (err) {
                                         showError(err instanceof Error ? err.message : 'Unable to delete batch.');
@@ -3608,7 +3813,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                       setDeletingEntityId(grp.id);
                                       try {
                                         await deleteBatchBackend(authUser, grp.id);
-                                        await syncWorkspaceFromSupabase(authUser);
+                                        institutionalStore.deleteStudentGroup(grp.id);
+                                        triggerBackgroundWorkspaceSync(authUser);
                                         showToast(`Deleted Section ${h.sectionName} (${h.batchCode}).`);
                                       } catch (err) {
                                         showError(err instanceof Error ? err.message : 'Unable to delete section.');
@@ -3744,7 +3950,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       universityId: uniId,
                       termId: activeTerm?.id
                     });
-                    await syncWorkspaceFromSupabase(authUser, uniId);
+                    if (res.createdCount > 0) {
+                      await syncWorkspaceFromSupabase(authUser, uniId);
+                    }
                     showToast(
                       res.createdCount > 0
                         ? `Auto-generated ${res.createdCount} curriculum sections in Supabase.`
@@ -4019,7 +4227,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                     setDeletingEntityId(sec.id);
                                     try {
                                       await deleteSectionBackend(authUser, sec.id);
-                                      await syncWorkspaceFromSupabase(authUser);
+                                      institutionalStore.deleteSection(sec.id);
+                                      triggerBackgroundWorkspaceSync(authUser);
                                       showToast('Deleted course section from Supabase.');
                                     } catch (err) {
                                       showError(err instanceof Error ? err.message : 'Unable to delete section.');
@@ -5437,15 +5646,21 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   if (currentUser?.token && instToSave) {
                     setIsSavingAvailability(true);
                     try {
-                      await updateInstructorAvailabilityBackend(
-                        currentUser,
-                        instToSave.id,
-                        instToSave.unavailableSlots || []
-                      );
-                      await updateInstructorBackend(currentUser, instToSave.id, {
+                      await Promise.all([
+                        updateInstructorAvailabilityBackend(
+                          currentUser,
+                          instToSave.id,
+                          instToSave.unavailableSlots || []
+                        ),
+                        updateInstructorBackend(currentUser, instToSave.id, {
+                          preferredDays: instToSave.preferredDays
+                        })
+                      ]);
+                      institutionalStore.updateInstructor(instToSave.id, {
+                        unavailableSlots: instToSave.unavailableSlots || [],
                         preferredDays: instToSave.preferredDays
                       });
-                      await syncWorkspaceFromSupabase(currentUser);
+                      triggerBackgroundWorkspaceSync(currentUser);
                       setSelectedInstructorForGrid(null);
                     } catch (err) {
                       showError(

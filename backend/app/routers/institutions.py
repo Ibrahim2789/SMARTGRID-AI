@@ -14,6 +14,7 @@ from app.core.supabase_auth import (
     supabase_admin_delete_user,
     supabase_sign_in_with_password,
 )
+from app.database.http_pool import run_parallel
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     ADMIN_ROLES,
@@ -25,9 +26,11 @@ from app.deps import (
     get_bearer_token,
     get_header,
     get_institution_meta,
+    get_institution_row_cached,
     get_query_param,
     get_user_auth_context,
     insert_public_user_profile,
+    invalidate_institution_cache,
     is_institution_active,
     normalize_system_role,
     parse_json_body,
@@ -137,42 +140,85 @@ def _format_entry_time_slot(start_hhmm: str, end_hhmm: str) -> str:
 
 
 def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
-    inst = client.select_one("institutions", filters={"id": f"eq.{inst_id}"})
+    wave1 = run_parallel(
+        {
+            "inst": lambda: client.select_one("institutions", filters={"id": f"eq.{inst_id}"}),
+            "campuses": lambda: safe_select_optional(client, "campuses", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc"),
+            "buildings": lambda: safe_select_optional(client, "buildings", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc"),
+            "semesters": lambda: client.select("semesters", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc"),
+            "departments": lambda: client.select("departments", filters={"institution_id": f"eq.{inst_id}"}, order="code.asc"),
+            "programs": lambda: client.select("academic_programs", filters={"institution_id": f"eq.{inst_id}"}, order="code.asc"),
+            "classrooms": lambda: client.select("classrooms", filters={"institution_id": f"eq.{inst_id}"}, order="code.asc"),
+            "laboratories": lambda: client.select("laboratories", filters={"institution_id": f"eq.{inst_id}"}, order="code.asc"),
+            "room_equip": lambda: client.select("room_equipment_capacities", filters={"institution_id": f"eq.{inst_id}"}),
+            "courses": lambda: client.select("courses", filters={"institution_id": f"eq.{inst_id}"}, order="code.asc"),
+            "instructors": lambda: client.select("instructors", filters={"institution_id": f"eq.{inst_id}"}, order="name.asc"),
+            "inst_avails": lambda: client.select("instructor_availability", filters={"institution_id": f"eq.{inst_id}"}),
+            "inst_prefs": lambda: client.select("instructor_preferences", filters={"institution_id": f"eq.{inst_id}"}),
+            "meta": lambda: get_institution_meta(client, inst_id),
+            "academic_batches": lambda: safe_select_optional(client, "academic_batches", filters={"institution_id": f"eq.{inst_id}"}, order="batch_code.asc"),
+            "batches": lambda: client.select("batches", filters={"institution_id": f"eq.{inst_id}"}, order="code.asc"),
+            "all_users": lambda: safe_select_optional(client, "users", filters={"institution_id": f"eq.{inst_id}"}, select="id,batch_id,role,is_active"),
+            "student_records": lambda: safe_select_optional(client, "students", filters={"institution_id": f"eq.{inst_id}"}, select="id,user_id,batch_id"),
+            "enrollments": lambda: safe_select_optional(client, "course_enrollments", filters={"institution_id": f"eq.{inst_id}"}),
+            "sessions": lambda: client.select("course_sessions", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc"),
+            "constraints": lambda: client.select("scheduling_constraints", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc"),
+            "versions": lambda: client.select("timetable_versions", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=25),
+            "opt_runs": lambda: client.select("optimization_runs", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=25),
+            "proposals": lambda: client.select("rescheduling_proposals", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=25),
+            "sched_proposals": lambda: safe_select_optional(client, "schedule_proposals", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=50),
+            "audit_logs": lambda: safe_select_optional(client, "audit_logs", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=100),
+            "import_history": lambda: safe_select_optional(client, "import_history", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=30),
+        }
+    )
+
+    inst = wave1["inst"]
     if not inst:
         raise HTTPException(status_code=404, detail={"error": "Institution not found."})
 
-    campuses = safe_select_optional(client, "campuses", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc")
-    buildings = safe_select_optional(client, "buildings", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc")
-    semesters = client.select("semesters", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc")
-    departments = client.select("departments", filters={"institution_id": f"eq.{inst_id}"}, order="code.asc")
-    programs = client.select("academic_programs", filters={"institution_id": f"eq.{inst_id}"}, order="code.asc")
-    classrooms = client.select("classrooms", filters={"institution_id": f"eq.{inst_id}"}, order="code.asc")
-    laboratories = client.select("laboratories", filters={"institution_id": f"eq.{inst_id}"}, order="code.asc")
-    room_equip = client.select("room_equipment_capacities", filters={"institution_id": f"eq.{inst_id}"})
-    courses = client.select("courses", filters={"institution_id": f"eq.{inst_id}"}, order="code.asc")
-    instructors = client.select("instructors", filters={"institution_id": f"eq.{inst_id}"}, order="name.asc")
-    inst_avails = client.select("instructor_availability", filters={"institution_id": f"eq.{inst_id}"})
-    inst_prefs = client.select("instructor_preferences", filters={"institution_id": f"eq.{inst_id}"})
-    meta = get_institution_meta(client, inst_id)
-    academic_batches_rows = safe_select_optional(client, "academic_batches", filters={"institution_id": f"eq.{inst_id}"}, order="batch_code.asc")
-    batches = client.select("batches", filters={"institution_id": f"eq.{inst_id}"}, order="code.asc")
-    student_users = safe_select_optional(client, "users", filters={"institution_id": f"eq.{inst_id}", "role": "in.(student,br)"}, select="id,batch_id,role,is_active")
-    student_records = safe_select_optional(client, "students", filters={"institution_id": f"eq.{inst_id}"}, select="id,user_id,batch_id")
-    enrollments = safe_select_optional(client, "course_enrollments", filters={"institution_id": f"eq.{inst_id}"})
-    sessions = client.select("course_sessions", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc")
-    constraints = client.select("scheduling_constraints", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc")
-    versions = client.select("timetable_versions", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=25)
-    opt_runs = client.select("optimization_runs", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=25)
-    proposals = client.select("rescheduling_proposals", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=25)
-    sched_proposals = safe_select_optional(client, "schedule_proposals", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=50)
+    campuses = wave1["campuses"]
+    buildings = wave1["buildings"]
+    semesters = wave1["semesters"]
+    departments = wave1["departments"]
+    programs = wave1["programs"]
+    classrooms = wave1["classrooms"]
+    laboratories = wave1["laboratories"]
+    room_equip = wave1["room_equip"]
+    courses = wave1["courses"]
+    instructors = wave1["instructors"]
+    inst_avails = wave1["inst_avails"]
+    inst_prefs = wave1["inst_prefs"]
+    meta = wave1["meta"]
+    academic_batches_rows = wave1["academic_batches"]
+    batches = wave1["batches"]
+    all_users = wave1["all_users"]
+    student_users = [u for u in all_users if normalize_system_role(u.get("role")) in ("student", "br")]
+    student_records = wave1["student_records"]
+    enrollments = wave1["enrollments"]
+    sessions = wave1["sessions"]
+    constraints = wave1["constraints"]
+    versions = wave1["versions"]
+    opt_runs = wave1["opt_runs"]
+    proposals = wave1["proposals"]
+    sched_proposals = wave1["sched_proposals"]
+    audit_logs = wave1["audit_logs"]
+    import_history = wave1["import_history"]
+
+    wave2_tasks: Dict[str, Any] = {}
+    if versions:
+        v_filter = f"in.({','.join(v['id'] for v in versions)})"
+        wave2_tasks["entries"] = lambda: client.select("timetable_entries", filters={"timetable_version_id": v_filter})
     if not sched_proposals:
-        fb_rows = client.select(
+        wave2_tasks["fb_rows"] = lambda: client.select(
             "feedback",
             filters={"institution_id": f"eq.{inst_id}", "category": "eq.schedule_proposal"},
             order="created_at.desc",
             limit=50,
         )
-        for fb in fb_rows:
+    wave2 = run_parallel(wave2_tasks) if wave2_tasks else {}
+
+    if not sched_proposals:
+        for fb in wave2.get("fb_rows", []):
             parsed = safe_json_loads(fb.get("comment"), None)
             if isinstance(parsed, dict) and parsed.get("title"):
                 sched_proposals.append(
@@ -190,15 +236,10 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
                         "voters": parsed.get("voters") or {},
                     }
                 )
-    audit_logs = safe_select_optional(client, "audit_logs", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=100)
-    import_history = safe_select_optional(client, "import_history", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=30)
 
     entries_by_ver: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    if versions:
-        v_filter = f"in.({','.join(v['id'] for v in versions)})"
-        all_entries = client.select("timetable_entries", filters={"timetable_version_id": v_filter})
-        for e in all_entries:
-            entries_by_ver[e["timetable_version_id"]].append(e)
+    for e in wave2.get("entries", []):
+        entries_by_ver[e["timetable_version_id"]].append(e)
 
     equip_by_room: Dict[str, List[str]] = defaultdict(list)
     for eq in room_equip:
@@ -670,7 +711,23 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
     ]
 
     inst_active = is_institution_active(client, inst_id, inst_row=inst, meta=meta)
-    ob_status = compute_onboarding_status(client, inst_id, inst_row=inst, meta=meta)
+    ob_status = compute_onboarding_status(
+        client,
+        inst_id,
+        inst_row=inst,
+        meta=meta,
+        preloaded={
+            "departments": departments,
+            "academic_programs": programs,
+            "batches": batches,
+            "classrooms": classrooms,
+            "laboratories": laboratories,
+            "semesters": semesters,
+            "instructors": instructors,
+            "courses": courses,
+            "users": all_users,
+        },
+    )
 
     time_structure = _build_time_structure_from_inst(inst)
     profile = {
@@ -1591,6 +1648,7 @@ async def complete_institution_onboarding(id: str, request: Request) -> Dict[str
             uni_id,
             "Completed 10-stage university onboarding and unlocked active operational scheduling",
         )
+        invalidate_institution_cache(uni_id)
         final_status = compute_onboarding_status(client, uni_id)
         refreshed_user = get_user_auth_context(auth_user["userId"])
     except SupabaseQueryError as err:
@@ -1897,6 +1955,7 @@ async def update_university_settings(universityId: str, request: Request) -> Dic
 
         updated_rows = client.update("institutions", {"id": f"eq.{universityId}"}, patch)
         updated = updated_rows[0] if updated_rows else existing
+        invalidate_institution_cache(universityId)
         update_institution_meta(
             client,
             universityId,
@@ -2020,6 +2079,7 @@ async def reset_institution_workspace(id: str, request: Request) -> Dict[str, An
             uni_id,
             "Reset university catalog, timetables, and constraints in Supabase",
         )
+        invalidate_institution_cache(uni_id)
         workspace = _build_workspace_payload(client, uni_id)
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)

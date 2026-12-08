@@ -780,8 +780,11 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
         `${res.conflictCount} conflicts · ${res.unplacedCount} unassigned`
       );
 
-      const freshWorkspace = await fetchInstitutionWorkspace(currentUser, targetInstId);
-      institutionalStore.hydrateFromWorkspacePayload(targetInstId, freshWorkspace, currentUser.id);
+      void fetchInstitutionWorkspace(currentUser, targetInstId)
+        .then(freshWorkspace => {
+          institutionalStore.hydrateFromWorkspacePayload(targetInstId, freshWorkspace, currentUser.id);
+        })
+        .catch(() => {});
 
       updateStageState('save', 'completed', 'Timetable saved as draft');
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Dict, Optional
 
+from app.database.http_pool import run_parallel
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     ADMIN_ROLES,
@@ -365,37 +366,59 @@ async def report_disruption_and_reschedule(request: Request) -> Dict[str, Any]:
     }
 
 
-def _build_resource_labels(client: Any, uni_id: str) -> Dict[str, str]:
+def _labels_from_rows(
+    instructors: List[Dict[str, Any]],
+    classrooms: List[Dict[str, Any]],
+    laboratories: List[Dict[str, Any]],
+    courses: List[Dict[str, Any]],
+) -> Dict[str, str]:
     labels: Dict[str, str] = {}
-    try:
-        for row in client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}):
-            rid = str(row.get("id") or "")
-            if rid:
-                labels[rid] = str(row.get("name") or rid)
-        for row in client.select("classrooms", filters={"institution_id": f"eq.{uni_id}"}):
-            rid = str(row.get("id") or "")
-            if rid:
-                code = str(row.get("code") or rid)
-                name = str(row.get("name") or "")
-                labels[rid] = f"{code} — {name}" if name else code
-        for row in client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}):
-            rid = str(row.get("id") or "")
-            if rid:
-                code = str(row.get("code") or rid)
-                name = str(row.get("name") or "")
-                labels[rid] = f"{code} — {name}" if name else code
-        for row in client.select("courses", filters={"institution_id": f"eq.{uni_id}"}):
-            cid = str(row.get("id") or "")
-            ccode = str(row.get("code") or "")
-            ctitle = str(row.get("title") or "")
-            label = f"{ccode} — {ctitle}" if ccode and ctitle else (ccode or ctitle or cid)
-            if cid:
-                labels[cid] = label
-            if ccode:
-                labels[ccode] = label
-    except Exception:
-        pass
+    for row in instructors:
+        rid = str(row.get("id") or "")
+        if rid:
+            labels[rid] = str(row.get("name") or rid)
+    for row in classrooms:
+        rid = str(row.get("id") or "")
+        if rid:
+            code = str(row.get("code") or rid)
+            name = str(row.get("name") or "")
+            labels[rid] = f"{code} — {name}" if name else code
+    for row in laboratories:
+        rid = str(row.get("id") or "")
+        if rid:
+            code = str(row.get("code") or rid)
+            name = str(row.get("name") or "")
+            labels[rid] = f"{code} — {name}" if name else code
+    for row in courses:
+        cid = str(row.get("id") or "")
+        ccode = str(row.get("code") or "")
+        ctitle = str(row.get("title") or "")
+        label = f"{ccode} — {ctitle}" if ccode and ctitle else (ccode or ctitle or cid)
+        if cid:
+            labels[cid] = label
+        if ccode:
+            labels[ccode] = label
     return labels
+
+
+def _build_resource_labels(client: Any, uni_id: str) -> Dict[str, str]:
+    try:
+        fetched = run_parallel(
+            {
+                "instructors": lambda: client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}, select="id,name"),
+                "classrooms": lambda: client.select("classrooms", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name"),
+                "laboratories": lambda: client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name"),
+                "courses": lambda: client.select("courses", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,title"),
+            }
+        )
+        return _labels_from_rows(
+            fetched["instructors"],
+            fetched["classrooms"],
+            fetched["laboratories"],
+            fetched["courses"],
+        )
+    except Exception:
+        return {}
 
 
 @router.get("/api/rescheduling/disruptions")
@@ -408,22 +431,26 @@ def list_disruptions(request: Request) -> Dict[str, Any]:
         filters: Dict[str, Any] = {"institution_id": f"eq.{uni_id}"}
         if status_filter and status_filter.upper() != "ALL":
             filters["status"] = f"eq.{status_filter}"
-        disruptions = client.select(
-            "disruptions",
-            filters=filters,
-            order="created_at.desc",
-            limit=50,
+        fetched = run_parallel(
+            {
+                "disruptions": lambda: client.select("disruptions", filters=filters, order="created_at.desc", limit=50),
+                "proposals": lambda: client.select("rescheduling_proposals", filters={"institution_id": f"eq.{uni_id}"}, order="created_at.desc", limit=50),
+                "instructors": lambda: client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}, select="id,name"),
+                "classrooms": lambda: client.select("classrooms", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name"),
+                "laboratories": lambda: client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name"),
+                "courses": lambda: client.select("courses", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,title"),
+            }
         )
-        proposals = client.select(
-            "rescheduling_proposals",
-            filters={"institution_id": f"eq.{uni_id}"},
-            order="created_at.desc",
-            limit=50,
+        disruptions = fetched["disruptions"]
+        proposals = fetched["proposals"]
+        labels = _labels_from_rows(
+            fetched["instructors"],
+            fetched["classrooms"],
+            fetched["laboratories"],
+            fetched["courses"],
         )
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
-
-    labels = _build_resource_labels(client, uni_id)
     prop_by_disr: Dict[str, Dict[str, Any]] = {}
     for p in proposals:
         did = str(p.get("disruption_id") or "")
@@ -479,26 +506,29 @@ def list_rescheduling_proposals(request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
 
     try:
-        proposals = client.select(
-            "rescheduling_proposals",
-            filters={"institution_id": f"eq.{uni_id}"},
-            order="created_at.desc",
-            limit=25,
+        fetched = run_parallel(
+            {
+                "proposals": lambda: client.select("rescheduling_proposals", filters={"institution_id": f"eq.{uni_id}"}, order="created_at.desc", limit=25),
+                "disruptions": lambda: client.select("disruptions", filters={"institution_id": f"eq.{uni_id}"}),
+                "versions": lambda: client.select("timetable_versions", filters={"institution_id": f"eq.{uni_id}"}, order="created_at.desc", limit=25),
+                "instructors": lambda: client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}, select="id,name"),
+                "classrooms": lambda: client.select("classrooms", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name"),
+                "laboratories": lambda: client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name"),
+                "courses": lambda: client.select("courses", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,title"),
+            }
         )
-        disruptions = client.select(
-            "disruptions",
-            filters={"institution_id": f"eq.{uni_id}"},
-        )
-        versions = client.select(
-            "timetable_versions",
-            filters={"institution_id": f"eq.{uni_id}"},
-            order="created_at.desc",
-            limit=25,
+        proposals = fetched["proposals"]
+        disruptions = fetched["disruptions"]
+        versions = fetched["versions"]
+        labels = _labels_from_rows(
+            fetched["instructors"],
+            fetched["classrooms"],
+            fetched["laboratories"],
+            fetched["courses"],
         )
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
-    labels = _build_resource_labels(client, uni_id)
     disr_by_id = {d["id"]: d for d in disruptions}
     ver_by_id = {v["id"]: v for v in versions}
     latest_published = next((v for v in versions if str(v.get("status") or "").lower() == "published"), None)
@@ -548,31 +578,38 @@ def get_rescheduling_proposal_detail(proposalId: str, request: Request) -> Dict[
         uni_id = str(prop.get("institution_id") or "")
         assert_institution_access(auth_user, uni_id)
 
-        disruption = (
-            client.select_one("disruptions", filters={"id": f"eq.{prop['disruption_id']}"})
-            if prop.get("disruption_id")
-            else None
-        )
         base_ver_id = prop.get("base_timetable_version_id")
-        base_ver = (
-            client.select_one("timetable_versions", filters={"id": f"eq.{base_ver_id}"})
-            if base_ver_id
-            else None
-        )
-        latest_published = client.select_one(
-            "timetable_versions",
-            filters={"institution_id": f"eq.{uni_id}", "status": "eq.published"},
-            order="created_at.desc",
-        )
-        courses = {c["id"]: c for c in client.select("courses", filters={"institution_id": f"eq.{uni_id}"}) if c.get("id")}
-        batches = {b["id"]: b for b in client.select("batches", filters={"institution_id": f"eq.{uni_id}"}) if b.get("id")}
-        sections = {s["id"]: s for s in client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"}) if s.get("id")}
-        instructors = {i["id"]: i for i in client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}) if i.get("id")}
+        detail_tasks: Dict[str, Any] = {
+            "latest_published": lambda: client.select_one(
+                "timetable_versions",
+                filters={"institution_id": f"eq.{uni_id}", "status": "eq.published"},
+                order="created_at.desc",
+            ),
+            "courses": lambda: client.select("courses", filters={"institution_id": f"eq.{uni_id}"}),
+            "batches": lambda: client.select("batches", filters={"institution_id": f"eq.{uni_id}"}),
+            "sections": lambda: client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"}),
+            "instructors": lambda: client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}),
+            "classrooms": lambda: client.select("classrooms", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name"),
+            "laboratories": lambda: client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name"),
+        }
+        if prop.get("disruption_id"):
+            detail_tasks["disruption"] = lambda: client.select_one("disruptions", filters={"id": f"eq.{prop['disruption_id']}"})
+        if base_ver_id:
+            detail_tasks["base_ver"] = lambda: client.select_one("timetable_versions", filters={"id": f"eq.{base_ver_id}"})
+
+        fetched_det = run_parallel(detail_tasks)
+        disruption = fetched_det.get("disruption")
+        base_ver = fetched_det.get("base_ver")
+        latest_published = fetched_det.get("latest_published")
+        courses = {c["id"]: c for c in fetched_det["courses"] if c.get("id")}
+        batches = {b["id"]: b for b in fetched_det["batches"] if b.get("id")}
+        sections = {s["id"]: s for s in fetched_det["sections"] if s.get("id")}
+        instructors = {i["id"]: i for i in fetched_det["instructors"] if i.get("id")}
         rooms: Dict[str, str] = {}
-        for r in client.select("classrooms", filters={"institution_id": f"eq.{uni_id}"}):
+        for r in fetched_det["classrooms"]:
             if r.get("id"):
                 rooms[r["id"]] = str(r.get("code") or r.get("name") or r["id"])
-        for l in client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}):
+        for l in fetched_det["laboratories"]:
             if l.get("id"):
                 rooms[l["id"]] = str(l.get("code") or l.get("name") or l["id"])
     except SupabaseQueryError as err:
@@ -1002,12 +1039,22 @@ def approve_rescheduling_proposal(proposalId: str, request: Request) -> Dict[str
                 allow_payload_overrides=False,
                 exclude_version_id=base_ver_id,
             )
-            valid_session_ids = {s["id"] for s in client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"}, select="id")}
-            valid_classroom_ids = {r["id"] for r in client.select("classrooms", filters={"institution_id": f"eq.{uni_id}"}, select="id")}
-            valid_lab_ids = {l["id"] for l in client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}, select="id")}
-            valid_batch_ids = {b["id"] for b in client.select("batches", filters={"institution_id": f"eq.{uni_id}"}, select="id")}
-            valid_instructor_ids = {i["id"] for i in client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}, select="id")}
-            valid_dept_ids = {d["id"] for d in client.select("departments", filters={"institution_id": f"eq.{uni_id}"}, select="id")}
+            id_sets = run_parallel(
+                {
+                    "sessions": lambda: client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"}, select="id"),
+                    "classrooms": lambda: client.select("classrooms", filters={"institution_id": f"eq.{uni_id}"}, select="id"),
+                    "labs": lambda: client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}, select="id"),
+                    "batches": lambda: client.select("batches", filters={"institution_id": f"eq.{uni_id}"}, select="id"),
+                    "instructors": lambda: client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}, select="id"),
+                    "depts": lambda: client.select("departments", filters={"institution_id": f"eq.{uni_id}"}, select="id"),
+                }
+            )
+            valid_session_ids = {s["id"] for s in id_sets["sessions"]}
+            valid_classroom_ids = {r["id"] for r in id_sets["classrooms"]}
+            valid_lab_ids = {l["id"] for l in id_sets["labs"]}
+            valid_batch_ids = {b["id"] for b in id_sets["batches"]}
+            valid_instructor_ids = {i["id"] for i in id_sets["instructors"]}
+            valid_dept_ids = {d["id"] for d in id_sets["depts"]}
             entries = _build_timetable_entries(
                 uni_id=uni_id,
                 version_id=new_tt_id,

@@ -6,6 +6,7 @@ import re
 import uuid
 from typing import Any, Dict, List, Optional
 
+from app.database.http_pool import run_parallel
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
     CATALOG_MANAGER_ROLES,
@@ -292,21 +293,32 @@ async def save_student_preference(request: Request) -> Dict[str, Any]:
 
     client = require_supabase_client()
     try:
+        preflight_tasks: Dict[str, Any] = {
+            "existing": lambda: client.select_one(
+                "student_preferences",
+                filters={"institution_id": f"eq.{uni_id}", "user_id": f"eq.{student_id}"},
+            )
+        }
         if batch_id:
-            b_row = client.select_one("batches", filters={"id": f"eq.{batch_id}"}, select="id,institution_id")
+            preflight_tasks["batch"] = lambda: client.select_one(
+                "batches", filters={"id": f"eq.{batch_id}"}, select="id,institution_id"
+            )
+        if term_id:
+            preflight_tasks["term"] = lambda: client.select_one(
+                "semesters", filters={"id": f"eq.{term_id}", "institution_id": f"eq.{uni_id}"}, select="id"
+            )
+        preflight = run_parallel(preflight_tasks)
+
+        if batch_id:
+            b_row = preflight.get("batch")
             if not b_row:
                 raise HTTPException(status_code=404, detail={"error": f"Batch '{batch_id}' not found."})
             assert_institution_access(auth_user, b_row.get("institution_id"))
 
-        if term_id:
-            t_row = client.select_one("semesters", filters={"id": f"eq.{term_id}", "institution_id": f"eq.{uni_id}"}, select="id")
-            if not t_row:
-                raise HTTPException(status_code=400, detail={"error": f"Term '{term_id}' does not belong to this institution."})
+        if term_id and not preflight.get("term"):
+            raise HTTPException(status_code=400, detail={"error": f"Term '{term_id}' does not belong to this institution."})
 
-        existing = client.select_one(
-            "student_preferences",
-            filters={"institution_id": f"eq.{uni_id}", "user_id": f"eq.{student_id}"},
-        )
+        existing = preflight.get("existing")
         prev_ui = safe_json_loads((existing or {}).get("ui_preferences"), {})
         if not isinstance(prev_ui, dict):
             prev_ui = {}
@@ -425,9 +437,16 @@ def get_instructor_preferences(request: Request) -> Dict[str, Any]:
     user_id = auth_user.get("userId")
     client = require_supabase_client()
     try:
-        rows = client.select("instructor_preferences", filters={"institution_id": f"eq.{uni_id}"})
-        instructors = client.select("instructors", filters={"institution_id": f"eq.{uni_id}"})
-        avails = client.select("instructor_availability", filters={"institution_id": f"eq.{uni_id}"})
+        fetched = run_parallel(
+            {
+                "rows": lambda: client.select("instructor_preferences", filters={"institution_id": f"eq.{uni_id}"}),
+                "instructors": lambda: client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}),
+                "avails": lambda: client.select("instructor_availability", filters={"institution_id": f"eq.{uni_id}"}),
+            }
+        )
+        rows = fetched["rows"]
+        instructors = fetched["instructors"]
+        avails = fetched["avails"]
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -538,17 +557,19 @@ async def save_instructor_preference(request: Request) -> Dict[str, Any]:
             if inst_row:
                 assert_institution_access(auth_user, inst_row.get("institution_id"))
         elif role in FACULTY_ROLES:
-            inst_row = client.select_one(
-                "instructors",
-                filters={"institution_id": f"eq.{uni_id}", "user_id": f"eq.{user_id}"},
-            )
-            if not inst_row and user_email:
+            if user_email:
+                matches = client.select(
+                    "instructors",
+                    filters={"institution_id": f"eq.{uni_id}", "or": f"(user_id.eq.{user_id},email.ilike.{user_email})"},
+                )
+                inst_row = next((m for m in matches if m.get("user_id") == user_id), None) or (matches[0] if matches else None)
+            else:
                 inst_row = client.select_one(
                     "instructors",
-                    filters={"institution_id": f"eq.{uni_id}", "email": f"ilike.{user_email}"},
+                    filters={"institution_id": f"eq.{uni_id}", "user_id": f"eq.{user_id}"},
                 )
-                if inst_row and not inst_row.get("user_id"):
-                    client.update("instructors", {"id": f"eq.{inst_row['id']}"}, {"user_id": user_id})
+            if inst_row and not inst_row.get("user_id"):
+                client.update("instructors", {"id": f"eq.{inst_row['id']}"}, {"user_id": user_id})
 
         if role in FACULTY_ROLES:
             if inst_row:
@@ -595,31 +616,6 @@ async def save_instructor_preference(request: Request) -> Dict[str, Any]:
         notes_clean = str(body.get("notes") or "").strip()[:500]
         prefer_compact = bool(body.get("preferCompactSchedule", True))
 
-        # Only update preference/capacity limits on instructor row; never alter course/section assignments
-        inst_patch: Dict[str, Any] = {"max_weekly_hours": max_weekly}
-        if max_daily is not None:
-            inst_patch["max_daily_classes"] = max_daily
-        client.update("instructors", {"id": f"eq.{instructor_id}"}, inst_patch)
-
-        inserted = client.insert(
-            "instructor_preferences",
-            {
-                "institution_id": uni_id,
-                "instructor_id": instructor_id,
-                "preferred_days": pref_days,
-                "preferred_start_time": pref_start,
-                "preferred_end_time": pref_end,
-                "avoid_back_to_back_more_than": max_consec,
-                "max_weekly_hours": max_weekly,
-                "prefer_compact_schedule": prefer_compact,
-                "notes": notes_clean,
-                "updated_at": current_iso,
-            },
-            upsert=True,
-            on_conflict="instructor_id",
-        )
-        saved = inserted[0] if inserted else None
-
         unavail_slots: Optional[List[Any]] = body.get("unavailableSlots") if isinstance(body.get("unavailableSlots"), list) else None
         if unavail_slots is not None:
             for item in unavail_slots:
@@ -633,7 +629,37 @@ async def save_instructor_preference(request: Request) -> Dict[str, Any]:
                         raise HTTPException(status_code=400, detail={"error": f"Invalid unavailable slot token '{item}'."})
                 else:
                     raise HTTPException(status_code=400, detail={"error": "Invalid unavailableSlots item format."})
-            _sync_instructor_availability(client, uni_id, instructor_id, unavail_slots)
+
+        # Only update preference/capacity limits on instructor row; never alter course/section assignments
+        inst_patch: Dict[str, Any] = {"max_weekly_hours": max_weekly}
+        if max_daily is not None:
+            inst_patch["max_daily_classes"] = max_daily
+
+        write_tasks: Dict[str, Any] = {
+            "inst_upd": lambda: client.update("instructors", {"id": f"eq.{instructor_id}"}, inst_patch),
+            "pref_ins": lambda: client.insert(
+                "instructor_preferences",
+                {
+                    "institution_id": uni_id,
+                    "instructor_id": instructor_id,
+                    "preferred_days": pref_days,
+                    "preferred_start_time": pref_start,
+                    "preferred_end_time": pref_end,
+                    "avoid_back_to_back_more_than": max_consec,
+                    "max_weekly_hours": max_weekly,
+                    "prefer_compact_schedule": prefer_compact,
+                    "notes": notes_clean,
+                    "updated_at": current_iso,
+                },
+                upsert=True,
+                on_conflict="instructor_id",
+            ),
+        }
+        if unavail_slots is not None:
+            write_tasks["avail_sync"] = lambda: _sync_instructor_availability(client, uni_id, instructor_id, unavail_slots)
+        write_res = run_parallel(write_tasks)
+        inserted = write_res.get("pref_ins") or []
+        saved = inserted[0] if inserted else None
 
         write_audit_log(
             client,

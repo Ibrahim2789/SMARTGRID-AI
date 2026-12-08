@@ -177,10 +177,12 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({
     try {
       setPublishingId(versionId);
       await publishTimetableBackend(currentUser, versionId);
-      try {
-        const ws = await fetchInstitutionWorkspace(currentUser, effectiveUniId);
-        institutionalStore.hydrateFromWorkspacePayload(effectiveUniId, ws, currentUser.id);
-      } catch {}
+      institutionalStore.restoreScenario(versionId);
+      void fetchInstitutionWorkspace(currentUser, effectiveUniId)
+        .then(ws => {
+          institutionalStore.hydrateFromWorkspacePayload(effectiveUniId, ws, currentUser.id);
+        })
+        .catch(() => {});
       await loadReports();
       setSelectedReport(prev =>
         prev && prev.timetable_version_id === versionId
