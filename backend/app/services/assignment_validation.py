@@ -1129,7 +1129,7 @@ def materialize_missing_offerings(
             enrolled_by_course[str(enr["course_id"])].add(str(enr["batch_id"]))
 
     existing_keys = {
-        (s.get("course_id"), s.get("batch_id"), str(s.get("component_type") or "lecture").lower())
+        (s.get("term_id") or eff_term or "", s.get("course_id"), s.get("batch_id"), str(s.get("component_type") or "lecture").lower())
         for s in ctx["course_sessions"]
     }
 
@@ -1161,8 +1161,9 @@ def materialize_missing_offerings(
             hier = _infer_cohort_and_program(b, departments, programs)
             exp_students = max(1, int(b.get("student_count") or 45))
             sec_code = hier["sectionCode"]
+            t_key = eff_term or ""
 
-            if lec_cr > 0 and (c["id"], b["id"], "lecture") not in existing_keys:
+            if lec_cr > 0 and (t_key, c["id"], b["id"], "lecture") not in existing_keys:
                 row: Dict[str, Any] = {
                     "id": f"sec-{uuid.uuid4().hex[:8]}",
                     "institution_id": uni_id,
@@ -1185,15 +1186,15 @@ def materialize_missing_offerings(
                 if has_status_col:
                     row["assignment_status"] = "assigned" if explicit_inst else "unassigned"
                 to_insert.append(row)
-                existing_keys.add((c["id"], b["id"], "lecture"))
+                existing_keys.add((t_key, c["id"], b["id"], "lecture"))
 
-            if lab_cr > 0 and (c["id"], b["id"], "lab") not in existing_keys:
+            if lab_cr > 0 and (t_key, c["id"], b["id"], "lab") not in existing_keys:
                 row_lab: Dict[str, Any] = {
                     "id": f"sec-{uuid.uuid4().hex[:8]}",
                     "institution_id": uni_id,
                     "term_id": eff_term,
                     "course_id": c["id"],
-                    "instructor_id": explicit_inst,
+                    "instructor_id": None,
                     "lab_engineer_id": explicit_eng,
                     "batch_id": b["id"],
                     "section_code": sec_code,
@@ -1210,9 +1211,9 @@ def materialize_missing_offerings(
                 if has_prog_col and hier["programId"]:
                     row_lab["program_id"] = hier["programId"]
                 if has_status_col:
-                    row_lab["assignment_status"] = "partial" if explicit_eng else "unassigned"
+                    row_lab["assignment_status"] = "assigned" if explicit_eng else "unassigned"
                 to_insert.append(row_lab)
-                existing_keys.add((c["id"], b["id"], "lab"))
+                existing_keys.add((t_key, c["id"], b["id"], "lab"))
 
     if to_insert:
         client.insert("course_sessions", to_insert)

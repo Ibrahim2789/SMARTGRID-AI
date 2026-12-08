@@ -128,6 +128,7 @@ async def validate_import_payload(request: Request) -> Dict[str, Any]:
         "summary": result["summary"],
         "rows": result["rows"],
         "fieldDiffs": result["fieldDiffs"],
+        "previewInsights": result.get("previewInsights"),
         "errorCsv": error_csv,
     }
 

@@ -1757,12 +1757,22 @@ export const institutionalStore = {
       return progId;
     };
 
-    const findInstructor = (key?: string): Instructor | undefined => {
+    const findInstructor = (key?: string, preferredRole?: StaffRole): Instructor | undefined => {
       const clean = (key || '').trim().toLowerCase();
       if (!clean) return undefined;
+      if (preferredRole) {
+        return (
+          nextInstructors.find(
+            i => i.name.trim().toLowerCase() === clean && (i.staffRole || 'faculty') === preferredRole
+          ) ||
+          nextInstructors.find(
+            i => (i.email || '').trim().toLowerCase() === clean && (i.staffRole || 'faculty') === preferredRole
+          )
+        );
+      }
       return (
-        nextInstructors.find(i => i.email.trim().toLowerCase() === clean) ||
-        nextInstructors.find(i => i.name.trim().toLowerCase() === clean)
+        nextInstructors.find(i => i.name.trim().toLowerCase() === clean) ||
+        nextInstructors.find(i => (i.email || '').trim().toLowerCase() === clean)
       );
     };
 
@@ -1832,7 +1842,7 @@ export const institutionalStore = {
       const code = r.code.trim().toUpperCase();
       if (!code) return;
       const bldId = ensureBuilding(r.buildingName);
-      const engObj = findInstructor(r.assignedLabEngineerKey);
+      const engObj = findInstructor(r.assignedLabEngineerKey, 'lab_engineer');
       const existing = nextRooms.find(ex => ex.code.toUpperCase() === code);
 
       if (!existing) {
@@ -1880,20 +1890,34 @@ export const institutionalStore = {
       }
     });
 
-    // 3. Instructors (match by email first, never fragile name alone when email exists)
+    // 3. Instructors (match by normalized name + optional email)
     let instructorsAdded = 0;
     (payload.instructors || []).forEach((inst, idx) => {
       const name = inst.name.trim();
-      const explicitEmail = inst.email?.trim().toLowerCase();
-      if (!name && !explicitEmail) return;
-      const email =
-        explicitEmail ||
-        `${name.toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '')}@university.edu`;
-      const existing = explicitEmail
-        ? nextInstructors.find(i => i.email.trim().toLowerCase() === explicitEmail)
-        : nextInstructors.find(i => i.name.trim().toLowerCase() === name.toLowerCase());
-
+      const explicitEmail = (inst.email || '').trim().toLowerCase();
+      if (!name) return;
+      const email = explicitEmail;
+      const lowerTitle = (inst.title || '').toLowerCase();
+      const inferredRole: StaffRole =
+        inst.staffRole ||
+        (lowerTitle.includes('lab') || lowerTitle.includes('demonstrator')
+          ? 'lab_engineer'
+          : 'faculty');
       const deptId = findDept(inst.departmentKey)?.id || ensureDepartment(inst.departmentKey);
+      const existing =
+        (explicitEmail
+          ? nextInstructors.find(i => (i.email || '').trim().toLowerCase() === explicitEmail)
+          : undefined) ||
+        nextInstructors.find(
+          i =>
+            i.name.trim().toLowerCase() === name.toLowerCase() &&
+            (i.staffRole || 'faculty') === inferredRole &&
+            (!deptId || i.departmentId === deptId)
+        ) ||
+        nextInstructors.find(
+          i => i.name.trim().toLowerCase() === name.toLowerCase() && (i.staffRole || 'faculty') === inferredRole
+        );
+
       if (inst.subDepartment?.trim()) {
         const subName = inst.subDepartment.trim();
         nextDepartments = nextDepartments.map(dep =>
@@ -1902,12 +1926,6 @@ export const institutionalStore = {
             : dep
         );
       }
-      const lowerTitle = (inst.title || '').toLowerCase();
-      const inferredRole: StaffRole =
-        inst.staffRole ||
-        (lowerTitle.includes('lab') || lowerTitle.includes('demonstrator')
-          ? 'lab_engineer'
-          : 'faculty');
       const qualifiedIds = (inst.qualifiedCourseCodes || [])
         .map(cc => nextCourses.find(c => c.code.toUpperCase() === cc.trim().toUpperCase())?.id)
         .filter((id): id is string => Boolean(id));
@@ -1921,7 +1939,7 @@ export const institutionalStore = {
             subDepartment: inst.subDepartment?.trim() || undefined,
             staffRole: inferredRole,
             qualifiedCourseIds: qualifiedIds,
-            name: name || email.split('@')[0],
+            name,
             email,
             title: inst.title?.trim() || (inferredRole === 'lab_engineer' ? 'Lab Engineer' : 'Assistant Professor'),
             maxWeeklyHours: Math.max(1, Number(inst.maxWeeklyHours) || (inferredRole === 'lab_engineer' ? 18 : 14)),
@@ -1941,6 +1959,7 @@ export const institutionalStore = {
             ? {
                 ...cur,
                 name: name || cur.name,
+                email: email || cur.email,
                 departmentId: deptId || cur.departmentId,
                 subDepartment: inst.subDepartment?.trim() || cur.subDepartment,
                 staffRole: inst.staffRole || cur.staffRole,
@@ -1981,8 +2000,8 @@ export const institutionalStore = {
       const labHours = labCr * 3;
       const totalCr = Math.max(1, lecCr + labCr);
       const weekly = Math.max(1, Number(c.weeklyContactHours) || lecHours + labHours);
-      const assignedInst = findInstructor(c.assignedInstructorKey);
-      const assignedLabEng = findInstructor(c.assignedLabEngineerKey);
+      const assignedInst = findInstructor(c.assignedInstructorKey, 'faculty');
+      const assignedLabEng = findInstructor(c.assignedLabEngineerKey, 'lab_engineer');
 
       if (!existing) {
         nextCourses = [
@@ -2120,9 +2139,9 @@ export const institutionalStore = {
     (payload.courseAssignments || []).forEach((assign, idx) => {
       const course = nextCourses.find(c => c.code.toUpperCase() === assign.courseCode.trim().toUpperCase());
       const group = nextGroups.find(g => g.code.toUpperCase() === assign.batchCode.trim().toUpperCase());
-      const inst = findInstructor(assign.instructorKey);
+      const inst = findInstructor(assign.instructorKey, 'faculty');
       if (!course || !group || !inst) return;
-      const labEng = findInstructor(assign.labEngineerKey);
+      const labEng = findInstructor(assign.labEngineerKey, 'lab_engineer');
       const secCode = (assign.sectionCode || group.section || 'A').toUpperCase();
       const sType = assign.sessionType === 'Lab' ? 'Lab' : 'Lecture';
 

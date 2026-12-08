@@ -1741,8 +1741,8 @@ async def create_course(request: Request) -> Dict[str, Any]:
                             "id": f"sec-{actual_course_id}-a-lab",
                             "institution_id": uni_id,
                             "course_id": actual_course_id,
-                            "instructor_id": instructor_id,
-                            "lab_engineer_id": lab_engineer_id or instructor_id,
+                            "instructor_id": None,
+                            "lab_engineer_id": lab_engineer_id or None,
                             "batch_id": batch_id,
                             "section_code": str(body.get("sectionCode") or "A"),
                             "session_type": "Lab",
@@ -1922,7 +1922,7 @@ async def create_instructor(request: Request) -> Dict[str, Any]:
     req_id = str(body.get("id") or "").strip() or None
     inst_id = req_id or f"inst-{uuid.uuid4().hex[:8]}"
     explicit_email = str(body.get("email") or "").strip().lower()
-    email = explicit_email or f"{inst_id}@smartgrid.edu"
+    email = explicit_email or None
     spec_raw = body.get("specializations") or body.get("specialization")
     if isinstance(spec_raw, list):
         specializations = [str(s) for s in spec_raw if s]
@@ -1984,8 +1984,8 @@ async def create_instructor(request: Request) -> Dict[str, Any]:
                 "max_daily_classes": int(body.get("maxConsecutiveHours") or body.get("maxDailyClasses") or body.get("maxLecturesPerDay") or 3),
                 "created_at": now_iso(),
             },
-            upsert=True,
-            on_conflict="institution_id,email",
+            upsert=bool(req_id),
+            on_conflict="id" if req_id else None,
         )
         created = inserted[0] if inserted else None
         actual_inst_id = created["id"] if created else inst_id
@@ -2027,7 +2027,7 @@ async def update_instructor(instId: str, request: Request) -> Dict[str, Any]:
         if "name" in body:
             patch["name"] = str(body["name"]).strip()
         if "email" in body:
-            patch["email"] = str(body["email"]).strip().lower()
+            patch["email"] = str(body["email"] or "").strip().lower() or None
         if "departmentId" in body:
             assert_department_access(auth_user, body["departmentId"], "instructors")
             patch["department_id"] = body["departmentId"] or None

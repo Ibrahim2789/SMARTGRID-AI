@@ -384,7 +384,7 @@ CREATE TABLE IF NOT EXISTS public.instructors (
     department_id TEXT REFERENCES public.departments(id) ON DELETE SET NULL,
     sub_department TEXT,
     name TEXT NOT NULL,
-    email TEXT NOT NULL,
+    email TEXT,
     designation TEXT NOT NULL DEFAULT 'Assistant Professor',
     staff_role TEXT NOT NULL DEFAULT 'faculty' CHECK (staff_role IN ('faculty', 'lab_engineer')),
     staff_code TEXT,
@@ -394,13 +394,15 @@ CREATE TABLE IF NOT EXISTS public.instructors (
     specializations TEXT[] DEFAULT ARRAY[]::TEXT[],
     qualified_course_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (institution_id, email)
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS idx_instructors_institution ON public.instructors(institution_id);
 CREATE INDEX IF NOT EXISTS idx_instructors_department ON public.instructors(institution_id, department_id);
 CREATE INDEX IF NOT EXISTS idx_instructors_role_active ON public.instructors(institution_id, staff_role, is_active);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_instructors_institution_email_not_empty
+    ON public.instructors (institution_id, lower(email))
+    WHERE email IS NOT NULL AND btrim(email) <> '';
 
 -- ============================================================================
 -- 11. INSTRUCTOR AVAILABILITY

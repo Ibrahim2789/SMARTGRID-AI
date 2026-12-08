@@ -7,6 +7,7 @@ import type {
   DuplicateHandlingMode,
   FieldDiffEntry,
   ImportCategory,
+  PreviewInsights,
   ValidationReport,
   ValidationSummary
 } from '../utils/csvImport';
@@ -45,11 +46,13 @@ export interface BackendImportCommitResponse {
   counts: {
     totalRows: number;
     created: number;
+    matched?: number;
     updated: number;
     skipped: number;
     failed: number;
   };
   message: string;
+  previewInsights?: PreviewInsights | null;
   errorCsv: string;
   errorSummary: Array<{
     rowNumber: number;

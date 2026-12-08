@@ -592,7 +592,7 @@ async def save_instructor_preference(request: Request) -> Dict[str, Any]:
                         "user_id": user_id,
                         "institution_id": uni_id,
                         "name": auth_user.get("name") or "Faculty Member",
-                        "email": user_email or f"{new_inst_id}@university.edu",
+                        "email": user_email or None,
                         "designation": "Faculty Member",
                         "staff_role": "faculty",
                         "max_weekly_hours": init_weekly,

@@ -97,6 +97,61 @@ export interface ValidatedRow {
   warnings: Array<{ column: string; targetField: string; message: string }>;
 }
 
+export interface PreviewStaffEntry {
+  name: string;
+  email: string;
+  role: 'faculty' | 'lab_engineer' | string;
+}
+
+export interface PreviewOfferingEntry {
+  rowNumber: number;
+  courseCode: string;
+  courseTitle: string;
+  courseStatus: 'new' | 'matched' | 'error' | 'none' | string;
+  departmentCode: string;
+  programCode: string;
+  termLabel: string;
+  semesterNumber?: number | null;
+  batchCode: string;
+  section: string;
+  instructorName: string;
+  instructorEmail: string;
+  instructorStatus: 'new' | 'matched' | 'conflict' | 'error' | 'none' | string;
+  labEngineerName: string;
+  labEngineerEmail: string;
+  labEngineerStatus: 'new' | 'matched' | 'conflict' | 'error' | 'none' | string;
+  offeringStatus: 'create' | 'update' | 'match' | 'error' | 'none' | string;
+  issues: string[];
+}
+
+export interface PreviewInsights {
+  staffSummary: {
+    newFacultyCount: number;
+    matchedFacultyCount: number;
+    newLabEngineerCount: number;
+    matchedLabEngineerCount: number;
+    newFaculty: PreviewStaffEntry[];
+    matchedFaculty: PreviewStaffEntry[];
+    newLabEngineers: PreviewStaffEntry[];
+    matchedLabEngineers: PreviewStaffEntry[];
+  };
+  courseSummary: {
+    newCatalogCoursesCount: number;
+    matchedCatalogCoursesCount: number;
+    newOfferingsCount: number;
+    matchedOfferingsCount: number;
+    updatedOfferingsCount: number;
+    newProgramsCount: number;
+    newTermsCount: number;
+    newSectionsCount: number;
+    newPrograms: Array<{ code: string; name: string }>;
+    newTerms: Array<{ code: string; name: string }>;
+    newSections: Array<{ code: string; batchCode: string; section: string }>;
+  };
+  offerings: PreviewOfferingEntry[];
+  conflictCount: number;
+}
+
 export interface ValidationSummary {
   totalRows: number;
   validRows: number;
@@ -106,6 +161,7 @@ export interface ValidationSummary {
   createCount: number;
   updateCount: number;
   skipCount: number;
+  matchedCount?: number;
   missingRequiredCount: number;
   invalidTypeCount: number;
   invalidFkCount: number;
@@ -121,6 +177,7 @@ export interface ValidationReport {
   summary: ValidationSummary;
   rows: ValidatedRow[];
   fieldDiffs: FieldDiffEntry[];
+  previewInsights?: PreviewInsights | null;
 }
 
 export interface ExistingStoreSnapshot {
@@ -199,13 +256,14 @@ export const CATEGORY_SCHEMAS: Record<ImportCategory, CategorySchemaDef> = {
       { key: 'building', label: 'Building Name', group: 'Laboratories', required: false, type: 'string', sample: 'Engineering Lab Complex', synonyms: ['building', 'building_name', 'block', 'location'] },
       { key: 'labCategory', label: 'Lab Category', group: 'Laboratories', required: false, type: 'string', sample: 'Computing', synonyms: ['lab_category', 'category', 'discipline', 'lab_type'] },
       { key: 'departmentCode', label: 'Department Code', group: 'Laboratories', required: false, type: 'fk', sample: 'CS', synonyms: ['department_code', 'dept_code', 'department', 'dept'] },
-      { key: 'assignedLabEngineer', label: 'Assigned Lab Engineer (email or name)', group: 'Laboratories', required: false, type: 'fk', sample: 'bilal.tariq@university.edu', synonyms: ['assigned_lab_engineer', 'lab_engineer', 'lab_engineer_email', 'engineer', 'supervisor'] },
+      { key: 'assignedLabEngineer', label: 'Assigned Lab Engineer Name (optional email)', group: 'Laboratories', required: false, type: 'fk', sample: 'Engr. Bilal Tariq', synonyms: ['assigned_lab_engineer', 'lab_engineer', 'lab_engineer_name', 'engineer', 'supervisor'] },
+      { key: 'labEngineerEmail', label: 'Lab Engineer Email (Optional)', group: 'Laboratories', required: false, type: 'email', sample: 'bilal.tariq@university.edu', synonyms: ['lab_engineer_email', 'engineer_email'] },
       { key: 'equipment', label: 'Equipment List', group: 'Laboratories', required: false, type: 'list', sample: '45 Workstations; Projector', synonyms: ['equipment', 'resources', 'hardware', 'features'] },
       { key: 'isAvailable', label: 'Is Available (yes/no)', group: 'Laboratories', required: false, type: 'bool', sample: 'yes', synonyms: ['is_available', 'available', 'active'] }
     ],
     templateHeaders: ['code', 'name', 'building', 'capacity', 'lab_category', 'department_code', 'assigned_lab_engineer', 'equipment', 'is_available'],
     templateRows: [
-      ['LAB-201', 'Systems & Computing Lab', 'Engineering Lab Complex', '45', 'Computing', 'CS', '', '45 Workstations; Linux Cluster; Projector', 'yes'],
+      ['LAB-201', 'Systems & Computing Lab', 'Engineering Lab Complex', '45', 'Computing', 'CS', 'Engr. Bilal Tariq', '45 Workstations; Linux Cluster; Projector', 'yes'],
       ['LAB-202', 'Digital Circuits Lab', 'Engineering Lab Complex', '35', 'Electronics', 'EE', '', 'Oscilloscopes; Function Generators', 'yes']
     ]
   },
@@ -213,11 +271,11 @@ export const CATEGORY_SCHEMAS: Record<ImportCategory, CategorySchemaDef> = {
     id: 'instructors',
     title: 'Instructors & Lab Engineers',
     shortLabel: 'Instructors',
-    description: 'Faculty members and lab engineers with emails, departments, workload caps, and qualified courses.',
-    stableKeyLabel: 'Email Address',
+    description: 'Faculty members and lab engineers identified by name, with optional email, departments, workload caps, and qualified courses.',
+    stableKeyLabel: 'Full Name (Email Optional)',
     fields: [
       { key: 'name', label: 'Full Name', group: 'Instructors', required: true, type: 'string', sample: 'Dr. Sarah Chen', synonyms: ['instructor_name', 'name', 'faculty_name', 'teacher_name', 'teacher', 'professor', 'lecturer', 'faculty'] },
-      { key: 'email', label: 'Institutional Email', group: 'Instructors', required: true, type: 'email', sample: 'sarah.chen@university.edu', synonyms: ['email', 'instructor_email', 'faculty_email', 'teacher_email', 'mail', 'email_address'] },
+      { key: 'email', label: 'Institutional Email (Optional)', group: 'Instructors', required: false, type: 'email', sample: 'sarah.chen@university.edu', synonyms: ['email', 'instructor_email', 'faculty_email', 'teacher_email', 'mail', 'email_address'] },
       { key: 'departmentCode', label: 'Department Code', group: 'Instructors', required: false, type: 'fk', sample: 'CS', synonyms: ['department_code', 'dept_code', 'department', 'dept'] },
       { key: 'title', label: 'Academic Designation / Title', group: 'Instructors', required: false, type: 'string', sample: 'Associate Professor', synonyms: ['title', 'designation', 'rank', 'position', 'academic_rank'] },
       { key: 'staffRole', label: 'Staff Role (faculty/lab_engineer)', group: 'Instructors', required: false, type: 'enum', sample: 'faculty', synonyms: ['staff_role', 'role_type', 'role', 'instructor_role'] },
@@ -228,20 +286,26 @@ export const CATEGORY_SCHEMAS: Record<ImportCategory, CategorySchemaDef> = {
     ],
     templateHeaders: ['name', 'email', 'department_code', 'title', 'staff_role', 'sub_department', 'max_weekly_hours', 'max_daily_classes', 'qualified_courses'],
     templateRows: [
-      ['Dr. Sarah Chen', 'sarah.chen@university.edu', 'CS', 'Associate Professor', 'faculty', 'Artificial Intelligence', '14', '3', ''],
+      ['Dr. Sarah Chen', '', 'CS', 'Associate Professor', 'faculty', 'Artificial Intelligence', '14', '3', ''],
       ['Engr. Bilal Tariq', 'bilal.tariq@university.edu', 'CS', 'Senior Lab Engineer', 'lab_engineer', 'Systems', '18', '4', '']
     ]
   },
   courses: {
     id: 'courses',
-    title: 'Courses',
+    title: 'Courses & Offerings',
     shortLabel: 'Courses',
-    description: 'Academic courses with lecture/lab credits, department bindings, elective status, and assigned staff.',
+    description: 'Reusable academic catalog courses plus optional term, program, batch, section, and independent faculty/lab engineer assignments (auto-creates missing staff).',
     stableKeyLabel: 'Course Code',
     fields: [
       { key: 'code', label: 'Course Code', group: 'Courses', required: true, type: 'string', sample: 'CS-101', synonyms: ['course_code', 'code', 'subject_code', 'course_id', 'course_no', 'subject_id'] },
       { key: 'title', label: 'Course Title', group: 'Courses', required: true, type: 'string', sample: 'Programming Fundamentals', synonyms: ['title', 'course_title', 'course_name', 'subject', 'subject_name', 'name'] },
-      { key: 'departmentCode', label: 'Department Code', group: 'Courses', required: true, type: 'fk', sample: 'CS', synonyms: ['department_code', 'dept_code', 'department', 'dept'] },
+      { key: 'departmentCode', label: 'Department Code', group: 'Courses', required: false, type: 'fk', sample: 'CS', synonyms: ['department_code', 'dept_code', 'department', 'dept'] },
+      { key: 'programCode', label: 'Program / Field', group: 'Offerings', required: false, type: 'string', sample: 'BSCS', synonyms: ['program_code', 'prog_code', 'degree_code', 'program', 'program_field', 'field', 'degree_program', 'program_name'] },
+      { key: 'academicTerm', label: 'Academic Term', group: 'Offerings', required: false, type: 'string', sample: 'Fall 2026', synonyms: ['academic_term', 'term', 'term_code', 'term_name', 'session_term'] },
+      { key: 'semester', label: 'Semester (1-16)', group: 'Offerings', required: false, type: 'int', sample: '1', synonyms: ['semester', 'course_semester', 'semester_number', 'sem', 'term_number'] },
+      { key: 'batchCode', label: 'Batch (e.g. 2K25)', group: 'Offerings', required: false, type: 'string', sample: '2K25', synonyms: ['batch_code', 'batch', 'intake', 'batch_year', 'cohort_year'] },
+      { key: 'section', label: 'Section (e.g. A)', group: 'Offerings', required: false, type: 'string', sample: 'A', synonyms: ['section', 'section_code', 'section_letter', 'sec'] },
+      { key: 'studentCount', label: 'Expected Students', group: 'Offerings', required: false, type: 'int', sample: '48', synonyms: ['student_count', 'expected_students', 'cohort_size', 'size', 'enrollment'] },
       { key: 'courseType', label: 'Course Type (lecture/lab/lecture_lab)', group: 'Courses', required: false, type: 'enum', sample: 'lecture_lab', synonyms: ['course_type', 'type', 'category', 'mode'] },
       { key: 'creditHours', label: 'Total Credit Hours', group: 'Courses', required: false, type: 'int', sample: '4', synonyms: ['credit_hours', 'credits', 'credit', 'cr_hrs', 'units'] },
       { key: 'lectureCredits', label: 'Lecture Credits', group: 'Courses', required: false, type: 'int', sample: '3', synonyms: ['lecture_credits', 'theory_credits', 'lec_credits', 'lec_cr', 'lecture_credit_hours'] },
@@ -250,15 +314,23 @@ export const CATEGORY_SCHEMAS: Record<ImportCategory, CategorySchemaDef> = {
       { key: 'isCompulsory', label: 'Is Compulsory (yes/no)', group: 'Courses', required: false, type: 'bool', sample: 'yes', synonyms: ['is_compulsory', 'compulsory', 'mandatory', 'core'] },
       { key: 'isElective', label: 'Is Elective (yes/no)', group: 'Courses', required: false, type: 'bool', sample: 'no', synonyms: ['is_elective', 'elective', 'optional'] },
       { key: 'electivePoolName', label: 'Elective Pool Name', group: 'Courses', required: false, type: 'string', sample: 'AI Track', synonyms: ['elective_pool', 'elective_pool_name', 'pool_name'] },
-      { key: 'assignedInstructor', label: 'Assigned Instructor (email or name)', group: 'Courses', required: false, type: 'fk', sample: 'sarah.chen@university.edu', synonyms: ['assigned_instructor', 'instructor', 'instructor_email', 'instructor_name', 'teacher', 'teacher_name', 'faculty_name'] },
-      { key: 'assignedLabEngineer', label: 'Assigned Lab Engineer (email or name)', group: 'Courses', required: false, type: 'fk', sample: 'bilal.tariq@university.edu', synonyms: ['assigned_lab_engineer', 'lab_engineer', 'lab_engineer_email'] },
+      { key: 'instructorName', label: 'Instructor Name', group: 'Staff Assignments', required: false, type: 'string', sample: 'Dr. Sarah Chen', synonyms: ['instructor_name', 'teacher_name', 'faculty_name'] },
+      { key: 'instructorEmail', label: 'Instructor Email (Optional)', group: 'Staff Assignments', required: false, type: 'email', sample: 'sarah.chen@university.edu', synonyms: ['instructor_email', 'teacher_email', 'faculty_email'] },
+      { key: 'labEngineerName', label: 'Lab Engineer Name', group: 'Staff Assignments', required: false, type: 'string', sample: 'Engr. Bilal Tariq', synonyms: ['lab_engineer_name', 'engineer_name'] },
+      { key: 'labEngineerEmail', label: 'Lab Engineer Email (Optional)', group: 'Staff Assignments', required: false, type: 'email', sample: 'bilal.tariq@university.edu', synonyms: ['lab_engineer_email', 'engineer_email'] },
+      { key: 'assignedInstructor', label: 'Assigned Instructor (name or optional email)', group: 'Staff Assignments', required: false, type: 'fk', sample: 'Dr. Sarah Chen', synonyms: ['assigned_instructor', 'instructor', 'teacher', 'faculty'] },
+      { key: 'assignedLabEngineer', label: 'Assigned Lab Engineer (name or optional email)', group: 'Staff Assignments', required: false, type: 'fk', sample: 'Engr. Bilal Tariq', synonyms: ['assigned_lab_engineer', 'lab_engineer', 'engineer'] },
       { key: 'requiredEquipment', label: 'Required Equipment', group: 'Courses', required: false, type: 'list', sample: 'Projector; Workstations', synonyms: ['required_equipment', 'equipment', 'lab_equipment'] },
       { key: 'subDepartment', label: 'Sub-Department / Wing', group: 'Courses', required: false, type: 'string', sample: 'Systems', synonyms: ['sub_department', 'subdepartment', 'track'] }
     ],
-    templateHeaders: ['code', 'title', 'department_code', 'course_type', 'lecture_credits', 'lab_credits', 'is_elective', 'assigned_instructor', 'assigned_lab_engineer', 'required_equipment'],
+    templateHeaders: [
+      'course_code', 'course_name', 'credit_hours', 'course_type', 'lecture_credits', 'lab_credits',
+      'department', 'program_field', 'academic_term', 'semester', 'batch', 'section', 'expected_students',
+      'instructor_name', 'lab_engineer_name', 'is_elective', 'required_equipment'
+    ],
     templateRows: [
-      ['CS-101', 'Programming Fundamentals', 'CS', 'lecture_lab', '3', '1', 'no', '', '', 'Projector; Workstations'],
-      ['CS-401', 'Artificial Intelligence', 'CS', 'lecture', '3', '0', 'yes', '', '', 'Projector']
+      ['CS-101', 'Programming Fundamentals', '4', 'lecture_lab', '3', '1', 'CS', 'BSCS', 'Fall 2026', '1', '2K26', 'A', '50', 'Dr. Sarah Chen', 'Engr. Bilal Tariq', 'no', 'Projector; Workstations'],
+      ['CS-101', 'Programming Fundamentals', '4', 'lecture_lab', '3', '1', 'CS', 'BSCS', 'Fall 2026', '1', '2K26', 'B', '48', 'Dr. Omar Farooq', 'Engr. Hina Raza', 'no', 'Projector; Workstations']
     ]
   },
   cohorts: {
@@ -270,7 +342,8 @@ export const CATEGORY_SCHEMAS: Record<ImportCategory, CategorySchemaDef> = {
     fields: [
       { key: 'code', label: 'Cohort / Batch Code', group: 'Batches & Sections', required: true, type: 'string', sample: '2K24-CS-A', synonyms: ['cohort_code', 'batch_code', 'code', 'class_code', 'section_code', 'group_code'] },
       { key: 'name', label: 'Batch / Section Name', group: 'Batches & Sections', required: false, type: 'string', sample: '2K24 CS Section A', synonyms: ['cohort_name', 'batch_name', 'name', 'section_name', 'class_name', 'class', 'student_group'] },
-      { key: 'departmentCode', label: 'Department Code', group: 'Batches & Sections', required: true, type: 'fk', sample: 'CS', synonyms: ['department_code', 'dept_code', 'department', 'dept', 'program_code'] },
+      { key: 'departmentCode', label: 'Department Code', group: 'Batches & Sections', required: true, type: 'fk', sample: 'CS', synonyms: ['department_code', 'dept_code', 'department', 'dept'] },
+      { key: 'programCode', label: 'Program Code', group: 'Batches & Sections', required: false, type: 'string', sample: 'BSCS', synonyms: ['program_code', 'prog_code', 'degree_code', 'program', 'program_field', 'field'] },
       { key: 'batchCode', label: 'Intake / Batch Year Code', group: 'Batches & Sections', required: false, type: 'string', sample: '2K24', synonyms: ['intake', 'batch', 'batch_year', 'cohort_year'] },
       { key: 'section', label: 'Section Letter', group: 'Batches & Sections', required: false, type: 'string', sample: 'A', synonyms: ['section', 'section_letter', 'sections', 'sections_list', 'sec'] },
       { key: 'year', label: 'Academic Year (1-8)', group: 'Batches & Sections', required: false, type: 'int', sample: '2', synonyms: ['year', 'study_year', 'academic_year', 'level'] },
@@ -306,35 +379,41 @@ export const CATEGORY_SCHEMAS: Record<ImportCategory, CategorySchemaDef> = {
     id: 'course_assignments',
     title: 'Course Assignments',
     shortLabel: 'Assignments',
-    description: 'Teaching assignments linking courses, student batches, instructors, lab engineers, and weekly sessions.',
-    stableKeyLabel: 'Course + Batch + Section + Type',
+    description: 'Per-offering teaching assignments linking courses, terms, batches/sections, and independent instructors & lab engineers (auto-creates missing staff).',
+    stableKeyLabel: 'Course + Term + Batch + Section + Type',
     fields: [
       { key: 'courseCode', label: 'Course Code', group: 'Course Assignments', required: true, type: 'fk', sample: 'CS-101', synonyms: ['course_code', 'course', 'subject_code'] },
       { key: 'batchCode', label: 'Batch / Cohort Code', group: 'Course Assignments', required: true, type: 'fk', sample: '2K24-CS-A', synonyms: ['batch_code', 'cohort_code', 'batch', 'cohort', 'class_code'] },
       { key: 'sectionCode', label: 'Section Code', group: 'Course Assignments', required: false, type: 'string', sample: 'A', synonyms: ['section_code', 'section', 'sec'] },
-      { key: 'instructor', label: 'Instructor (email or name)', group: 'Course Assignments', required: true, type: 'fk', sample: 'sarah.chen@university.edu', synonyms: ['instructor', 'instructor_email', 'instructor_name', 'teacher', 'teacher_name', 'faculty', 'faculty_name'] },
-      { key: 'labEngineer', label: 'Lab Engineer (email or name)', group: 'Course Assignments', required: false, type: 'fk', sample: 'bilal.tariq@university.edu', synonyms: ['lab_engineer', 'lab_engineer_email', 'lab_engineer_name', 'assigned_lab_engineer'] },
+      { key: 'academicTerm', label: 'Academic Term', group: 'Course Assignments', required: false, type: 'string', sample: 'Fall 2026', synonyms: ['academic_term', 'term', 'term_code', 'term_name', 'session_term'] },
+      { key: 'programCode', label: 'Program / Field', group: 'Course Assignments', required: false, type: 'string', sample: 'BSCS', synonyms: ['program_code', 'prog_code', 'program', 'program_field', 'field'] },
+      { key: 'instructorName', label: 'Instructor Name', group: 'Course Assignments', required: false, type: 'string', sample: 'Dr. Sarah Chen', synonyms: ['instructor_name', 'teacher_name', 'faculty_name'] },
+      { key: 'instructorEmail', label: 'Instructor Email (Optional)', group: 'Course Assignments', required: false, type: 'email', sample: 'sarah.chen@university.edu', synonyms: ['instructor_email', 'teacher_email', 'faculty_email'] },
+      { key: 'labEngineerName', label: 'Lab Engineer Name', group: 'Course Assignments', required: false, type: 'string', sample: 'Engr. Bilal Tariq', synonyms: ['lab_engineer_name', 'engineer_name'] },
+      { key: 'labEngineerEmail', label: 'Lab Engineer Email (Optional)', group: 'Course Assignments', required: false, type: 'email', sample: 'bilal.tariq@university.edu', synonyms: ['lab_engineer_email', 'engineer_email'] },
+      { key: 'instructor', label: 'Instructor (name or optional email)', group: 'Course Assignments', required: false, type: 'fk', sample: 'Dr. Sarah Chen', synonyms: ['instructor', 'teacher', 'faculty'] },
+      { key: 'labEngineer', label: 'Lab Engineer (name or optional email)', group: 'Course Assignments', required: false, type: 'fk', sample: 'Engr. Bilal Tariq', synonyms: ['lab_engineer', 'assigned_lab_engineer', 'engineer'] },
       { key: 'sessionType', label: 'Session Type (Theory/Lab/Tutorial)', group: 'Course Assignments', required: false, type: 'enum', sample: 'Theory', synonyms: ['session_type', 'type', 'component_type'] },
       { key: 'sessionsPerWeek', label: 'Sessions Per Week (1-6)', group: 'Course Assignments', required: false, type: 'int', sample: '3', synonyms: ['sessions_per_week', 'weekly_sessions', 'frequency'] },
       { key: 'durationMinutes', label: 'Duration Minutes (30-300)', group: 'Course Assignments', required: false, type: 'int', sample: '50', synonyms: ['duration_minutes', 'duration', 'minutes'] },
       { key: 'expectedStudents', label: 'Expected Students', group: 'Course Assignments', required: false, type: 'int', sample: '45', synonyms: ['expected_students', 'enrollment', 'student_count', 'size'] },
       { key: 'requiredRoomType', label: 'Required Room Type (lecture/lab/seminar)', group: 'Course Assignments', required: false, type: 'enum', sample: 'lecture', synonyms: ['required_room_type', 'room_type'] }
     ],
-    templateHeaders: ['course_code', 'batch_code', 'section_code', 'instructor', 'lab_engineer', 'session_type', 'sessions_per_week', 'duration_minutes', 'expected_students', 'required_room_type'],
+    templateHeaders: ['course_code', 'batch_code', 'section_code', 'academic_term', 'instructor_name', 'lab_engineer_name', 'session_type', 'sessions_per_week', 'duration_minutes', 'expected_students', 'required_room_type'],
     templateRows: [
-      ['CS-101', '2K24-CS-A', 'A', 'sarah.chen@university.edu', '', 'Theory', '3', '50', '45', 'lecture'],
-      ['CS-101', '2K24-CS-A', 'A', 'bilal.tariq@university.edu', 'bilal.tariq@university.edu', 'Lab', '1', '180', '45', 'lab']
+      ['CS-101', '2K24-CS-A', 'A', 'Fall 2026', 'Dr. Sarah Chen', '', 'Theory', '3', '50', '45', 'lecture'],
+      ['CS-101', '2K24-CS-A', 'A', 'Fall 2026', '', 'Engr. Bilal Tariq', 'Lab', '1', '180', '45', 'lab']
     ]
   },
   all: {
     id: 'all',
     title: 'All-in-One Master CSV',
     shortLabel: 'All-in-One',
-    description: 'Combined master CSV creating departments, classrooms, labs, instructors, courses, batches & sections, enrollments, and teaching assignments together.',
+    description: 'Combined master CSV creating departments, programs, terms, classrooms, labs, instructors, courses, batches & sections, enrollments, and teaching assignments together.',
     stableKeyLabel: 'Entity Identifiers',
     fields: [
       // Departments
-      { key: 'deptCode', label: 'Department Code', group: 'Departments', required: false, type: 'string', sample: 'CS', synonyms: ['dept_code', 'department_code', 'dept', 'department', 'program_code'] },
+      { key: 'deptCode', label: 'Department Code', group: 'Departments', required: false, type: 'string', sample: 'CS', synonyms: ['dept_code', 'department_code', 'dept', 'department'] },
       { key: 'deptName', label: 'Department Name', group: 'Departments', required: false, type: 'string', sample: 'Computer Science', synonyms: ['dept_name', 'department_name'] },
       { key: 'school', label: 'School / Faculty', group: 'Departments', required: false, type: 'string', sample: 'School of Computing', synonyms: ['school', 'faculty', 'faculty_name', 'faculty_group', 'division', 'college'] },
       { key: 'headOfDepartment', label: 'Head of Department', group: 'Departments', required: false, type: 'string', sample: 'Dr. Alan Turing', synonyms: ['head_of_department', 'hod', 'chair', 'chairperson', 'head'] },
@@ -348,13 +427,13 @@ export const CATEGORY_SCHEMAS: Record<ImportCategory, CategorySchemaDef> = {
       { key: 'building', label: 'Building Name', group: 'Rooms & Labs', required: false, type: 'string', sample: 'Block A', synonyms: ['building', 'building_name', 'block', 'location'] },
       { key: 'floor', label: 'Floor Number', group: 'Rooms & Labs', required: false, type: 'int', sample: '1', synonyms: ['floor', 'floor_no', 'level'] },
       { key: 'labCategory', label: 'Lab Category', group: 'Rooms & Labs', required: false, type: 'string', sample: 'Computing', synonyms: ['lab_category', 'discipline'] },
-      { key: 'roomLabEngineer', label: 'Room / Lab Engineer (email or name)', group: 'Rooms & Labs', required: false, type: 'fk', sample: 'bilal.tariq@university.edu', synonyms: ['room_lab_engineer', 'lab_supervisor', 'supervisor'] },
+      { key: 'roomLabEngineer', label: 'Room / Lab Engineer (name or optional email)', group: 'Rooms & Labs', required: false, type: 'fk', sample: 'Engr. Bilal Tariq', synonyms: ['room_lab_engineer', 'lab_supervisor', 'supervisor'] },
       { key: 'equipment', label: 'Room / Lab Equipment', group: 'Rooms & Labs', required: false, type: 'list', sample: 'Projector; Whiteboard', synonyms: ['equipment', 'features', 'amenities', 'facilities', 'resources', 'hardware'] },
       { key: 'roomIsAvailable', label: 'Room Is Available (yes/no)', group: 'Rooms & Labs', required: false, type: 'bool', sample: 'yes', synonyms: ['is_available', 'room_is_available', 'available', 'active'] },
 
       // Instructors & Lab Engineers
       { key: 'instructorName', label: 'Instructor Full Name', group: 'Instructors', required: false, type: 'string', sample: 'Dr. Sarah Chen', synonyms: ['instructor_name', 'instructor', 'faculty_name', 'teacher_name', 'teacher', 'professor', 'lecturer', 'faculty'] },
-      { key: 'instructorEmail', label: 'Instructor Institutional Email', group: 'Instructors', required: false, type: 'email', sample: 'sarah.chen@university.edu', synonyms: ['instructor_email', 'email', 'faculty_email', 'teacher_email', 'email_address', 'mail'] },
+      { key: 'instructorEmail', label: 'Instructor Email (Optional)', group: 'Instructors', required: false, type: 'email', sample: 'sarah.chen@university.edu', synonyms: ['instructor_email', 'email', 'faculty_email', 'teacher_email', 'email_address', 'mail'] },
       { key: 'instructorTitle', label: 'Instructor Designation / Title', group: 'Instructors', required: false, type: 'string', sample: 'Associate Professor', synonyms: ['instructor_title', 'designation', 'rank', 'position', 'academic_rank'] },
       { key: 'staffRole', label: 'Staff Role (faculty/lab_engineer)', group: 'Instructors', required: false, type: 'enum', sample: 'faculty', synonyms: ['staff_role', 'role_type', 'instructor_role'] },
       { key: 'instructorSubDepartment', label: 'Instructor Sub-Department / Wing', group: 'Instructors', required: false, type: 'string', sample: 'Artificial Intelligence', synonyms: ['instructor_sub_department', 'instructor_subdepartment', 'wing'] },
@@ -362,9 +441,11 @@ export const CATEGORY_SCHEMAS: Record<ImportCategory, CategorySchemaDef> = {
       { key: 'maxDailyClasses', label: 'Max Daily Classes', group: 'Instructors', required: false, type: 'int', sample: '3', synonyms: ['max_daily_classes', 'max_lectures_per_day', 'daily_cap', 'max_daily'] },
       { key: 'qualifiedCourses', label: 'Qualified Course Codes', group: 'Instructors', required: false, type: 'list', sample: 'CS-101; CS-201', synonyms: ['qualified_courses', 'eligible_courses', 'subjects', 'can_teach', 'specializations'] },
 
-      // Courses
+      // Courses & Offerings
       { key: 'courseCode', label: 'Course Code', group: 'Courses', required: false, type: 'string', sample: 'CS-101', synonyms: ['course_code', 'course', 'subject_code', 'course_id', 'course_no', 'subject_id'] },
       { key: 'courseTitle', label: 'Course Title', group: 'Courses', required: false, type: 'string', sample: 'Programming Fundamentals', synonyms: ['course_title', 'course_name', 'subject', 'subject_name'] },
+      { key: 'programCode', label: 'Program / Field', group: 'Courses', required: false, type: 'string', sample: 'BSCS', synonyms: ['program_code', 'prog_code', 'degree_code', 'program', 'program_field', 'field', 'degree_program', 'program_name'] },
+      { key: 'academicTerm', label: 'Academic Term', group: 'Courses', required: false, type: 'string', sample: 'Fall 2026', synonyms: ['academic_term', 'term', 'term_code', 'term_name', 'session_term'] },
       { key: 'courseType', label: 'Course Type (lecture/lab/lecture_lab)', group: 'Courses', required: false, type: 'enum', sample: 'lecture_lab', synonyms: ['course_type', 'course_mode'] },
       { key: 'creditHours', label: 'Total Credit Hours', group: 'Courses', required: false, type: 'int', sample: '4', synonyms: ['credit_hours', 'credits', 'credit', 'cr_hrs', 'units'] },
       { key: 'lectureCredits', label: 'Lecture Credits', group: 'Courses', required: false, type: 'int', sample: '3', synonyms: ['lecture_credits', 'theory_credits', 'lec_credits', 'lec_cr', 'lecture_credit_hours'] },
@@ -373,8 +454,10 @@ export const CATEGORY_SCHEMAS: Record<ImportCategory, CategorySchemaDef> = {
       { key: 'isCompulsory', label: 'Is Compulsory (yes/no)', group: 'Courses', required: false, type: 'bool', sample: 'yes', synonyms: ['is_compulsory', 'compulsory', 'mandatory', 'core'] },
       { key: 'isElective', label: 'Is Elective (yes/no)', group: 'Courses', required: false, type: 'bool', sample: 'no', synonyms: ['is_elective', 'elective', 'optional'] },
       { key: 'electivePoolName', label: 'Elective Pool Name', group: 'Courses', required: false, type: 'string', sample: 'AI Track', synonyms: ['elective_pool', 'elective_pool_name', 'pool_name'] },
-      { key: 'assignedInstructor', label: 'Assigned Course Instructor (email or name)', group: 'Courses', required: false, type: 'fk', sample: 'sarah.chen@university.edu', synonyms: ['assigned_instructor', 'course_instructor'] },
-      { key: 'assignedLabEngineer', label: 'Assigned Lab Engineer (email or name)', group: 'Courses', required: false, type: 'fk', sample: 'bilal.tariq@university.edu', synonyms: ['assigned_lab_engineer', 'lab_engineer', 'lab_engineer_email', 'lab_engineer_name', 'engineer'] },
+      { key: 'assignedInstructor', label: 'Assigned Course Instructor (name or optional email)', group: 'Courses', required: false, type: 'fk', sample: 'Dr. Sarah Chen', synonyms: ['assigned_instructor', 'course_instructor'] },
+      { key: 'labEngineerName', label: 'Lab Engineer Name', group: 'Courses', required: false, type: 'string', sample: 'Engr. Bilal Tariq', synonyms: ['lab_engineer_name', 'engineer_name'] },
+      { key: 'labEngineerEmail', label: 'Lab Engineer Email (Optional)', group: 'Courses', required: false, type: 'email', sample: 'bilal.tariq@university.edu', synonyms: ['lab_engineer_email', 'engineer_email'] },
+      { key: 'assignedLabEngineer', label: 'Assigned Lab Engineer (name or optional email)', group: 'Courses', required: false, type: 'fk', sample: 'Engr. Bilal Tariq', synonyms: ['assigned_lab_engineer', 'lab_engineer', 'engineer'] },
       { key: 'requiredEquipment', label: 'Course Required Equipment', group: 'Courses', required: false, type: 'list', sample: 'Projector; Workstations', synonyms: ['required_equipment', 'lab_equipment'] },
       { key: 'courseSubDepartment', label: 'Course Sub-Department / Track', group: 'Courses', required: false, type: 'string', sample: 'Systems', synonyms: ['course_sub_department', 'sub_department', 'subdepartment', 'track'] },
 
@@ -408,16 +491,16 @@ export const CATEGORY_SCHEMAS: Record<ImportCategory, CategorySchemaDef> = {
       [
         'CS', 'Computer Science', 'School of Computing', 'Dr. Alan Turing', 'Artificial Intelligence; Systems',
         'HALL-101', 'Alan Turing Hall', '70', 'lecture', 'Block A', '1', '', '', 'Projector; Whiteboard', 'yes',
-        'Dr. Sarah Chen', 'sarah.chen@university.edu', 'Associate Professor', 'faculty', 'Artificial Intelligence', '14', '3', 'CS-101; CS-201',
-        'CS-101', 'Programming Fundamentals', 'lecture_lab', '4', '3', '1', 'continuous', 'yes', 'no', '', 'sarah.chen@university.edu', '', 'Projector; Workstations', 'Systems',
+        'Dr. Sarah Chen', '', 'Associate Professor', 'faculty', 'Artificial Intelligence', '14', '3', 'CS-101; CS-201',
+        'CS-101', 'Programming Fundamentals', 'lecture_lab', '4', '3', '1', 'continuous', 'yes', 'no', '', 'Dr. Sarah Chen', '', 'Projector; Workstations', 'Systems',
         '2K25-CS-A', '2K25', 'A', '2K25 CS Section A', '45', '1', '1', 'HALL-101',
         'Theory', '3', '50', '45', 'lecture', ''
       ],
       [
         'CS', 'Computer Science', 'School of Computing', 'Dr. Alan Turing', 'Artificial Intelligence; Systems',
-        'LAB-201', 'Computing Lab 1', '45', 'lab', 'Lab Complex', '2', 'Computing', 'bilal.tariq@university.edu', '45 Workstations; Projector', 'yes',
+        'LAB-201', 'Computing Lab 1', '45', 'lab', 'Lab Complex', '2', 'Computing', 'Engr. Bilal Tariq', '45 Workstations; Projector', 'yes',
         'Engr. Bilal Tariq', 'bilal.tariq@university.edu', 'Senior Lab Engineer', 'lab_engineer', 'Systems', '18', '4', 'CS-101; CS-201',
-        'CS-201', 'Data Structures', 'lecture_lab', '4', '3', '1', 'continuous', 'yes', 'no', '', 'sarah.chen@university.edu', 'bilal.tariq@university.edu', 'Workstations', 'Systems',
+        'CS-201', 'Data Structures', 'lecture_lab', '4', '3', '1', 'continuous', 'yes', 'no', '', 'Dr. Sarah Chen', 'Engr. Bilal Tariq', 'Workstations', 'Systems',
         '2K24-CS-B', '2K24', 'B', '2K24 CS Section B', '42', '2', '3', '',
         'Lab', '1', '180', '42', 'lab', ''
       ]
@@ -787,6 +870,7 @@ export function validateImportPreviewLocal(params: {
         createCount: 0,
         updateCount: 0,
         skipCount: 0,
+        matchedCount: 0,
         missingRequiredCount: mappingInfo.missingRequiredFields.length,
         invalidTypeCount: 0,
         invalidFkCount: 0
@@ -813,6 +897,7 @@ export function validateImportPreviewLocal(params: {
         createCount: 0,
         updateCount: 0,
         skipCount: 0,
+        matchedCount: 0,
         missingRequiredCount: mappingInfo.missingRequiredFields.length,
         invalidTypeCount: 0,
         invalidFkCount: 0
@@ -835,7 +920,6 @@ export function validateImportPreviewLocal(params: {
   const existingLabsByCode = new Map(storeSnapshot.rooms.filter(r => r.type === 'lab').map(r => [r.code.trim().toUpperCase(), r]));
   const existingAllRoomsByCode = new Map(storeSnapshot.rooms.map(r => [r.code.trim().toUpperCase(), r]));
   const existingInstByEmail = new Map(storeSnapshot.instructors.map(i => [i.email.trim().toLowerCase(), i]));
-  const existingInstByName = new Map(storeSnapshot.instructors.map(i => [i.name.trim().toLowerCase(), i]));
   const existingCoursesByCode = new Map(storeSnapshot.courses.map(c => [c.code.trim().toUpperCase(), c]));
   const existingGroupsByCode = new Map(storeSnapshot.studentGroups.map(g => [g.code.trim().toUpperCase(), g]));
   const existingSectionsByKey = new Map(
@@ -851,11 +935,9 @@ export function validateImportPreviewLocal(params: {
   const stagedDeptNames = new Set(existingDeptsByName.keys());
   const stagedCourseCodes = new Set(existingCoursesByCode.keys());
   const stagedGroupCodes = new Set(existingGroupsByCode.keys());
-  const stagedInstKeys = new Set([...existingInstByEmail.keys(), ...existingInstByName.keys()]);
   const inFileKeys = new Map<string, number>();
 
   const hasDept = (k: string) => stagedDeptCodes.has(k.trim().toUpperCase()) || stagedDeptNames.has(k.trim().toLowerCase());
-  const hasInst = (k: string) => stagedInstKeys.has(k.trim().toLowerCase());
 
   const validatedRows: ValidatedRow[] = [];
   const fieldDiffs: FieldDiffEntry[] = [];
@@ -1046,8 +1128,8 @@ export function validateImportPreviewLocal(params: {
       if (deptRaw && !hasDept(deptRaw)) {
         addErr('departmentCode', 'invalid_fk', `Department "${deptRaw}" does not exist.`, 'Create or import departments first.');
       }
-      if (engRaw && !hasInst(engRaw)) {
-        addErr('assignedLabEngineer', 'invalid_fk', `Lab engineer "${engRaw}" was not found.`, 'Import instructors first or enter a valid email/name.');
+      if (engRaw && engRaw.includes('@') && !EMAIL_REGEX.test(engRaw)) {
+        addErr('assignedLabEngineer', 'invalid_type', `Invalid lab engineer email "${engRaw}".`, 'Provide a valid email address.');
       }
 
       if (code) {
@@ -1074,24 +1156,26 @@ export function validateImportPreviewLocal(params: {
         }
       }
     } else if (category === 'instructors') {
-      const name = mappedData.name || '';
-      const email = (mappedData.email || '').toLowerCase();
-      const deptRaw = mappedData.departmentCode || '';
+      const name = (mappedData.name || '').trim();
+      const email = (mappedData.email || '').trim().toLowerCase();
+      const deptRaw = (mappedData.departmentCode || '').trim();
       const title = mappedData.title || 'Assistant Professor';
       const roleRaw = (mappedData.staffRole || 'faculty').toLowerCase();
+      const staffRole: 'faculty' | 'lab_engineer' = ['lab_engineer', 'lab engineer', 'engineer', 'demonstrator', 'ta'].includes(roleRaw)
+        ? 'lab_engineer'
+        : 'faculty';
       const wkRaw = mappedData.maxWeeklyHours || '';
       const dayRaw = mappedData.maxDailyClasses || '';
       const qualRaw = splitList(mappedData.qualifiedCourses || '');
-      identifier = email || name || identifier;
+      identifier = name || email || identifier;
 
       if (!name) addErr('name', 'missing_required', 'Instructor name is required.', 'Provide full name.');
-      if (!email) addErr('email', 'missing_required', 'Institutional email is required.', 'Provide unique email address.');
-      else if (!EMAIL_REGEX.test(email)) addErr('email', 'invalid_type', `"${email}" is not a valid email address.`, 'Use format name@university.edu.');
+      if (email && !EMAIL_REGEX.test(email)) addErr('email', 'invalid_type', `"${email}" is not a valid email address.`, 'Provide valid optional email or leave blank.');
 
       if (roleRaw && !['faculty', 'professor', 'lecturer', 'instructor', 'teacher', 'lab_engineer', 'lab engineer', 'engineer', 'demonstrator', 'ta'].includes(roleRaw)) {
         addErr('staffRole', 'invalid_type', `Unsupported staff role "${roleRaw}".`, 'Use faculty or lab_engineer.');
       }
-      let maxWk = 15;
+      let maxWk = staffRole === 'lab_engineer' ? 18 : 15;
       if (wkRaw) {
         try {
           maxWk = parseStrictInt(wkRaw, 'Max weekly hours', 1, 45);
@@ -1115,19 +1199,42 @@ export function validateImportPreviewLocal(params: {
         }
       }
 
-      if (email) {
-        const dupKey = `inst:${email}`;
+      if (name) {
+        const cleanNm = name.replace(/\s+/g, ' ').toLowerCase();
+        const deptObj = deptRaw
+          ? storeSnapshot.departments.find(d => d.code.toUpperCase() === deptRaw.toUpperCase() || d.name.toLowerCase() === deptRaw.toLowerCase())
+          : undefined;
+        const dupKey = email ? `inst:email:${email}` : `inst:name:${cleanNm}:${staffRole}:${deptObj?.id || deptRaw.toUpperCase()}`;
+        const dupLabel = email || name;
+        const dupField = email ? 'email' : 'name';
         if (inFileKeys.has(dupKey)) {
           duplicateRows++;
-          if (duplicateMode === 'stop') addErr('email', 'duplicate', `Duplicate email "${email}" on row ${inFileKeys.get(dupKey)}.`, 'Remove duplicate email row or choose Skip/Update.');
-          else if (duplicateMode === 'skip') { action = 'skip'; addWarn('email', `Duplicate email in CSV (line ${inFileKeys.get(dupKey)}); skipped.`); }
+          if (duplicateMode === 'stop') addErr(dupField, 'duplicate', `Duplicate staff entry "${dupLabel}" on row ${inFileKeys.get(dupKey)}.`, 'Remove duplicate row or choose Skip/Update.');
+          else if (duplicateMode === 'skip') { action = 'skip'; addWarn(dupField, `Duplicate staff entry in CSV (line ${inFileKeys.get(dupKey)}); skipped.`); }
         } else inFileKeys.set(dupKey, rowNumber);
 
-        const ex = existingInstByEmail.get(email);
+        let ex = email ? existingInstByEmail.get(email) : undefined;
+        if (!ex) {
+          let nameCands = storeSnapshot.instructors.filter(
+            i => i.name.trim().replace(/\s+/g, ' ').toLowerCase() === cleanNm && (i.staffRole || 'faculty') === staffRole
+          );
+          if (deptObj && nameCands.length > 1) {
+            const deptCands = nameCands.filter(i => i.departmentId === deptObj.id);
+            if (deptCands.length > 0) nameCands = deptCands;
+          }
+          if (email) {
+            nameCands = nameCands.filter(i => !(i.email || '').trim());
+          }
+          if (nameCands.length > 1) {
+            addErr('name', 'duplicate', `Multiple existing staff match "${name}".`, 'Specify department context or optional email to distinguish.');
+          } else if (nameCands.length === 1) {
+            ex = nameCands[0];
+          }
+        }
         if (errors.length === 0 && ex && action !== 'skip') {
           duplicateRows++;
-          if (duplicateMode === 'stop') addErr('email', 'duplicate', `Instructor "${email}" already exists.`, 'Switch duplicate handling to Skip or Update.');
-          else if (duplicateMode === 'skip') { action = 'skip'; addWarn('email', `Instructor "${email}" already exists; skipped.`); }
+          if (duplicateMode === 'stop') addErr(dupField, 'duplicate', `Staff member "${dupLabel}" already exists.`, 'Switch duplicate handling to Skip or Update.');
+          else if (duplicateMode === 'skip') { action = 'skip'; addWarn(dupField, `Staff member "${dupLabel}" already exists; skipped.`); }
           else {
             action = 'update';
             const diffs = [
@@ -1135,11 +1242,8 @@ export function validateImportPreviewLocal(params: {
               ...(ex.title !== title ? [{ field: 'title', label: 'Designation', before: ex.title, after: title }] : []),
               ...(wkRaw && ex.maxWeeklyHours !== maxWk ? [{ field: 'maxWeeklyHours', label: 'Max Weekly Hours', before: ex.maxWeeklyHours, after: maxWk }] : [])
             ];
-            fieldDiffs.push({ row: rowNumber, identifier: email, entity: 'Instructor', diffs });
+            fieldDiffs.push({ row: rowNumber, identifier: dupLabel, entity: 'Instructor', diffs });
           }
-        } else if (errors.length === 0 && action === 'create') {
-          stagedInstKeys.add(email);
-          if (name) stagedInstKeys.add(name.toLowerCase());
         }
       }
     } else if (category === 'courses') {
@@ -1150,14 +1254,11 @@ export function validateImportPreviewLocal(params: {
       const crRaw = mappedData.creditHours || '';
       const lecRaw = mappedData.lectureCredits || '';
       const labRaw = mappedData.labCredits || '';
-      const instRaw = mappedData.assignedInstructor || '';
-      const engRaw = mappedData.assignedLabEngineer || '';
       identifier = code || identifier;
 
       if (!code) addErr('code', 'missing_required', 'Course code is required.', 'Enter a unique course code (e.g., CS-101).');
       if (!title) addErr('title', 'missing_required', 'Course title is required.', 'Enter the full course title.');
-      if (!deptRaw) addErr('departmentCode', 'missing_required', 'Department code is required.', 'Provide an existing department code.');
-      else if (!hasDept(deptRaw)) addErr('departmentCode', 'invalid_fk', `Department "${deptRaw}" does not exist.`, 'Create or import the department first.');
+      if (deptRaw && !hasDept(deptRaw)) addErr('departmentCode', 'invalid_fk', `Department "${deptRaw}" does not exist.`, 'Create or import the department first.');
 
       if (ctypeRaw && !['lecture', 'theory', 'lab', 'lecture_lab', 'lecture+lab', 'both'].includes(ctypeRaw)) {
         addErr('courseType', 'invalid_type', `Invalid course type "${ctypeRaw}".`, 'Use lecture, lab, or lecture_lab.');
@@ -1200,11 +1301,18 @@ export function validateImportPreviewLocal(params: {
           addErr('isElective', 'invalid_type', (e as Error).message, 'Use yes/no or true/false.');
         }
       }
-      if (instRaw && !hasInst(instRaw)) {
-        addErr('assignedInstructor', 'invalid_fk', `Assigned instructor "${instRaw}" was not found.`, 'Import instructors first or verify email/name.');
+      if (mappedData.semester) {
+        try {
+          parseStrictInt(mappedData.semester, 'Semester', 1, 16);
+        } catch (e) {
+          addErr('semester', 'invalid_type', (e as Error).message, 'Enter integer 1–16.');
+        }
       }
-      if (engRaw && !hasInst(engRaw)) {
-        addErr('assignedLabEngineer', 'invalid_fk', `Lab engineer "${engRaw}" was not found.`, 'Import instructors first or verify email/name.');
+      if (mappedData.instructorEmail && !EMAIL_REGEX.test(mappedData.instructorEmail)) {
+        addErr('instructorEmail', 'invalid_type', `Invalid instructor email "${mappedData.instructorEmail}".`, 'Use format name@university.edu.');
+      }
+      if (mappedData.labEngineerEmail && !EMAIL_REGEX.test(mappedData.labEngineerEmail)) {
+        addErr('labEngineerEmail', 'invalid_type', `Invalid lab engineer email "${mappedData.labEngineerEmail}".`, 'Use format name@university.edu.');
       }
 
       if (code) {
@@ -1322,8 +1430,10 @@ export function validateImportPreviewLocal(params: {
       const courseCode = (mappedData.courseCode || '').toUpperCase();
       const batchCode = (mappedData.batchCode || '').toUpperCase();
       const sectionCode = (mappedData.sectionCode || 'A').toUpperCase();
-      const instRaw = mappedData.instructor || '';
-      const engRaw = mappedData.labEngineer || '';
+      const instEmail = (mappedData.instructorEmail || '').toLowerCase();
+      const engEmail = (mappedData.labEngineerEmail || '').toLowerCase();
+      const instRaw = instEmail || mappedData.instructorName || mappedData.instructor || '';
+      const engRaw = engEmail || mappedData.labEngineerName || mappedData.labEngineer || '';
       const sessType = mappedData.sessionType || 'Theory';
       identifier = `${courseCode || '?'}/${batchCode || '?'}-${sectionCode}`;
 
@@ -1333,10 +1443,15 @@ export function validateImportPreviewLocal(params: {
       if (!batchCode) addErr('batchCode', 'missing_required', 'Batch code is required.', 'Enter existing batch code.');
       else if (!stagedGroupCodes.has(batchCode)) addErr('batchCode', 'invalid_fk', `Batch "${batchCode}" does not exist.`, 'Import batches first.');
 
-      if (!instRaw) addErr('instructor', 'missing_required', 'Instructor is required.', 'Provide instructor email or name.');
-      else if (!hasInst(instRaw)) addErr('instructor', 'invalid_fk', `Instructor "${instRaw}" not found.`, 'Import instructors first.');
-
-      if (engRaw && !hasInst(engRaw)) addErr('labEngineer', 'invalid_fk', `Lab engineer "${engRaw}" not found.`, 'Import instructors first.');
+      if (instEmail && !EMAIL_REGEX.test(instEmail)) {
+        addErr('instructorEmail', 'invalid_type', `Invalid instructor email "${instEmail}".`, 'Provide a valid institutional email.');
+      }
+      if (engEmail && !EMAIL_REGEX.test(engEmail)) {
+        addErr('labEngineerEmail', 'invalid_type', `Invalid lab engineer email "${engEmail}".`, 'Provide a valid institutional email.');
+      }
+      if (!instRaw && !engRaw) {
+        addWarn('instructor', 'No instructor or lab engineer specified; offering will remain unassigned until staff is assigned.');
+      }
 
       if (sessType && !['theory', 'lecture', 'lab', 'tutorial'].includes(sessType.toLowerCase())) {
         addErr('sessionType', 'invalid_type', `Invalid session type "${sessType}".`, 'Use Theory, Lab, or Tutorial.');
@@ -1441,6 +1556,9 @@ export function validateImportPreviewLocal(params: {
       }
       if (mappedData.instructorEmail && !EMAIL_REGEX.test(mappedData.instructorEmail)) {
         addErr('instructorEmail', 'invalid_type', `Invalid email "${mappedData.instructorEmail}".`, 'Provide valid email.');
+      }
+      if (mappedData.labEngineerEmail && !EMAIL_REGEX.test(mappedData.labEngineerEmail)) {
+        addErr('labEngineerEmail', 'invalid_type', `Invalid lab engineer email "${mappedData.labEngineerEmail}".`, 'Provide valid email.');
       }
       if (mappedData.maxWeeklyHours) {
         try {
@@ -1559,6 +1677,7 @@ export function validateImportPreviewLocal(params: {
       createCount,
       updateCount,
       skipCount,
+      matchedCount: 0,
       missingRequiredCount,
       invalidTypeCount,
       invalidFkCount
@@ -1648,7 +1767,7 @@ export function buildStorePayloadFromValidatedRows(report: ValidationReport): {
           buildingName: m.building || undefined,
           labCategory: m.labCategory || 'Computing',
           departmentKey: m.departmentCode || undefined,
-          assignedLabEngineerKey: m.assignedLabEngineer || undefined,
+          assignedLabEngineerKey: m.assignedLabEngineer || m.labEngineerEmail || undefined,
           equipment: m.equipment ? splitList(m.equipment) : undefined,
           isAvailable: m.isAvailable ? ['true', 'yes', '1', 'y'].includes(m.isAvailable.toLowerCase()) : true
         });
@@ -1740,9 +1859,9 @@ export function buildStorePayloadFromValidatedRows(report: ValidationReport): {
             assignedLabEngineerKey: m.roomLabEngineer || undefined
           });
         }
-        if (m.instructorName || m.instructorEmail) {
-          const name = m.instructorName || m.instructorEmail.split('@')[0];
-          const email = (m.instructorEmail || `${name.toLowerCase().replace(/[^a-z0-9]+/g, '.')}@university.edu`).toLowerCase();
+        if (m.instructorName) {
+          const name = m.instructorName.trim();
+          const email = (m.instructorEmail || '').trim().toLowerCase();
           instructors.push({
             name,
             email,
@@ -1770,8 +1889,8 @@ export function buildStorePayloadFromValidatedRows(report: ValidationReport): {
             electivePoolName: m.electivePoolName || undefined,
             departmentKey: m.deptCode || undefined,
             subDepartment: m.courseSubDepartment || undefined,
-            assignedInstructorKey: m.assignedInstructor || m.instructorEmail || undefined,
-            assignedLabEngineerKey: m.assignedLabEngineer || undefined,
+            assignedInstructorKey: m.assignedInstructor || m.instructorName || m.instructorEmail || undefined,
+            assignedLabEngineerKey: m.assignedLabEngineer || m.labEngineerName || m.labEngineerEmail || undefined,
             requiredRoomType: m.courseType?.toLowerCase() === 'lab' ? 'lab' : 'lecture',
             labSessionMode: m.labSessionMode?.toLowerCase() === 'split_allowed' ? 'split_allowed' : 'continuous'
           });
@@ -1805,14 +1924,15 @@ export function buildStorePayloadFromValidatedRows(report: ValidationReport): {
             batchCode: resolvedCohort,
             section: secRaw || 'A'
           });
-          const assignInst = m.assignedInstructor || m.instructorEmail || m.instructorName;
-          if (assignInst || m.sessionType || m.sessionsPerWeek) {
+          const assignInst = m.assignedInstructor || m.instructorName || m.instructorEmail;
+          const assignEng = m.assignedLabEngineer || m.labEngineerName || m.labEngineerEmail;
+          if (assignInst || assignEng || m.sessionType || m.sessionsPerWeek) {
             courseAssignments.push({
               courseCode: m.courseCode.toUpperCase(),
               batchCode: resolvedCohort,
               sectionCode: secRaw || 'A',
               instructorKey: assignInst || '',
-              labEngineerKey: m.assignedLabEngineer || undefined,
+              labEngineerKey: assignEng || undefined,
               sessionType: (m.sessionType || '').toLowerCase() === 'lab' ? 'Lab' : 'Lecture',
               sessionsPerWeek: m.sessionsPerWeek ? Number(m.sessionsPerWeek) : undefined,
               expectedStudents: m.expectedStudents ? Number(m.expectedStudents) : undefined

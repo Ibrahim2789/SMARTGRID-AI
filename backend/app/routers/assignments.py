@@ -1122,7 +1122,7 @@ def get_staff_workload_overview(request: Request) -> Dict[str, Any]:
         staff = [
             s
             for s in staff
-            if search in s["name"].lower() or search in s["email"].lower() or search in str(s["staffCode"]).lower()
+            if search in (s.get("name") or "").lower() or search in (s.get("email") or "").lower() or search in str(s.get("staffCode") or "").lower()
         ]
 
     return {

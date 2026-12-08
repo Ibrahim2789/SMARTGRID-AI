@@ -275,6 +275,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
 
   const [instructorForm, setInstructorForm] = useState({
     name: '',
+    email: '',
     title: 'Associate Professor',
     staffRole: 'faculty' as StaffRole,
     staffCode: '',
@@ -860,6 +861,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       setEditingItem(inst);
       setInstructorForm({
         name: inst.name,
+        email: inst.email && !inst.email.endsWith('@smartgrid.edu') ? inst.email : '',
         title: inst.title || (inst.staffRole === 'lab_engineer' ? 'Lab Engineer' : 'Professor'),
         staffRole: inst.staffRole || 'faculty',
         staffCode: inst.staffCode || '',
@@ -873,6 +875,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       setEditingItem(null);
       setInstructorForm({
         name: '',
+        email: '',
         title: 'Associate Professor',
         staffRole: 'faculty',
         staffCode: '',
@@ -896,11 +899,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     if (!authUser) return;
 
     const cleanName = instructorForm.name.trim();
-    const instDomain =
-      store.institutionProfile?.registrarEmail?.split('@')[1] ||
-      currentUser?.email?.split('@')[1] ||
-      'university.edu';
-    const emailVal = editingItem?.email || `${cleanName.toLowerCase().replace(/[^a-z0-9]/g, '.')}@${instDomain}`;
+    const emailVal = instructorForm.email.trim().toLowerCase() || undefined;
     const deptCode =
       store.departments.find(d => d.id === instructorForm.departmentId)?.code || 'BSCS';
     const defaultTitle =
@@ -912,7 +911,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     const payload = {
       universityId: uniId,
       name: cleanName,
-      email: emailVal,
+      email: emailVal || '',
       departmentId: instructorForm.departmentId,
       departmentCode: deptCode,
       subDepartment: cleanSubDept,
@@ -1578,7 +1577,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         .join(' ');
       return (
         inst.name.toLowerCase().includes(q) ||
-        inst.email.toLowerCase().includes(q) ||
+        (inst.email || '').toLowerCase().includes(q) ||
         (inst.title || '').toLowerCase().includes(q) ||
         (inst.subDepartment || '').toLowerCase().includes(q) ||
         qualifiedCodes.toLowerCase().includes(q) ||
@@ -2973,7 +2972,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                 </div>
                                 <div className="text-[11px] text-[#062b42]/60 mt-0.5">
                                   {inst.staffCode ? `${inst.staffCode} · ` : ''}
-                                  {inst.title || (isLabEng ? 'Lab Engineer' : 'Faculty')} · {inst.email}
+                                  {inst.title || (isLabEng ? 'Lab Engineer' : 'Faculty')}
+                                  {inst.email && !inst.email.endsWith('@smartgrid.edu') ? ` · ${inst.email}` : ''}
                                 </div>
                               </td>
                               <td className="py-3 px-4 text-[#062b42]">
@@ -4770,6 +4770,16 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       required
                       value={instructorForm.name}
                       onChange={e => setInstructorForm({ ...instructorForm, name: e.target.value })}
+                      className="input-field"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1.5">Email Address (Optional)</label>
+                    <input
+                      type="email"
+                      placeholder="Optional — e.g. name@university.edu"
+                      value={instructorForm.email}
+                      onChange={e => setInstructorForm({ ...instructorForm, email: e.target.value })}
                       className="input-field"
                     />
                   </div>

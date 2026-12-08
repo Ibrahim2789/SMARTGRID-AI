@@ -823,9 +823,9 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
         if (!q) return true;
         return (
           s.name.toLowerCase().includes(q) ||
-          s.email.toLowerCase().includes(q) ||
-          s.staffCode.toLowerCase().includes(q) ||
-          s.departmentCode.toLowerCase().includes(q)
+          (s.email || '').toLowerCase().includes(q) ||
+          (s.staffCode || '').toLowerCase().includes(q) ||
+          (s.departmentCode || '').toLowerCase().includes(q)
         );
       })
       .sort((a, b) => {
@@ -847,8 +847,8 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
       if (!q) return true;
       return (
         s.name.toLowerCase().includes(q) ||
-        s.email.toLowerCase().includes(q) ||
-        s.staffCode.toLowerCase().includes(q)
+        (s.email || '').toLowerCase().includes(q) ||
+        (s.staffCode || '').toLowerCase().includes(q)
       );
     });
   }, [staffDirectory, workloadDeptFilter, workloadRoleFilter, workloadSearch]);
@@ -1582,7 +1582,8 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                         <td className="py-3 px-4">
                           <div className="font-semibold text-[#062b42]">{st.name}</div>
                           <div className="text-[11px] text-[#6c7c89]">
-                            <span className="font-mono-tabular">{st.staffCode}</span> · {st.email}
+                            <span className="font-mono-tabular">{st.staffCode}</span>
+                            {st.email && !st.email.endsWith('@smartgrid.edu') ? ` · ${st.email}` : ''}
                           </div>
                         </td>
                         <td className="py-3 px-3">

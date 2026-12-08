@@ -159,7 +159,7 @@ class SupabaseRestClient:
                 if (cols is None or k in cols) and (k not in all_drops)
             }
         if isinstance(payload, list):
-            return [
+            filtered = [
                 {
                     k: v
                     for k, v in row.items()
@@ -169,6 +169,17 @@ class SupabaseRestClient:
                 else row
                 for row in payload
             ]
+            if len(filtered) > 1 and all(isinstance(r, dict) for r in filtered):
+                all_keys: List[str] = []
+                seen_keys: Set[str] = set()
+                for r in filtered:
+                    for k in r.keys():
+                        if k not in seen_keys:
+                            seen_keys.add(k)
+                            all_keys.append(k)
+                if any(len(r) != len(all_keys) for r in filtered):
+                    filtered = [{k: r.get(k) for k in all_keys} for r in filtered]
+            return filtered
         return payload
 
     def _filter_select(self, table: str, select: str) -> str:

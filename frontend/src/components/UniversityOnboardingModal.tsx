@@ -2019,8 +2019,9 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                     <div>
                                       <span className="font-semibold text-[#062b42]">{s.name}</span>
                                       <span className="text-[#062b42]/60 ml-2">
-                                        {s.email || 'No email'} · {s.departmentCode || 'General'} ·{' '}
+                                        {s.departmentCode || 'General'} ·{' '}
                                         {s.staffRole === 'lab_engineer' ? 'Lab Engineer' : 'Faculty'}
+                                        {s.email ? ` · ${s.email}` : ''}
                                       </span>
                                     </div>
                                     <IconButton

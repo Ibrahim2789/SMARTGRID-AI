@@ -394,7 +394,7 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
                 "isActive": bool(ins.get("is_active", True)),
                 "qualifiedCourseIds": safe_json_loads(ins.get("qualified_course_ids"), []),
                 "name": ins["name"],
-                "email": ins["email"],
+                "email": ins.get("email") or "",
                 "title": ins.get("designation") or "Assistant Professor",
                 "maxWeeklyHours": int(pref.get("max_weekly_hours") or ins.get("max_weekly_hours") or 18),
                 "maxConsecutiveHours": int(pref.get("avoid_back_to_back_more_than") or ins.get("max_daily_classes") or 3),

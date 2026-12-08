@@ -306,6 +306,7 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
     counts: {
       totalRows: number;
       created: number;
+      matched?: number;
       updated: number;
       skipped: number;
       failed: number;
@@ -726,11 +727,14 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
         status: statusVal,
         message:
           res.message ||
-          `Imported ${res.counts.created} new, updated ${res.counts.updated}, skipped ${res.counts.skipped}, rejected ${res.counts.failed} rows.`,
+          `Imported ${res.counts.created} new, matched ${res.counts.matched ?? 0}, updated ${res.counts.updated}, skipped ${res.counts.skipped}, rejected ${res.counts.failed} rows.`,
         persistenceMode: 'supabase',
         idempotentReplay: Boolean(res.idempotentReplay),
         durationMs: res.durationMs,
-        counts: res.counts,
+        counts: {
+          ...res.counts,
+          matched: res.counts.matched ?? 0
+        },
         errorCsv: res.errorCsv || ''
       });
       setStep('results');
@@ -1755,6 +1759,284 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                           </div>
                         </div>
 
+                        {/* Staff & Offering Insights (when applicable) */}
+                        {validationReport.previewInsights &&
+                          (validationReport.previewInsights.offerings.length > 0 ||
+                            validationReport.previewInsights.staffSummary.newFacultyCount > 0 ||
+                            validationReport.previewInsights.staffSummary.matchedFacultyCount > 0 ||
+                            validationReport.previewInsights.staffSummary.newLabEngineerCount > 0 ||
+                            validationReport.previewInsights.staffSummary.matchedLabEngineerCount > 0 ||
+                            validationReport.previewInsights.courseSummary.newCatalogCoursesCount > 0 ||
+                            validationReport.previewInsights.courseSummary.matchedCatalogCoursesCount > 0) && (() => {
+                            const ins = validationReport.previewInsights!;
+                            const staffTotNew =
+                              ins.staffSummary.newFacultyCount + ins.staffSummary.newLabEngineerCount;
+                            const staffTotMatched =
+                              ins.staffSummary.matchedFacultyCount +
+                              ins.staffSummary.matchedLabEngineerCount;
+                            return (
+                              <div className="space-y-4">
+                                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                                  {/* Staff Resolution Card */}
+                                  <div className="border border-[#062b42]/12 rounded-2xl bg-white p-4 space-y-3">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-[#062b42]/75">
+                                        Staff Resolution Preview
+                                      </h3>
+                                      <div className="flex items-center gap-1.5">
+                                        {staffTotNew > 0 && (
+                                          <Badge tone="violet">+{staffTotNew} Auto-Create</Badge>
+                                        )}
+                                        {staffTotMatched > 0 && (
+                                          <Badge tone="cyan">{staffTotMatched} Matched</Badge>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-2.5 text-xs">
+                                      <div className="rounded-xl bg-[#fcf7f1] border border-[#062b42]/10 p-2.5">
+                                        <p className="text-[11px] font-medium text-[#062b42]/65">
+                                          Theory Faculty
+                                        </p>
+                                        <p className="font-mono-tabular font-semibold text-[#062b42] mt-0.5">
+                                          {ins.staffSummary.newFacultyCount} new ·{' '}
+                                          {ins.staffSummary.matchedFacultyCount} matched
+                                        </p>
+                                      </div>
+                                      <div className="rounded-xl bg-[#fcf7f1] border border-[#062b42]/10 p-2.5">
+                                        <p className="text-[11px] font-medium text-[#062b42]/65">
+                                          Lab Engineers
+                                        </p>
+                                        <p className="font-mono-tabular font-semibold text-[#062b42] mt-0.5">
+                                          {ins.staffSummary.newLabEngineerCount} new ·{' '}
+                                          {ins.staffSummary.matchedLabEngineerCount} matched
+                                        </p>
+                                      </div>
+                                    </div>
+                                    {(ins.staffSummary.newFaculty.length > 0 ||
+                                      ins.staffSummary.newLabEngineers.length > 0) && (
+                                      <p className="text-[11px] text-[#062b42]/68 leading-relaxed">
+                                        Missing faculty and lab engineer records will be added to the
+                                        directory (matched by name, no login accounts created):{' '}
+                                        <span className="font-mono-tabular text-[#062b42]">
+                                          {[
+                                            ...ins.staffSummary.newFaculty.map(
+                                              s => (s.email ? `${s.name} (${s.email})` : s.name)
+                                            ),
+                                            ...ins.staffSummary.newLabEngineers.map(
+                                              s => (s.email ? `${s.name} [Lab] (${s.email})` : `${s.name} [Lab]`)
+                                            )
+                                          ]
+                                            .slice(0, 4)
+                                            .join(', ')}
+                                          {staffTotNew > 4 ? ` +${staffTotNew - 4} more` : ''}
+                                        </span>
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  {/* Courses & Offerings Card */}
+                                  <div className="border border-[#062b42]/12 rounded-2xl bg-white p-4 space-y-3">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-[#062b42]/75">
+                                        Courses &amp; Offerings Preview
+                                      </h3>
+                                      {ins.conflictCount > 0 ? (
+                                        <Badge tone="error">
+                                          {ins.conflictCount} Conflict{ins.conflictCount === 1 ? '' : 's'}
+                                        </Badge>
+                                      ) : (
+                                        <Badge tone="success">No Conflicts</Badge>
+                                      )}
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-2.5 text-xs">
+                                      <div className="rounded-xl bg-[#fcf7f1] border border-[#062b42]/10 p-2.5">
+                                        <p className="text-[11px] font-medium text-[#062b42]/65">
+                                          Catalog Courses
+                                        </p>
+                                        <p className="font-mono-tabular font-semibold text-[#062b42] mt-0.5">
+                                          {ins.courseSummary.newCatalogCoursesCount} new ·{' '}
+                                          {ins.courseSummary.matchedCatalogCoursesCount} matched
+                                        </p>
+                                      </div>
+                                      <div className="rounded-xl bg-[#fcf7f1] border border-[#062b42]/10 p-2.5">
+                                        <p className="text-[11px] font-medium text-[#062b42]/65">
+                                          Section Offerings
+                                        </p>
+                                        <p className="font-mono-tabular font-semibold text-[#062b42] mt-0.5">
+                                          {ins.courseSummary.newOfferingsCount} new ·{' '}
+                                          {ins.courseSummary.matchedOfferingsCount} matched
+                                          {ins.courseSummary.updatedOfferingsCount > 0
+                                            ? ` · ${ins.courseSummary.updatedOfferingsCount} updated`
+                                            : ''}
+                                        </p>
+                                      </div>
+                                    </div>
+                                    <p className="text-[11px] font-mono-tabular text-[#062b42]/68">
+                                      Auto-staged structure: {ins.courseSummary.newProgramsCount} program(s) ·{' '}
+                                      {ins.courseSummary.newTermsCount} term(s) ·{' '}
+                                      {ins.courseSummary.newSectionsCount} section(s)
+                                    </p>
+                                  </div>
+                                </div>
+
+                                {ins.offerings.length > 0 && (
+                                  <div className="space-y-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-[#062b42]/75">
+                                        Course &amp; Section Assignment Matrix
+                                      </h3>
+                                      <span className="text-[11px] font-mono-tabular text-[#062b42]/65">
+                                        Showing {Math.min(ins.offerings.length, 100)} of{' '}
+                                        {ins.offerings.length} offerings
+                                      </span>
+                                    </div>
+                                    <div className="border border-[#062b42]/12 rounded-2xl overflow-x-auto max-h-60 overflow-y-auto bg-white">
+                                      <table className="w-full text-left border-collapse text-xs">
+                                        <thead className="sticky top-0 bg-[#f9f0e5] border-b border-[#062b42]/12 text-[#062b42]/72 text-[11px] uppercase tracking-[0.05em]">
+                                          <tr>
+                                            <th className="py-2 px-3 font-semibold">Row</th>
+                                            <th className="py-2 px-3 font-semibold">Course</th>
+                                            <th className="py-2 px-3 font-semibold">Offering Context</th>
+                                            <th className="py-2 px-3 font-semibold">Theory Instructor</th>
+                                            <th className="py-2 px-3 font-semibold">Lab Engineer</th>
+                                            <th className="py-2 px-3 font-semibold">Status</th>
+                                          </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-[#062b42]/8">
+                                          {ins.offerings.slice(0, 100).map((off, oIdx) => {
+                                            const ctxParts = [
+                                              off.programCode || off.departmentCode,
+                                              off.termLabel,
+                                              off.semesterNumber ? `Sem ${off.semesterNumber}` : '',
+                                              off.batchCode,
+                                              off.section ? `Sec ${off.section}` : ''
+                                            ].filter(Boolean);
+                                            const staffTone = (st: string) =>
+                                              st === 'new'
+                                                ? 'violet'
+                                                : st === 'matched'
+                                                ? 'cyan'
+                                                : st === 'conflict' || st === 'error'
+                                                ? 'error'
+                                                : 'neutral';
+                                            return (
+                                              <tr
+                                                key={`${off.rowNumber}-${off.courseCode}-${oIdx}`}
+                                                className={
+                                                  off.offeringStatus === 'error' || off.issues.length > 0
+                                                    ? 'bg-[#fee2e2]/30'
+                                                    : 'hover:bg-[#fcf7f1]'
+                                                }
+                                              >
+                                                <td className="py-2 px-3 font-mono-tabular text-[#062b42]/68">
+                                                  {off.rowNumber}
+                                                </td>
+                                                <td className="py-2 px-3">
+                                                  <div className="flex items-center gap-1.5">
+                                                    <span className="font-mono-tabular font-semibold text-[#062b42]">
+                                                      {off.courseCode || '—'}
+                                                    </span>
+                                                    {off.courseStatus !== 'none' && (
+                                                      <Badge
+                                                        tone={
+                                                          off.courseStatus === 'new'
+                                                            ? 'success'
+                                                            : off.courseStatus === 'matched'
+                                                            ? 'cyan'
+                                                            : 'error'
+                                                        }
+                                                      >
+                                                        {off.courseStatus}
+                                                      </Badge>
+                                                    )}
+                                                  </div>
+                                                  {off.courseTitle && (
+                                                    <p className="text-[11px] text-[#062b42]/68 truncate max-w-[180px]">
+                                                      {off.courseTitle}
+                                                    </p>
+                                                  )}
+                                                </td>
+                                                <td className="py-2 px-3 font-mono-tabular text-[11px] text-[#062b42]">
+                                                  {ctxParts.length > 0 ? ctxParts.join(' · ') : 'Catalog Only'}
+                                                </td>
+                                                <td className="py-2 px-3">
+                                                  {off.instructorName ? (
+                                                    <div className="space-y-0.5">
+                                                      <div className="flex flex-wrap items-center gap-1">
+                                                        <span className="text-[#062b42] font-medium">
+                                                          {off.instructorName}
+                                                        </span>
+                                                        <Badge tone={staffTone(off.instructorStatus)}>
+                                                          {off.instructorStatus}
+                                                        </Badge>
+                                                      </div>
+                                                      {off.instructorEmail && !off.instructorEmail.endsWith('@smartgrid.edu') && (
+                                                        <div className="text-[10.5px] font-mono-tabular text-[#062b42]/55">
+                                                          {off.instructorEmail}
+                                                        </div>
+                                                      )}
+                                                    </div>
+                                                  ) : (
+                                                    <span className="text-[#062b42]/50">Unassigned</span>
+                                                  )}
+                                                </td>
+                                                <td className="py-2 px-3">
+                                                  {off.labEngineerName ? (
+                                                    <div className="space-y-0.5">
+                                                      <div className="flex flex-wrap items-center gap-1">
+                                                        <span className="text-[#062b42] font-medium">
+                                                          {off.labEngineerName}
+                                                        </span>
+                                                        <Badge tone={staffTone(off.labEngineerStatus)}>
+                                                          {off.labEngineerStatus}
+                                                        </Badge>
+                                                      </div>
+                                                      {off.labEngineerEmail && !off.labEngineerEmail.endsWith('@smartgrid.edu') && (
+                                                        <div className="text-[10.5px] font-mono-tabular text-[#062b42]/55">
+                                                          {off.labEngineerEmail}
+                                                        </div>
+                                                      )}
+                                                    </div>
+                                                  ) : (
+                                                    <span className="text-[#062b42]/50">—</span>
+                                                  )}
+                                                </td>
+                                                <td className="py-2 px-3 space-y-1">
+                                                  <Badge
+                                                    tone={
+                                                      off.offeringStatus === 'create'
+                                                        ? 'success'
+                                                        : off.offeringStatus === 'update'
+                                                        ? 'warning'
+                                                        : off.offeringStatus === 'match'
+                                                        ? 'cyan'
+                                                        : off.offeringStatus === 'error'
+                                                        ? 'error'
+                                                        : 'neutral'
+                                                    }
+                                                  >
+                                                    {off.offeringStatus === 'none'
+                                                      ? 'catalog'
+                                                      : off.offeringStatus}
+                                                  </Badge>
+                                                  {off.issues.length > 0 && (
+                                                    <p className="text-[11px] text-[#991b1b]">
+                                                      {off.issues[0]}
+                                                    </p>
+                                                  )}
+                                                </td>
+                                              </tr>
+                                            );
+                                          })}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
+
                         {/* Duplicate Strategy — Clean Radio List */}
                         <div className="space-y-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2130,7 +2412,7 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                         )}
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-5 border border-[#062b42]/12 rounded-2xl divide-y sm:divide-y-0 sm:divide-x divide-[#062b42]/10 bg-white overflow-hidden">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 border border-[#062b42]/12 rounded-2xl divide-y sm:divide-y-0 sm:divide-x divide-[#062b42]/10 bg-white overflow-hidden">
                         <div className="px-4 py-4">
                           <p className="text-xs text-[#062b42]/65">Total Processed</p>
                           <p className="text-2xl font-semibold font-mono-tabular text-[#062b42] mt-1">
@@ -2141,6 +2423,12 @@ export const DataImportWizard: React.FC<DataImportWizardProps> = ({
                           <p className="text-xs text-[#14532d]">Created</p>
                           <p className="text-2xl font-semibold font-mono-tabular text-[#14532d] mt-1">
                             {commitResult.counts.created}
+                          </p>
+                        </div>
+                        <div className="px-4 py-4">
+                          <p className="text-xs text-[#5300ff]">Matched</p>
+                          <p className="text-2xl font-semibold font-mono-tabular text-[#5300ff] mt-1">
+                            {commitResult.counts.matched ?? 0}
                           </p>
                         </div>
                         <div className="px-4 py-4">

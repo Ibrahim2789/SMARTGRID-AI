@@ -2099,7 +2099,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
               <div className="text-xs text-[#062b42]/70">
                 Personal Teaching Load ·{' '}
                 <strong className="text-[#062b42]">
-                  {currentInstructorObj ? `${currentInstructorObj.name} (${currentInstructorObj.email})` : currentUser?.email}
+                  {currentInstructorObj ? currentInstructorObj.name : (currentUser?.name || currentUser?.email)}
                 </strong>
               </div>
             )}
