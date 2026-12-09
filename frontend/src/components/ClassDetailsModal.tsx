@@ -7,11 +7,18 @@ import {
   buildEntrySlotUpdatePayload
 } from '../data/store';
 import {
+  Course,
   DayOfWeek,
+  SessionComponentType,
+  SessionKind,
   VALID_CONTINUOUS_LAB_BLOCKS,
   computeAcademicScheduleConfig,
+  getContinuousBlocksForDuration,
+  getDurationBlockByStartPeriod,
   getLabBlockByStartPeriod,
-  getEffectiveSlotDisplayForDay
+  getEffectiveSlotDisplayForDay,
+  isExtendedLectureSession,
+  isLabSession
 } from '../types/institutional';
 import { showAppPopup } from './ToastPopupHost';
 import {
@@ -48,12 +55,15 @@ export interface ClassItem {
   startMinutes?: number;
   endMinutes?: number;
   isSplitLab?: boolean;
+  isExtendedLecture?: boolean;
+  isSplitExtendedLecture?: boolean;
+  courseType?: Course['courseType'];
   slotSource?: 'regular' | 'friday_regular' | 'friday_compressed';
   day?: string;
-  type?: 'Lecture' | 'Lab' | 'Laboratory' | 'Studio' | 'Recitation';
-  sessionType?: 'Lecture' | 'Lab';
-  componentType?: 'lecture' | 'lab';
-  spanSlots?: number; // 1 for Lecture, N for continuous Lab
+  type?: 'Lecture' | 'Lab' | 'Extended Lecture' | 'Laboratory' | 'Studio' | 'Recitation';
+  sessionType?: SessionKind;
+  componentType?: SessionComponentType;
+  spanSlots?: number; // 1 for Lecture, N for continuous Lab or Extended Lecture
   durationMinutes?: number;
   continuousTimeLabel?: string; // e.g., '9:00 AM – 12:00 PM' or '2:30 PM – 4:55 PM'
   credits?: number;
@@ -91,6 +101,11 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
   const [selectedRoomId, setSelectedRoomId] = useState<string>('');
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
+  const isExtLecture = classItem
+    ? Boolean(classItem.isExtendedLecture) || isExtendedLectureSession(classItem)
+    : false;
+  const isLab = classItem ? !isExtLecture && isLabSession(classItem) : false;
+
   useEffect(() => {
     if (classItem) {
       setIsReassigning(false);
@@ -102,25 +117,44 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
         : validDays[0] || 'Mon';
       setSelectedDay(initialDay);
       setSelectedPeriod(classItem.time || computedTiming.periods[0] || '9:00 – 9:50 AM');
-      const matchedRoom = store.rooms.find(
+      const eligibleRooms = isExtLecture
+        ? store.rooms.filter(r => r.type !== 'lab')
+        : store.rooms;
+      const matchedRoom = eligibleRooms.find(
         r => r.id === classItem.roomId || r.code === classItem.room
       );
-      setSelectedRoomId(matchedRoom?.id || store.rooms[0]?.id || '');
+      setSelectedRoomId(matchedRoom?.id || eligibleRooms[0]?.id || store.rooms[0]?.id || '');
     }
-  }, [classItem, store.rooms, store.timeStructure]);
+  }, [classItem, isExtLecture, store.rooms, store.timeStructure]);
 
   const isStoreBacked = classItem ? store.sections.some(s => s.id === classItem.id) : false;
   const currentSec = classItem ? store.sections.find(s => s.id === classItem.id) : undefined;
   const isLocked = currentSec ? Boolean(currentSec.isLocked) : Boolean(classItem?.isLocked);
-  const isLab = classItem
-    ? classItem.sessionType === 'Lab' || Boolean(classItem.spanSlots && classItem.spanSlots > 1)
-    : false;
   const effectiveSlotInfo = getEffectiveSlotDisplayForDay(
     classItem?.day || 'Mon',
     classItem?.time || '',
     computedTiming
   );
-  const displayTimeWindow = isLab
+  const displayDurationMinutes = isExtLecture
+    ? classItem?.durationMinutes || computedTiming.labDurationMinutes || 180
+    : isLab
+    ? classItem?.durationMinutes || computedTiming.labDurationMinutes
+    : classItem?.durationMinutes ||
+      (effectiveSlotInfo.isOpen
+        ? effectiveSlotInfo.durationMinutes
+        : computedTiming.periodLengthMinutes);
+  const displayTimeWindow = isExtLecture
+    ? classItem?.continuousTimeLabel ||
+      getDurationBlockByStartPeriod(
+        classItem?.time || '',
+        displayDurationMinutes,
+        store.timeStructure,
+        classItem?.day
+      )?.continuousLabel ||
+      (classItem?.startTime24 && classItem?.endTime24
+        ? `${classItem.startTime24} – ${classItem.endTime24}`
+        : classItem?.time)
+    : isLab
     ? classItem?.continuousTimeLabel ||
       getLabBlockByStartPeriod(classItem?.time || '', store.timeStructure, classItem?.day)
         ?.continuousLabel ||
@@ -131,27 +165,29 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
       (effectiveSlotInfo.isOpen ? effectiveSlotInfo.period : classItem?.time) ||
       computedTiming.periods[0] ||
       '9:00 – 9:50 AM';
-  const displayDurationMinutes = isLab
-    ? classItem?.durationMinutes || computedTiming.labDurationMinutes
-    : classItem?.durationMinutes ||
-      (effectiveSlotInfo.isOpen
-        ? effectiveSlotInfo.durationMinutes
-        : computedTiming.periodLengthMinutes);
   const resolvedCourse = currentSec
     ? store.courses.find(c => c.id === currentSec.courseId)
     : undefined;
-  const resolvedLabEngId =
-    classItem?.labEngineerId ||
-    currentSec?.labEngineerId ||
-    resolvedCourse?.assignedLabEngineerId;
-  const resolvedLabEngName =
-    classItem?.labEngineerName ||
-    (resolvedLabEngId ? store.instructors.find(i => i.id === resolvedLabEngId)?.name : undefined);
+  const resolvedLabEngId = isExtLecture
+    ? undefined
+    : classItem?.labEngineerId ||
+      currentSec?.labEngineerId ||
+      resolvedCourse?.assignedLabEngineerId;
+  const resolvedLabEngName = isExtLecture
+    ? undefined
+    : classItem?.labEngineerName ||
+      (resolvedLabEngId ? store.instructors.find(i => i.id === resolvedLabEngId)?.name : undefined);
 
   const dayLabBlocks =
     selectedDay === 'Fri' ? computedTiming.fridaySchedule.continuousLabBlocks : activeLabBlocks;
+  const dayExtBlocks = isExtLecture
+    ? getContinuousBlocksForDuration(displayDurationMinutes, store.timeStructure, selectedDay)
+    : [];
   const dayLecturePeriods =
     selectedDay === 'Fri' ? computedTiming.fridaySchedule.validBasePeriods : computedTiming.periods;
+  const selectableRooms = isExtLecture
+    ? store.rooms.filter(r => r.type !== 'lab')
+    : store.rooms;
 
   const handleSaveSlotChange = async () => {
     if (!classItem || !isStoreBacked) return;
@@ -193,11 +229,18 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
       }
       institutionalStore.updateSectionSlot(classItem.id, nextSlot);
       const newRoom = store.rooms.find(r => r.id === selectedRoomId);
-      const labWindow = isLab
+      const slotWindow = isExtLecture
+        ? getDurationBlockByStartPeriod(
+            selectedPeriod,
+            displayDurationMinutes,
+            store.timeStructure,
+            selectedDay
+          )?.continuousLabel || selectedPeriod
+        : isLab
         ? getLabBlockByStartPeriod(selectedPeriod, store.timeStructure, selectedDay)
             ?.continuousLabel || selectedPeriod
         : getEffectiveSlotDisplayForDay(selectedDay, selectedPeriod, computedTiming).period;
-      const msg = `Rescheduled ${classItem.code} to ${selectedDay} · ${labWindow} in ${newRoom?.code || 'selected room'}.`;
+      const msg = `Rescheduled ${classItem.code} to ${selectedDay} · ${slotWindow} in ${newRoom?.code || 'selected room'}.`;
       setSavedNotice(msg);
       showAppPopup({ title: 'Session Rescheduled', message: msg, variant: 'success' });
       setIsReassigning(false);
@@ -326,8 +369,12 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
             <div className="flex flex-wrap items-center gap-2 text-xs text-[#062b42]/70">
               <span className="font-mono-tabular font-bold text-[#062b42]">{classItem.code}</span>
               <span aria-hidden="true">·</span>
-              <Badge tone={isLab ? 'violet' : 'cyan'}>
-                {isLab
+              <Badge tone={isExtLecture ? 'warning' : isLab ? 'violet' : 'cyan'}>
+                {isExtLecture
+                  ? classItem.isSplitExtendedLecture
+                    ? `Extended Lecture (${displayDurationMinutes}m Split)`
+                    : `Extended Lecture (${displayDurationMinutes}m Continuous)`
+                  : isLab
                   ? `Lab (${
                       displayDurationMinutes === computedTiming.labDurationMinutes
                         ? `${computedTiming.labDurationHoursLabel} Continuous`
@@ -438,7 +485,11 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
                 <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#062b42]/58 flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 text-[#ff4a22]" />
                   <span>
-                    {isLab
+                    {isExtLecture
+                      ? classItem.isSplitExtendedLecture
+                        ? `Split Extended Lecture (${displayDurationMinutes}m)`
+                        : `Extended Lecture (${displayDurationMinutes}m Continuous)`
+                      : isLab
                       ? classItem.isSplitLab
                         ? `Split Lab (${displayDurationMinutes}m)`
                         : `Continuous ${computedTiming.labDurationHoursLabel} Lab`
@@ -459,10 +510,16 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
               <div className="p-4 space-y-1">
                 <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#062b42]/58 flex items-center gap-1.5">
                   <User className="w-3.5 h-3.5 text-[#5300ff]" />
-                  <span>{isLab ? 'Course Instructor' : 'Instructor'}</span>
+                  <span>
+                    {isExtLecture
+                      ? 'Faculty Instructor'
+                      : isLab
+                      ? 'Course Instructor'
+                      : 'Instructor'}
+                  </span>
                 </div>
                 <div className="text-xs font-semibold text-[#062b42]">{classItem.prof}</div>
-                {(isLab || resolvedLabEngName) && (
+                {!isExtLecture && (isLab || resolvedLabEngName) && (
                   <div className="text-[11px] text-[#062b42]/70 pt-0.5">
                     Lab Engineer:{' '}
                     <strong className="text-[#062b42]">{resolvedLabEngName || 'Unassigned'}</strong>
@@ -527,7 +584,16 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
                         onChange={e => {
                           const nextDay = e.target.value as DayOfWeek;
                           setSelectedDay(nextDay);
-                          if (nextDay === 'Fri') {
+                          if (isExtLecture) {
+                            const nextBlocks = getContinuousBlocksForDuration(
+                              displayDurationMinutes,
+                              store.timeStructure,
+                              nextDay
+                            ).map(b => b.startPeriod);
+                            if (nextBlocks.length > 0 && !nextBlocks.includes(selectedPeriod)) {
+                              setSelectedPeriod(nextBlocks[0]);
+                            }
+                          } else if (nextDay === 'Fri') {
                             const nextCandidates = isLab
                               ? computedTiming.fridaySchedule.continuousLabBlocks.map(
                                   b => b.startPeriod
@@ -552,7 +618,9 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
 
                     <div>
                       <label className="block text-[11px] font-semibold text-[#062b42]/68 mb-1">
-                        {isLab
+                        {isExtLecture
+                          ? `Extended Lecture (${displayDurationMinutes}m)`
+                          : isLab
                           ? `Lab Window (${
                               selectedDay === 'Fri'
                                 ? 'Friday'
@@ -570,7 +638,19 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
                         onChange={e => setSelectedPeriod(e.target.value)}
                         className="font-mono-tabular"
                       >
-                        {isLab ? (
+                        {isExtLecture ? (
+                          dayExtBlocks.length > 0 ? (
+                            dayExtBlocks.map(b => (
+                              <option key={b.startPeriod} value={b.startPeriod}>
+                                {b.continuousLabel} ({b.session})
+                              </option>
+                            ))
+                          ) : (
+                            <option value="">
+                              No {displayDurationMinutes}m blocks fit on {selectedDay}
+                            </option>
+                          )
+                        ) : isLab ? (
                           dayLabBlocks.length > 0 ? (
                             dayLabBlocks.map(b => (
                               <option key={b.startPeriod} value={b.startPeriod}>
@@ -601,7 +681,7 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
 
                     <div>
                       <label className="block text-[11px] font-semibold text-[#062b42]/68 mb-1">
-                        Room
+                        {isExtLecture ? 'Classroom / Lecture Hall' : 'Room'}
                       </label>
                       <Select
                         size="sm"
@@ -609,7 +689,7 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
                         onChange={e => setSelectedRoomId(e.target.value)}
                         className="font-mono-tabular"
                       >
-                        {store.rooms.map(r => (
+                        {selectableRooms.map(r => (
                           <option key={r.id} value={r.id}>
                             {r.code} ({r.capacity} seats)
                           </option>

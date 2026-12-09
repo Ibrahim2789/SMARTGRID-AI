@@ -17,7 +17,9 @@ import {
   orderWorkingDaysFridayRightmost,
   parseTime24ToMinutes,
   minutesToTime24,
-  isReducedDurationFridaySession
+  isReducedDurationFridaySession,
+  isExtendedLectureSession,
+  isLabSession
 } from '../types/institutional';
 import {
   exportTimetableToGoogleSheetsWorkbook,
@@ -565,16 +567,13 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
     if (!isAdmin || !draggedClassItem || isMutatingSlotRef.current) return;
     setDragOverCellKey(null);
 
-    const isDraggedLab =
-      draggedClassItem.sessionType === 'Lab' ||
-      (draggedClassItem.spanSlots && draggedClassItem.spanSlots > 1);
+    const isDraggedExt =
+      Boolean(draggedClassItem.isExtendedLecture) || isExtendedLectureSession(draggedClassItem);
+    const isDraggedLab = !isDraggedExt && isLabSession(draggedClassItem);
     let targetPeriod = rawTargetPeriod;
 
-    if (isDraggedLab) {
-      const desiredSpan = Math.max(
-        2,
-        draggedClassItem.spanSlots || computedTiming.labSpanSlots || 3
-      );
+    const desiredSpan = draggedClassItem.spanSlots || (isDraggedLab ? computedTiming.labSpanSlots || 3 : 1);
+    if ((isDraggedLab || isDraggedExt) && desiredSpan >= 2) {
       const targetSlotIdx = dynamicSlots.findIndex(s => s.period === rawTargetPeriod);
       if (targetSlotIdx >= 0) {
         const targetSession = dynamicSlots[targetSlotIdx].session;
@@ -909,13 +908,23 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       escapeCsv(e.endTime24),
       e.durationMinutes,
       escapeCsv(e.timeDisplay),
-      escapeCsv(e.sessionType === 'Lab' ? (e.isSplitLab ? 'Split Lab' : 'Continuous Lab') : 'Lecture'),
+      escapeCsv(
+        e.sessionType === 'Extended Lecture'
+          ? e.isSplitExtendedLecture
+            ? 'Split Extended Lecture'
+            : 'Extended Lecture'
+          : e.sessionType === 'Lab'
+          ? e.isSplitLab
+            ? 'Split Lab'
+            : 'Continuous Lab'
+          : 'Lecture'
+      ),
       escapeCsv(e.slotSource),
       escapeCsv(e.courseCode),
       escapeCsv(e.courseTitle),
       e.credits,
       escapeCsv(e.instructorName),
-      escapeCsv(e.labEngineerName || (e.sessionType === 'Lab' ? e.instructorName : '—')),
+      escapeCsv(e.sessionType === 'Lab' ? e.labEngineerName || e.instructorName : '—'),
       escapeCsv(e.roomCode),
       escapeCsv(e.cohortCode),
       escapeCsv(e.hasConflict ? 'Conflict' : 'Valid')
@@ -1110,10 +1119,12 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
         doc.setDrawColor(item.cls.hasConflict ? 198 : 160, item.cls.hasConflict ? 40 : 158, item.cls.hasConflict ? 40 : 148);
         doc.roundedRect(x, y, w, h, 1, 1, 'FD');
 
-        const isLab = item.cls.sessionType === 'Lab' || item.cls.componentType === 'lab';
+        const isExt = Boolean(item.cls.isExtendedLecture) || isExtendedLectureSession(item.cls);
+        const isLab = !isExt && isLabSession(item.cls);
+        const typeSuffix = isExt ? ' [EXT LEC]' : isLab ? ' [LAB]' : '';
         const headerStr = col.isReducedFriday
-          ? `${item.cls.code} · ${item.startTime24}–${item.endTime24} (${item.durationMinutes}m)`
-          : `${item.cls.code} · ${item.startTime24}–${item.endTime24}`;
+          ? `${item.cls.code}${typeSuffix} · ${item.startTime24}–${item.endTime24} (${item.durationMinutes}m)`
+          : `${item.cls.code}${typeSuffix} · ${item.startTime24}–${item.endTime24}`;
         const staffStr = isLab && item.cls.labEngineerName
           ? `${item.cls.prof} / Eng: ${item.cls.labEngineerName}`
           : item.cls.prof;
@@ -2189,10 +2200,8 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
               );
               return dayItems.map(cls => {
                 const pastel = getCoursePastel(cls.code);
-                const isLab =
-                  cls.sessionType === 'Lab' ||
-                  Boolean(cls.spanSlots && cls.spanSlots > 1) ||
-                  cls.componentType === 'lab';
+                const isExt = Boolean(cls.isExtendedLecture) || isExtendedLectureSession(cls);
+                const isLab = !isExt && isLabSession(cls);
                 const start24 = cls.startTime24 || minutesToTime24(cls.startMinutes ?? 540);
                 const end24 =
                   cls.endTime24 ||
@@ -2225,6 +2234,11 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="inline-flex items-center gap-1.5 font-mono-tabular font-bold text-[#062b42]">
                         <span>{cls.code}</span>
+                        {isExt && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-[#ff4a22] text-white text-[9.5px] font-semibold">
+                            {cls.isSplitExtendedLecture ? `EXT SPLIT · ${durMins}m` : `EXT LEC · ${durMins}m`}
+                          </span>
+                        )}
                         {isLab && (
                           <span className="px-1.5 py-0.5 rounded-full bg-[#062b42] text-[#f9f0e5] text-[9.5px] font-semibold">
                             {cls.isSplitLab ? `SPLIT LAB · ${durMins}m` : `LAB · ${durMins}m`}
@@ -2320,10 +2334,8 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
 
                 const renderMobCard = (cls: ClassItem, isReduced = false) => {
                   const pastel = getCoursePastel(cls.code);
-                  const isLab =
-                    cls.sessionType === 'Lab' ||
-                    Boolean(cls.spanSlots && cls.spanSlots > 1) ||
-                    cls.componentType === 'lab';
+                  const isExt = Boolean(cls.isExtendedLecture) || isExtendedLectureSession(cls);
+                  const isLab = !isExt && isLabSession(cls);
                   const start24 = cls.startTime24 || minutesToTime24(cls.startMinutes ?? 540);
                   const end24 =
                     cls.endTime24 ||
@@ -2344,6 +2356,11 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 font-mono-tabular text-[12px] font-bold">
                           <span>{cls.code}</span>
+                          {isExt && (
+                            <Badge tone="warning">
+                              {cls.isSplitExtendedLecture ? `EXT SPLIT · ${durMins}m` : `EXT LEC · ${durMins}m`}
+                            </Badge>
+                          )}
                           {isLab && (
                             <Badge tone="violet">LAB · {durMins}m</Badge>
                           )}
@@ -2734,10 +2751,8 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                             endTime24
                           } = item;
                           const pastel = getCoursePastel(cls.code);
-                          const isLab =
-                            cls.sessionType === 'Lab' ||
-                            Boolean(cls.spanSlots && cls.spanSlots > 1) ||
-                            cls.componentType === 'lab';
+                          const isExt = Boolean(cls.isExtendedLecture) || isExtendedLectureSession(cls);
+                          const isLab = !isExt && isLabSession(cls);
                           const topPx = (startMinutes - timelineStartMins) * PX_PER_MIN + 1;
                           const heightPx = Math.max(
                             46,
@@ -2778,9 +2793,13 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                               className={`absolute z-20 rounded-xl border text-[#062b42] flex flex-col justify-between transition-[transform,box-shadow,filter] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:z-30 hover:-translate-y-0.5 hover:shadow-[0_10px_24px_-12px_rgba(6,43,66,0.3)] active:scale-[0.98] overflow-hidden ${
                                 isNarrowLane ? 'px-1.5 py-1' : 'px-2.5 py-1.5'
                               } ${cls.hasConflict ? 'ring-2 ring-[#dc2626]' : ''} ${
-                                isLab ? 'shadow-[inset_0_3px_0_0_#062b42]' : ''
+                                isExt
+                                  ? 'shadow-[inset_0_3px_0_0_#ff4a22]'
+                                  : isLab
+                                  ? 'shadow-[inset_0_3px_0_0_#062b42]'
+                                  : ''
                               } ${isAdmin ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'}`}
-                              title={`${cls.code} — ${cls.title} (${startTime24}–${endTime24}, ${durationMinutes}m)\nInstructor: ${cls.prof}${
+                              title={`${cls.code} — ${cls.title} (${startTime24}–${endTime24}, ${durationMinutes}m${isExt ? ', Extended Lecture' : ''})\nInstructor: ${cls.prof}${
                                 isLab && cls.labEngineerName
                                   ? `\nLab Engineer: ${cls.labEngineerName}`
                                   : ''
@@ -2796,14 +2815,20 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                                   {(!isNarrowLane || col.isReducedFriday) && (
                                     <span
                                       className={`shrink-0 ${
-                                        isLab
+                                        isExt
+                                          ? 'px-1.5 py-0.2 rounded-full bg-[#ff4a22] text-white text-[8.5px]'
+                                          : isLab
                                           ? 'px-1.5 py-0.2 rounded-full bg-[#062b42] text-[#f9f0e5] text-[8.5px]'
                                           : col.isReducedFriday
                                           ? 'px-1 py-0.2 rounded bg-[#fef3c7] text-[#92400e] text-[8.5px] font-semibold'
                                           : 'text-[#062b42]/72 font-medium'
                                       }`}
                                     >
-                                      {isLab
+                                      {isExt
+                                        ? cls.isSplitExtendedLecture
+                                          ? `EXT ${durationMinutes}m`
+                                          : `EXT LEC ${durationMinutes}m`
+                                        : isLab
                                         ? cls.isSplitLab || col.isReducedFriday
                                           ? `LAB ${durationMinutes}m`
                                           : 'LAB'

@@ -446,7 +446,7 @@ def evaluate_timetable_fitness(
             violation_reasons.append(f"Room {gene.room_id} unavailable on {gene.day}.")
 
         # 6. Same-course single-period lectures on the same day (hard when enough distinct eligible days exist)
-        if enforce_same_day_dup and not sess.is_lab and sess.duration_minutes < 95:
+        if enforce_same_day_dup and not sess.is_lab and (sess.duration_minutes < 95 or getattr(sess, "is_extended_lecture", False)):
             eligible_days = all_days_cnt if sess.friday_eligible else non_fri_days_cnt
             if sess.meetings_total <= max(1, eligible_days):
                 sec_day_key = (f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}", gene.day)

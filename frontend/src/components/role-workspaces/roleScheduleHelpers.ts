@@ -13,8 +13,12 @@ import {
   Room,
   Section,
   StudentGroup,
+  formatRange12,
+  getDurationBlockByStartPeriod,
   getEffectiveSlotDisplayForDay,
   getLabBlockByStartPeriod,
+  isExtendedLectureSession,
+  isLabSession,
   minutesToTime24,
   parseTime24ToMinutes
 } from '../../types/institutional';
@@ -51,6 +55,7 @@ export interface NormalizedSessionItem {
   durationMinutes: number;
   durationLabel: string;
   isLab: boolean;
+  isExtendedLecture: boolean;
   isUnscheduled: boolean;
   changeMeta?: ReschedulingComparisonRowDTO;
 }
@@ -67,21 +72,39 @@ export function normalizeRoleSections(params: {
     const course = store.courses.find(c => c.id === sec.courseId);
     const cohort = store.studentGroups.find(g => g.id === sec.studentGroupId);
     const instructor = store.instructors.find(i => i.id === sec.instructorId);
-    const labEngineer = sec.labEngineerId
-      ? store.instructors.find(i => i.id === sec.labEngineerId)
-      : undefined;
+
+    const isExtendedLecture = isExtendedLectureSession({
+      sessionType: sec.assignedSlot?.sessionType || sec.sessionType,
+      componentType: sec.assignedSlot?.componentType || sec.componentType,
+      courseType: course?.courseType
+    });
 
     const isLab =
-      sec.sessionType === 'Lab' ||
-      sec.componentType === 'lab' ||
-      Boolean(sec.spanSlots && sec.spanSlots > 1);
+      !isExtendedLecture &&
+      isLabSession({
+        sessionType: sec.assignedSlot?.sessionType || sec.sessionType,
+        componentType: sec.assignedSlot?.componentType || sec.componentType,
+        courseType: course?.courseType,
+        spanSlots: sec.assignedSlot?.spanSlots || sec.spanSlots,
+        sectionNumber: sec.sectionNumber
+      });
+
+    const labEngineer =
+      isLab && sec.labEngineerId
+        ? store.instructors.find(i => i.id === sec.labEngineerId)
+        : undefined;
 
     const changeMeta =
       changeBySectionId?.get(sec.id) ||
       (sec.parentSectionId ? changeBySectionId?.get(sec.parentSectionId) : undefined);
 
     if (!sec.assignedSlot) {
-      const fallbackDur = isLab
+      const defaultExtDur = computedTiming.extendedLectureSplitAllowed
+        ? computedTiming.extendedLectureSessionDurations[0] || 180
+        : 180;
+      const fallbackDur = isExtendedLecture
+        ? defaultExtDur
+        : isLab
         ? computedTiming.labDurationMinutes || 180
         : computedTiming.periodLengthMinutes || 50;
       return {
@@ -102,6 +125,7 @@ export function normalizeRoleSections(params: {
             ? `${fallbackDur / 60}h`
             : `${fallbackDur}m`,
         isLab,
+        isExtendedLecture,
         isUnscheduled: true,
         changeMeta
       };
@@ -122,13 +146,22 @@ export function normalizeRoleSections(params: {
       matchedSlotMeta?.startMinutes ??
       540;
 
+    const defaultExtDur = computedTiming.extendedLectureSplitAllowed
+      ? computedTiming.extendedLectureSessionDurations[0] || 180
+      : 180;
     const durationMinutes =
       slot.durationMinutes ??
-      (isLab
+      (isExtendedLecture
+        ? defaultExtDur
+        : isLab
         ? labBlock?.durationMinutes || computedTiming.labDurationMinutes || 180
         : effSlot.isOpen
         ? effSlot.durationMinutes
         : computedTiming.periodLengthMinutes || 50);
+
+    const extBlock = isExtendedLecture
+      ? getDurationBlockByStartPeriod(basePeriod, durationMinutes, store.timeStructure, slot.day)
+      : undefined;
 
     const endMinutes =
       slot.endMinutes ??
@@ -137,7 +170,9 @@ export function normalizeRoleSections(params: {
     const startTime24 = slot.startTime24 || minutesToTime24(startMinutes);
     const endTime24 = slot.endTime24 || minutesToTime24(endMinutes);
 
-    const timeWindowLabel = isLab
+    const timeWindowLabel = isExtendedLecture
+      ? (slot.continuousTimeLabel || extBlock?.continuousLabel || formatRange12(startMinutes, endMinutes, true))
+      : isLab
       ? slot.day === 'Fri'
         ? labBlock?.continuousLabel || slot.continuousTimeLabel || `${startTime24} – ${endTime24}`
         : slot.continuousTimeLabel || labBlock?.continuousLabel || `${startTime24} – ${endTime24}`
@@ -166,6 +201,7 @@ export function normalizeRoleSections(params: {
       durationMinutes,
       durationLabel,
       isLab,
+      isExtendedLecture,
       isUnscheduled: false,
       changeMeta
     };

@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import { InstitutionalDataStore } from '../data/store';
+import { isExtendedLectureSession, isLabSession } from '../types/institutional';
 
 export async function exportTimetableToExcel(store: InstitutionalDataStore, filterDeptId?: string) {
   const workbook = new ExcelJS.Workbook();
@@ -132,14 +133,32 @@ export async function exportTimetableToExcel(store: InstitutionalDataStore, filt
           const course = store.courses.find(c => c.id === sec.courseId);
           const room = store.rooms.find(r => r.id === sec.assignedSlot?.roomId);
           const inst = store.instructors.find(i => i.id === sec.instructorId);
+          const isExt = isExtendedLectureSession({
+            sessionType: sec.sessionType || sec.assignedSlot?.sessionType,
+            componentType: sec.assignedSlot?.componentType,
+            courseType: course?.courseType
+          });
+          const isLab = !isExt && isLabSession({
+            sessionType: sec.sessionType || sec.assignedSlot?.sessionType,
+            componentType: sec.assignedSlot?.componentType,
+            courseType: course?.courseType,
+            spanSlots: sec.assignedSlot?.spanSlots,
+            sectionNumber: sec.sectionNumber
+          });
+          const tag = isExt
+            ? `[EXT LEC${sec.assignedSlot?.durationMinutes ? ` • ${sec.assignedSlot.durationMinutes}m` : ''}] `
+            : isLab
+            ? '[LAB] '
+            : '';
 
           rowValues.push({
             isClass: true,
-            code: course?.code || 'CRS',
+            code: `${tag}${course?.code || 'CRS'}`,
             title: course?.title || 'Class',
             room: room?.code || 'TBD',
             prof: inst?.name || 'Faculty',
-            deptCode: course?.code || 'GEN'
+            deptCode: course?.code || 'GEN',
+            timeLabel: sec.assignedSlot?.continuousTimeLabel
           });
         } else {
           const dayClasses = getDayClassesForGroup(group.id, day);
@@ -153,7 +172,7 @@ export async function exportTimetableToExcel(store: InstitutionalDataStore, filt
 
       const periodRow = masterSheet.addRow([
         rowValues[0], 
-        ...rowValues.slice(1).map(v => typeof v === 'string' ? v : (v.isClass ? `${v.code}\n${v.title}\n${v.room} • ${v.prof}` : v.label))
+        ...rowValues.slice(1).map(v => typeof v === 'string' ? v : (v.isClass ? `${v.code}${v.timeLabel ? ` (${v.timeLabel})` : ''}\n${v.title}\n${v.room} • ${v.prof}` : v.label))
       ]);
       periodRow.height = 54;
 
@@ -277,14 +296,32 @@ export async function exportTimetableToExcel(store: InstitutionalDataStore, filt
           const course = store.courses.find(c => c.id === sec.courseId);
           const room = store.rooms.find(r => r.id === sec.assignedSlot?.roomId);
           const inst = store.instructors.find(i => i.id === sec.instructorId);
+          const isExt = isExtendedLectureSession({
+            sessionType: sec.sessionType || sec.assignedSlot?.sessionType,
+            componentType: sec.assignedSlot?.componentType,
+            courseType: course?.courseType
+          });
+          const isLab = !isExt && isLabSession({
+            sessionType: sec.sessionType || sec.assignedSlot?.sessionType,
+            componentType: sec.assignedSlot?.componentType,
+            courseType: course?.courseType,
+            spanSlots: sec.assignedSlot?.spanSlots,
+            sectionNumber: sec.sectionNumber
+          });
+          const tag = isExt
+            ? `[EXT LEC${sec.assignedSlot?.durationMinutes ? ` • ${sec.assignedSlot.durationMinutes}m` : ''}] `
+            : isLab
+            ? '[LAB] '
+            : '';
 
           rowValues.push({
             isClass: true,
-            code: course?.code || 'CRS',
+            code: `${tag}${course?.code || 'CRS'}`,
             title: course?.title || 'Class',
             room: room?.code || 'TBD',
             prof: inst?.name || 'Faculty',
-            deptCode: course?.code || 'GEN'
+            deptCode: course?.code || 'GEN',
+            timeLabel: sec.assignedSlot?.continuousTimeLabel
           });
         } else {
           const dayClasses = getDayClassesForGroup(group.id, day);
@@ -298,7 +335,7 @@ export async function exportTimetableToExcel(store: InstitutionalDataStore, filt
 
       const periodRow = classSheet.addRow([
         rowValues[0], 
-        ...rowValues.slice(1).map(v => typeof v === 'string' ? v : (v.isClass ? `${v.code}\n${v.title}\n${v.room} • ${v.prof}` : v.label))
+        ...rowValues.slice(1).map(v => typeof v === 'string' ? v : (v.isClass ? `${v.code}${v.timeLabel ? ` (${v.timeLabel})` : ''}\n${v.title}\n${v.room} • ${v.prof}` : v.label))
       ]);
       periodRow.height = 56;
 
@@ -360,8 +397,20 @@ export function exportTimetableToCSV(store: InstitutionalDataStore) {
     const prof = `"${(inst?.name || '').replace(/"/g, '""')}"`;
     const cohort = `"${(group?.code || '').replace(/"/g, '""')}"`;
     const day = `"${sec.assignedSlot.day}"`;
-    const time = `"${sec.assignedSlot.timeSlot}"`;
-    const type = `"${course?.requiredRoomType || 'lecture'}"`;
+    const isExt = isExtendedLectureSession({
+      sessionType: sec.sessionType || sec.assignedSlot?.sessionType,
+      componentType: sec.assignedSlot?.componentType,
+      courseType: course?.courseType
+    });
+    const isLab = !isExt && isLabSession({
+      sessionType: sec.sessionType || sec.assignedSlot?.sessionType,
+      componentType: sec.assignedSlot?.componentType,
+      courseType: course?.courseType,
+      spanSlots: sec.assignedSlot?.spanSlots,
+      sectionNumber: sec.sectionNumber
+    });
+    const time = `"${sec.assignedSlot.continuousTimeLabel || sec.assignedSlot.timeSlot}"`;
+    const type = `"${isExt ? 'extended_lecture' : isLab ? 'lab' : course?.requiredRoomType || 'lecture'}"`;
     const credits = course?.creditHours || 3;
 
     csvContent += `${code},${title},${roomCode},${prof},${cohort},${day},${time},${type},${credits}\n`;

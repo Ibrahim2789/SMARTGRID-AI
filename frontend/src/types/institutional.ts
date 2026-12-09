@@ -6,9 +6,9 @@ export type DegreeLevel = 'Undergraduate' | 'Graduate' | 'Postgraduate';
 export type ConstraintKind = 'hard' | 'soft';
 export type ScenarioStatus = 'draft' | 'published' | 'archived';
 export type AuditAction = 'create' | 'update' | 'delete' | 'generate' | 'publish' | 'restore';
-export type CourseType = 'lecture' | 'lab' | 'lecture_lab';
+export type CourseType = 'lecture' | 'lab' | 'lecture_lab' | 'extended_lecture';
 export type LabSessionMode = 'continuous' | 'split_allowed';
-export type SessionComponentType = 'lecture' | 'lab';
+export type SessionComponentType = 'lecture' | 'lab' | 'extended_lecture';
 
 const CANONICAL_DAY_ORDER: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -142,21 +142,60 @@ export interface Course extends BaseEntity {
   description?: string;
 }
 
-export type SessionKind = 'Lecture' | 'Lab';
+export type SessionKind = 'Lecture' | 'Lab' | 'Extended Lecture';
+
+export function isExtendedLectureSession(opts?: {
+  sessionType?: string | null;
+  componentType?: string | null;
+  courseType?: string | null;
+}): boolean {
+  if (!opts) return false;
+  const comp = String(opts.componentType || '').trim().toLowerCase();
+  const sType = String(opts.sessionType || '').trim().toLowerCase();
+  const cType = String(opts.courseType || '').trim().toLowerCase();
+  return (
+    comp === 'extended_lecture' ||
+    cType === 'extended_lecture' ||
+    sType === 'extended lecture' ||
+    sType === 'extended_lecture' ||
+    sType.includes('extended')
+  );
+}
+
+export function isLabSession(opts?: {
+  sessionType?: string | null;
+  componentType?: string | null;
+  courseType?: string | null;
+  spanSlots?: number | null;
+  sectionNumber?: string | null;
+}): boolean {
+  if (!opts || isExtendedLectureSession(opts)) return false;
+  const comp = String(opts.componentType || '').trim().toLowerCase();
+  const sType = String(opts.sessionType || '').trim().toLowerCase();
+  const cType = String(opts.courseType || '').trim().toLowerCase();
+  if (sType === 'lab' || comp === 'lab') return true;
+  if (comp === 'lecture') return false;
+  if (cType === 'lab') return true;
+  if (opts.sectionNumber && opts.sectionNumber.toLowerCase().includes('lab')) return true;
+  return Boolean(opts.spanSlots && opts.spanSlots > 1);
+}
 
 export interface SectionSlotAssignment {
   day: DayOfWeek;
   timeSlot: string; // e.g. '9:00 – 9:50 AM'
   roomId: string;
-  durationMinutes?: number; // 50 for regular Lecture, 180 for 3-hour continuous Lab
-  sessionType?: SessionKind; // 'Lecture' | 'Lab'
-  spanSlots?: number; // 1 for Lecture, 3 for 3-hour continuous Lab
+  durationMinutes?: number; // 50 for regular Lecture, 180 for Lab or continuous Extended Lecture
+  sessionType?: SessionKind; // 'Lecture' | 'Lab' | 'Extended Lecture'
+  componentType?: SessionComponentType; // 'lecture' | 'lab' | 'extended_lecture'
+  spanSlots?: number; // 1 for Lecture, N for multi-slot Lab or Extended Lecture
   continuousTimeLabel?: string; // e.g. '9:00 AM – 12:00 PM' or '2:00 PM – 5:00 PM'
   startTime24?: string; // Exact HH:MM start time (e.g. '09:00')
   endTime24?: string; // Exact HH:MM end time (e.g. '12:00')
   startMinutes?: number; // Minutes from midnight
   endMinutes?: number; // Minutes from midnight
   isSplitLab?: boolean;
+  isExtendedLecture?: boolean;
+  isSplitExtendedLecture?: boolean;
   slotSource?: 'regular' | 'friday_regular' | 'friday_compressed';
 }
 
@@ -173,10 +212,11 @@ export interface Section extends BaseEntity {
   labEngineerId?: string; // Dedicated Lab Engineer assigned to supervise Lab sessions
   studentGroupId: string;
   sharedGroupIds?: string[]; // Additional cohorts attending a shared/elective section
-  sessionType?: SessionKind; // 'Lecture' | 'Lab'
-  componentType?: SessionComponentType; // 'lecture' | 'lab'
+  sessionType?: SessionKind; // 'Lecture' | 'Lab' | 'Extended Lecture'
+  componentType?: SessionComponentType; // 'lecture' | 'lab' | 'extended_lecture'
   isAtomicSession?: boolean; // True when session cannot be arbitrarily split
-  spanSlots?: number; // 1 for Lecture, 3 for Lab
+  spanSlots?: number; // 1 for Lecture, N for Lab / Extended Lecture
+  durationMinutes?: number;
   sessionsPerWeek?: number;
   programId?: string;
   assignedLabId?: string;
@@ -421,6 +461,8 @@ export interface TimeStructure extends BaseEntity {
   fridayAllowedBatches?: string[]; // Optional batch codes/IDs permitted on Friday (empty = all)
   fridayAllowedDepartments?: string[]; // Optional department codes/IDs permitted on Friday (empty = all)
   labSplitAllowed?: boolean; // Default false: labs are continuous 3h blocks unless split allowed
+  extendedLectureSplitAllowed?: boolean; // Default false: 180-min continuous session per CR
+  extendedLectureSessionDurations?: number[]; // When split allowed, exact minute chunks summing to 180 (e.g. [90, 90])
   fridayMode?: FridayMode; // 'standard' | 'jummah_break' | 'morning_only'
   fridayBreakStartTime?: string; // HH:mm default: '13:00' (when Jummah prayer break starts)
   fridayBreakEndTime?: string;   // HH:mm default: '14:30' (when Friday afternoon resumes)
@@ -446,6 +488,8 @@ export const DEFAULT_ACADEMIC_TIMING_CONFIG: Required<
     | 'middayBreakDurationMinutes'
     | 'labDurationMinutes'
     | 'labSplitAllowed'
+    | 'extendedLectureSplitAllowed'
+    | 'extendedLectureSessionDurations'
     | 'fridayEnabled'
     | 'fridayStartTime'
     | 'fridayEndTime'
@@ -475,6 +519,8 @@ export const DEFAULT_ACADEMIC_TIMING_CONFIG: Required<
   middayBreakDurationMinutes: 60,
   labDurationMinutes: 180,
   labSplitAllowed: false,
+  extendedLectureSplitAllowed: false,
+  extendedLectureSessionDurations: [180],
   fridayEnabled: true,
   fridayStartTime: '09:00',
   fridayEndTime: '17:00',
@@ -490,6 +536,51 @@ export const DEFAULT_ACADEMIC_TIMING_CONFIG: Required<
   fridayPeriodLengthMinutes: 45,
   fridayShortBreakMinutes: 5
 };
+
+export function normalizeExtendedLectureDurations(
+  durations?: Array<number | string> | null,
+  splitAllowed = false
+): number[] {
+  if (!splitAllowed) return [180];
+  if (!Array.isArray(durations) || durations.length === 0) return [180];
+  const parsed = durations
+    .map(v => Math.round(Number(v)))
+    .filter(v => Number.isFinite(v) && v > 0);
+  return parsed.length > 0 ? parsed : [180];
+}
+
+export function validateExtendedLectureDurations(
+  durations: Array<number | string> | null | undefined,
+  splitAllowed: boolean
+): { valid: boolean; normalized: number[]; error?: string } {
+  if (!splitAllowed) {
+    return { valid: true, normalized: [180] };
+  }
+  if (!Array.isArray(durations) || durations.length === 0) {
+    return {
+      valid: false,
+      normalized: [180],
+      error: 'Provide at least one Extended Lecture session duration summing to 180 minutes per credit.'
+    };
+  }
+  const parsed = durations.map(v => Math.round(Number(v)));
+  if (parsed.some(v => !Number.isFinite(v) || v < 30 || v > 180)) {
+    return {
+      valid: false,
+      normalized: [180],
+      error: 'Each Extended Lecture session duration must be between 30 and 180 minutes.'
+    };
+  }
+  const total = parsed.reduce((acc, v) => acc + v, 0);
+  if (total !== 180) {
+    return {
+      valid: false,
+      normalized: parsed,
+      error: `Extended Lecture split session durations must total exactly 180 minutes per credit (currently ${total} minutes).`
+    };
+  }
+  return { valid: true, normalized: parsed };
+}
 
 export function isUserAdminRole(role?: string): boolean {
   if (!role) return false;
@@ -591,6 +682,9 @@ export interface ComputedAcademicScheduleConfig {
   labDurationMinutes: number;
   labDurationHoursLabel: string; // e.g. '3h' or '2h' or '150m'
   labSpanSlots: number;
+  extendedLectureSplitAllowed: boolean;
+  extendedLectureSessionDurations: number[];
+  extendedLecturePatternLabel: string;
   fridayAfternoonShiftEnabled: boolean;
   fridayAfternoonStartTime: string;
   fridaySchedule: ComputedFridaySchedule;
@@ -1195,6 +1289,13 @@ export function computeAcademicScheduleConfig(
     ? `Lunch ${middayBreakObj.timeRangeLabel}`
     : 'No Midday Break';
 
+  const extSplitAllowed = Boolean(cfg.extendedLectureSplitAllowed);
+  const extValidation = validateExtendedLectureDurations(cfg.extendedLectureSessionDurations, extSplitAllowed);
+  const extDurations = extSplitAllowed && extValidation.valid ? extValidation.normalized : [180];
+  const extPatternLabel = extSplitAllowed && extDurations.length > 1
+    ? extDurations.map(d => `${d}m`).join(' + ')
+    : '180m Continuous';
+
   return {
     dayStartTime: minutesToTime24(dayStartMins),
     dayEndTime: minutesToTime24(dayEndMins),
@@ -1208,6 +1309,9 @@ export function computeAcademicScheduleConfig(
     labDurationMinutes,
     labDurationHoursLabel: labHoursFormatted,
     labSpanSlots,
+    extendedLectureSplitAllowed: extSplitAllowed,
+    extendedLectureSessionDurations: extDurations,
+    extendedLecturePatternLabel: extPatternLabel,
     fridayAfternoonShiftEnabled: inferredFridayMode !== 'standard',
     fridayAfternoonStartTime:
       inferredFridayMode === 'jummah_break'
@@ -1218,7 +1322,7 @@ export function computeAcademicScheduleConfig(
     periods: slots.map(s => s.period),
     continuousLabBlocks,
     firstAfternoonSlotNumber: firstAfternoonSlot ? firstAfternoonSlot.slotNumber : null,
-    summaryText: `${operatingHoursLabel} · ${periodLengthMinutes}m Lectures (${breakPart}) · ${labHoursFormatted} Continuous Labs · ${lunchPart}`
+    summaryText: `${operatingHoursLabel} · ${periodLengthMinutes}m Lectures (${breakPart}) · ${labHoursFormatted} Continuous Labs · ${extPatternLabel} Ext. Lectures · ${lunchPart}`
   };
 }
 
@@ -1383,11 +1487,115 @@ export function validateAcademicTimingConfig(
     }
   }
 
+  const extValidation = validateExtendedLectureDurations(
+    input.extendedLectureSessionDurations,
+    Boolean(input.extendedLectureSplitAllowed)
+  );
+  if (!extValidation.valid && extValidation.error) {
+    errors.push(extValidation.error);
+  } else if (startMins >= 0 && endMins > startMins) {
+    const computed = computeAcademicScheduleConfig(input);
+    const morningWindow = middayEnabled
+      ? computed.middayBreak.startMinutes - startMins
+      : endMins - startMins;
+    const afternoonWindow = middayEnabled
+      ? endMins - computed.middayBreak.endMinutes
+      : endMins - startMins;
+    const maxUninterruptedWindow = Math.max(morningWindow, afternoonWindow);
+    const maxExtChunk = Math.max(...extValidation.normalized);
+    if (maxExtChunk > maxUninterruptedWindow) {
+      errors.push(
+        `Extended Lecture session duration (${maxExtChunk} mins) exceeds the longest uninterrupted session window (${maxUninterruptedWindow} mins).`
+      );
+    }
+  }
+
   return {
     valid: errors.length === 0,
     errors,
     warnings
   };
+}
+
+export function getContinuousBlocksForDuration(
+  targetDurationMinutes: number,
+  timeStructure?: Partial<TimeStructure> | null,
+  day?: string
+): ContinuousLabBlockMeta[] {
+  const computed = computeAcademicScheduleConfig(timeStructure);
+  const safeDur = Math.max(computed.periodLengthMinutes || 50, Math.round(targetDurationMinutes || 180));
+  if (Math.abs(safeDur - computed.labDurationMinutes) <= 5) {
+    if (day === 'Fri' && computed.fridaySchedule.continuousLabBlocks.length > 0) {
+      return computed.fridaySchedule.continuousLabBlocks;
+    }
+    if (computed.continuousLabBlocks.length > 0) {
+      return computed.continuousLabBlocks;
+    }
+  }
+
+  const isFri = day === 'Fri' && computed.fridaySchedule.mode !== 'standard';
+  const sourceSlots = isFri ? computed.fridaySchedule.slots.filter(s => Boolean(s.basePeriod)) : computed.slots;
+  const blocks: ContinuousLabBlockMeta[] = [];
+
+  (['Morning', 'Afternoon'] as const).forEach(sessionName => {
+    const sessionSlots = sourceSlots.filter(s => s.session === sessionName);
+    if (sessionSlots.length === 0) return;
+    const pLen = isFri
+      ? (sessionName === 'Morning'
+          ? computed.fridaySchedule.morningPeriodLengthMinutes
+          : computed.fridaySchedule.afternoonPeriodLengthMinutes)
+      : computed.periodLengthMinutes;
+    const sBrk = isFri
+      ? (sessionName === 'Morning'
+          ? computed.fridaySchedule.morningShortBreakMinutes
+          : computed.fridaySchedule.afternoonShortBreakMinutes)
+      : computed.shortBreakMinutes;
+    const cycle = Math.max(1, pLen + (computed.shortBreakEnabled ? sBrk : 0));
+    const span = Math.max(1, Math.ceil((safeDur - pLen) / cycle) + 1);
+    const sessionEndLimit = isFri
+      ? (sessionName === 'Morning'
+          ? (computed.fridaySchedule.mode === 'morning_only'
+              ? parseTime24ToMinutes(computed.fridaySchedule.closingTime24, 780)
+              : computed.fridaySchedule.jummahBreak.startMinutes)
+          : parseTime24ToMinutes(timeStructure?.fridayEndTime || computed.dayEndTime, 1020))
+      : (sessionName === 'Morning' && computed.middayBreak.enabled
+          ? computed.middayBreak.startMinutes
+          : parseTime24ToMinutes(computed.dayEndTime, 1020));
+
+    for (let i = 0; i + span <= sessionSlots.length; i++) {
+      const slice = sessionSlots.slice(i, i + span);
+      const first = slice[0];
+      const last = slice[slice.length - 1];
+      const startM = first.startMinutes ?? 540;
+      const lastLecEnd = last.lectureEndMinutes ?? sessionEndLimit;
+      const targetEnd = startM + safeDur;
+      if (lastLecEnd <= sessionEndLimit && targetEnd <= sessionEndLimit + sBrk) {
+        const displayEnd = Math.min(sessionEndLimit, Math.max(lastLecEnd, targetEnd));
+        blocks.push({
+          startPeriod: first.basePeriod || first.period,
+          coveredPeriods: slice.map(s => s.basePeriod || s.period),
+          continuousLabel: formatRange12(startM, displayEnd, true),
+          startTime: formatMinutes12(startM, true),
+          endTime: formatMinutes12(displayEnd, true),
+          session: sessionName,
+          spanSlots: slice.length,
+          durationMinutes: safeDur
+        });
+      }
+    }
+  });
+
+  return blocks;
+}
+
+export function getDurationBlockByStartPeriod(
+  period: string,
+  durationMinutes: number,
+  timeStructure?: Partial<TimeStructure> | null,
+  day?: string
+): ContinuousLabBlockMeta | undefined {
+  const blocks = getContinuousBlocksForDuration(durationMinutes, timeStructure, day);
+  return blocks.find(b => b.startPeriod === period);
 }
 
 export function getLabBlockByStartPeriod(
@@ -1413,17 +1621,24 @@ export function getCoveredPeriodsForAssignment(
   timeSlot: string,
   spanSlots = 1,
   timeStructure?: Partial<TimeStructure> | null,
-  day?: string
+  day?: string,
+  durationMinutes?: number
 ): string[] {
-  if (spanSlots <= 1) return [timeSlot];
+  if (spanSlots <= 1 && (!durationMinutes || durationMinutes <= 60)) return [timeSlot];
+  if (durationMinutes && timeStructure) {
+    const durBlock = getDurationBlockByStartPeriod(timeSlot, durationMinutes, timeStructure, day);
+    if (durBlock) return [...durBlock.coveredPeriods];
+  }
   const labBlock = getLabBlockByStartPeriod(timeSlot, timeStructure, day);
-  if (labBlock) return [...labBlock.coveredPeriods];
+  if (labBlock && (!durationMinutes || Math.abs(durationMinutes - (labBlock.durationMinutes || 180)) <= 15)) {
+    return [...labBlock.coveredPeriods];
+  }
   const activePeriods = timeStructure
     ? computeAcademicScheduleConfig(timeStructure).periods
     : UNIVERSITY_PERIODS;
   const idx = activePeriods.indexOf(timeSlot);
   if (idx === -1) return [timeSlot];
-  return activePeriods.slice(idx, idx + spanSlots);
+  return activePeriods.slice(idx, idx + Math.max(1, spanSlots));
 }
 
 export interface EffectiveDaySlotInfo {
@@ -1517,13 +1732,22 @@ export function isReducedDurationFridaySession(
   const shortDay = String(opts.day || '').trim().slice(0, 3).toLowerCase();
   if (shortDay !== 'fri') return false;
 
+  const isExt = isExtendedLectureSession({
+    sessionType: opts.sessionType,
+    componentType: opts.componentType
+  });
   const isLab =
     opts.isLab ??
-    (String(opts.sessionType || '').toLowerCase() === 'lab' ||
-      String(opts.componentType || '').toLowerCase() === 'lab' ||
-      Boolean(opts.spanSlots && opts.spanSlots > 1));
+    (!isExt &&
+      (String(opts.sessionType || '').toLowerCase() === 'lab' ||
+        String(opts.componentType || '').toLowerCase() === 'lab' ||
+        Boolean(opts.spanSlots && opts.spanSlots > 1)));
 
-  const regularDuration = isLab
+  const regularDuration = isExt
+    ? (computed.extendedLectureSplitAllowed
+        ? Math.min(...computed.extendedLectureSessionDurations)
+        : 180)
+    : isLab
     ? computed.labDurationMinutes || 180
     : computed.periodLengthMinutes || 50;
 
@@ -1667,6 +1891,8 @@ export interface AssignmentOfferingDTO {
   requiredEquipment: string[];
   requiresLecture: boolean;
   requiresLab: boolean;
+  requiresExtendedLecture?: boolean;
+  isExtendedLecture?: boolean;
   instructorId: string | null;
   instructorName: string;
   instructorCode: string;
@@ -1751,6 +1977,7 @@ export interface AssignmentWorkspaceSummaryDTO {
   partialCount: number;
   unassignedCount: number;
   labOfferingsCount: number;
+  extendedLectureOfferingsCount?: number;
   unsyncedOfferingsCount: number;
 }
 
@@ -1765,6 +1992,35 @@ export interface AssignmentWorkspaceResponseDTO {
     departments: Array<{ id: string; code: string; name: string }>;
     cohorts: string[];
     programs: Array<{ id: string; code: string; name: string; departmentId: string }>;
+    academicBatches?: Array<{
+      id: string;
+      batchCode: string;
+      name: string;
+      departmentId: string;
+      programId: string;
+      termId: string;
+      year: number;
+      semester: number;
+    }>;
+    courses?: Array<{
+      id: string;
+      code: string;
+      title: string;
+      departmentId: string;
+      programId: string;
+      assignedBatchId: string;
+      semester?: number | null;
+      courseType: CourseType;
+      creditHours: number;
+      lectureCredits: number;
+      labCredits: number;
+      lectureHours: number;
+      labHours: number;
+      requiresLecture: boolean;
+      requiresLab: boolean;
+      isExtendedLecture: boolean;
+      isElective: boolean;
+    }>;
     sections: Array<{
       id: string;
       code: string;
@@ -1772,7 +2028,10 @@ export interface AssignmentWorkspaceResponseDTO {
       sectionCode: string;
       departmentId: string;
       cohortCode: string;
+      batchCode?: string;
       programId: string;
+      academicBatchId?: string;
+      semester?: number;
       studentCount: number;
     }>;
   };

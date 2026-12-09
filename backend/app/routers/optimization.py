@@ -129,8 +129,10 @@ def _build_timetable_entries(
         sec = sec_by_id.get(raw_sec_id) or sec_by_id.get(canonical_sec_id) or {}
         crs = course_by_id.get(str(sec.get("courseId") or ""), {})
         stype = str(sec.get("sessionType") or crs.get("type") or "Theory")
-        is_lab = stype.lower() == "lab" or str(sec.get("componentType") or "").lower() == "lab"
-        dur = int(assign.get("durationMinutes") or (lab_len if is_lab else period_len))
+        raw_comp = str(sec.get("componentType") or crs.get("courseType") or "").lower()
+        is_ext = "extended" in stype.lower() or raw_comp == "extended_lecture"
+        is_lab = (not is_ext) and (stype.lower() == "lab" or raw_comp == "lab")
+        dur = int(assign.get("durationMinutes") or (180 if is_ext else (lab_len if is_lab else period_len)))
         raw_room = assign.get("roomId")
         course_code = str(sec.get("courseCode") or crs.get("code") or canonical_sec_id or raw_sec_id)
         course_title = str(crs.get("title") or course_code)
@@ -170,7 +172,7 @@ def _build_timetable_entries(
                 valid_classroom_ids=valid_classroom_ids,
                 valid_lab_ids=valid_lab_ids,
             )
-            m_key = persisted_cs_id or f"{course_code}::{sec.get('sectionCode') or 'A'}::{'lab' if is_lab else 'lecture'}"
+            m_key = persisted_cs_id or f"{course_code}::{sec.get('sectionCode') or 'A'}::{'extended_lecture' if is_ext else ('lab' if is_lab else 'lecture')}"
             m_idx = _resolve_meeting_index(raw_sec_id, mt.get("meetingIndex"), used_indices_by_key, m_key)
             rows.append(
                 {
@@ -184,7 +186,7 @@ def _build_timetable_entries(
                     "batch_id": batch_id,
                     "section_code": str(sec.get("sectionCode") or "A"),
                     "instructor_id": inst_id,
-                    "lab_engineer_id": eng_id,
+                    "lab_engineer_id": None if is_ext else eng_id,
                     "classroom_id": c_id,
                     "laboratory_id": l_id,
                     "room_id": resolved_room_id,
@@ -192,8 +194,8 @@ def _build_timetable_entries(
                     "start_time": str(start_t),
                     "end_time": _compute_end_time(str(start_t), m_dur),
                     "duration_minutes": m_dur,
-                    "session_type": stype,
-                    "component_type": "lab" if is_lab else "lecture",
+                    "session_type": "Extended Lecture" if is_ext else stype,
+                    "component_type": "extended_lecture" if is_ext else ("lab" if is_lab else "lecture"),
                     "department_id": dept_id,
                     "slot_source": "regular",
                     "is_locked": False,
@@ -229,7 +231,15 @@ def _build_timetable_entries_from_canonical(
 
         comp_type = str(e.get("componentType") or "lecture").lower()
         sess_type = str(e.get("sessionType") or "Theory")
-        is_lab = comp_type == "lab" or sess_type.lower() == "lab"
+        is_ext = (
+            comp_type == "extended_lecture"
+            or "extended" in sess_type.lower()
+            or bool(e.get("isExtendedLecture"))
+        )
+        is_lab = (not is_ext) and (comp_type == "lab" or sess_type.lower() == "lab")
+        if is_ext:
+            sess_type = "Extended Lecture"
+            comp_type = "extended_lecture"
         c_id, l_id, resolved_room_id = _resolve_typed_room_ids(
             e.get("roomId"),
             is_lab=is_lab,
@@ -268,7 +278,7 @@ def _build_timetable_entries_from_canonical(
                 "batch_id": batch_id,
                 "section_code": str(e.get("sectionCode") or "A"),
                 "instructor_id": inst_id,
-                "lab_engineer_id": eng_id,
+                "lab_engineer_id": None if is_ext else eng_id,
                 "classroom_id": c_id,
                 "laboratory_id": l_id,
                 "room_id": resolved_room_id,
@@ -277,7 +287,7 @@ def _build_timetable_entries_from_canonical(
                 "end_time": str(e.get("endTime") or _compute_end_time(str(e.get("startTime") or "09:00"), int(e.get("durationMinutes") or 50))),
                 "duration_minutes": int(e.get("durationMinutes") or 50),
                 "session_type": sess_type,
-                "component_type": comp_type if comp_type in ("lecture", "lab", "tutorial") else ("lab" if is_lab else "lecture"),
+                "component_type": comp_type if comp_type in ("lecture", "lab", "tutorial", "extended_lecture") else ("lab" if is_lab else "lecture"),
                 "department_id": dept_id,
                 "slot_source": str(e.get("slotSource") or "regular"),
                 "is_locked": bool(e.get("isLocked", False)),
@@ -472,17 +482,19 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
             b_id = str(sec.get("studentGroupId") or sec.get("batchId") or sec.get("batch_id") or "")
             if c_id in valid_course_ids and b_id in valid_batch_ids:
                 s_type_raw = str(sec.get("sessionType") or sec.get("session_type") or "Theory").strip()
-                is_lab = s_type_raw.lower() == "lab" or str(sec.get("componentType") or "").lower() == "lab"
-                sess_type = "Lab" if is_lab else ("Tutorial" if s_type_raw.lower() == "tutorial" else "Theory")
-                comp_type = "lab" if is_lab else ("tutorial" if sess_type == "Tutorial" else "lecture")
+                raw_comp = str(sec.get("componentType") or "").lower()
+                is_ext = "extended" in s_type_raw.lower() or raw_comp == "extended_lecture"
+                is_lab = (not is_ext) and (s_type_raw.lower() == "lab" or raw_comp == "lab")
+                sess_type = "Extended Lecture" if is_ext else ("Lab" if is_lab else ("Tutorial" if s_type_raw.lower() == "tutorial" else "Theory"))
+                comp_type = "extended_lecture" if is_ext else ("lab" if is_lab else ("tutorial" if sess_type == "Tutorial" else "lecture"))
                 raw_req_room = str(sec.get("requiredRoomType") or course_req_room.get(c_id) or ("lab" if is_lab else "lecture")).lower()
-                req_room = "lab" if is_lab else (raw_req_room if raw_req_room in ("lecture", "lab", "seminar") else "lecture")
+                req_room = "lab" if is_lab else ("seminar" if raw_req_room == "seminar" else "lecture")
                 inst_id = sec.get("instructorId") or sec.get("instructor_id")
-                lab_eng_id = sec.get("labEngineerId") or sec.get("lab_engineer_id")
-                assigned_lab_id = sec.get("assignedLabId") or sec.get("assigned_lab_id")
+                lab_eng_id = None if is_ext else (sec.get("labEngineerId") or sec.get("lab_engineer_id"))
+                assigned_lab_id = None if is_ext else (sec.get("assignedLabId") or sec.get("assigned_lab_id"))
                 prog_id = sec.get("programId")
-                dur_min = max(30, min(300, int(sec.get("durationMinutes") or (180 if is_lab else 50))))
-                spw_val = max(1, min(6, int(sec.get("sessionsPerWeek") or 1)))
+                dur_min = max(30, min(300, int(sec.get("durationMinutes") or (180 if (is_lab or is_ext) else 50))))
+                spw_val = max(1, min(12, int(sec.get("sessionsPerWeek") or 1)))
                 exp_stu = max(1, int(sec.get("enrollment") or sec.get("expectedEnrollment") or 45))
                 new_row = {
                     "id": sec_id,
@@ -498,8 +510,8 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
                     "section_code": str(sec.get("sectionCode") or sec.get("sectionNumber") or "A"),
                     "session_type": sess_type,
                     "component_type": comp_type,
-                    "is_atomic_session": bool(sec.get("isAtomicSession", True)),
-                    "span_slots": max(1, int(sec.get("spanSlots") or (3 if is_lab else 1))),
+                    "is_atomic_session": bool(sec.get("isAtomicSession", False if is_ext else is_lab)),
+                    "span_slots": max(1, int(sec.get("spanSlots") or (round(dur_min / 60) if (is_lab or is_ext) else 1))),
                     "sessions_per_week": spw_val,
                     "duration_minutes": dur_min,
                     "expected_students": exp_stu,

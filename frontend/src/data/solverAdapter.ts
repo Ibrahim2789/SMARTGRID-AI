@@ -1,12 +1,18 @@
 import { ClassItem } from '../components/ClassDetailsModal';
 import { InstitutionalDataStore } from './store';
 import {
+  SessionComponentType,
+  SessionKind,
   UNIVERSITY_PERIODS,
   computeAcademicScheduleConfig,
-  getLabBlockByStartPeriod,
+  formatRange12,
+  getDurationBlockByStartPeriod,
   getEffectiveSlotDisplayForDay,
-  orderWorkingDaysFridayRightmost,
+  getLabBlockByStartPeriod,
+  isExtendedLectureSession,
+  isLabSession,
   minutesToTime24,
+  orderWorkingDaysFridayRightmost,
   parseTime24ToMinutes
 } from '../types/institutional';
 
@@ -125,14 +131,23 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
       .filter((g): g is NonNullable<typeof g> => Boolean(g));
     const dept = store.departments.find(d => d.id === course?.departmentId);
 
-    const isLab =
-      sec.sessionType === 'Lab' ||
-      (sec.spanSlots && sec.spanSlots > 1) ||
-      sec.assignedSlot.sessionType === 'Lab' ||
-      (sec.assignedSlot.spanSlots && sec.assignedSlot.spanSlots > 1) ||
-      sec.componentType === 'lab' ||
-      sec.sectionNumber.toLowerCase().includes('lab');
+    const isExtendedLecture = isExtendedLectureSession({
+      sessionType: sec.assignedSlot.sessionType || sec.sessionType,
+      componentType: sec.assignedSlot.componentType || sec.componentType,
+      courseType: course?.courseType
+    });
 
+    const isLab =
+      !isExtendedLecture &&
+      isLabSession({
+        sessionType: sec.assignedSlot.sessionType || sec.sessionType,
+        componentType: sec.assignedSlot.componentType || sec.componentType,
+        courseType: course?.courseType,
+        spanSlots: sec.assignedSlot.spanSlots || sec.spanSlots,
+        sectionNumber: sec.sectionNumber
+      });
+
+    // Extended Lectures NEVER require or bind a Lab Engineer
     const resolvedLabEngId = isLab
       ? sec.labEngineerId || course?.assignedLabEngineerId || ''
       : '';
@@ -150,18 +165,42 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
         ? `${group?.code || 'Cohort'} + ${sharedGroups.map(g => g.code).join(', ')}`
         : group?.code || 'All-STEM';
 
-    const labBlockMeta = isLab ? getLabBlockByStartPeriod(timeSlot, store.timeStructure, day) : undefined;
     const effectiveDaySlot = getEffectiveSlotDisplayForDay(day, timeSlot, computedTiming);
     const baseSlotMeta = computedTiming.slots.find(s => s.period === timeSlot);
 
-    const spanSlots = isLab
-      ? (sec.assignedSlot.spanSlots || labBlockMeta?.spanSlots || computedTiming.labSpanSlots || 3)
-      : 1;
-    const sessionType: 'Lecture' | 'Lab' = isLab ? 'Lab' : 'Lecture';
-
-    const resolvedDurationMinutes = isLab
+    const labBlockMeta = isLab ? getLabBlockByStartPeriod(timeSlot, store.timeStructure, day) : undefined;
+    const defaultExtDuration = computedTiming.extendedLectureSplitAllowed
+      ? computedTiming.extendedLectureSessionDurations[0] || 180
+      : 180;
+    const resolvedDurationMinutes = isExtendedLecture
+      ? (sec.assignedSlot.durationMinutes || defaultExtDuration)
+      : isLab
       ? (sec.assignedSlot.durationMinutes || labBlockMeta?.durationMinutes || computedTiming.labDurationMinutes || 180)
       : (sec.assignedSlot.durationMinutes || (effectiveDaySlot.isOpen ? effectiveDaySlot.durationMinutes : computedTiming.periodLengthMinutes || 50));
+
+    const extBlockMeta = isExtendedLecture
+      ? getDurationBlockByStartPeriod(timeSlot, resolvedDurationMinutes, store.timeStructure, day)
+      : undefined;
+
+    const spanSlots = isExtendedLecture
+      ? (sec.assignedSlot.spanSlots ||
+          sec.spanSlots ||
+          extBlockMeta?.spanSlots ||
+          Math.max(1, Math.ceil((resolvedDurationMinutes - (computedTiming.periodLengthMinutes || 50)) / Math.max(1, (computedTiming.periodLengthMinutes || 50) + (computedTiming.shortBreakEnabled ? computedTiming.shortBreakMinutes : 0))) + 1))
+      : isLab
+      ? (sec.assignedSlot.spanSlots || labBlockMeta?.spanSlots || computedTiming.labSpanSlots || 3)
+      : 1;
+
+    const sessionType: SessionKind = isExtendedLecture
+      ? 'Extended Lecture'
+      : isLab
+      ? 'Lab'
+      : 'Lecture';
+    const componentType: SessionComponentType = isExtendedLecture
+      ? 'extended_lecture'
+      : isLab
+      ? 'lab'
+      : 'lecture';
 
     const startMinutes =
       sec.assignedSlot.startMinutes ??
@@ -176,15 +215,19 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
     const startTime24 = sec.assignedSlot.startTime24 || minutesToTime24(startMinutes);
     const endTime24 = sec.assignedSlot.endTime24 || minutesToTime24(endMinutes);
 
-    const continuousTimeLabel = isLab
+    const continuousTimeLabel = isExtendedLecture
+      ? (sec.assignedSlot.continuousTimeLabel ||
+          extBlockMeta?.continuousLabel ||
+          formatRange12(startMinutes, endMinutes, true))
+      : isLab
       ? (sec.assignedSlot.continuousTimeLabel ||
           (day === 'Fri' ? labBlockMeta?.continuousLabel : undefined) ||
           labBlockMeta?.continuousLabel ||
           computedTiming.continuousLabBlocks[0]?.continuousLabel ||
-          `${startTime24} – ${endTime24}`)
+          formatRange12(startMinutes, endMinutes, true))
       : undefined;
 
-    const effectiveDisplayTime = isLab
+    const effectiveDisplayTime = isLab || (isExtendedLecture && (spanSlots > 1 || resolvedDurationMinutes > 60))
       ? continuousTimeLabel || timeSlot
       : effectiveDaySlot.isOpen && effectiveDaySlot.isFridaySpecial
       ? effectiveDaySlot.period
@@ -284,12 +327,16 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
       endTime24,
       startMinutes,
       endMinutes,
-      isSplitLab: sec.assignedSlot.isSplitLab,
+      isSplitLab: isLab ? sec.assignedSlot.isSplitLab : false,
+      isExtendedLecture,
+      isSplitExtendedLecture:
+        Boolean(sec.assignedSlot.isSplitExtendedLecture) ||
+        (isExtendedLecture && resolvedDurationMinutes < 180),
       slotSource: sec.assignedSlot.slotSource,
       day,
-      type: isLab ? 'Lab' : 'Lecture',
+      type: sessionType,
       sessionType,
-      componentType: isLab ? 'lab' : 'lecture',
+      componentType,
       spanSlots,
       durationMinutes: resolvedDurationMinutes,
       continuousTimeLabel,

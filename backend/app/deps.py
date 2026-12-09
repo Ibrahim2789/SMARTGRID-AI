@@ -2460,6 +2460,32 @@ def load_university_optimization_inputs(
         ),
         "labDurationMinutes": int(ts_override.get("labDurationMinutes") or inst_row.get("lab_duration_minutes") or 180),
         "labSplitAllowed": bool(ts_override.get("labSplitAllowed", inst_row.get("lab_split_allowed", False))),
+        "extendedLectureSplitAllowed": bool(
+            ts_override["extendedLectureSplitAllowed"]
+            if "extendedLectureSplitAllowed" in ts_override
+            else (
+                inst_row.get("extended_lecture_split_allowed")
+                if inst_row.get("extended_lecture_split_allowed") is not None
+                else (
+                    (get_institution_meta(client, university_id).get("timeStructure") or {}).get("extendedLectureSplitAllowed", False)
+                    if university_id
+                    else False
+                )
+            )
+        ),
+        "extendedLectureSessionDurations": (
+            ts_override["extendedLectureSessionDurations"]
+            if "extendedLectureSessionDurations" in ts_override
+            else (
+                inst_row.get("extended_lecture_session_durations")
+                if inst_row.get("extended_lecture_session_durations") is not None
+                else (
+                    (get_institution_meta(client, university_id).get("timeStructure") or {}).get("extendedLectureSessionDurations", [180])
+                    if university_id
+                    else [180]
+                )
+            )
+        ),
         "fridayEnabled": bool(
             ts_override["fridayEnabled"]
             if "fridayEnabled" in ts_override
@@ -2584,7 +2610,13 @@ def load_university_optimization_inputs(
         lab_cr = int(c.get("lab_credit_hours") if c.get("lab_credit_hours") is not None else (round(lab_hrs / 3) if lab_hrs > 0 else 0))
 
         raw_ct = str(c.get("course_type") or "").strip().lower()
-        if raw_ct in ("lecture", "lab", "lecture_lab"):
+        if raw_ct in ("extended_lecture", "extended lecture", "extended", "ext_lecture"):
+            course_type = "extended_lecture"
+            lec_cr = max(1, lec_cr or int(c.get("credit_hours") or 1))
+            lab_cr = 0
+            lec_hrs = max(3, lec_hrs or (lec_cr * 3))
+            lab_hrs = 0
+        elif raw_ct in ("lecture", "lab", "lecture_lab"):
             course_type = raw_ct
         elif lec_cr > 0 and lab_cr > 0:
             course_type = "lecture_lab"
@@ -2594,9 +2626,10 @@ def load_university_optimization_inputs(
             course_type = "lecture"
 
         is_pure_lab = course_type == "lab"
-        legacy_ctype = "Lab" if is_pure_lab else "Theory"
+        is_ext_course = course_type == "extended_lecture"
+        legacy_ctype = "Lab" if is_pure_lab else ("Extended Lecture" if is_ext_course else "Theory")
         assigned_inst_id = c.get("assigned_instructor_id") or ""
-        assigned_lab_eng_id = c.get("assigned_lab_engineer_id") or ""
+        assigned_lab_eng_id = "" if is_ext_course else (c.get("assigned_lab_engineer_id") or "")
         if assigned_inst_id:
             referenced_instructor_ids.add(str(assigned_inst_id))
         if assigned_lab_eng_id:
@@ -2610,8 +2643,8 @@ def load_university_optimization_inputs(
                 "credits": int(c.get("credit_hours") or max(1, lec_cr + lab_cr)),
                 "lectureCredits": lec_cr,
                 "labCredits": lab_cr,
-                "lectureHours": lec_hrs or lec_cr,
-                "labHours": lab_hrs or (lab_cr * 3),
+                "lectureHours": (lec_cr * 3) if is_ext_course else (lec_hrs or lec_cr),
+                "labHours": 0 if is_ext_course else (lab_hrs or (lab_cr * 3)),
                 "assignedInstructorId": assigned_inst_id,
                 "assignedLabEngineerId": assigned_lab_eng_id,
                 "labSessionMode": c.get("lab_session_mode") or "continuous",
@@ -2625,12 +2658,26 @@ def load_university_optimization_inputs(
         for s in c_sessions:
             raw_s_type = str(s.get("session_type") or legacy_ctype)
             raw_comp_type = str(s.get("component_type") or "").lower()
-            s_is_lab = raw_s_type.lower() == "lab" or raw_comp_type == "lab"
+            s_is_ext = (
+                raw_comp_type == "extended_lecture"
+                or "extended" in raw_s_type.lower()
+                or is_ext_course
+            )
+            s_is_lab = (not s_is_ext) and (raw_s_type.lower() == "lab" or raw_comp_type == "lab")
             raw_spw = s.get("sessions_per_week")
             raw_dur = s.get("duration_minutes")
             req_room_type = s.get("required_room_type")
 
-            if is_pure_lab and lec_cr == 0 and lab_cr > 0 and not s_is_lab:
+            if s_is_ext:
+                raw_s_type = "Extended Lecture"
+                raw_comp_type = "extended_lecture"
+                if str(req_room_type or "").lower() == "lab" or not req_room_type:
+                    req_room_type = "lecture"
+                if raw_dur is None:
+                    raw_dur = 180
+                if raw_spw is None:
+                    raw_spw = max(1, lec_cr)
+            elif is_pure_lab and lec_cr == 0 and lab_cr > 0 and not s_is_lab:
                 s_is_lab = True
                 raw_s_type = "Lab"
                 raw_comp_type = "lab"
@@ -2642,14 +2689,14 @@ def load_university_optimization_inputs(
                 if raw_dur is None:
                     raw_dur = period_len_cfg
 
-            comp_key = "lab" if s_is_lab else "lecture"
+            comp_key = "extended_lecture" if s_is_ext else ("lab" if s_is_lab else "lecture")
             s_batch_id = str(s.get("batch_id") or default_batch_id)
             s_sec_code = str(s.get("section_code") or "A")
             base_sec = normalize_base_section_code(s_sec_code)
             covered_pairs.add((s_batch_id, base_sec, comp_key))
 
-            eff_inst_id = s.get("instructor_id") or assigned_inst_id or ""
-            eff_eng_id = s.get("lab_engineer_id") or assigned_lab_eng_id or ""
+            eff_inst_id = s.get("instructor_id") or ("" if s_is_lab else assigned_inst_id) or ""
+            eff_eng_id = "" if s_is_ext else (s.get("lab_engineer_id") or assigned_lab_eng_id or "")
             if eff_inst_id:
                 referenced_instructor_ids.add(str(eff_inst_id))
             if eff_eng_id:
@@ -2677,7 +2724,7 @@ def load_university_optimization_inputs(
                     "programId": s.get("program_id") or "",
                     "instructorId": eff_inst_id,
                     "labEngineerId": eff_eng_id,
-                    "assignedLabId": s.get("assigned_lab_id") or None,
+                    "assignedLabId": None if s_is_ext else (s.get("assigned_lab_id") or None),
                 },
             )
             default_sections.append(
@@ -2689,7 +2736,7 @@ def load_university_optimization_inputs(
                     "programId": s.get("program_id") or "",
                     "instructorId": eff_inst_id,
                     "labEngineerId": eff_eng_id,
-                    "assignedLabId": s.get("assigned_lab_id") or None,
+                    "assignedLabId": None if s_is_ext else (s.get("assigned_lab_id") or None),
                     "assignmentStatus": s.get("assignment_status") or "unassigned",
                     "studentGroupId": s_batch_id,
                     "sharedGroupIds": s.get("shared_group_ids") if isinstance(s.get("shared_group_ids"), list) else [],
@@ -2699,6 +2746,7 @@ def load_university_optimization_inputs(
                     "requiredRoomType": req_room_type or ("lab" if s_is_lab else "lecture"),
                     "sessionsPerWeek": raw_spw,
                     "durationMinutes": raw_dur,
+                    "isAtomicSession": bool(s.get("is_atomic_session", False if s_is_ext else s_is_lab)),
                     "enrollment": int(s.get("expected_students") or 60),
                     "isLocked": is_locked_row,
                     "pinnedSlot": pinned_slot,
@@ -2711,7 +2759,28 @@ def load_university_optimization_inputs(
                 for (b_id, base_sec), meta in existing_batch_secs.items():
                     b_obj = batch_by_id.get(b_id, {})
                     b_size = int(meta.get("enrollment") or b_obj.get("student_count") or 60)
-                    if lec_cr > 0 and (b_id, base_sec, "lecture") not in covered_pairs:
+                    if is_ext_course and (b_id, base_sec, "extended_lecture") not in covered_pairs:
+                        covered_pairs.add((b_id, base_sec, "extended_lecture"))
+                        default_sections.append(
+                            {
+                                "id": f"sec-{c['id']}-{b_id}-{base_sec}-ext",
+                                "courseId": c["id"],
+                                "courseCode": c["code"],
+                                "termId": meta.get("termId") or "",
+                                "programId": meta.get("programId") or "",
+                                "instructorId": meta.get("instructorId") or assigned_inst_id or "",
+                                "studentGroupId": b_id,
+                                "sectionCode": base_sec,
+                                "sessionType": "Extended Lecture",
+                                "componentType": "extended_lecture",
+                                "requiredRoomType": "lecture",
+                                "sessionsPerWeek": max(1, lec_cr),
+                                "durationMinutes": 180,
+                                "isAtomicSession": False,
+                                "enrollment": b_size,
+                            }
+                        )
+                    elif (not is_ext_course) and lec_cr > 0 and (b_id, base_sec, "lecture") not in covered_pairs:
                         covered_pairs.add((b_id, base_sec, "lecture"))
                         default_sections.append(
                             {
@@ -2730,7 +2799,7 @@ def load_university_optimization_inputs(
                                 "enrollment": b_size,
                             }
                         )
-                    if lab_cr > 0 and (b_id, base_sec, "lab") not in covered_pairs:
+                    if (not is_ext_course) and lab_cr > 0 and (b_id, base_sec, "lab") not in covered_pairs:
                         covered_pairs.add((b_id, base_sec, "lab"))
                         default_sections.append(
                             {
@@ -2757,7 +2826,28 @@ def load_university_optimization_inputs(
                     b_id = b_obj["id"]
                     b_sec = normalize_base_section_code(str(b_obj.get("section") or "A"))
                     b_size = int(b_obj.get("student_count") or 60)
-                    if lec_cr > 0 and (b_id, b_sec, "lecture") not in covered_pairs:
+                    if is_ext_course and (b_id, b_sec, "extended_lecture") not in covered_pairs:
+                        covered_pairs.add((b_id, b_sec, "extended_lecture"))
+                        default_sections.append(
+                            {
+                                "id": f"sec-{c['id']}-{b_id}-ext",
+                                "courseId": c["id"],
+                                "courseCode": c["code"],
+                                "termId": b_obj.get("term_id") or scope.get("primaryTermId") or "",
+                                "programId": b_obj.get("program_id") or "",
+                                "instructorId": assigned_inst_id or "",
+                                "studentGroupId": b_id,
+                                "sectionCode": b_sec,
+                                "sessionType": "Extended Lecture",
+                                "componentType": "extended_lecture",
+                                "requiredRoomType": "lecture",
+                                "sessionsPerWeek": max(1, lec_cr),
+                                "durationMinutes": 180,
+                                "isAtomicSession": False,
+                                "enrollment": b_size,
+                            }
+                        )
+                    elif (not is_ext_course) and lec_cr > 0 and (b_id, b_sec, "lecture") not in covered_pairs:
                         covered_pairs.add((b_id, b_sec, "lecture"))
                         default_sections.append(
                             {
@@ -2776,7 +2866,7 @@ def load_university_optimization_inputs(
                                 "enrollment": b_size,
                             }
                         )
-                    if lab_cr > 0 and (b_id, b_sec, "lab") not in covered_pairs:
+                    if (not is_ext_course) and lab_cr > 0 and (b_id, b_sec, "lab") not in covered_pairs:
                         covered_pairs.add((b_id, b_sec, "lab"))
                         default_sections.append(
                             {

@@ -187,7 +187,7 @@ def run_tabu_search_reschedule(
             room_busy[(g_rm, g_day)].append((s.session_id, st_m, en_m))
             for gk in s.student_group_keys:
                 group_busy[(gk, g_day)].append((s.session_id, st_m, en_m))
-            if not s.is_lab and s.duration_minutes < 95:
+            if not s.is_lab and (s.duration_minutes < 95 or getattr(s, "is_extended_lecture", False)):
                 sec_day_used[(f"{s.batch_id}::{s.course_id}::{normalize_base_section_code(s.section_code)}", g_day)].add(s.session_id)
 
         best_neighbor: Optional[TimetableChromosome] = None
@@ -208,7 +208,7 @@ def run_tabu_search_reschedule(
 
             eligible_days = [d for d in days if not (enforce_friday_policy and d == "Fri" and not sess.friday_eligible)]
             sec_key = f"{sess.batch_id}::{sess.course_id}::{normalize_base_section_code(sess.section_code)}"
-            enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, len(eligible_days))
+            enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and (sess.duration_minutes < 95 or getattr(sess, "is_extended_lecture", False)) and sess.meetings_total <= max(1, len(eligible_days))
 
             candidate_assignments: List[Tuple[str, str, str]] = []
             # 1) Same day & same time, alternate compatible room

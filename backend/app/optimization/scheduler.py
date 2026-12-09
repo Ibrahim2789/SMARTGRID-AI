@@ -71,6 +71,8 @@ def convert_chromosome_to_canonical_entries(
                 "meetingsTotal": sess.meetings_total,
                 "isLab": sess.is_lab,
                 "isSplitLab": sess.is_split_lab,
+                "isExtendedLecture": sess.is_extended_lecture,
+                "isSplitExtendedLecture": sess.is_split_extended_lecture,
                 "batchId": sess.batch_id,
                 "batchCode": sess.batch_code,
                 "departmentId": sess.department_id,

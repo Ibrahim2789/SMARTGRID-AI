@@ -1,13 +1,36 @@
 import type {
   Course,
+  CourseType,
   Department,
   Instructor,
   Room,
   RoomType,
   Section,
+  SessionKind,
   StaffRole,
   StudentGroup
 } from '../types/institutional';
+
+function normalizeCsvCourseType(raw?: string): CourseType | undefined {
+  const norm = (raw || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (!norm) return undefined;
+  if (norm === 'extended_lecture' || norm === 'extendedlecture' || norm === 'extended') {
+    return 'extended_lecture';
+  }
+  if (norm === 'lab' || norm === 'laboratory') return 'lab';
+  if (norm === 'lecture_lab' || norm === 'lecture+lab' || norm === 'both') return 'lecture_lab';
+  if (norm === 'lecture' || norm === 'theory') return 'lecture';
+  return undefined;
+}
+
+function normalizeCsvSessionKind(raw?: string): SessionKind {
+  const norm = (raw || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (norm === 'extended_lecture' || norm === 'extendedlecture' || norm === 'extended') {
+    return 'Extended Lecture';
+  }
+  if (norm === 'lab' || norm === 'laboratory') return 'Lab';
+  return 'Lecture';
+}
 
 export type ImportCategory =
   | 'all'
@@ -306,7 +329,7 @@ export const CATEGORY_SCHEMAS: Record<ImportCategory, CategorySchemaDef> = {
       { key: 'batchCode', label: 'Batch (e.g. 2K25)', group: 'Offerings', required: false, type: 'string', sample: '2K25', synonyms: ['batch_code', 'batch', 'intake', 'batch_year', 'cohort_year'] },
       { key: 'section', label: 'Section (e.g. A)', group: 'Offerings', required: false, type: 'string', sample: 'A', synonyms: ['section', 'section_code', 'section_letter', 'sec'] },
       { key: 'studentCount', label: 'Expected Students', group: 'Offerings', required: false, type: 'int', sample: '48', synonyms: ['student_count', 'expected_students', 'cohort_size', 'size', 'enrollment'] },
-      { key: 'courseType', label: 'Course Type (lecture/lab/lecture_lab)', group: 'Courses', required: false, type: 'enum', sample: 'lecture_lab', synonyms: ['course_type', 'type', 'category', 'mode'] },
+      { key: 'courseType', label: 'Course Type (lecture/lab/lecture_lab/extended_lecture)', group: 'Courses', required: false, type: 'enum', sample: 'lecture_lab', synonyms: ['course_type', 'type', 'category', 'mode'] },
       { key: 'creditHours', label: 'Total Credit Hours', group: 'Courses', required: false, type: 'int', sample: '4', synonyms: ['credit_hours', 'credits', 'credit', 'cr_hrs', 'units'] },
       { key: 'lectureCredits', label: 'Lecture Credits', group: 'Courses', required: false, type: 'int', sample: '3', synonyms: ['lecture_credits', 'theory_credits', 'lec_credits', 'lec_cr', 'lecture_credit_hours'] },
       { key: 'labCredits', label: 'Lab Credits', group: 'Courses', required: false, type: 'int', sample: '1', synonyms: ['lab_credits', 'practical_credits', 'lab_cr', 'lab_credit_hours'] },
@@ -393,7 +416,7 @@ export const CATEGORY_SCHEMAS: Record<ImportCategory, CategorySchemaDef> = {
       { key: 'labEngineerEmail', label: 'Lab Engineer Email (Optional)', group: 'Course Assignments', required: false, type: 'email', sample: 'bilal.tariq@university.edu', synonyms: ['lab_engineer_email', 'engineer_email'] },
       { key: 'instructor', label: 'Instructor (name or optional email)', group: 'Course Assignments', required: false, type: 'fk', sample: 'Dr. Sarah Chen', synonyms: ['instructor', 'teacher', 'faculty'] },
       { key: 'labEngineer', label: 'Lab Engineer (name or optional email)', group: 'Course Assignments', required: false, type: 'fk', sample: 'Engr. Bilal Tariq', synonyms: ['lab_engineer', 'assigned_lab_engineer', 'engineer'] },
-      { key: 'sessionType', label: 'Session Type (Theory/Lab/Tutorial)', group: 'Course Assignments', required: false, type: 'enum', sample: 'Theory', synonyms: ['session_type', 'type', 'component_type'] },
+      { key: 'sessionType', label: 'Session Type (Theory/Lab/Extended Lecture/Tutorial)', group: 'Course Assignments', required: false, type: 'enum', sample: 'Theory', synonyms: ['session_type', 'type', 'component_type'] },
       { key: 'sessionsPerWeek', label: 'Sessions Per Week (1-6)', group: 'Course Assignments', required: false, type: 'int', sample: '3', synonyms: ['sessions_per_week', 'weekly_sessions', 'frequency'] },
       { key: 'durationMinutes', label: 'Duration Minutes (30-300)', group: 'Course Assignments', required: false, type: 'int', sample: '50', synonyms: ['duration_minutes', 'duration', 'minutes'] },
       { key: 'expectedStudents', label: 'Expected Students', group: 'Course Assignments', required: false, type: 'int', sample: '45', synonyms: ['expected_students', 'enrollment', 'student_count', 'size'] },
@@ -446,7 +469,7 @@ export const CATEGORY_SCHEMAS: Record<ImportCategory, CategorySchemaDef> = {
       { key: 'courseTitle', label: 'Course Title', group: 'Courses', required: false, type: 'string', sample: 'Programming Fundamentals', synonyms: ['course_title', 'course_name', 'subject', 'subject_name'] },
       { key: 'programCode', label: 'Program / Field', group: 'Courses', required: false, type: 'string', sample: 'BSCS', synonyms: ['program_code', 'prog_code', 'degree_code', 'program', 'program_field', 'field', 'degree_program', 'program_name'] },
       { key: 'academicTerm', label: 'Academic Term', group: 'Courses', required: false, type: 'string', sample: 'Fall 2026', synonyms: ['academic_term', 'term', 'term_code', 'term_name', 'session_term'] },
-      { key: 'courseType', label: 'Course Type (lecture/lab/lecture_lab)', group: 'Courses', required: false, type: 'enum', sample: 'lecture_lab', synonyms: ['course_type', 'course_mode'] },
+      { key: 'courseType', label: 'Course Type (lecture/lab/lecture_lab/extended_lecture)', group: 'Courses', required: false, type: 'enum', sample: 'lecture_lab', synonyms: ['course_type', 'course_mode'] },
       { key: 'creditHours', label: 'Total Credit Hours', group: 'Courses', required: false, type: 'int', sample: '4', synonyms: ['credit_hours', 'credits', 'credit', 'cr_hrs', 'units'] },
       { key: 'lectureCredits', label: 'Lecture Credits', group: 'Courses', required: false, type: 'int', sample: '3', synonyms: ['lecture_credits', 'theory_credits', 'lec_credits', 'lec_cr', 'lecture_credit_hours'] },
       { key: 'labCredits', label: 'Lab Credits', group: 'Courses', required: false, type: 'int', sample: '1', synonyms: ['lab_credits', 'practical_credits', 'lab_cr', 'lab_credit_hours'] },
@@ -472,7 +495,7 @@ export const CATEGORY_SCHEMAS: Record<ImportCategory, CategorySchemaDef> = {
       { key: 'homeRoom', label: 'Home Room Code', group: 'Batches & Sections', required: false, type: 'fk', sample: 'HALL-101', synonyms: ['home_room', 'default_room', 'assigned_room'] },
 
       // Course Assignments & Enrollments
-      { key: 'sessionType', label: 'Session Type (Theory/Lab/Tutorial)', group: 'Assignments & Enrollments', required: false, type: 'enum', sample: 'Theory', synonyms: ['session_type', 'component_type'] },
+      { key: 'sessionType', label: 'Session Type (Theory/Lab/Extended Lecture/Tutorial)', group: 'Assignments & Enrollments', required: false, type: 'enum', sample: 'Theory', synonyms: ['session_type', 'component_type'] },
       { key: 'sessionsPerWeek', label: 'Sessions Per Week (1-6)', group: 'Assignments & Enrollments', required: false, type: 'int', sample: '3', synonyms: ['sessions_per_week', 'weekly_sessions', 'frequency'] },
       { key: 'durationMinutes', label: 'Session Duration Minutes (30-300)', group: 'Assignments & Enrollments', required: false, type: 'int', sample: '50', synonyms: ['duration_minutes', 'duration', 'minutes'] },
       { key: 'expectedStudents', label: 'Expected Students', group: 'Assignments & Enrollments', required: false, type: 'int', sample: '45', synonyms: ['expected_students', 'enrollment'] },
@@ -1260,8 +1283,12 @@ export function validateImportPreviewLocal(params: {
       if (!title) addErr('title', 'missing_required', 'Course title is required.', 'Enter the full course title.');
       if (deptRaw && !hasDept(deptRaw)) addErr('departmentCode', 'invalid_fk', `Department "${deptRaw}" does not exist.`, 'Create or import the department first.');
 
-      if (ctypeRaw && !['lecture', 'theory', 'lab', 'lecture_lab', 'lecture+lab', 'both'].includes(ctypeRaw)) {
-        addErr('courseType', 'invalid_type', `Invalid course type "${ctypeRaw}".`, 'Use lecture, lab, or lecture_lab.');
+      const parsedCourseType = ctypeRaw ? normalizeCsvCourseType(ctypeRaw) : undefined;
+      if (ctypeRaw && !parsedCourseType) {
+        addErr('courseType', 'invalid_type', `Invalid course type "${ctypeRaw}".`, 'Use lecture, lab, lecture_lab, or extended_lecture.');
+      }
+      if (parsedCourseType === 'extended_lecture' && (mappedData.labEngineerName || mappedData.labEngineerEmail || mappedData.assignedLabEngineer)) {
+        addWarn('labEngineerName', 'Extended Lecture courses use Faculty Instructors in classrooms; Lab Engineer is not required and will be ignored.');
       }
       if (mappedData.labSessionMode && !['continuous', 'split_allowed'].includes(mappedData.labSessionMode.toLowerCase())) {
         addErr('labSessionMode', 'invalid_type', `Invalid lab session mode "${mappedData.labSessionMode}".`, 'Use continuous or split_allowed.');
@@ -1453,8 +1480,9 @@ export function validateImportPreviewLocal(params: {
         addWarn('instructor', 'No instructor or lab engineer specified; offering will remain unassigned until staff is assigned.');
       }
 
-      if (sessType && !['theory', 'lecture', 'lab', 'tutorial'].includes(sessType.toLowerCase())) {
-        addErr('sessionType', 'invalid_type', `Invalid session type "${sessType}".`, 'Use Theory, Lab, or Tutorial.');
+      const sessNorm = sessType.trim().toLowerCase().replace(/[\s-]+/g, '_');
+      if (sessType && !['theory', 'lecture', 'lab', 'laboratory', 'tutorial', 'extended_lecture', 'extendedlecture', 'extended'].includes(sessNorm)) {
+        addErr('sessionType', 'invalid_type', `Invalid session type "${sessType}".`, 'Use Theory, Lab, Extended Lecture, or Tutorial.');
       }
       if (mappedData.sessionsPerWeek) {
         try {
@@ -1479,7 +1507,7 @@ export function validateImportPreviewLocal(params: {
       }
 
       if (courseCode && batchCode) {
-        const normType = sessType.toLowerCase() === 'lab' ? 'lab' : 'lecture';
+        const normType = normalizeCsvSessionKind(sessType).toLowerCase();
         const secKey = `${courseCode}::${batchCode}::${sectionCode}::${normType}`;
         const dupKey = `assign:${secKey}`;
         if (inFileKeys.has(dupKey)) {
@@ -1616,6 +1644,15 @@ export function validateImportPreviewLocal(params: {
           addErr('expectedStudents', 'invalid_type', (e as Error).message, 'Enter integer 1–1000.');
         }
       }
+      if (mappedData.courseType && !normalizeCsvCourseType(mappedData.courseType)) {
+        addErr('courseType', 'invalid_type', `Invalid course type "${mappedData.courseType}".`, 'Use lecture, lab, lecture_lab, or extended_lecture.');
+      }
+      if (mappedData.sessionType) {
+        const sNorm = mappedData.sessionType.trim().toLowerCase().replace(/[\s-]+/g, '_');
+        if (!['theory', 'lecture', 'lab', 'laboratory', 'tutorial', 'extended_lecture', 'extendedlecture', 'extended'].includes(sNorm)) {
+          addErr('sessionType', 'invalid_type', `Invalid session type "${mappedData.sessionType}".`, 'Use Theory, Lab, Extended Lecture, or Tutorial.');
+        }
+      }
     }
 
     let status: ValidatedRowStatus = 'ready';
@@ -1721,20 +1758,20 @@ export function buildStorePayloadFromValidatedRows(report: ValidationReport): {
   departments: Array<{ code: string; name: string; school?: string; subDepartments?: string[] }>;
   rooms: Array<{ code: string; name?: string; capacity: number; type: RoomType; buildingName?: string; equipment?: string[]; isAvailable?: boolean; assignedLabEngineerKey?: string }>;
   laboratories: Array<{ code: string; name: string; capacity: number; buildingName?: string; labCategory?: string; departmentKey?: string; assignedLabEngineerKey?: string; equipment?: string[]; isAvailable?: boolean }>;
-  courses: Array<{ code: string; title: string; creditHours?: number; lectureCredits?: number; labCredits?: number; isElective?: boolean; electivePoolName?: string; departmentKey?: string; subDepartment?: string; assignedInstructorKey?: string; assignedLabEngineerKey?: string; requiredRoomType?: RoomType; labSessionMode?: 'continuous' | 'split_allowed' }>;
+  courses: Array<{ code: string; title: string; courseType?: CourseType; creditHours?: number; lectureCredits?: number; labCredits?: number; isElective?: boolean; electivePoolName?: string; departmentKey?: string; subDepartment?: string; assignedInstructorKey?: string; assignedLabEngineerKey?: string; requiredRoomType?: RoomType; labSessionMode?: 'continuous' | 'split_allowed' }>;
   instructors: Array<{ name: string; email: string; title?: string; staffRole?: StaffRole; subDepartment?: string; qualifiedCourseCodes?: string[]; maxWeeklyHours?: number; departmentKey?: string }>;
   cohorts: Array<{ code: string; name?: string; batchCode?: string; section?: string; size?: number; year?: number; semester?: number; homeRoom?: string; departmentKey?: string }>;
   enrollments: Array<{ courseCode: string; batchCode: string; section?: string }>;
-  courseAssignments: Array<{ courseCode: string; batchCode: string; sectionCode?: string; instructorKey: string; labEngineerKey?: string; sessionType?: 'Lecture' | 'Lab'; sessionsPerWeek?: number; expectedStudents?: number }>;
+  courseAssignments: Array<{ courseCode: string; batchCode: string; sectionCode?: string; instructorKey: string; labEngineerKey?: string; sessionType?: SessionKind; sessionsPerWeek?: number; expectedStudents?: number }>;
 } {
   const departments: Array<{ code: string; name: string; school?: string; subDepartments?: string[] }> = [];
   const rooms: Array<{ code: string; name?: string; capacity: number; type: RoomType; buildingName?: string; equipment?: string[]; isAvailable?: boolean; assignedLabEngineerKey?: string }> = [];
   const laboratories: Array<{ code: string; name: string; capacity: number; buildingName?: string; labCategory?: string; departmentKey?: string; assignedLabEngineerKey?: string; equipment?: string[]; isAvailable?: boolean }> = [];
-  const courses: Array<{ code: string; title: string; creditHours?: number; lectureCredits?: number; labCredits?: number; isElective?: boolean; electivePoolName?: string; departmentKey?: string; subDepartment?: string; assignedInstructorKey?: string; assignedLabEngineerKey?: string; requiredRoomType?: RoomType; labSessionMode?: 'continuous' | 'split_allowed' }> = [];
+  const courses: Array<{ code: string; title: string; courseType?: CourseType; creditHours?: number; lectureCredits?: number; labCredits?: number; isElective?: boolean; electivePoolName?: string; departmentKey?: string; subDepartment?: string; assignedInstructorKey?: string; assignedLabEngineerKey?: string; requiredRoomType?: RoomType; labSessionMode?: 'continuous' | 'split_allowed' }> = [];
   const instructors: Array<{ name: string; email: string; title?: string; staffRole?: StaffRole; subDepartment?: string; qualifiedCourseCodes?: string[]; maxWeeklyHours?: number; departmentKey?: string }> = [];
   const cohorts: Array<{ code: string; name?: string; batchCode?: string; section?: string; size?: number; year?: number; semester?: number; homeRoom?: string; departmentKey?: string }> = [];
   const enrollments: Array<{ courseCode: string; batchCode: string; section?: string }> = [];
-  const courseAssignments: Array<{ courseCode: string; batchCode: string; sectionCode?: string; instructorKey: string; labEngineerKey?: string; sessionType?: 'Lecture' | 'Lab'; sessionsPerWeek?: number; expectedStudents?: number }> = [];
+  const courseAssignments: Array<{ courseCode: string; batchCode: string; sectionCode?: string; instructorKey: string; labEngineerKey?: string; sessionType?: SessionKind; sessionsPerWeek?: number; expectedStudents?: number }> = [];
 
   report.rows
     .filter(r => r.action === 'create' || r.action === 'update')
@@ -1785,6 +1822,7 @@ export function buildStorePayloadFromValidatedRows(report: ValidationReport): {
           departmentKey: m.departmentCode || undefined
         });
       } else if (report.category === 'courses') {
+        const parsedCourseType = normalizeCsvCourseType(m.courseType);
         const lecCr = m.lectureCredits ? Number(m.lectureCredits) : undefined;
         const labCr = m.labCredits ? Number(m.labCredits) : undefined;
         const isElec = m.isElective
@@ -1795,6 +1833,7 @@ export function buildStorePayloadFromValidatedRows(report: ValidationReport): {
         courses.push({
           code: (m.code || '').toUpperCase(),
           title: m.title || '',
+          courseType: parsedCourseType,
           creditHours: m.creditHours ? Number(m.creditHours) : undefined,
           lectureCredits: lecCr,
           labCredits: labCr,
@@ -1802,9 +1841,12 @@ export function buildStorePayloadFromValidatedRows(report: ValidationReport): {
           electivePoolName: m.electivePoolName || undefined,
           departmentKey: m.departmentCode || undefined,
           subDepartment: m.subDepartment || undefined,
-          assignedInstructorKey: m.assignedInstructor || undefined,
-          assignedLabEngineerKey: m.assignedLabEngineer || undefined,
-          requiredRoomType: m.courseType?.toLowerCase() === 'lab' ? 'lab' : 'lecture',
+          assignedInstructorKey: m.assignedInstructor || m.instructorName || m.instructorEmail || undefined,
+          assignedLabEngineerKey:
+            parsedCourseType === 'extended_lecture'
+              ? undefined
+              : m.assignedLabEngineer || m.labEngineerName || m.labEngineerEmail || undefined,
+          requiredRoomType: parsedCourseType === 'lab' ? 'lab' : 'lecture',
           labSessionMode: m.labSessionMode?.toLowerCase() === 'split_allowed' ? 'split_allowed' : 'continuous'
         });
       } else if (report.category === 'cohorts') {
@@ -1826,14 +1868,17 @@ export function buildStorePayloadFromValidatedRows(report: ValidationReport): {
           section: (m.section || 'A').toUpperCase()
         });
       } else if (report.category === 'course_assignments') {
-        const isLab = (m.sessionType || '').toLowerCase() === 'lab';
+        const resolvedSession = normalizeCsvSessionKind(m.sessionType);
         courseAssignments.push({
           courseCode: (m.courseCode || '').toUpperCase(),
           batchCode: (m.batchCode || '').toUpperCase(),
           sectionCode: (m.sectionCode || 'A').toUpperCase(),
-          instructorKey: m.instructor || '',
-          labEngineerKey: m.labEngineer || undefined,
-          sessionType: isLab ? 'Lab' : 'Lecture',
+          instructorKey: m.instructorName || m.instructor || m.instructorEmail || '',
+          labEngineerKey:
+            resolvedSession === 'Extended Lecture'
+              ? undefined
+              : m.labEngineerName || m.labEngineer || m.labEngineerEmail || undefined,
+          sessionType: resolvedSession,
           sessionsPerWeek: m.sessionsPerWeek ? Number(m.sessionsPerWeek) : undefined,
           expectedStudents: m.expectedStudents ? Number(m.expectedStudents) : undefined
         });
@@ -1874,6 +1919,7 @@ export function buildStorePayloadFromValidatedRows(report: ValidationReport): {
           });
         }
         if (m.courseCode) {
+          const parsedCourseType = normalizeCsvCourseType(m.courseType);
           const isElec = m.isElective
             ? ['true', 'yes', '1', 'y'].includes(m.isElective.toLowerCase())
             : m.isCompulsory
@@ -1882,6 +1928,7 @@ export function buildStorePayloadFromValidatedRows(report: ValidationReport): {
           courses.push({
             code: m.courseCode.toUpperCase(),
             title: m.courseTitle || m.courseCode,
+            courseType: parsedCourseType,
             creditHours: m.creditHours ? Number(m.creditHours) : undefined,
             lectureCredits: m.lectureCredits ? Number(m.lectureCredits) : undefined,
             labCredits: m.labCredits ? Number(m.labCredits) : undefined,
@@ -1890,8 +1937,11 @@ export function buildStorePayloadFromValidatedRows(report: ValidationReport): {
             departmentKey: m.deptCode || undefined,
             subDepartment: m.courseSubDepartment || undefined,
             assignedInstructorKey: m.assignedInstructor || m.instructorName || m.instructorEmail || undefined,
-            assignedLabEngineerKey: m.assignedLabEngineer || m.labEngineerName || m.labEngineerEmail || undefined,
-            requiredRoomType: m.courseType?.toLowerCase() === 'lab' ? 'lab' : 'lecture',
+            assignedLabEngineerKey:
+              parsedCourseType === 'extended_lecture'
+                ? undefined
+                : m.assignedLabEngineer || m.labEngineerName || m.labEngineerEmail || undefined,
+            requiredRoomType: parsedCourseType === 'lab' ? 'lab' : 'lecture',
             labSessionMode: m.labSessionMode?.toLowerCase() === 'split_allowed' ? 'split_allowed' : 'continuous'
           });
         }
@@ -1926,14 +1976,22 @@ export function buildStorePayloadFromValidatedRows(report: ValidationReport): {
           });
           const assignInst = m.assignedInstructor || m.instructorName || m.instructorEmail;
           const assignEng = m.assignedLabEngineer || m.labEngineerName || m.labEngineerEmail;
-          if (assignInst || assignEng || m.sessionType || m.sessionsPerWeek) {
+          const parsedCourseType = normalizeCsvCourseType(m.courseType);
+          const resolvedSession: SessionKind = m.sessionType
+            ? normalizeCsvSessionKind(m.sessionType)
+            : parsedCourseType === 'extended_lecture'
+            ? 'Extended Lecture'
+            : parsedCourseType === 'lab'
+            ? 'Lab'
+            : 'Lecture';
+          if (assignInst || assignEng || m.sessionType || m.sessionsPerWeek || parsedCourseType === 'extended_lecture') {
             courseAssignments.push({
               courseCode: m.courseCode.toUpperCase(),
               batchCode: resolvedCohort,
               sectionCode: secRaw || 'A',
               instructorKey: assignInst || '',
-              labEngineerKey: assignEng || undefined,
-              sessionType: (m.sessionType || '').toLowerCase() === 'lab' ? 'Lab' : 'Lecture',
+              labEngineerKey: resolvedSession === 'Extended Lecture' ? undefined : assignEng || undefined,
+              sessionType: resolvedSession,
               sessionsPerWeek: m.sessionsPerWeek ? Number(m.sessionsPerWeek) : undefined,
               expectedStudents: m.expectedStudents ? Number(m.expectedStudents) : undefined
             });

@@ -126,7 +126,7 @@ def _student_slot_heuristic_score(
     sec_key = f"{session.batch_id}::{session.course_id}::{session.base_section_code}"
     same_course_count = course_day_used.get((sec_key, day), 0)
     if same_course_count > 0:
-        if not session.is_lab and session.duration_minutes < 95 and session.meetings_total <= max(1, eligible_days_count):
+        if not session.is_lab and (session.duration_minutes < 95 or getattr(session, "is_extended_lecture", False)) and session.meetings_total <= max(1, eligible_days_count):
             score += 180.0 * same_course_count
         else:
             score += 38.0 * same_course_count
@@ -503,7 +503,7 @@ def dsatur_construct_schedule(
         eligible_days_list = eligible_days_true if (sess.friday_eligible or not enforce_friday_policy) else eligible_days_false
         eligible_days_count = len(eligible_days_list)
         sec_key_cur = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
-        enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, eligible_days_count)
+        enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and (sess.duration_minutes < 95 or getattr(sess, "is_extended_lecture", False)) and sess.meetings_total <= max(1, eligible_days_count)
         best_choice: Optional[Tuple[float, str, int, str, int, int, List[int]]] = None
         fast_mode = deadline is not None and time.perf_counter() >= deadline
 

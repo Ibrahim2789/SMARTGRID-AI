@@ -113,8 +113,10 @@ export const PersonalSchedulePanel: React.FC<PersonalSchedulePanelProps> = ({
               <span className="font-mono-tabular text-[12px] font-bold text-[#062b42]">
                 {item.course?.code || item.section.courseId}
               </span>
-              <Badge tone={item.isLab ? 'violet' : 'cyan'}>
-                {item.isLab ? (
+              <Badge tone={item.isExtendedLecture ? 'navy' : item.isLab ? 'violet' : 'cyan'}>
+                {item.isExtendedLecture ? (
+                  <span>Extended Lecture · {item.durationLabel}</span>
+                ) : item.isLab ? (
                   <span className="inline-flex items-center gap-1">
                     <FlaskConical className="w-3 h-3" />
                     <span>Continuous Lab · {item.durationLabel}</span>
@@ -225,7 +227,11 @@ export const PersonalSchedulePanel: React.FC<PersonalSchedulePanelProps> = ({
             <div className="space-y-1 min-w-0">
               <div className="flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-[0.07em] font-semibold text-[#c9fcff]">
                 <span>{nextUpcoming.statusText}</span>
-                {nextUpcoming.item.isLab && (
+                {nextUpcoming.item.isExtendedLecture ? (
+                  <span className="px-2 py-0.5 rounded-full bg-[#ff4a22] text-[#f9f0e5] text-[10px]">
+                    {nextUpcoming.item.durationLabel} Extended Lecture
+                  </span>
+                ) : nextUpcoming.item.isLab && (
                   <span className="px-2 py-0.5 rounded-full bg-[#5300ff] text-[#f9f0e5] text-[10px]">
                     {nextUpcoming.item.durationLabel} Lab
                   </span>

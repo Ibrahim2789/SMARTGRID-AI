@@ -1550,10 +1550,17 @@ def list_courses(request: Request) -> Dict[str, Any]:
         lec_cr = int(r.get("lecture_credit_hours") if r.get("lecture_credit_hours") is not None else lec_hrs)
         lab_cr = int(r.get("lab_credit_hours") if r.get("lab_credit_hours") is not None else (round(lab_hrs / 3) if lab_hrs > 0 else 0))
         ct = str(r.get("course_type") or "").lower()
-        if ct not in ("lecture", "lab", "lecture_lab"):
+        if ct in ("extended_lecture", "extended lecture", "extended", "ext_lecture"):
+            ct = "extended_lecture"
+            lec_cr = max(1, lec_cr or int(r.get("credit_hours") or 1))
+            lab_cr = 0
+        elif ct not in ("lecture", "lab", "lecture_lab"):
             ct = "lecture_lab" if (lec_cr > 0 and lab_cr > 0) else ("lab" if lab_cr > 0 else "lecture")
-        is_lab = ct == "lab"
-        ctype = sess.get("session_type") or ("Lab" if is_lab else "Theory")
+        is_ext = ct == "extended_lecture"
+        is_lab = (not is_ext) and (ct == "lab")
+        ctype = sess.get("session_type") or ("Extended Lecture" if is_ext else ("Lab" if is_lab else "Theory"))
+        raw_room_t = str(r.get("required_room_type") or sess.get("required_room_type") or ("lab" if is_lab else "lecture")).lower()
+        eff_room_t = ("seminar" if raw_room_t == "seminar" else "lecture") if is_ext else raw_room_t
         enriched.append(
             {
                 **r,
@@ -1561,15 +1568,15 @@ def list_courses(request: Request) -> Dict[str, Any]:
                 "department_code": dept_code_by_id.get(r.get("department_id") or "", "BSCS"),
                 "batch_id": r.get("assigned_batch_id") or sess.get("batch_id"),
                 "instructor_id": r.get("assigned_instructor_id") or sess.get("instructor_id"),
-                "lab_engineer_id": r.get("assigned_lab_engineer_id") or sess.get("lab_engineer_id"),
+                "lab_engineer_id": None if is_ext else (r.get("assigned_lab_engineer_id") or sess.get("lab_engineer_id")),
                 "course_type": ct,
                 "lecture_credit_hours": lec_cr,
                 "lab_credit_hours": lab_cr,
                 "lab_session_mode": r.get("lab_session_mode") or "continuous",
                 "type": ctype,
-                "hours_per_week": lec_cr + (lab_cr * 3),
+                "hours_per_week": (lec_cr * 3) if is_ext else (lec_cr + (lab_cr * 3)),
                 "student_count": sess.get("expected_students") or 60,
-                "required_room_type": r.get("required_room_type") or sess.get("required_room_type") or ("lab" if is_lab else "lecture"),
+                "required_room_type": eff_room_t,
                 "required_equipment": r.get("required_equipment") or [],
                 "is_elective": bool(r.get("is_elective", not r.get("is_compulsory", True))),
                 "elective_pool_name": r.get("elective_pool_name") or "",
@@ -1593,7 +1600,9 @@ async def create_course(request: Request) -> Dict[str, Any]:
     lab_engineer_id = str(body.get("assignedLabEngineerId") or body.get("labEngineerId") or "").strip() or None
 
     raw_ct = str(body.get("courseType") or body.get("type") or "lecture").strip().lower()
-    if raw_ct in ("theory", "lecture"):
+    if raw_ct in ("extended_lecture", "extended lecture", "extended", "ext_lecture"):
+        course_type = "extended_lecture"
+    elif raw_ct in ("theory", "lecture"):
         course_type = "lecture"
     elif raw_ct == "lab":
         course_type = "lab"
@@ -1602,7 +1611,11 @@ async def create_course(request: Request) -> Dict[str, Any]:
     else:
         course_type = "lecture"
 
-    if "lectureCredits" in body or "labCredits" in body:
+    if course_type == "extended_lecture":
+        lec_cr = max(1, int(body.get("lectureCredits") or body.get("creditHours") or 1))
+        lab_cr = 0
+        lab_engineer_id = None
+    elif "lectureCredits" in body or "labCredits" in body:
         lec_cr = max(0, int(body.get("lectureCredits") or 0))
         lab_cr = max(0, int(body.get("labCredits") or 0))
     else:
@@ -1615,19 +1628,24 @@ async def create_course(request: Request) -> Dict[str, Any]:
         else:
             lec_cr, lab_cr = cr, 0
 
-    if lec_cr > 0 and lab_cr > 0:
+    if course_type == "extended_lecture":
+        course_type = "extended_lecture"
+    elif lec_cr > 0 and lab_cr > 0:
         course_type = "lecture_lab"
     elif lab_cr > 0 and lec_cr == 0:
         course_type = "lab"
     else:
         course_type = "lecture"
 
-    lec_hours = int(body.get("lectureHours") or lec_cr)
-    lab_hours = int(body.get("labHours") or (lab_cr * 3))
+    lec_hours = int(body.get("lectureHours") or (lec_cr * 3 if course_type == "extended_lecture" else lec_cr))
+    lab_hours = 0 if course_type == "extended_lecture" else int(body.get("labHours") or (lab_cr * 3))
     total_credits = max(1, lec_cr + lab_cr)
     student_count = int(body.get("studentCount") or 60)
     raw_room_type = str(body.get("requiredRoomType") or ("lab" if course_type == "lab" else "lecture")).strip().lower()
-    req_room_type = "lab" if "lab" in raw_room_type else ("seminar" if "seminar" in raw_room_type else "lecture")
+    if course_type == "extended_lecture":
+        req_room_type = "seminar" if "seminar" in raw_room_type else "lecture"
+    else:
+        req_room_type = "lab" if "lab" in raw_room_type else ("seminar" if "seminar" in raw_room_type else "lecture")
     req_eq = body.get("requiredEquipment") or []
     lab_mode = str(body.get("labSessionMode") or "continuous")
     is_elective = bool(body.get("isElective", False))
@@ -1717,47 +1735,73 @@ async def create_course(request: Request) -> Dict[str, Any]:
             if batch_exists:
                 eff_students = max(1, int(body.get("studentCount") or batch_exists.get("student_count") or student_count))
                 sessions_to_save: List[Dict[str, Any]] = []
-                if lec_cr > 0:
+                if course_type == "extended_lecture":
                     sessions_to_save.append(
                         {
-                            "id": f"sec-{actual_course_id}-a-lec",
+                            "id": f"sec-{actual_course_id}-a-ext",
                             "institution_id": uni_id,
                             "course_id": actual_course_id,
                             "instructor_id": instructor_id,
+                            "lab_engineer_id": None,
                             "batch_id": batch_id,
                             "section_code": str(body.get("sectionCode") or "A"),
-                            "session_type": "Theory",
-                            "component_type": "lecture",
-                            "sessions_per_week": max(1, min(6, lec_cr)),
-                            "duration_minutes": 50,
-                            "expected_students": eff_students,
-                            "required_room_type": "seminar" if req_room_type == "seminar" else "lecture",
-                            "required_equipment": req_eq,
-                            "created_at": current_iso,
-                        }
-                    )
-                if lab_cr > 0:
-                    sessions_to_save.append(
-                        {
-                            "id": f"sec-{actual_course_id}-a-lab",
-                            "institution_id": uni_id,
-                            "course_id": actual_course_id,
-                            "instructor_id": None,
-                            "lab_engineer_id": lab_engineer_id or None,
-                            "batch_id": batch_id,
-                            "section_code": str(body.get("sectionCode") or "A"),
-                            "session_type": "Lab",
-                            "component_type": "lab",
-                            "sessions_per_week": max(1, min(6, lab_cr)),
+                            "session_type": "Extended Lecture",
+                            "component_type": "extended_lecture",
+                            "sessions_per_week": max(1, min(12, lec_cr)),
                             "duration_minutes": 180,
                             "expected_students": eff_students,
-                            "required_room_type": "lab",
-                            "is_atomic_session": True,
+                            "required_room_type": "seminar" if req_room_type == "seminar" else "lecture",
+                            "is_atomic_session": False,
                             "span_slots": 3,
                             "required_equipment": req_eq,
                             "created_at": current_iso,
                         }
                     )
+                else:
+                    if lec_cr > 0:
+                        sessions_to_save.append(
+                            {
+                                "id": f"sec-{actual_course_id}-a-lec",
+                                "institution_id": uni_id,
+                                "course_id": actual_course_id,
+                                "instructor_id": instructor_id,
+                                "lab_engineer_id": None,
+                                "batch_id": batch_id,
+                                "section_code": str(body.get("sectionCode") or "A"),
+                                "session_type": "Theory",
+                                "component_type": "lecture",
+                                "sessions_per_week": max(1, min(6, lec_cr)),
+                                "duration_minutes": 50,
+                                "expected_students": eff_students,
+                                "required_room_type": "seminar" if req_room_type == "seminar" else "lecture",
+                                "is_atomic_session": False,
+                                "span_slots": 1,
+                                "required_equipment": req_eq,
+                                "created_at": current_iso,
+                            }
+                        )
+                    if lab_cr > 0:
+                        sessions_to_save.append(
+                            {
+                                "id": f"sec-{actual_course_id}-a-lab",
+                                "institution_id": uni_id,
+                                "course_id": actual_course_id,
+                                "instructor_id": None,
+                                "lab_engineer_id": lab_engineer_id or None,
+                                "batch_id": batch_id,
+                                "section_code": str(body.get("sectionCode") or "A"),
+                                "session_type": "Lab",
+                                "component_type": "lab",
+                                "sessions_per_week": max(1, min(6, lab_cr)),
+                                "duration_minutes": 180,
+                                "expected_students": eff_students,
+                                "required_room_type": "lab",
+                                "is_atomic_session": True,
+                                "span_slots": 3,
+                                "required_equipment": req_eq,
+                                "created_at": current_iso,
+                            }
+                        )
                 if sessions_to_save:
                     client.insert("course_sessions", sessions_to_save, upsert=True, on_conflict="id")
 
@@ -1789,22 +1833,32 @@ async def update_course(courseId: str, request: Request) -> Dict[str, Any]:
             patch["program_id"] = body["programId"] or None
         if "subDepartment" in body:
             patch["sub_department"] = str(body["subDepartment"] or "") or None
+        eff_ct = str(body.get("courseType") or existing.get("course_type") or "lecture").strip().lower()
         if "courseType" in body:
-            patch["course_type"] = str(body["courseType"])
+            patch["course_type"] = eff_ct
         if "creditHours" in body:
             patch["credit_hours"] = max(1, int(body["creditHours"]))
         if "lectureCredits" in body:
-            patch["lecture_credit_hours"] = max(0, int(body["lectureCredits"]))
-            patch["lecture_hours_per_week"] = max(0, int(body.get("lectureHours", body["lectureCredits"])))
+            lec_cr_val = max(0, int(body["lectureCredits"]))
+            patch["lecture_credit_hours"] = lec_cr_val
+            patch["lecture_hours_per_week"] = max(
+                0,
+                int(body.get("lectureHours", lec_cr_val * 3 if eff_ct == "extended_lecture" else lec_cr_val)),
+            )
         if "labCredits" in body:
-            patch["lab_credit_hours"] = max(0, int(body["labCredits"]))
-            patch["lab_hours_per_week"] = max(0, int(body.get("labHours", int(body["labCredits"]) * 3)))
+            patch["lab_credit_hours"] = 0 if eff_ct == "extended_lecture" else max(0, int(body["labCredits"]))
+            patch["lab_hours_per_week"] = 0 if eff_ct == "extended_lecture" else max(0, int(body.get("labHours", int(body["labCredits"]) * 3)))
         if "requiredRoomType" in body:
-            patch["required_room_type"] = str(body["requiredRoomType"])
+            rt_val = str(body["requiredRoomType"]).strip().lower()
+            patch["required_room_type"] = ("seminar" if rt_val == "seminar" else "lecture") if eff_ct == "extended_lecture" else rt_val
+        elif eff_ct == "extended_lecture" and str(existing.get("required_room_type") or "").lower() == "lab":
+            patch["required_room_type"] = "lecture"
         if "assignedInstructorId" in body:
             patch["assigned_instructor_id"] = body["assignedInstructorId"] or None
         if "assignedLabEngineerId" in body:
-            patch["assigned_lab_engineer_id"] = body["assignedLabEngineerId"] or None
+            patch["assigned_lab_engineer_id"] = None if eff_ct == "extended_lecture" else (body["assignedLabEngineerId"] or None)
+        elif eff_ct == "extended_lecture":
+            patch["assigned_lab_engineer_id"] = None
         if "assignedBatchId" in body:
             patch["assigned_batch_id"] = body["assignedBatchId"] or None
         if "semester" in body:
@@ -2408,9 +2462,11 @@ async def create_section(request: Request) -> Dict[str, Any]:
 
     sec_id = str(body.get("id") or f"sec-{uuid.uuid4().hex[:8]}")
     raw_type = str(body.get("sessionType") or "Lecture").strip()
-    is_lab = raw_type.lower() == "lab" or str(body.get("componentType") or "").lower() == "lab"
-    sess_type = "Lab" if is_lab else ("Tutorial" if raw_type.lower() == "tutorial" else "Theory")
-    comp_type = "lab" if is_lab else ("tutorial" if sess_type == "Tutorial" else "lecture")
+    raw_comp = str(body.get("componentType") or "").strip().lower()
+    is_ext = "extended" in raw_type.lower() or raw_comp == "extended_lecture"
+    is_lab = (not is_ext) and (raw_type.lower() == "lab" or raw_comp == "lab")
+    sess_type = "Extended Lecture" if is_ext else ("Lab" if is_lab else ("Tutorial" if raw_type.lower() == "tutorial" else "Theory"))
+    comp_type = "extended_lecture" if is_ext else ("lab" if is_lab else ("tutorial" if sess_type == "Tutorial" else "lecture"))
 
     client = require_supabase_client()
     try:
@@ -2423,6 +2479,8 @@ async def create_section(request: Request) -> Dict[str, Any]:
             assert_department_access(auth_user, resolve_batch_department_id(batch_row, depts_chk, progs_chk), "course sections")
         sems = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id")
         clean_term_id = sanitize_term_id(body.get("termId"), {s["id"] for s in sems if s.get("id")})
+        dur_mins = max(30, min(300, int(body.get("durationMinutes") or (180 if (is_lab or is_ext) else 50))))
+        spw_cnt = max(1, min(12, int(body.get("sessionsPerWeek") or (1 if (is_lab or is_ext) else 3))))
         inserted = client.insert(
             "course_sessions",
             {
@@ -2432,20 +2490,20 @@ async def create_section(request: Request) -> Dict[str, Any]:
                 "program_id": body.get("programId") or None,
                 "course_id": course_id,
                 "instructor_id": body.get("instructorId") or None,
-                "lab_engineer_id": body.get("labEngineerId") or None,
-                "assigned_lab_id": body.get("assignedLabId") or None,
+                "lab_engineer_id": None if is_ext else (body.get("labEngineerId") or None),
+                "assigned_lab_id": None if is_ext else (body.get("assignedLabId") or None),
                 "batch_id": batch_id,
                 "section_code": str(body.get("sectionNumber") or body.get("sectionCode") or "A"),
                 "session_type": sess_type,
                 "component_type": comp_type,
                 "lab_split_allowed": bool(body.get("labSplitAllowed", False)),
-                "sessions_per_week": max(1, min(6, int(body.get("sessionsPerWeek") or (1 if is_lab else 3)))),
-                "duration_minutes": max(30, min(300, int(body.get("durationMinutes") or (180 if is_lab else 50)))),
+                "sessions_per_week": spw_cnt,
+                "duration_minutes": dur_mins,
                 "expected_students": max(1, int(body.get("expectedEnrollment") or body.get("expectedStudents") or 50)),
-                "required_room_type": "lab" if is_lab else "lecture",
+                "required_room_type": "lab" if is_lab else ("seminar" if str(body.get("requiredRoomType") or "").lower() == "seminar" else "lecture"),
                 "shared_group_ids": body.get("sharedGroupIds") if isinstance(body.get("sharedGroupIds"), list) else [],
-                "is_atomic_session": bool(body.get("isAtomicSession", is_lab)),
-                "span_slots": max(1, int(body.get("spanSlots") or (3 if is_lab else 1))),
+                "is_atomic_session": bool(body.get("isAtomicSession", False if is_ext else is_lab)),
+                "span_slots": max(1, int(body.get("spanSlots") or (round(dur_mins / 60) if (is_lab or is_ext) else 1))),
                 "assigned_slot_json": body.get("assignedSlot") or None,
                 "is_locked": bool(body.get("isLocked", False)),
                 "created_at": now_iso(),
@@ -2626,20 +2684,25 @@ async def auto_generate_sections(request: Request) -> Dict[str, Any]:
             )
             if not target_batches:
                 continue
+            ct_norm = str(c.get("course_type") or "").strip().lower()
+            is_ext_c = ct_norm in ("extended_lecture", "extended lecture", "extended", "ext_lecture")
             lec_cr = int(c.get("lecture_credit_hours") or 0)
-            lab_cr = int(c.get("lab_credit_hours") or 0)
-            if lec_cr == 0 and lab_cr == 0:
+            lab_cr = 0 if is_ext_c else int(c.get("lab_credit_hours") or 0)
+            if is_ext_c:
+                lec_cr = max(1, lec_cr or int(c.get("credit_hours") or 1))
+            elif lec_cr == 0 and lab_cr == 0:
                 lec_cr = max(1, int(c.get("credit_hours") or 3))
 
             explicit_inst = c.get("assigned_instructor_id") or None
-            explicit_eng = c.get("assigned_lab_engineer_id") or None
+            explicit_eng = None if is_ext_c else (c.get("assigned_lab_engineer_id") or None)
 
             for batch_obj in target_batches:
                 target_batch_id = batch_obj["id"]
                 exp_students = max(1, int(batch_obj.get("student_count") or 45))
                 sec_code = str(batch_obj.get("section") or "A")
 
-                if lec_cr > 0 and (c["id"], target_batch_id, "lecture") not in existing_keys:
+                if is_ext_c and (c["id"], target_batch_id, "extended_lecture") not in existing_keys:
+                    req_rt = str(c.get("required_room_type") or "lecture").lower()
                     to_insert.append(
                         {
                             "id": f"sec-{uuid.uuid4().hex[:8]}",
@@ -2648,6 +2711,32 @@ async def auto_generate_sections(request: Request) -> Dict[str, Any]:
                             "program_id": batch_obj.get("program_id") or None,
                             "course_id": c["id"],
                             "instructor_id": explicit_inst,
+                            "lab_engineer_id": None,
+                            "batch_id": target_batch_id,
+                            "section_code": sec_code,
+                            "session_type": "Extended Lecture",
+                            "component_type": "extended_lecture",
+                            "sessions_per_week": max(1, min(12, lec_cr)),
+                            "duration_minutes": 180,
+                            "expected_students": exp_students,
+                            "required_room_type": "seminar" if req_rt == "seminar" else "lecture",
+                            "is_atomic_session": False,
+                            "span_slots": 3,
+                            "assignment_status": "assigned" if explicit_inst else "unassigned",
+                            "created_at": now,
+                        }
+                    )
+                    existing_keys.add((c["id"], target_batch_id, "extended_lecture"))
+                elif (not is_ext_c) and lec_cr > 0 and (c["id"], target_batch_id, "lecture") not in existing_keys:
+                    to_insert.append(
+                        {
+                            "id": f"sec-{uuid.uuid4().hex[:8]}",
+                            "institution_id": uni_id,
+                            "term_id": term_id,
+                            "program_id": batch_obj.get("program_id") or None,
+                            "course_id": c["id"],
+                            "instructor_id": explicit_inst,
+                            "lab_engineer_id": None,
                             "batch_id": target_batch_id,
                             "section_code": sec_code,
                             "session_type": "Theory",
@@ -2656,12 +2745,14 @@ async def auto_generate_sections(request: Request) -> Dict[str, Any]:
                             "duration_minutes": 50,
                             "expected_students": exp_students,
                             "required_room_type": c.get("required_room_type") or "lecture",
+                            "is_atomic_session": False,
+                            "span_slots": 1,
                             "assignment_status": "assigned" if explicit_inst else "unassigned",
                             "created_at": now,
                         }
                     )
                     existing_keys.add((c["id"], target_batch_id, "lecture"))
-                if lab_cr > 0 and (c["id"], target_batch_id, "lab") not in existing_keys:
+                if (not is_ext_c) and lab_cr > 0 and (c["id"], target_batch_id, "lab") not in existing_keys:
                     to_insert.append(
                         {
                             "id": f"sec-{uuid.uuid4().hex[:8]}",

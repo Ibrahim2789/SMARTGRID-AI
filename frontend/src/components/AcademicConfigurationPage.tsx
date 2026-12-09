@@ -9,7 +9,9 @@ import {
   DEFAULT_ACADEMIC_TIMING_CONFIG,
   computeAcademicScheduleConfig,
   validateAcademicTimingConfig,
-  orderWorkingDaysFridayRightmost
+  orderWorkingDaysFridayRightmost,
+  normalizeExtendedLectureDurations,
+  validateExtendedLectureDurations
 } from '../types/institutional';
 import { isUniversityAdminRole } from '../utils/userTimetableScope';
 import {
@@ -297,6 +299,21 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
   const [labSplitAllowed, setLabSplitAllowed] = useState<boolean>(
     ts.labSplitAllowed ?? DEFAULT_ACADEMIC_TIMING_CONFIG.labSplitAllowed
   );
+  const [extendedLectureSplitAllowed, setExtendedLectureSplitAllowed] = useState<boolean>(
+    ts.extendedLectureSplitAllowed ?? DEFAULT_ACADEMIC_TIMING_CONFIG.extendedLectureSplitAllowed
+  );
+  const [extendedLectureSessionDurations, setExtendedLectureSessionDurations] = useState<number[]>(
+    normalizeExtendedLectureDurations(
+      ts.extendedLectureSessionDurations,
+      ts.extendedLectureSplitAllowed ?? DEFAULT_ACADEMIC_TIMING_CONFIG.extendedLectureSplitAllowed
+    )
+  );
+  const [extendedLectureCustomInput, setExtendedLectureCustomInput] = useState<string>(() =>
+    normalizeExtendedLectureDurations(
+      ts.extendedLectureSessionDurations,
+      ts.extendedLectureSplitAllowed ?? DEFAULT_ACADEMIC_TIMING_CONFIG.extendedLectureSplitAllowed
+    ).join(', ')
+  );
 
   const [timingValidationErrors, setTimingValidationErrors] = useState<string[]>([]);
   const [showImportWizard, setShowImportWizard] = useState<boolean>(false);
@@ -477,6 +494,15 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
     setLabSplitAllowed(
       ts.labSplitAllowed ?? DEFAULT_ACADEMIC_TIMING_CONFIG.labSplitAllowed
     );
+    const nextExtSplit =
+      ts.extendedLectureSplitAllowed ?? DEFAULT_ACADEMIC_TIMING_CONFIG.extendedLectureSplitAllowed;
+    const nextExtDurations = normalizeExtendedLectureDurations(
+      ts.extendedLectureSessionDurations,
+      nextExtSplit
+    );
+    setExtendedLectureSplitAllowed(nextExtSplit);
+    setExtendedLectureSessionDurations(nextExtDurations);
+    setExtendedLectureCustomInput(nextExtDurations.join(', '));
   }, [ts]);
 
   const effectiveWorkingDays = orderWorkingDaysFridayRightmost(workingDays, fridayEnabled);
@@ -509,8 +535,17 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
     middayBreakStartTime,
     middayBreakDurationMinutes,
     labDurationMinutes,
-    labSplitAllowed
+    labSplitAllowed,
+    extendedLectureSplitAllowed,
+    extendedLectureSessionDurations: extendedLectureSplitAllowed
+      ? extendedLectureSessionDurations
+      : [180]
   };
+
+  const extendedLectureValidation = validateExtendedLectureDurations(
+    extendedLectureSessionDurations,
+    extendedLectureSplitAllowed
+  );
 
   const liveValidation = validateAcademicTimingConfig(draftTimingConfig);
   const livePreview = computeAcademicScheduleConfig(draftTimingConfig);
@@ -1218,6 +1253,122 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                     />
                   </div>
                 </div>
+
+                {/* 5. Extended Lecture Session Policy (Classroom-based 3h/CR) */}
+                <div className="p-6 space-y-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <BookOpen className="w-4 h-4 text-[#062b42]" />
+                      <h2 className="font-serif-editorial text-xl text-[#062b42]">
+                        Extended Lecture Policy
+                      </h2>
+                    </div>
+                    <span className="font-mono-tabular text-xs font-semibold text-[#062b42]/70">
+                      1 CR = 180m/wk ({livePreview.extendedLecturePatternLabel})
+                    </span>
+                  </div>
+
+                  <p className="text-xs text-[#062b42]/70 leading-relaxed">
+                    Extended Lectures run in regular lecture halls with a faculty instructor (no lab engineer or laboratory room). By default, each credit schedules as one continuous 180-minute session and is never silently split.
+                  </p>
+
+                  <div className="flex items-center justify-between gap-3 pt-1">
+                    <div>
+                      <div className="text-xs font-semibold text-[#062b42]">
+                        Allow Split Extended Lecture Sessions
+                      </div>
+                      <p className="text-[11px] text-[#062b42]/65 mt-0.5">
+                        {extendedLectureSplitAllowed
+                          ? 'Split sessions enabled — durations per credit must sum to exactly 180 minutes.'
+                          : 'Continuous 180-minute session per credit (Default Standard)'}
+                      </p>
+                    </div>
+                    <Switch
+                      checked={extendedLectureSplitAllowed}
+                      onChange={next => {
+                        setTimingValidationErrors([]);
+                        setExtendedLectureSplitAllowed(next);
+                        if (next && (!extendedLectureSessionDurations.length || extendedLectureSessionDurations.join(',') === '180')) {
+                          setExtendedLectureSessionDurations([90, 90]);
+                          setExtendedLectureCustomInput('90, 90');
+                        }
+                      }}
+                    />
+                  </div>
+
+                  {extendedLectureSplitAllowed && (
+                    <div className="space-y-3 pt-2 border-t border-[#062b42]/10">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-semibold text-[#062b42]/65 mr-1">
+                          Split Presets (180m total):
+                        </span>
+                        {[
+                          { label: '90 + 90m', values: [90, 90] },
+                          { label: '120 + 60m', values: [120, 60] },
+                          { label: '60 + 60 + 60m', values: [60, 60, 60] }
+                        ].map(preset => {
+                          const isMatch =
+                            extendedLectureSessionDurations.join(',') === preset.values.join(',');
+                          return (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() => {
+                                setTimingValidationErrors([]);
+                                setExtendedLectureSessionDurations(preset.values);
+                                setExtendedLectureCustomInput(preset.values.join(', '));
+                              }}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-mono-tabular transition-colors cursor-pointer border ${
+                                isMatch
+                                  ? 'bg-[#062b42] text-[#f9f0e5] border-[#062b42] font-semibold'
+                                  : 'bg-[#fcf7f1] hover:bg-[#f3e6d6] text-[#062b42] border-[#062b42]/14'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#062b42]/75 mb-1">
+                            Custom Split Durations (comma-separated minutes)
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="e.g. 90, 90"
+                            value={extendedLectureCustomInput}
+                            onChange={e => {
+                              const raw = e.target.value;
+                              setTimingValidationErrors([]);
+                              setExtendedLectureCustomInput(raw);
+                              const parts = raw
+                                .split(',')
+                                .map(s => Number(s.trim()))
+                                .filter(n => !Number.isNaN(n) && n > 0);
+                              if (parts.length > 0) {
+                                setExtendedLectureSessionDurations(parts);
+                              }
+                            }}
+                            className="input-field h-9 text-xs font-mono-tabular"
+                          />
+                        </div>
+                        <div className="text-[11px] font-mono-tabular pt-4">
+                          {extendedLectureValidation.valid ? (
+                            <span className="text-[#14532d] font-semibold">
+                              Valid split: {extendedLectureValidation.normalized.map(m => `${m}m`).join(' + ')} = 180m
+                            </span>
+                          ) : (
+                            <span className="text-[#991b1b] font-semibold">
+                              {extendedLectureValidation.error}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
                 </div>
               </Card>
 
@@ -1807,7 +1958,7 @@ export const AcademicConfigurationPage: React.FC<AcademicConfigurationPageProps>
                   <span>
                     {previewDayTab === 'friday'
                       ? `${livePreview.fridaySchedule.continuousLabBlocks.length} Friday lab windows`
-                      : `Lab span: ${livePreview.labSpanSlots} consecutive slots`}
+                      : `Lab span: ${livePreview.labSpanSlots} slots · Ext. Lecture: ${livePreview.extendedLecturePatternLabel}`}
                   </span>
                   <span>{workingDays.join(' · ')}</span>
                 </div>

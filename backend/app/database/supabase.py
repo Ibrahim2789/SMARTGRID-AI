@@ -643,6 +643,8 @@ class LocalInMemorySupabaseClient:
                     "midday_break_duration": int(inst.get("midday_break_duration") or 60),
                     "lab_duration_minutes": int(inst.get("lab_duration_minutes") or 180),
                     "lab_split_allowed": False,
+                    "extended_lecture_split_allowed": bool(inst.get("extended_lecture_split_allowed", False)),
+                    "extended_lecture_session_durations": inst.get("extended_lecture_session_durations") or [180],
                     "auto_conflict_sweep": True,
                     "default_session_minutes": int(inst.get("period_length_minutes") or 50),
                     "timetable_management_policy": "whole_university",
@@ -867,10 +869,12 @@ class LocalInMemorySupabaseClient:
         for crs in course_rows:
             iid = crs.get("university_id") or ""
             dcode = str(crs.get("department_code") or "").upper()
-            is_lab = str(crs.get("type") or "").lower() == "lab"
-            lec_cr = 0 if is_lab else int(crs.get("credit_hours") or 3)
+            raw_t = str(crs.get("course_type") or crs.get("type") or "").strip().lower()
+            is_ext = raw_t in ("extended_lecture", "extended lecture", "extended", "ext_lecture")
+            is_lab = (not is_ext) and raw_t == "lab"
+            lec_cr = 0 if is_lab else int(crs.get("credit_hours") or (1 if is_ext else 3))
             lab_cr = int(crs.get("credit_hours") or 1) if is_lab else 0
-            lec_h = 0 if is_lab else int(crs.get("hours_per_week") or 3)
+            lec_h = 0 if is_lab else (lec_cr * 3 if is_ext else int(crs.get("hours_per_week") or 3))
             lab_h = int(crs.get("hours_per_week") or 3) if is_lab else 0
             self.tables["courses"].append(
                 {
@@ -879,8 +883,8 @@ class LocalInMemorySupabaseClient:
                     "department_id": dept_id_by_inst_code.get((iid, dcode)),
                     "code": crs["code"],
                     "title": crs["title"],
-                    "course_type": "lab" if is_lab else "lecture",
-                    "credit_hours": int(crs.get("credit_hours") or 3),
+                    "course_type": "extended_lecture" if is_ext else ("lab" if is_lab else "lecture"),
+                    "credit_hours": int(crs.get("credit_hours") or (1 if is_ext else 3)),
                     "lecture_credit_hours": lec_cr,
                     "lab_credit_hours": lab_cr,
                     "lecture_hours_per_week": lec_h,
@@ -906,11 +910,12 @@ class LocalInMemorySupabaseClient:
                         "section_code": "A",
                         "expected_students": int(crs.get("student_count") or 60),
                         "instructor_id": crs.get("instructor_id") or "",
-                        "session_type": "lab" if is_lab else "lecture",
-                        "component_type": "lab" if is_lab else "lecture",
+                        "session_type": "Extended Lecture" if is_ext else ("lab" if is_lab else "lecture"),
+                        "component_type": "extended_lecture" if is_ext else ("lab" if is_lab else "lecture"),
                         "is_atomic_session": is_lab,
-                        "span_slots": 3 if is_lab else 1,
-                        "sessions_per_week": 1 if is_lab else max(1, lec_h),
+                        "span_slots": 3 if (is_lab or is_ext) else 1,
+                        "sessions_per_week": max(1, lec_cr) if is_ext else (1 if is_lab else max(1, lec_h)),
+                        "duration_minutes": 180 if (is_lab or is_ext) else 50,
                         "assignment_status": "unassigned",
                         "created_at": crs.get("created_at") or "2026-11-15T09:22:14.000Z",
                     }

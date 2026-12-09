@@ -235,7 +235,11 @@ def validate_timetable_assignments(
                         violation_type="component_type_mismatch",
                         severity="hard",
                         session_ids=[sess.session_id],
-                        message=f"Entry component '{e_comp}' mismatches required {'lab' if sess.is_lab else 'lecture'} session for {sess.course_code}.",
+                        message=(
+                            f"Entry component '{e_comp}' mismatches required "
+                            f"{'lab' if sess.is_lab else ('extended_lecture' if sess.is_extended_lecture else 'lecture')} "
+                            f"session for {sess.course_code}."
+                        ),
                     )
                 )
             if sess.instructor_id and e_inst and e_inst != sess.instructor_id:
@@ -337,8 +341,8 @@ def validate_timetable_assignments(
                         )
                     )
 
-        # Same course section multiple lecture meetings on the same day (when distinct eligible days permit)
-        if enforce_same_day_dup and not sess.is_lab and sess.duration_minutes < 95:
+        # Same course section multiple lecture/extended-lecture meetings on the same day (when distinct eligible days permit)
+        if enforce_same_day_dup and not sess.is_lab and (sess.duration_minutes < 95 or getattr(sess, "is_extended_lecture", False)):
             eligible_days = len([d for d in time_config.working_days if not (d == "Fri" and not sess.friday_eligible)])
             if sess.meetings_total <= max(1, eligible_days):
                 base_sec = normalize_base_section_code(sess.section_code)
@@ -544,9 +548,20 @@ def validate_timetable_assignments(
             "totalSessions": len(sessions),
             "scheduledSessions": len(genes),
             "lectureBlocksScheduled": sum(1 for s in sessions if not s.is_lab and s.session_id in genes),
+            "extendedLectureBlocksScheduled": sum(
+                1 for s in sessions if getattr(s, "is_extended_lecture", False) and s.session_id in genes
+            ),
             "labBlocksScheduled": sum(1 for s in sessions if s.is_lab and s.session_id in genes),
             "requiredLectureMinutes": required_lecture_mins,
             "scheduledLectureMinutes": total_scheduled_lecture_mins,
+            "requiredExtendedLectureMinutes": sum(
+                s.duration_minutes for s in sessions if getattr(s, "is_extended_lecture", False)
+            ),
+            "scheduledExtendedLectureMinutes": sum(
+                max(0, genes[s.session_id].end_min - genes[s.session_id].start_min)
+                for s in sessions
+                if getattr(s, "is_extended_lecture", False) and s.session_id in genes
+            ),
             "requiredLabMinutes": required_lab_mins,
             "scheduledLabMinutes": total_scheduled_lab_mins,
         },

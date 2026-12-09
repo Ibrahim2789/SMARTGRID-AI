@@ -425,6 +425,9 @@ export interface RegisteredInstitutionDTO {
   middayBreakStart?: string;
   middayBreakDuration?: number;
   labDurationMinutes?: number;
+  labSplitAllowed?: boolean;
+  extendedLectureSplitAllowed?: boolean;
+  extendedLectureSessionDurations?: number[];
   isDemoTemplate?: boolean;
   isSample?: boolean;
   studentCount?: number;
@@ -438,6 +441,11 @@ function normalizeInstitutionRow(raw: Record<string, unknown>): RegisteredInstit
     ? wdRaw.split(',').map(s => s.trim()).filter(Boolean)
     : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
   const isSample = Boolean(raw.isSample ?? raw.is_sample ?? raw.isDemoTemplate);
+  const extSplitAllowed = Boolean(raw.extendedLectureSplitAllowed ?? raw.extended_lecture_split_allowed ?? false);
+  const rawExtDurs = raw.extendedLectureSessionDurations ?? raw.extended_lecture_session_durations;
+  const extDurations = Array.isArray(rawExtDurs)
+    ? rawExtDurs.map(v => Math.round(Number(v))).filter(v => Number.isFinite(v) && v > 0)
+    : [180];
   return {
     id: String(raw.id || ''),
     name: String(raw.name || ''),
@@ -455,6 +463,9 @@ function normalizeInstitutionRow(raw: Record<string, unknown>): RegisteredInstit
     middayBreakStart: String(raw.middayBreakStart ?? raw.midday_break_start ?? '13:00'),
     middayBreakDuration: Number(raw.middayBreakDuration ?? raw.midday_break_duration ?? 60),
     labDurationMinutes: Number(raw.labDurationMinutes ?? raw.lab_duration_minutes ?? 180),
+    labSplitAllowed: Boolean(raw.labSplitAllowed ?? raw.lab_split_allowed ?? false),
+    extendedLectureSplitAllowed: extSplitAllowed,
+    extendedLectureSessionDurations: extSplitAllowed && extDurations.length > 0 ? extDurations : [180],
     isDemoTemplate: isSample,
     isSample,
     studentCount: raw.studentCount !== undefined ? Number(raw.studentCount) : undefined
@@ -974,6 +985,8 @@ export async function registerUniversityAccount(payload: {
   middayBreakStart?: string;
   middayBreakDuration?: number;
   labDurationMinutes?: number;
+  extendedLectureSplitAllowed?: boolean;
+  extendedLectureSessionDurations?: number[];
 }): Promise<AuthRegistrationOutcome> {
   const cleanEmail = payload.adminEmail.trim().toLowerCase();
   const supaClient = await getSupabaseClient();
@@ -1947,7 +1960,10 @@ export interface BackendOptimizationEntry {
   meetingIndex?: number;
   meetingCode?: string;
   slotSource?: string;
+  spanSlots?: number;
   isSplitLab?: boolean;
+  isExtendedLecture?: boolean;
+  isSplitExtendedLecture?: boolean;
   isLocked?: boolean;
 }
 
@@ -2009,6 +2025,7 @@ export interface UnplacedDiagnosticItem {
   batchCode?: string;
   sectionCode?: string;
   isLab?: boolean;
+  isExtendedLecture?: boolean;
   reasonCode?: string;
   message?: string;
 }
@@ -2486,6 +2503,8 @@ export async function updateUniversitySettingsBackend(
     middayBreakDurationMinutes?: number;
     labDurationMinutes?: number;
     labSplitAllowed?: boolean;
+    extendedLectureSplitAllowed?: boolean;
+    extendedLectureSessionDurations?: number[];
     fridayEnabled?: boolean;
     fridayMode?: string;
     fridayStartTime?: string;
@@ -3591,6 +3610,43 @@ export async function syncAssignmentOfferingsApi(
       })
     }
   );
+}
+
+export async function assignSectionsToCourseApi(
+  user: AuthenticatedVotingUser,
+  payload: {
+    universityId?: string;
+    termId?: string;
+    courseId: string;
+    batchIds: string[];
+    instructorId?: string | null;
+    labEngineerId?: string | null;
+    assignedLabId?: string | null;
+    allowWorkloadOverride?: boolean;
+    confirmTimetableImpact?: boolean;
+  }
+): Promise<{
+  message: string;
+  updatedCount: number;
+  offeringIds: string[];
+  warnings?: Array<{ code: string; field?: string; message: string }>;
+}> {
+  const body: Record<string, unknown> = {
+    universityId: payload.universityId || user.institutionId,
+    courseId: payload.courseId,
+    batchIds: payload.batchIds,
+    allowWorkloadOverride: Boolean(payload.allowWorkloadOverride),
+    confirmTimetableImpact: Boolean(payload.confirmTimetableImpact)
+  };
+  if (payload.termId) body.termId = payload.termId;
+  if ('instructorId' in payload) body.instructorId = payload.instructorId ?? null;
+  if ('labEngineerId' in payload) body.labEngineerId = payload.labEngineerId ?? null;
+  if ('assignedLabId' in payload) body.assignedLabId = payload.assignedLabId ?? null;
+
+  return authorizedFetch('/api/assignments/sections/assign', user, {
+    method: 'POST',
+    body: JSON.stringify(body)
+  });
 }
 
 export async function validateOfferingAssignmentApi(

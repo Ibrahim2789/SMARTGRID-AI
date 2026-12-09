@@ -19,14 +19,20 @@ import {
   DayOfWeek,
   TimetableManagementPolicy,
   SectionSlotAssignment,
+  SessionComponentType,
+  SessionKind,
   UNIVERSITY_PERIODS,
   VALID_CONTINUOUS_LAB_BLOCKS,
   DEFAULT_ACADEMIC_TIMING_CONFIG,
   computeAcademicScheduleConfig,
   validateAcademicTimingConfig,
+  getContinuousBlocksForDuration,
+  getDurationBlockByStartPeriod,
   getLabBlockByStartPeriod,
   getCoveredPeriodsForAssignment,
   getEffectiveSlotDisplayForDay,
+  isExtendedLectureSession,
+  isLabSession,
   parseTime24ToMinutes,
   minutesToTime24,
   orderWorkingDaysFridayRightmost,
@@ -60,13 +66,25 @@ export function collapseSplitSectionsForSolver(
   const result: Array<Record<string, unknown>> = [];
   grouped.forEach((group, canonicalId) => {
     const base = group[0];
-    const isLab =
-      base.sessionType === 'Lab' ||
-      Boolean(base.spanSlots && base.spanSlots > 1) ||
-      base.componentType === 'lab';
     const course = courseById.get(base.courseId);
+    const isExt = isExtendedLectureSession({
+      sessionType: base.sessionType,
+      componentType: base.componentType,
+      courseType: course?.courseType
+    });
+    const isLab =
+      !isExt &&
+      isLabSession({
+        sessionType: base.sessionType,
+        componentType: base.componentType,
+        courseType: course?.courseType,
+        spanSlots: base.spanSlots,
+        sectionNumber: base.sectionNumber
+      });
     const baseSecCode = String(base.sectionNumber || 'A').replace(/-M\d+$/i, '') || 'A';
-    const canonicalSpw = isLab
+    const canonicalSpw = isExt
+      ? Math.max(1, group.length, base.sessionsPerWeek || course?.creditHours || 1)
+      : isLab
       ? Math.max(1, course?.labCredits || group.length || 1)
       : Math.max(group.length, course?.lectureCredits || base.sessionsPerWeek || 1);
     const isAtomic = canonicalSpw <= 1 && Boolean(base.isAtomicSession) && group.length <= 1;
@@ -75,16 +93,16 @@ export function collapseSplitSectionsForSolver(
       id: canonicalId,
       courseId: base.courseId,
       instructorId: base.instructorId,
-      labEngineerId: base.labEngineerId,
-      assignedLabId: group.find(x => x.assignedLabId)?.assignedLabId || base.assignedLabId,
+      labEngineerId: isLab ? base.labEngineerId : undefined,
+      assignedLabId: isLab ? (group.find(x => x.assignedLabId)?.assignedLabId || base.assignedLabId) : undefined,
       programId: base.programId,
       studentGroupId: base.studentGroupId,
       sharedGroupIds: base.sharedGroupIds || [],
       sectionCode: baseSecCode,
-      sessionType: isLab ? 'Lab' : 'Theory',
-      componentType: base.componentType || (isLab ? 'lab' : 'lecture'),
+      sessionType: isExt ? 'Extended Lecture' : isLab ? 'Lab' : 'Theory',
+      componentType: base.componentType || (isExt ? 'extended_lecture' : isLab ? 'lab' : 'lecture'),
       isAtomicSession: isAtomic,
-      spanSlots: base.spanSlots || (isLab ? 3 : 1),
+      spanSlots: base.spanSlots || (isExt ? 3 : isLab ? 3 : 1),
       sessionsPerWeek: canonicalSpw,
       enrollment: base.expectedEnrollment || 45,
       isLocked: group.some(x => Boolean(x.isLocked))
@@ -109,18 +127,35 @@ export function buildEntrySlotUpdatePayload(
       : parsedMeetingMatch
       ? Number(parsedMeetingMatch[1])
       : undefined;
+  const isExt = isExtendedLectureSession({
+    sessionType: sec?.sessionType || sec?.assignedSlot?.sessionType,
+    componentType: sec?.componentType || sec?.assignedSlot?.componentType
+  });
   const isLab =
-    sec?.sessionType === 'Lab' ||
-    sec?.componentType === 'lab' ||
-    Boolean(sec?.spanSlots && sec.spanSlots > 1);
+    !isExt &&
+    isLabSession({
+      sessionType: sec?.sessionType || sec?.assignedSlot?.sessionType,
+      componentType: sec?.componentType || sec?.assignedSlot?.componentType,
+      spanSlots: sec?.spanSlots || sec?.assignedSlot?.spanSlots,
+      sectionNumber: sec?.sectionNumber
+    });
   const computed = computeAcademicScheduleConfig(timeStructure);
   const effective = getEffectiveSlotDisplayForDay(nextSlot.day, nextSlot.timeSlot, computed);
-  const labBlock = isLab ? getLabBlockByStartPeriod(nextSlot.timeSlot, timeStructure, nextSlot.day) : undefined;
+  const extTargetDur =
+    sec?.assignedSlot?.durationMinutes ||
+    (computed.extendedLectureSplitAllowed ? computed.extendedLectureSessionDurations[0] || 180 : 180);
+  const multiBlock = isExt
+    ? getDurationBlockByStartPeriod(nextSlot.timeSlot, extTargetDur, timeStructure, nextSlot.day)
+    : isLab
+    ? getLabBlockByStartPeriod(nextSlot.timeSlot, timeStructure, nextSlot.day)
+    : undefined;
   const startMins =
     effective.slot?.startMinutes ??
-    parseTime24ToMinutes(labBlock?.startTime || nextSlot.timeSlot, 540);
-  const durationMinutes = isLab
-    ? (labBlock?.durationMinutes || computed.labDurationMinutes || 180)
+    parseTime24ToMinutes(multiBlock?.startTime || nextSlot.timeSlot, 540);
+  const durationMinutes = isExt
+    ? (multiBlock?.durationMinutes || extTargetDur)
+    : isLab
+    ? (multiBlock?.durationMinutes || computed.labDurationMinutes || 180)
     : (effective.durationMinutes || computed.periodLengthMinutes || 50);
   const startTime24 = minutesToTime24(startMins);
   const endTime24 = minutesToTime24(startMins + durationMinutes);
@@ -1122,6 +1157,8 @@ export const institutionalStore = {
         middayBreakDurationMinutes: computed.middayBreak.durationMinutes,
         labDurationMinutes: computed.labDurationMinutes,
         labSplitAllowed: Boolean(candidateConfig.labSplitAllowed),
+        extendedLectureSplitAllowed: computed.extendedLectureSplitAllowed,
+        extendedLectureSessionDurations: computed.extendedLectureSessionDurations,
         fridayEnabled: candidateConfig.fridayEnabled !== false && computed.workingDays.includes('Fri'),
         fridayStartTime: candidateConfig.fridayStartTime || computed.dayStartTime,
         fridayEndTime: candidateConfig.fridayEndTime || computed.dayEndTime,
@@ -1657,6 +1694,7 @@ export const institutionalStore = {
     courses?: Array<{
       code: string;
       title: string;
+      courseType?: Course['courseType'];
       creditHours?: number;
       lectureCredits?: number;
       labCredits?: number;
@@ -1703,7 +1741,7 @@ export const institutionalStore = {
       sectionCode?: string;
       instructorKey: string;
       labEngineerKey?: string;
-      sessionType?: 'Lecture' | 'Lab';
+      sessionType?: 'Lecture' | 'Lab' | 'Extended Lecture';
       sessionsPerWeek?: number;
       expectedStudents?: number;
     }>;
@@ -2045,25 +2083,38 @@ export const institutionalStore = {
       if (!code) return;
       const existing = nextCourses.find(ex => ex.code.toUpperCase() === code);
       const deptId = findDept(c.departmentKey)?.id || ensureDepartment(c.departmentKey);
-      const isPureLab = Boolean(c.isLab || c.requiredRoomType === 'lab' || code.endsWith('-L'));
-      const lecCr =
-        c.lectureCredits !== undefined
-          ? Math.max(0, Number(c.lectureCredits) || 0)
-          : isPureLab
-          ? 0
-          : Math.max(1, Number(c.creditHours) || 3);
-      const labCr =
-        c.labCredits !== undefined
-          ? Math.max(0, Number(c.labCredits) || 0)
-          : isPureLab
-          ? Math.max(1, Number(c.creditHours) || 1)
-          : 0;
-      const lecHours = lecCr * 1;
+      const isExtLectureCourse = c.courseType === 'extended_lecture';
+      const isPureLab = !isExtLectureCourse && Boolean(c.courseType === 'lab' || c.isLab || c.requiredRoomType === 'lab' || code.endsWith('-L'));
+      const lecCr = isExtLectureCourse
+        ? Math.max(1, Number(c.lectureCredits || c.creditHours) || 1)
+        : c.lectureCredits !== undefined
+        ? Math.max(0, Number(c.lectureCredits) || 0)
+        : isPureLab
+        ? 0
+        : Math.max(1, Number(c.creditHours) || 3);
+      const labCr = isExtLectureCourse
+        ? 0
+        : c.labCredits !== undefined
+        ? Math.max(0, Number(c.labCredits) || 0)
+        : isPureLab
+        ? Math.max(1, Number(c.creditHours) || 1)
+        : 0;
+      const lecHours = isExtLectureCourse ? lecCr * 3 : lecCr * 1;
       const labHours = labCr * 3;
       const totalCr = Math.max(1, lecCr + labCr);
       const weekly = Math.max(1, Number(c.weeklyContactHours) || lecHours + labHours);
       const assignedInst = findInstructor(c.assignedInstructorKey, 'faculty');
-      const assignedLabEng = findInstructor(c.assignedLabEngineerKey, 'lab_engineer');
+      const assignedLabEng = isExtLectureCourse ? undefined : findInstructor(c.assignedLabEngineerKey, 'lab_engineer');
+      const resolvedCourseType: Course['courseType'] = isExtLectureCourse
+        ? 'extended_lecture'
+        : lecCr > 0 && labCr > 0
+        ? 'lecture_lab'
+        : labCr > 0
+        ? 'lab'
+        : 'lecture';
+      const resolvedReqRoom: Room['type'] = isExtLectureCourse
+        ? (c.requiredRoomType === 'lab' ? 'lecture' : c.requiredRoomType || 'lecture')
+        : (c.requiredRoomType || (isPureLab && lecCr === 0 ? 'lab' : 'lecture'));
 
       if (!existing) {
         nextCourses = [
@@ -2074,14 +2125,14 @@ export const institutionalStore = {
             subDepartment: c.subDepartment?.trim() || undefined,
             code,
             title: title || code,
-            courseType: lecCr > 0 && labCr > 0 ? 'lecture_lab' : labCr > 0 ? 'lab' : 'lecture',
+            courseType: resolvedCourseType,
             creditHours: totalCr,
             lectureCredits: lecCr,
             labCredits: labCr,
             lectureHours: lecHours,
             labHours: labHours,
             weeklyContactHours: weekly,
-            requiredRoomType: c.requiredRoomType || (isPureLab && lecCr === 0 ? 'lab' : 'lecture'),
+            requiredRoomType: resolvedReqRoom,
             assignedInstructorId: assignedInst?.id,
             assignedLabEngineerId: assignedLabEng?.id,
             labSessionMode: c.labSessionMode || 'continuous',
@@ -2099,14 +2150,16 @@ export const institutionalStore = {
                 title: title || cur.title,
                 departmentId: deptId || cur.departmentId,
                 subDepartment: c.subDepartment?.trim() || cur.subDepartment,
+                courseType: resolvedCourseType,
                 creditHours: totalCr,
                 lectureCredits: lecCr,
                 labCredits: labCr,
                 lectureHours: lecHours,
                 labHours: labHours,
                 weeklyContactHours: weekly,
+                requiredRoomType: resolvedReqRoom,
                 assignedInstructorId: assignedInst?.id ?? cur.assignedInstructorId,
-                assignedLabEngineerId: assignedLabEng?.id ?? cur.assignedLabEngineerId,
+                assignedLabEngineerId: isExtLectureCourse ? undefined : (assignedLabEng?.id ?? cur.assignedLabEngineerId),
                 isElective: c.isElective !== undefined ? Boolean(c.isElective) : cur.isElective,
                 electivePoolName: c.electivePoolName?.trim() || cur.electivePoolName
               }
@@ -2205,7 +2258,14 @@ export const institutionalStore = {
       if (!course || !group || !inst) return;
       const labEng = findInstructor(assign.labEngineerKey, 'lab_engineer');
       const secCode = (assign.sectionCode || group.section || 'A').toUpperCase();
-      const sType = assign.sessionType === 'Lab' ? 'Lab' : 'Lecture';
+      const sType: SessionKind =
+        assign.sessionType === 'Extended Lecture' || course.courseType === 'extended_lecture'
+          ? 'Extended Lecture'
+          : assign.sessionType === 'Lab'
+          ? 'Lab'
+          : 'Lecture';
+      const sComp: SessionComponentType =
+        sType === 'Extended Lecture' ? 'extended_lecture' : sType === 'Lab' ? 'lab' : 'lecture';
 
       const existing = nextSections.find(
         s =>
@@ -2224,10 +2284,11 @@ export const institutionalStore = {
             sectionNumber: secCode,
             expectedEnrollment: assign.expectedStudents || group.size || 45,
             instructorId: inst.id,
-            labEngineerId: labEng?.id,
+            labEngineerId: sType === 'Lab' ? labEng?.id : undefined,
             studentGroupId: group.id,
             sessionType: sType,
-            spanSlots: sType === 'Lab' ? 3 : 1
+            componentType: sComp,
+            spanSlots: sType === 'Lab' || sType === 'Extended Lecture' ? 3 : 1
           }
         ];
         assignmentsAdded++;
@@ -2238,7 +2299,7 @@ export const institutionalStore = {
             ? {
                 ...s,
                 instructorId: inst.id,
-                labEngineerId: labEng?.id ?? s.labEngineerId,
+                labEngineerId: sType === 'Lab' ? (labEng?.id ?? s.labEngineerId) : undefined,
                 expectedEnrollment: assign.expectedStudents || s.expectedEnrollment
               }
             : s
@@ -2389,48 +2450,70 @@ export const institutionalStore = {
       return matched;
     };
 
-    // Sync explicit course instructor / lab engineer onto existing auto-generated sections so admin updates apply immediately
+    // Preserve section-specific instructor / lab engineer assignments; only backfill empty legacy sections when a course explicitly specifies a default
     newSections.forEach((sec, sIdx) => {
       const course = currentStore.courses.find(c => c.id === sec.courseId);
       if (!course) return;
-      const secIsLab = sec.sessionType === 'Lab' || (sec.spanSlots && sec.spanSlots > 1);
-      if (secIsLab && course.assignedLabEngineerId && sec.labEngineerId !== course.assignedLabEngineerId) {
+      const secIsExt = isExtendedLectureSession({
+        sessionType: sec.sessionType,
+        componentType: sec.componentType,
+        courseType: course.courseType
+      });
+      const secIsLab =
+        !secIsExt &&
+        isLabSession({
+          sessionType: sec.sessionType,
+          componentType: sec.componentType,
+          courseType: course.courseType,
+          spanSlots: sec.spanSlots,
+          sectionNumber: sec.sectionNumber
+        });
+      if (secIsLab && !sec.labEngineerId && course.assignedLabEngineerId) {
         newSections[sIdx] = {
           ...sec,
-          labEngineerId: course.assignedLabEngineerId,
-          instructorId: sec.instructorId || course.assignedInstructorId || ''
+          labEngineerId: course.assignedLabEngineerId
         };
-      } else if (!secIsLab && course.assignedInstructorId && sec.instructorId !== course.assignedInstructorId) {
+      } else if (!secIsLab && !sec.instructorId && course.assignedInstructorId) {
         newSections[sIdx] = {
           ...sec,
+          ...(secIsExt ? { labEngineerId: undefined } : {}),
           instructorId: course.assignedInstructorId
         };
       }
     });
 
+    const computedForAuto = computeAcademicScheduleConfig(currentStore.timeStructure);
+    const extDurationsPattern = computedForAuto.extendedLectureSplitAllowed
+      ? computedForAuto.extendedLectureSessionDurations
+      : [180];
+
     currentStore.courses.forEach((course, idx) => {
+      const isExtCourse = course.courseType === 'extended_lecture';
       const isPureLabCourse =
-        course.courseType === 'lab' ||
-        course.requiredRoomType === 'lab' ||
-        course.code.endsWith('-L');
-      const lecCredits =
-        course.courseType === 'lab'
-          ? 0
-          : course.lectureCredits !== undefined
-          ? Math.max(0, course.lectureCredits)
-          : isPureLabCourse
-          ? 0
-          : Math.max(1, course.lectureHours > 0 ? course.lectureHours : course.creditHours || 3);
-      const labCredits =
-        course.courseType === 'lecture'
-          ? 0
-          : course.labCredits !== undefined
-          ? Math.max(0, course.labCredits)
-          : isPureLabCourse
-          ? Math.max(1, course.creditHours || 1)
-          : course.labHours > 0
-          ? Math.max(1, Math.round(course.labHours / 3))
-          : 0;
+        !isExtCourse &&
+        (course.courseType === 'lab' ||
+          course.requiredRoomType === 'lab' ||
+          course.code.endsWith('-L'));
+      const lecCredits = isExtCourse
+        ? Math.max(1, course.lectureCredits ?? course.creditHours ?? 1)
+        : course.courseType === 'lab'
+        ? 0
+        : course.lectureCredits !== undefined
+        ? Math.max(0, course.lectureCredits)
+        : isPureLabCourse
+        ? 0
+        : Math.max(1, course.lectureHours > 0 ? course.lectureHours : course.creditHours || 3);
+      const labCredits = isExtCourse
+        ? 0
+        : course.courseType === 'lecture'
+        ? 0
+        : course.labCredits !== undefined
+        ? Math.max(0, course.labCredits)
+        : isPureLabCourse
+        ? Math.max(1, course.creditHours || 1)
+        : course.labHours > 0
+        ? Math.max(1, Math.round(course.labHours / 3))
+        : 0;
 
       if (course.isElective) {
         // Electives schedule only for enrolled cohorts (shared across all enrolled cohorts if not already mapped)
@@ -2446,6 +2529,34 @@ export const institutionalStore = {
         const totalEnrolled = enrolledGroups.reduce((acc, g) => acc + g.size, 0);
 
         const lecInst = lecCredits > 0 ? pickStaffForCourse(course, false) : undefined;
+        if (isExtCourse) {
+          const extCr = Math.max(1, Math.min(4, lecCredits));
+          for (let cIdx = 0; cIdx < extCr; cIdx++) {
+            extDurationsPattern.forEach((chunkDur, mIdx) => {
+              const approxSpan = Math.max(1, Math.round(chunkDur / Math.max(30, computedForAuto.periodLengthMinutes || 50)));
+              newSections.push({
+                id: `sec-auto-ext-${now}-${idx}-${cIdx}-${mIdx}`,
+                courseId: course.id,
+                termId: activeTermId,
+                sectionNumber:
+                  extCr > 1 || extDurationsPattern.length > 1
+                    ? `01-Ext-${cIdx * extDurationsPattern.length + mIdx + 1}`
+                    : '01-Ext',
+                expectedEnrollment: Math.min(totalEnrolled, 60),
+                instructorId: lecInst?.id || '',
+                assignmentStatus: lecInst ? 'assigned' : 'unassigned',
+                studentGroupId: primaryGroup.id,
+                sharedGroupIds,
+                sessionType: 'Extended Lecture',
+                componentType: 'extended_lecture',
+                isAtomicSession: true,
+                spanSlots: approxSpan
+              });
+              createdCount++;
+            });
+          }
+          return;
+        }
         if (lecCredits > 0) {
           const lecSlots = Math.min(6, lecCredits);
           for (let lIdx = 0; lIdx < lecSlots; lIdx++) {
@@ -2507,23 +2618,57 @@ export const institutionalStore = {
           ? currentStore.studentGroups.filter(g => explicitGroupIds.has(g.id))
           : resolveGroupsForCoreCourse(course);
       targetGroups.forEach((group, gIdx) => {
+        const hasExtSections = newSections.some(
+          s =>
+            s.courseId === course.id &&
+            (s.studentGroupId === group.id || s.sharedGroupIds?.includes(group.id)) &&
+            isExtendedLectureSession({ sessionType: s.sessionType, componentType: s.componentType })
+        );
         const hasLectureSections = newSections.some(
           s =>
             s.courseId === course.id &&
             (s.studentGroupId === group.id || s.sharedGroupIds?.includes(group.id)) &&
-            s.sessionType !== 'Lab' &&
-            !(s.spanSlots && s.spanSlots > 1)
+            !isExtendedLectureSession({ sessionType: s.sessionType, componentType: s.componentType }) &&
+            !isLabSession({ sessionType: s.sessionType, componentType: s.componentType, spanSlots: s.spanSlots, sectionNumber: s.sectionNumber })
         );
         const hasLabSections = newSections.some(
           s =>
             s.courseId === course.id &&
             (s.studentGroupId === group.id || s.sharedGroupIds?.includes(group.id)) &&
-            (s.sessionType === 'Lab' || (s.spanSlots && s.spanSlots > 1))
+            isLabSession({ sessionType: s.sessionType, componentType: s.componentType, spanSlots: s.spanSlots, sectionNumber: s.sectionNumber })
         );
         const secTag = group.section || `0${gIdx + 1}`;
 
         const lecInst = lecCredits > 0 ? pickStaffForCourse(course, false) : undefined;
-        if (lecCredits > 0 && !hasLectureSections) {
+        if (isExtCourse && !hasExtSections) {
+          const extCr = Math.max(1, Math.min(4, lecCredits));
+          for (let cIdx = 0; cIdx < extCr; cIdx++) {
+            extDurationsPattern.forEach((chunkDur, mIdx) => {
+              const approxSpan = Math.max(1, Math.round(chunkDur / Math.max(30, computedForAuto.periodLengthMinutes || 50)));
+              newSections.push({
+                id: `sec-auto-ext-${now}-${idx}-${gIdx}-${cIdx}-${mIdx}`,
+                courseId: course.id,
+                termId: activeTermId,
+                sectionNumber:
+                  extCr > 1 || extDurationsPattern.length > 1
+                    ? `${secTag}-Ext-${cIdx * extDurationsPattern.length + mIdx + 1}`
+                    : `${secTag}-Ext`,
+                expectedEnrollment: Math.min(group.size, 60),
+                instructorId: lecInst?.id || '',
+                assignmentStatus: lecInst ? 'assigned' : 'unassigned',
+                studentGroupId: group.id,
+                programId: group.programId,
+                sessionType: 'Extended Lecture',
+                componentType: 'extended_lecture',
+                isAtomicSession: true,
+                spanSlots: approxSpan
+              });
+              createdCount++;
+            });
+          }
+          return;
+        }
+        if (!isExtCourse && lecCredits > 0 && !hasLectureSections) {
           const lecSlots = Math.min(6, lecCredits);
           for (let lIdx = 0; lIdx < lecSlots; lIdx++) {
             newSections.push({
@@ -2545,7 +2690,7 @@ export const institutionalStore = {
           }
         }
 
-        if ((labCredits > 0 || course.requiredRoomType === 'studio') && !hasLabSections) {
+        if (!isExtCourse && (labCredits > 0 || course.requiredRoomType === 'studio') && !hasLabSections) {
           const labEng = pickStaffForCourse(course, true);
           const labBlocksCount = Math.max(1, Math.min(3, labCredits || 1));
           for (let bIdx = 0; bIdx < labBlocksCount; bIdx++) {
@@ -2686,11 +2831,25 @@ export const institutionalStore = {
       return course?.departmentId === deptId;
     };
 
+    const isSectionExt = (sec: Section): boolean => {
+      const course = currentStore.courses.find(c => c.id === sec.courseId);
+      return isExtendedLectureSession({
+        sessionType: sec.assignedSlot?.sessionType || sec.sessionType,
+        componentType: sec.assignedSlot?.componentType || sec.componentType,
+        courseType: course?.courseType
+      });
+    };
+
     const isSectionLab = (sec: Section): boolean => {
-      if (sec.sessionType === 'Lab' || (sec.spanSlots && sec.spanSlots > 1)) return true;
-      if (sec.assignedSlot?.sessionType === 'Lab' || (sec.assignedSlot?.spanSlots && sec.assignedSlot.spanSlots > 1)) return true;
-      if (sec.sectionNumber.toLowerCase().includes('lab')) return true;
-      return false;
+      if (isSectionExt(sec)) return false;
+      const course = currentStore.courses.find(c => c.id === sec.courseId);
+      return isLabSession({
+        sessionType: sec.assignedSlot?.sessionType || sec.sessionType,
+        componentType: sec.assignedSlot?.componentType || sec.componentType,
+        courseType: course?.courseType,
+        spanSlots: sec.assignedSlot?.spanSlots || sec.spanSlots,
+        sectionNumber: sec.sectionNumber
+      });
     };
 
     const getSectionGroupIds = (sec: Section): string[] => {
@@ -2699,11 +2858,11 @@ export const institutionalStore = {
     };
 
     const getEffectiveLabEngineerId = (sec: Section): string => {
+      if (!isSectionLab(sec)) return '';
       const course = currentStore.courses.find(c => c.id === sec.courseId);
       if (sec.labEngineerId) return sec.labEngineerId;
       if (course?.assignedLabEngineerId) return course.assignedLabEngineerId;
-      if (isSectionLab(sec)) return sec.instructorId || '';
-      return '';
+      return sec.instructorId || '';
     };
 
     const sectionsToSolve: Section[] = [];
@@ -2715,6 +2874,7 @@ export const institutionalStore = {
       const matchesDept = !targetDeptId || isSectionInDepartment(sec, targetDeptId);
       const inScope = matchesGroup && matchesDept;
       const secIsLab = isSectionLab(sec);
+      const secIsExt = isSectionExt(sec);
       const slotDay = sec.assignedSlot?.day;
       const slotTime = sec.assignedSlot?.timeSlot || '';
       const hasValidExistingSlot =
@@ -2722,7 +2882,7 @@ export const institutionalStore = {
         validDaysSet.has(slotDay!) &&
         (slotDay === 'Fri'
           ? (isFridayAllowedForSection(sec) &&
-              (secIsLab ? validFridayLabStartsSet.has(slotTime) : validFridayPeriodsSet.has(slotTime)))
+              (secIsLab || secIsExt ? validPeriodsSet.has(slotTime) || validFridayLabStartsSet.has(slotTime) : validFridayPeriodsSet.has(slotTime)))
           : validPeriodsSet.has(slotTime));
 
       if (!inScope && hasValidExistingSlot) {
@@ -2740,11 +2900,11 @@ export const institutionalStore = {
       }
     });
 
-    // Constraint-tightness ordering (Labs first, shared electives next, then cohort/enrollment count)
+    // Constraint-tightness ordering (Labs & Extended Lectures first, shared electives next, then cohort/enrollment count)
     sectionsToSolve.sort((a, b) => {
-      const labA = isSectionLab(a) ? 1 : 0;
-      const labB = isSectionLab(b) ? 1 : 0;
-      if (labA !== labB) return labB - labA;
+      const multiA = isSectionLab(a) || isSectionExt(a) ? 1 : 0;
+      const multiB = isSectionLab(b) || isSectionExt(b) ? 1 : 0;
+      if (multiA !== multiB) return multiB - multiA;
       const sharedA = a.sharedGroupIds?.length || 0;
       const sharedB = b.sharedGroupIds?.length || 0;
       if (sharedA !== sharedB) return sharedB - sharedA;
@@ -2810,9 +2970,16 @@ export const institutionalStore = {
       instId: string,
       labEngId: string,
       groupIds: string[],
-      courseId?: string
+      courseId?: string,
+      durationMinutes?: number
     ) => {
-      const covered = getCoveredPeriodsForAssignment(startPeriod, spanSlots, currentStore.timeStructure, day);
+      const covered = getCoveredPeriodsForAssignment(
+        startPeriod,
+        spanSlots,
+        currentStore.timeStructure,
+        day,
+        durationMinutes
+      );
       covered.forEach(p => markSingleSlot(day, p, roomId, instId, labEngId, groupIds, courseId));
     };
 
@@ -2864,7 +3031,10 @@ export const institutionalStore = {
 
     fixedSections.forEach(sec => {
       if (sec.assignedSlot) {
-        const span = sec.assignedSlot.spanSlots || sec.spanSlots || (isSectionLab(sec) ? labSpanSlots : 1);
+        const span =
+          sec.assignedSlot.spanSlots ||
+          sec.spanSlots ||
+          (isSectionLab(sec) || isSectionExt(sec) ? labSpanSlots : 1);
         markCoveredSlots(
           sec.assignedSlot.day,
           sec.assignedSlot.timeSlot,
@@ -2873,7 +3043,8 @@ export const institutionalStore = {
           sec.instructorId,
           getEffectiveLabEngineerId(sec),
           getSectionGroupIds(sec),
-          sec.courseId
+          sec.courseId,
+          sec.assignedSlot.durationMinutes
         );
       }
     });
@@ -2905,23 +3076,31 @@ export const institutionalStore = {
       const labEngId = getEffectiveLabEngineerId(sec);
       const labEngineer = labEngId ? currentStore.instructors.find(i => i.id === labEngId) : undefined;
       const secGroupIds = getSectionGroupIds(sec);
-      const isLab = isSectionLab(sec);
+      const isExt = isSectionExt(sec);
+      const isLab = !isExt && isSectionLab(sec);
       const reqType = isLab
         ? (course?.requiredRoomType === 'studio' ? 'studio' : 'lab')
         : (course?.requiredRoomType === 'seminar' ? 'seminar' : 'lecture');
       const minCap = sec.expectedEnrollment || 25;
 
-      // Strict room type and capacity compliance (no placing Labs in lecture halls if labs exist, and enforce capacity)
+      // Strict room type and capacity compliance:
+      // - Labs -> lab/studio
+      // - Extended Lectures & Lectures -> non-lab classrooms ONLY
+      const isRoomTypeAllowed = (r: Room): boolean => {
+        if (r.isAvailable === false) return false;
+        if (isLab) return r.type === reqType;
+        return r.type !== 'lab';
+      };
       const exactRooms = currentStore.rooms.filter(
-        r => r.isAvailable !== false && r.type === reqType && r.capacity >= minCap
+        r => isRoomTypeAllowed(r) && r.type === reqType && r.capacity >= minCap
       );
-      const typeRooms = currentStore.rooms.filter(
-        r => r.isAvailable !== false && r.type === reqType
-      );
+      const typeRooms = currentStore.rooms.filter(r => isRoomTypeAllowed(r));
       const candidateRooms = exactRooms.length > 0
         ? exactRooms
         : typeRooms.length > 0
         ? typeRooms
+        : isExt
+        ? []
         : currentStore.rooms.filter(r => r.isAvailable !== false && r.capacity >= minCap);
 
       const sortedRooms = [...candidateRooms].sort((a, b) => a.capacity - b.capacity);
@@ -2929,7 +3108,87 @@ export const institutionalStore = {
 
       let assigned: SectionSlotAssignment | undefined = undefined;
 
-      if (isLab) {
+      if (isExt) {
+        const extTargetDur =
+          sec.assignedSlot?.durationMinutes ||
+          (computedTiming.extendedLectureSplitAllowed
+            ? computedTiming.extendedLectureSessionDurations[0] || 180
+            : 180);
+        const extCandidates: Array<{ day: DayOfWeek; block: ContinuousLabBlockMeta; score: number }> = [];
+        days.forEach((day, dIdx) => {
+          if (day === 'Fri' && !friAllowed) return;
+          const dayBlocks = getContinuousBlocksForDuration(extTargetDur, currentStore.timeStructure, day);
+          const alreadyHasSameCourseOnDay = secGroupIds.some(gid =>
+            courseCohortDays.get(`${sec.courseId}__${gid}`)?.has(day)
+          );
+          dayBlocks.forEach((block, bIdx) => {
+            const covIndices = block.coveredPeriods
+              .map(p => periodIndexMap.get(p))
+              .filter((idx): idx is number => idx !== undefined);
+            let score = 100 + evaluateStudentGapScore(secGroupIds, day, covIndices);
+            const maxDayLoad = Math.max(...secGroupIds.map(gid => groupDailyLoad.get(`${gid}__${day}`) || 0), 0);
+            score -= maxDayLoad * 10;
+            if (alreadyHasSameCourseOnDay) score -= 80;
+            score += ((secIdx + dIdx * 3 + bIdx * 5) % 7);
+            extCandidates.push({ day, block, score });
+          });
+        });
+        extCandidates.sort((a, b) => b.score - a.score);
+
+        for (const cand of extCandidates) {
+          const block = cand.block;
+          const covered = block.coveredPeriods;
+          const blockSpan = block.spanSlots || covered.length || 1;
+
+          const instBlackout = instructor?.unavailableSlots.some(
+            u => u.day === cand.day && covered.includes(u.timeSlot)
+          );
+          if (instBlackout) continue;
+
+          const instBusy = sec.instructorId
+            ? covered.some(p => usedInstructors.get(`${cand.day}__${p}`)?.has(sec.instructorId))
+            : false;
+          if (instBusy) continue;
+
+          const groupBusy = covered.some(p =>
+            secGroupIds.some(gid => usedGroups.get(`${cand.day}__${p}`)?.has(gid))
+          );
+          if (groupBusy) continue;
+
+          const freeRoom = sortedRooms.find(r =>
+            covered.every(p => !usedRooms.get(`${cand.day}__${p}`)?.has(r.id))
+          );
+          if (freeRoom) {
+            const dur = block.durationMinutes || extTargetDur;
+            const clock = getClockBounds(cand.day, block.startPeriod, dur);
+            assigned = {
+              day: cand.day,
+              timeSlot: block.startPeriod,
+              roomId: freeRoom.id,
+              durationMinutes: dur,
+              sessionType: 'Extended Lecture',
+              componentType: 'extended_lecture',
+              spanSlots: blockSpan,
+              continuousTimeLabel: block.continuousLabel,
+              isExtendedLecture: true,
+              isSplitExtendedLecture: dur < 180,
+              ...clock
+            };
+            markCoveredSlots(
+              cand.day,
+              block.startPeriod,
+              blockSpan,
+              freeRoom.id,
+              sec.instructorId,
+              '',
+              secGroupIds,
+              sec.courseId,
+              dur
+            );
+            break;
+          }
+        }
+      } else if (isLab) {
         const labCandidates: Array<{ day: DayOfWeek; block: ContinuousLabBlockMeta; score: number }> = [];
         days.forEach((day, dIdx) => {
           if (day === 'Fri' && !friAllowed) return;
@@ -2986,11 +3245,12 @@ export const institutionalStore = {
               roomId: freeRoom.id,
               durationMinutes: dur,
               sessionType: 'Lab',
+              componentType: 'lab',
               spanSlots: blockSpan,
               continuousTimeLabel: block.continuousLabel,
               ...clock
             };
-            markCoveredSlots(cand.day, block.startPeriod, blockSpan, freeRoom.id, sec.instructorId, labEngId, secGroupIds, sec.courseId);
+            markCoveredSlots(cand.day, block.startPeriod, blockSpan, freeRoom.id, sec.instructorId, labEngId, secGroupIds, sec.courseId, dur);
             break;
           }
         }
@@ -3041,6 +3301,7 @@ export const institutionalStore = {
               roomId: freeRoom.id,
               durationMinutes: slot.durationMinutes,
               sessionType: 'Lecture',
+              componentType: 'lecture',
               spanSlots: 1,
               ...clock
             };
@@ -3065,6 +3326,7 @@ export const institutionalStore = {
         return {
           ...sec,
           sessionType: assigned?.sessionType || sec.sessionType || 'Lecture',
+          componentType: assigned?.componentType || sec.componentType || 'lecture',
           spanSlots: assigned?.spanSlots || sec.spanSlots || 1,
           assignedSlot: assigned
         };
@@ -3233,11 +3495,55 @@ export const institutionalStore = {
         if (s.id !== sectionId) return s;
         if (!slot) return { ...s, assignedSlot: undefined };
 
+        const course = currentStore.courses.find(c => c.id === s.courseId);
+        const isExt = isExtendedLectureSession({
+          sessionType: s.assignedSlot?.sessionType || s.sessionType,
+          componentType: s.assignedSlot?.componentType || s.componentType,
+          courseType: course?.courseType
+        });
         const isLab =
-          s.sessionType === 'Lab' ||
-          (s.spanSlots && s.spanSlots > 1) ||
-          s.assignedSlot?.sessionType === 'Lab' ||
-          (s.assignedSlot?.spanSlots && s.assignedSlot.spanSlots > 1);
+          !isExt &&
+          isLabSession({
+            sessionType: s.assignedSlot?.sessionType || s.sessionType,
+            componentType: s.assignedSlot?.componentType || s.componentType,
+            courseType: course?.courseType,
+            spanSlots: s.assignedSlot?.spanSlots || s.spanSlots,
+            sectionNumber: s.sectionNumber
+          });
+        if (isExt) {
+          const extDur =
+            s.assignedSlot?.durationMinutes ||
+            (computedTiming.extendedLectureSplitAllowed ? computedTiming.extendedLectureSessionDurations[0] || 180 : 180);
+          const extBlocks = getContinuousBlocksForDuration(extDur, currentStore.timeStructure, slot.day);
+          const matchedExtBlock =
+            getDurationBlockByStartPeriod(slot.timeSlot, extDur, currentStore.timeStructure, slot.day) ||
+            extBlocks[0];
+          const extSpan = matchedExtBlock?.spanSlots || s.assignedSlot?.spanSlots || s.spanSlots || 3;
+          const eff = getEffectiveSlotDisplayForDay(slot.day, matchedExtBlock?.startPeriod || slot.timeSlot, computedTiming);
+          const startMins = eff.slot?.startMinutes ?? 540;
+          return {
+            ...s,
+            sessionType: 'Extended Lecture',
+            componentType: 'extended_lecture',
+            spanSlots: extSpan,
+            assignedSlot: {
+              day: slot.day,
+              timeSlot: matchedExtBlock?.startPeriod || slot.timeSlot,
+              roomId: slot.roomId,
+              durationMinutes: matchedExtBlock?.durationMinutes || extDur,
+              sessionType: 'Extended Lecture',
+              componentType: 'extended_lecture',
+              spanSlots: extSpan,
+              continuousTimeLabel: matchedExtBlock?.continuousLabel,
+              isExtendedLecture: true,
+              isSplitExtendedLecture: (matchedExtBlock?.durationMinutes || extDur) < 180,
+              startTime24: minutesToTime24(startMins),
+              endTime24: minutesToTime24(startMins + (matchedExtBlock?.durationMinutes || extDur)),
+              startMinutes: startMins,
+              endMinutes: startMins + (matchedExtBlock?.durationMinutes || extDur)
+            }
+          };
+        }
         if (isLab) {
           const dayBlocks =
             slot.day === 'Fri' && computedTiming.fridaySchedule.continuousLabBlocks.length > 0
@@ -3250,6 +3556,7 @@ export const institutionalStore = {
           return {
             ...s,
             sessionType: 'Lab',
+            componentType: 'lab',
             spanSlots: labSpan,
             assignedSlot: {
               day: slot.day,
@@ -3257,6 +3564,7 @@ export const institutionalStore = {
               roomId: slot.roomId,
               durationMinutes: matchedLabBlock.durationMinutes || computedTiming.labDurationMinutes || 180,
               sessionType: 'Lab',
+              componentType: 'lab',
               spanSlots: labSpan,
               continuousTimeLabel: matchedLabBlock.continuousLabel
             }
@@ -3267,6 +3575,7 @@ export const institutionalStore = {
         return {
           ...s,
           sessionType: 'Lecture',
+          componentType: 'lecture',
           spanSlots: 1,
           assignedSlot: {
             day: slot.day,
@@ -3274,6 +3583,7 @@ export const institutionalStore = {
             roomId: slot.roomId,
             durationMinutes: effSlot.durationMinutes || computedTiming.periodLengthMinutes || 50,
             sessionType: 'Lecture',
+            componentType: 'lecture',
             spanSlots: 1
           }
         };
@@ -3307,13 +3617,34 @@ export const institutionalStore = {
     currentStore.sections.forEach(sec => {
       if (!sec.assignedSlot) return;
       placedMap[sec.id] = sec.assignedSlot;
-      const isLab = sec.sessionType === 'Lab' || sec.assignedSlot.sessionType === 'Lab' || (sec.spanSlots || 1) > 1;
+      const secCourse = currentStore.courses.find(c => c.id === sec.courseId);
+      const isExt = isExtendedLectureSession({
+        sessionType: sec.assignedSlot.sessionType || sec.sessionType,
+        componentType: sec.assignedSlot.componentType || sec.componentType,
+        courseType: secCourse?.courseType
+      });
+      const isLab =
+        !isExt &&
+        isLabSession({
+          sessionType: sec.assignedSlot.sessionType || sec.sessionType,
+          componentType: sec.assignedSlot.componentType || sec.componentType,
+          courseType: secCourse?.courseType,
+          spanSlots: sec.assignedSlot.spanSlots || sec.spanSlots,
+          sectionNumber: sec.sectionNumber
+        });
       const eff = getEffectiveSlotDisplayForDay(sec.assignedSlot.day, sec.assignedSlot.timeSlot, computedTiming);
       const start =
+        sec.assignedSlot.startMinutes ??
         eff.slot?.startMinutes ??
         computedTiming.slots.find(s => s.period === sec.assignedSlot!.timeSlot)?.startMinutes ??
         540;
-      const dur = sec.assignedSlot.durationMinutes || (isLab ? computedTiming.labDurationMinutes : computedTiming.periodLengthMinutes);
+      const dur =
+        sec.assignedSlot.durationMinutes ||
+        (isExt
+          ? 180
+          : isLab
+          ? computedTiming.labDurationMinutes
+          : computedTiming.periodLengthMinutes);
       const staffIds = isLab
         ? Array.from(new Set([sec.labEngineerId || sec.instructorId].filter(Boolean))) as string[]
         : Array.from(new Set([sec.instructorId].filter(Boolean))) as string[];
@@ -3470,7 +3801,21 @@ export const institutionalStore = {
     const instructor = currentStore.instructors.find(i => i.id === sec.instructorId);
     const cohort = currentStore.studentGroups.find(g => g.id === sec.studentGroupId);
     const room = currentStore.rooms.find(r => r.id === targetRoomId);
-    const isLab = sec.sessionType === 'Lab' || Boolean(sec.spanSlots && sec.spanSlots > 1);
+    const secCourseObj = currentStore.courses.find(c => c.id === sec.courseId);
+    const isExt = isExtendedLectureSession({
+      sessionType: sec.assignedSlot?.sessionType || sec.sessionType,
+      componentType: sec.assignedSlot?.componentType || sec.componentType,
+      courseType: secCourseObj?.courseType
+    });
+    const isLab =
+      !isExt &&
+      isLabSession({
+        sessionType: sec.assignedSlot?.sessionType || sec.sessionType,
+        componentType: sec.assignedSlot?.componentType || sec.componentType,
+        courseType: secCourseObj?.courseType,
+        spanSlots: sec.assignedSlot?.spanSlots || sec.spanSlots,
+        sectionNumber: sec.sectionNumber
+      });
 
     const computedTiming = computeAcademicScheduleConfig(currentStore.timeStructure);
 
@@ -3499,8 +3844,27 @@ export const institutionalStore = {
       }
     }
 
-    // 2. Check Continuous Lab boundary (respecting Friday Jummah split)
-    if (isLab) {
+    // 2. Check Continuous Lab / Extended Lecture window boundary
+    if (isExt) {
+      const extDur =
+        sec.assignedSlot?.durationMinutes ||
+        (computedTiming.extendedLectureSplitAllowed
+          ? computedTiming.extendedLectureSessionDurations[0] || 180
+          : 180);
+      const validExtBlock = getDurationBlockByStartPeriod(
+        targetPeriod,
+        extDur,
+        currentStore.timeStructure,
+        targetDay
+      );
+      if (!validExtBlock && extDur > computedTiming.periodLengthMinutes) {
+        conflicts.push({
+          type: 'lab_boundary',
+          message: `Selected period "${targetPeriod}" does not fit a continuous ${extDur}-minute Extended Lecture block on ${targetDay}.`,
+          severity: 'warning'
+        });
+      }
+    } else if (isLab) {
       const validLabBlock = getLabBlockByStartPeriod(targetPeriod, currentStore.timeStructure, targetDay);
       if (!validLabBlock) {
         conflicts.push({
@@ -3523,14 +3887,15 @@ export const institutionalStore = {
         s.assignedSlot.timeSlot,
         s.assignedSlot.spanSlots || (s.sessionType === 'Lab' ? 3 : 1),
         currentStore.timeStructure,
-        targetDay
+        targetDay,
+        s.assignedSlot.durationMinutes
       );
       return covered.includes(targetPeriod);
     });
 
     // 3. Check Instructor & Lab Engineer Collision
-    const secCourse = currentStore.courses.find(c => c.id === sec.courseId);
-    const secLabEngId = sec.labEngineerId || secCourse?.assignedLabEngineerId || (isLab ? sec.instructorId : '');
+    const secCourse = secCourseObj;
+    const secLabEngId = isLab ? (sec.labEngineerId || secCourse?.assignedLabEngineerId || sec.instructorId) : '';
     const labEng = secLabEngId ? currentStore.instructors.find(i => i.id === secLabEngId) : undefined;
 
     if (sec.instructorId) {
@@ -3589,7 +3954,7 @@ export const institutionalStore = {
       }
     }
 
-    // 5. Check Room Collision
+    // 5. Check Room Collision & Facility Compatibility
     if (targetRoomId) {
       const roomConflict = sectionsAtTarget.find(s => s.assignedSlot?.roomId === targetRoomId);
       if (roomConflict) {
@@ -3601,7 +3966,13 @@ export const institutionalStore = {
           severity: 'hard'
         });
       }
-      if (room && isLab && room.type !== 'lab' && room.type !== 'studio') {
+      if (room && isExt && room.type === 'lab') {
+        conflicts.push({
+          type: 'room',
+          message: `Room "${room.code}" is a laboratory, but Extended Lectures must be scheduled in a lecture hall or classroom.`,
+          severity: 'hard'
+        });
+      } else if (room && isLab && room.type !== 'lab' && room.type !== 'studio') {
         conflicts.push({
           type: 'room',
           message: `Selected room "${room.code}" is a standard lecture hall, but this course requires a specialized Laboratory.`,
@@ -3846,12 +4217,24 @@ export const institutionalStore = {
       const period = /^\d{1,2}:\d{2}$/.test(rawStart.trim())
         ? mapPeriodFromStart(day, rawStart)
         : String(fallbackSlot?.timeSlot || UNIVERSITY_PERIODS[0]);
+      const isExt = isExtendedLectureSession({
+        sessionType: String(entry.session_type || fallbackSlot?.sessionType || ''),
+        componentType: String(entry.component_type || fallbackSlot?.componentType || '')
+      });
       const isLab =
-        String(entry.session_type || '').toLowerCase() === 'lab' ||
-        String(entry.component_type || '').toLowerCase() === 'lab' ||
-        fallbackSlot?.sessionType === 'Lab';
+        !isExt &&
+        isLabSession({
+          sessionType: String(entry.session_type || fallbackSlot?.sessionType || ''),
+          componentType: String(entry.component_type || fallbackSlot?.componentType || ''),
+          spanSlots: fallbackSlot?.spanSlots
+        });
       const startMinutes = parseTime24ToMinutes(rawStart, 540);
-      const defaultDur = isLab
+      const defaultExtDur = computedTs.extendedLectureSplitAllowed
+        ? computedTs.extendedLectureSessionDurations[0] || 180
+        : 180;
+      const defaultDur = isExt
+        ? defaultExtDur
+        : isLab
         ? computedTs.labDurationMinutes || 180
         : (getEffectiveSlotDisplayForDay(day, period, computedTs).durationMinutes || computedTs.periodLengthMinutes || 50);
       const durationMinutes = Number(entry.duration_minutes ?? fallbackSlot?.durationMinutes ?? defaultDur);
@@ -3859,6 +4242,30 @@ export const institutionalStore = {
       const endMinutes = parseTime24ToMinutes(endTime24, startMinutes + durationMinutes);
       const roomId = String(entry.classroom_id || entry.laboratory_id || entry.room_id || fallbackSlot?.roomId || '');
       const slotSource = (String(entry.slot_source || fallbackSlot?.slotSource || (day === 'Fri' ? 'friday_compressed' : 'regular')) as SectionSlotAssignment['slotSource']);
+
+      if (isExt) {
+        const matchedExtBlock = getDurationBlockByStartPeriod(period, durationMinutes, hydratedTimeStructure, day);
+        const span =
+          Number(entry.span_slots || fallbackSlot?.spanSlots || matchedExtBlock?.spanSlots || 0) ||
+          Math.max(1, Math.ceil((durationMinutes - (computedTs.periodLengthMinutes || 50)) / Math.max(1, (computedTs.periodLengthMinutes || 50) + (computedTs.shortBreakEnabled ? computedTs.shortBreakMinutes : 0))) + 1);
+        return {
+          day,
+          timeSlot: matchedExtBlock?.startPeriod || period,
+          roomId,
+          durationMinutes,
+          sessionType: 'Extended Lecture',
+          componentType: 'extended_lecture',
+          spanSlots: span,
+          continuousTimeLabel: matchedExtBlock?.continuousLabel || `${rawStart} – ${endTime24}`,
+          startTime24: rawStart,
+          endTime24,
+          startMinutes,
+          endMinutes,
+          isExtendedLecture: true,
+          isSplitExtendedLecture: durationMinutes < 180,
+          slotSource
+        };
+      }
 
       if (isLab) {
         const matchedBlock =
@@ -3872,6 +4279,7 @@ export const institutionalStore = {
           roomId,
           durationMinutes,
           sessionType: 'Lab',
+          componentType: 'lab',
           spanSlots: span,
           continuousTimeLabel: matchedBlock?.continuousLabel || `${rawStart} – ${endTime24}`,
           startTime24: rawStart,
@@ -3888,6 +4296,7 @@ export const institutionalStore = {
         roomId,
         durationMinutes,
         sessionType: 'Lecture',
+        componentType: 'lecture',
         spanSlots: 1,
         startTime24: rawStart,
         endTime24,
@@ -3928,7 +4337,8 @@ export const institutionalStore = {
         matched.forEach(({ idx, entry }, mIdx) => {
           consumedEntryIndices.add(idx);
           const slot = buildAssignedSlotFromDbEntry(entry, sec.assignedSlot);
-          const isLab = slot.sessionType === 'Lab';
+          const isExt = slot.sessionType === 'Extended Lecture';
+          const isLab = !isExt && slot.sessionType === 'Lab';
           const resolvedRoomId = String(entry.laboratory_id || entry.classroom_id || entry.room_id || '');
           const meetingIdx = Number(entry.meeting_index ?? entry.meetingIndex ?? mIdx);
           reconciled.push({
@@ -3939,13 +4349,13 @@ export const institutionalStore = {
             meetingIndex: meetingIdx,
             sectionNumber: matched.length > 1 ? `${sec.sectionNumber}-M${meetingIdx + 1}` : sec.sectionNumber,
             instructorId: String(entry.instructor_id || sec.instructorId || ''),
-            labEngineerId: String(entry.lab_engineer_id || sec.labEngineerId || '') || undefined,
-            assignedLabId: sec.assignedLabId || (isLab && resolvedRoomId ? resolvedRoomId : undefined),
-            sessionType: isLab ? 'Lab' : 'Lecture',
-            componentType: isLab ? 'lab' : 'lecture',
+            labEngineerId: isLab ? (String(entry.lab_engineer_id || sec.labEngineerId || '') || undefined) : undefined,
+            assignedLabId: isLab ? (sec.assignedLabId || (resolvedRoomId ? resolvedRoomId : undefined)) : undefined,
+            sessionType: isExt ? 'Extended Lecture' : isLab ? 'Lab' : 'Lecture',
+            componentType: isExt ? 'extended_lecture' : isLab ? 'lab' : 'lecture',
             isAtomicSession: true,
             sessionsPerWeek: 1,
-            spanSlots: slot.spanSlots || (isLab ? 3 : 1),
+            spanSlots: slot.spanSlots || (isExt || isLab ? 3 : 1),
             assignedSlot: slot
           });
         });
@@ -3961,7 +4371,8 @@ export const institutionalStore = {
         if (!matchedCourse || !matchedGroup) return;
 
         const slot = buildAssignedSlotFromDbEntry(entry);
-        const isLab = slot.sessionType === 'Lab';
+        const isExt = slot.sessionType === 'Extended Lecture' || matchedCourse.courseType === 'extended_lecture';
+        const isLab = !isExt && slot.sessionType === 'Lab';
         const resolvedRoomId = String(entry.laboratory_id || entry.classroom_id || entry.room_id || '');
         const csId = String(entry.course_session_id || '');
         const meetingIdx = Number(entry.meeting_index ?? entry.meetingIndex ?? 0);
@@ -3975,15 +4386,15 @@ export const institutionalStore = {
           sectionNumber: String(entry.section_code || matchedGroup.section || 'A'),
           expectedEnrollment: Math.min(matchedGroup.size || 45, 60),
           instructorId: String(entry.instructor_id || matchedCourse.assignedInstructorId || ''),
-          labEngineerId: String(entry.lab_engineer_id || matchedCourse.assignedLabEngineerId || '') || undefined,
+          labEngineerId: isLab ? (String(entry.lab_engineer_id || matchedCourse.assignedLabEngineerId || '') || undefined) : undefined,
           assignedLabId: isLab && resolvedRoomId ? resolvedRoomId : undefined,
           programId: matchedGroup.programId,
           studentGroupId: matchedGroup.id,
-          sessionType: isLab ? 'Lab' : 'Lecture',
-          componentType: isLab ? 'lab' : 'lecture',
+          sessionType: isExt ? 'Extended Lecture' : isLab ? 'Lab' : 'Lecture',
+          componentType: isExt ? 'extended_lecture' : isLab ? 'lab' : 'lecture',
           isAtomicSession: true,
           sessionsPerWeek: 1,
-          spanSlots: slot.spanSlots || (isLab ? 3 : 1),
+          spanSlots: slot.spanSlots || (isExt || isLab ? 3 : 1),
           assignedSlot: slot,
           isLocked: Boolean(entry.is_locked)
         });
@@ -4220,24 +4631,46 @@ export const institutionalStore = {
       sec: Section,
       entry?: BackendOptimizationEntry,
       assign?: BackendOptimizationAssignment
-    ): { assignedSlot?: SectionSlotAssignment; isLab: boolean; instructorId: string; labEngineerId?: string } | null => {
+    ): {
+      assignedSlot?: SectionSlotAssignment;
+      isLab: boolean;
+      isExtendedLecture: boolean;
+      instructorId: string;
+      labEngineerId?: string;
+    } | null => {
       const dayRaw = entry?.day || assign?.day;
       const startTimeRaw = entry?.startTime || assign?.startTime;
       const roomIdRaw = entry?.roomId || assign?.roomId;
       if (!dayRaw || !startTimeRaw) return null;
 
+      const secCourse = currentStore.courses.find(c => c.id === sec.courseId);
       const day = (String(dayRaw).slice(0, 3) as DayOfWeek) || 'Mon';
       const period = this.mapBackendStartTimeToPeriod(day, String(startTimeRaw));
       const roomId = roomIdRaw || currentStore.rooms[0]?.id || '';
+      const isExt =
+        Boolean(entry?.isExtendedLecture) ||
+        isExtendedLectureSession({
+          sessionType: entry?.sessionType || sec.sessionType || sec.assignedSlot?.sessionType,
+          componentType: entry?.componentType || sec.componentType || sec.assignedSlot?.componentType,
+          courseType: secCourse?.courseType
+        });
       const isLab =
-        sec.sessionType === 'Lab' ||
-        Boolean(sec.spanSlots && sec.spanSlots > 1) ||
-        entry?.componentType === 'lab' ||
-        entry?.sessionType?.toLowerCase() === 'lab' ||
-        sec.assignedSlot?.sessionType === 'Lab';
+        !isExt &&
+        isLabSession({
+          sessionType: entry?.sessionType || sec.sessionType || sec.assignedSlot?.sessionType,
+          componentType: entry?.componentType || sec.componentType || sec.assignedSlot?.componentType,
+          courseType: secCourse?.courseType,
+          spanSlots: sec.spanSlots || sec.assignedSlot?.spanSlots,
+          sectionNumber: sec.sectionNumber
+        });
 
       const startMins = entry?.startMinutes ?? assign?.startMinutes ?? parseTime24ToMinutes(String(startTimeRaw), 540);
-      const defaultDur = isLab
+      const defaultExtDur = computedTiming.extendedLectureSplitAllowed
+        ? computedTiming.extendedLectureSessionDurations[0] || 180
+        : 180;
+      const defaultDur = isExt
+        ? defaultExtDur
+        : isLab
         ? computedTiming.labDurationMinutes || 180
         : (getEffectiveSlotDisplayForDay(day, period, computedTiming).durationMinutes || computedTiming.periodLengthMinutes || 50);
       const durationMinutes = Number(entry?.durationMinutes ?? assign?.durationMinutes ?? defaultDur);
@@ -4246,7 +4679,38 @@ export const institutionalStore = {
       const endTime24 = String(entry?.endTime || assign?.endTime || minutesToTime24(endMins));
       const slotSource = (entry?.slotSource as SectionSlotAssignment['slotSource']) || (day === 'Fri' ? 'friday_compressed' : 'regular');
       const instructorId = entry?.instructorId || assign?.instructorId || sec.instructorId;
-      const labEngineerId = entry?.labEngineerId || assign?.labEngineerId || sec.labEngineerId;
+      const labEngineerId = isLab ? (entry?.labEngineerId || assign?.labEngineerId || sec.labEngineerId) : undefined;
+
+      if (isExt) {
+        const matchedBlock = getDurationBlockByStartPeriod(period, durationMinutes, currentStore.timeStructure, day);
+        const span =
+          entry?.spanSlots ||
+          matchedBlock?.spanSlots ||
+          Math.max(1, Math.ceil((durationMinutes - (computedTiming.periodLengthMinutes || 50)) / Math.max(1, (computedTiming.periodLengthMinutes || 50) + (computedTiming.shortBreakEnabled ? computedTiming.shortBreakMinutes : 0))) + 1);
+        return {
+          isLab: false,
+          isExtendedLecture: true,
+          instructorId,
+          labEngineerId: undefined,
+          assignedSlot: {
+            day,
+            timeSlot: matchedBlock?.startPeriod || period,
+            roomId,
+            durationMinutes,
+            sessionType: 'Extended Lecture',
+            componentType: 'extended_lecture',
+            spanSlots: span,
+            continuousTimeLabel: matchedBlock?.continuousLabel || `${startTime24} – ${endTime24}`,
+            startTime24,
+            endTime24,
+            startMinutes: startMins,
+            endMinutes: endMins,
+            isExtendedLecture: true,
+            isSplitExtendedLecture: Boolean(entry?.isSplitExtendedLecture) || durationMinutes < 180,
+            slotSource
+          }
+        };
+      }
 
       if (isLab) {
         const matchedBlock =
@@ -4256,6 +4720,7 @@ export const institutionalStore = {
         const span = matchedBlock?.spanSlots || computedTiming.labSpanSlots || 3;
         return {
           isLab: true,
+          isExtendedLecture: false,
           instructorId,
           labEngineerId,
           assignedSlot: {
@@ -4264,6 +4729,7 @@ export const institutionalStore = {
             roomId,
             durationMinutes,
             sessionType: 'Lab',
+            componentType: 'lab',
             spanSlots: span,
             continuousTimeLabel: matchedBlock?.continuousLabel || `${startTime24} – ${endTime24}`,
             startTime24,
@@ -4278,14 +4744,16 @@ export const institutionalStore = {
 
       return {
         isLab: false,
+        isExtendedLecture: false,
         instructorId,
-        labEngineerId,
+        labEngineerId: undefined,
         assignedSlot: {
           day,
           timeSlot: period,
           roomId,
           durationMinutes,
           sessionType: 'Lecture',
+          componentType: 'lecture',
           spanSlots: 1,
           startTime24,
           endTime24,
@@ -4319,12 +4787,12 @@ export const institutionalStore = {
             sectionNumber: matchedEntries.length > 1 ? `${sec.sectionNumber}-M${meetingIdx + 1}` : sec.sectionNumber,
             instructorId: mapped.instructorId,
             labEngineerId: mapped.labEngineerId,
-            assignedLabId: sec.assignedLabId || (mapped.isLab ? mapped.assignedSlot.roomId : undefined),
-            sessionType: mapped.isLab ? 'Lab' : 'Lecture',
-            componentType: mapped.isLab ? 'lab' : 'lecture',
+            assignedLabId: mapped.isLab ? (sec.assignedLabId || mapped.assignedSlot.roomId) : undefined,
+            sessionType: mapped.isExtendedLecture ? 'Extended Lecture' : mapped.isLab ? 'Lab' : 'Lecture',
+            componentType: mapped.isExtendedLecture ? 'extended_lecture' : mapped.isLab ? 'lab' : 'lecture',
             isAtomicSession: true,
             sessionsPerWeek: 1,
-            spanSlots: mapped.assignedSlot.spanSlots || (mapped.isLab ? 3 : 1),
+            spanSlots: mapped.assignedSlot.spanSlots || (mapped.isLab || mapped.isExtendedLecture ? 3 : 1),
             assignedSlot: mapped.assignedSlot
           });
         });
@@ -4339,10 +4807,10 @@ export const institutionalStore = {
           parentSectionId: sec.parentSectionId || sec.id,
           instructorId: singleMapped.instructorId,
           labEngineerId: singleMapped.labEngineerId,
-          assignedLabId: sec.assignedLabId || (singleMapped.isLab ? singleMapped.assignedSlot.roomId : undefined),
-          sessionType: singleMapped.isLab ? 'Lab' : 'Lecture',
-          componentType: singleMapped.isLab ? 'lab' : 'lecture',
-          spanSlots: singleMapped.assignedSlot.spanSlots || (singleMapped.isLab ? 3 : 1),
+          assignedLabId: singleMapped.isLab ? (sec.assignedLabId || singleMapped.assignedSlot.roomId) : undefined,
+          sessionType: singleMapped.isExtendedLecture ? 'Extended Lecture' : singleMapped.isLab ? 'Lab' : 'Lecture',
+          componentType: singleMapped.isExtendedLecture ? 'extended_lecture' : singleMapped.isLab ? 'lab' : 'lecture',
+          spanSlots: singleMapped.assignedSlot.spanSlots || (singleMapped.isLab || singleMapped.isExtendedLecture ? 3 : 1),
           assignedSlot: singleMapped.assignedSlot
         });
         return;

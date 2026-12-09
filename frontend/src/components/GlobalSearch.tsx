@@ -227,14 +227,17 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
         (course.title && course.title.toLowerCase().includes(q));
 
       if (match) {
-        const isLabCourse = course.requiredRoomType === 'lab';
+        const isExtendedLecture = course.courseType === 'extended_lecture';
+        const isLabCourse = !isExtendedLecture && course.requiredRoomType === 'lab';
         const dept = store.departments.find(d => d.id === course.departmentId);
         items.push({
           id: `course-${course.id}`,
           category: 'courses',
           categoryLabel: 'Course',
           title: `${course.code} — ${course.title}`,
-          subtitle: `${course.creditHours} Credits${dept ? ` · ${dept.code}` : ''}${isLabCourse ? ' · Lab-Integrated' : ''}`,
+          subtitle: `${course.creditHours} Credits${dept ? ` · ${dept.code}` : ''}${
+            isExtendedLecture ? ' · Extended Lecture' : isLabCourse ? ' · Lab-Integrated' : ''
+          }`,
           onSelect: () => {
             if (onOpenSetupStep) {
               onOpenSetupStep(2);

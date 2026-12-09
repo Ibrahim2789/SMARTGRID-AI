@@ -12,6 +12,7 @@ Provides:
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
@@ -96,8 +97,17 @@ def _infer_cohort_and_program(
 
 def _course_credit_profile(course: Dict[str, Any]) -> Tuple[str, int, int, int, int]:
     raw_ct = str(course.get("course_type") or course.get("courseType") or "").strip().lower()
+    is_ext = raw_ct in ("extended_lecture", "extended lecture", "extended", "ext_lecture")
     lec_cr = int(course.get("lecture_credit_hours") if course.get("lecture_credit_hours") is not None else (course.get("lecture_hours_per_week") or 0))
-    lab_cr = int(course.get("lab_credit_hours") if course.get("lab_credit_hours") is not None else (round(int(course.get("lab_hours_per_week") or 0) / 3) if course.get("lab_hours_per_week") else 0))
+    lab_cr = 0 if is_ext else int(course.get("lab_credit_hours") if course.get("lab_credit_hours") is not None else (round(int(course.get("lab_hours_per_week") or 0) / 3) if course.get("lab_hours_per_week") else 0))
+
+    if is_ext:
+        lec_cr = max(1, lec_cr or int(course.get("credit_hours") or 1))
+        lab_cr = 0
+        lec_hrs = max(3, int(course.get("lecture_hours_per_week") or (lec_cr * 3)))
+        lab_hrs = 0
+        return "extended_lecture", lec_cr, 0, lec_hrs, 0
+
     lec_hrs = int(course.get("lecture_hours_per_week") if course.get("lecture_hours_per_week") is not None else lec_cr)
     lab_hrs = int(course.get("lab_hours_per_week") if course.get("lab_hours_per_week") is not None else (lab_cr * 3))
 
@@ -155,6 +165,7 @@ def load_institution_assignment_context(
             "departments": lambda: client.select("departments", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc"),
             "programs": lambda: client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc"),
             "semesters": lambda: client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, order="name.asc"),
+            "academic_batches": lambda: safe_select_optional(client, "academic_batches", filters={"institution_id": f"eq.{uni_id}"}),
             "batches": lambda: client.select("batches", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc"),
             "courses": lambda: client.select("courses", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc"),
             "instructors": lambda: client.select("instructors", filters={"institution_id": f"eq.{uni_id}"}, order="name.asc"),
@@ -263,7 +274,12 @@ def _build_offering_groups(
         bucket["allRows"].append(s)
         comp = str(s.get("component_type") or "").lower()
         stype = str(s.get("session_type") or "").lower()
-        if comp == "lab" or stype == "lab":
+        is_ext_sess = (
+            bucket["courseType"] == "extended_lecture"
+            or comp == "extended_lecture"
+            or "extended" in stype
+        )
+        if (not is_ext_sess) and (comp == "lab" or stype == "lab"):
             bucket["labRows"].append(s)
         else:
             bucket["lectureRows"].append(s)
@@ -502,8 +518,9 @@ def validate_offering_assignment(
     lab_rows = offering["labRows"]
     all_rows = offering["allRows"]
 
-    requires_lecture = bool(lec_rows) or offering["lectureCredits"] > 0 or offering["courseType"] in ("lecture", "lecture_lab")
-    requires_lab = bool(lab_rows) or offering["labCredits"] > 0 or offering["courseType"] in ("lab", "lecture_lab")
+    is_ext_course = offering["courseType"] == "extended_lecture"
+    requires_lecture = bool(lec_rows) or offering["lectureCredits"] > 0 or offering["courseType"] in ("lecture", "lecture_lab", "extended_lecture")
+    requires_lab = (not is_ext_course) and (bool(lab_rows) or offering["labCredits"] > 0 or offering["courseType"] in ("lab", "lecture_lab"))
 
     instructors_by_id = {i["id"]: i for i in ctx["instructors"] if i.get("id")}
     labs_by_id = {l["id"]: l for l in ctx["laboratories"] if l.get("id")}
@@ -537,8 +554,8 @@ def validate_offering_assignment(
     )
 
     inst_id = str(proposed_instructor_id or "").strip() or None
-    eng_id = str(proposed_lab_engineer_id or "").strip() or None
-    lab_id = str(proposed_assigned_lab_id or "").strip() or None
+    eng_id = None if is_ext_course else (str(proposed_lab_engineer_id or "").strip() or None)
+    lab_id = None if is_ext_course else (str(proposed_assigned_lab_id or "").strip() or None)
 
     # Active timetable version / locked slot impact
     ver_by_id = {v["id"]: v for v in ctx["timetable_versions"] if v.get("id")}
@@ -859,10 +876,59 @@ def build_assignment_workspace_payload(
         for p in ctx["programs"]
         if p.get("id")
     }
+    default_term_id = str(ctx["semesters"][0]["id"]) if ctx["semesters"] else ""
+    ab_by_id: Dict[str, Dict[str, Any]] = {}
+    ab_key_to_id: Dict[Tuple[str, str], str] = {}
+
+    def _register_ab(row: Dict[str, Any]) -> str:
+        ab_id = str(row.get("id") or "").strip()
+        b_code = str(row.get("batch_code") or row.get("batchCode") or "").strip().upper()
+        if not ab_id or not b_code:
+            return ""
+        p_id = str(row.get("program_id") or row.get("programId") or "").strip()
+        d_id = str(row.get("department_id") or row.get("departmentId") or "").strip()
+        if not d_id and p_id and p_id in program_opts:
+            d_id = str(program_opts[p_id].get("departmentId") or "")
+        ab_by_id[ab_id] = {
+            "id": ab_id,
+            "batchCode": b_code,
+            "name": str(row.get("name") or b_code),
+            "departmentId": d_id,
+            "programId": p_id,
+            "termId": str(row.get("term_id") or row.get("termId") or default_term_id),
+            "year": int(row.get("year") or 1),
+            "semester": int(row.get("semester") or 1),
+        }
+        ab_key_to_id[(p_id, b_code)] = ab_id
+        return ab_id
+
+    for ab in ctx.get("academic_batches") or []:
+        _register_ab(ab)
+
     section_opts: List[Dict[str, Any]] = []
     for b in ctx["batches"]:
         h = _infer_cohort_and_program(b, ctx["departments"], ctx["programs"])
         cohort_opts.add(h["cohortCode"])
+        b_code_upper = h["cohortCode"].strip().upper()
+        ab_id = str(b.get("academic_batch_id") or "").strip()
+        if not ab_id or ab_id not in ab_by_id:
+            ab_id = ab_key_to_id.get((h["programId"], b_code_upper), "")
+        if not ab_id and b_code_upper:
+            p_slug = re.sub(r"[^a-z0-9]+", "-", (h["programId"] or h["departmentId"] or "gen").lower()).strip("-")[:18]
+            b_slug = re.sub(r"[^a-z0-9]+", "-", b_code_upper.lower()).strip("-")[:16]
+            syn_id = f"abat-{p_slug}-{b_slug}"
+            ab_id = _register_ab(
+                {
+                    "id": syn_id,
+                    "batch_code": b_code_upper,
+                    "name": b_code_upper,
+                    "department_id": h["departmentId"],
+                    "program_id": h["programId"],
+                    "term_id": b.get("term_id") or default_term_id,
+                    "year": int(b.get("year") or 1),
+                    "semester": int(b.get("semester") or 1),
+                }
+            )
         section_opts.append(
             {
                 "id": b["id"],
@@ -871,8 +937,37 @@ def build_assignment_workspace_payload(
                 "sectionCode": h["sectionCode"],
                 "departmentId": h["departmentId"],
                 "cohortCode": h["cohortCode"],
+                "batchCode": b_code_upper,
                 "programId": h["programId"],
+                "academicBatchId": ab_id,
+                "semester": int(b.get("semester") or 1),
                 "studentCount": int(b.get("student_count") or 45),
+            }
+        )
+
+    course_opts: List[Dict[str, Any]] = []
+    for c in ctx["courses"]:
+        ctype, lec_cr, lab_cr, lec_hrs, lab_hrs = _course_credit_profile(c)
+        is_ext_c = ctype == "extended_lecture"
+        course_opts.append(
+            {
+                "id": c["id"],
+                "code": c["code"],
+                "title": c["title"],
+                "departmentId": c.get("department_id") or "",
+                "programId": c.get("program_id") or "",
+                "assignedBatchId": c.get("assigned_batch_id") or "",
+                "semester": c.get("semester_number"),
+                "courseType": ctype,
+                "creditHours": int(c.get("credit_hours") or max(1, lec_cr + lab_cr)),
+                "lectureCredits": lec_cr,
+                "labCredits": lab_cr,
+                "lectureHours": lec_hrs,
+                "labHours": lab_hrs,
+                "requiresLecture": is_ext_c or lec_cr > 0,
+                "requiresLab": (not is_ext_c) and lab_cr > 0,
+                "isExtendedLecture": is_ext_c,
+                "isElective": bool(c.get("is_elective", not c.get("is_compulsory", True))),
             }
         )
 
@@ -883,9 +978,10 @@ def build_assignment_workspace_payload(
         lec_rows = grp["lectureRows"]
         lab_rows = grp["labRows"]
 
+        is_ext_course = grp["courseType"] == "extended_lecture"
         inst_id = (lec_rows[0].get("instructor_id") if lec_rows else None) or None
-        eng_id = (lab_rows[0].get("lab_engineer_id") if lab_rows else None) or None
-        lab_id = (lab_rows[0].get("assigned_lab_id") if lab_rows else None) or None
+        eng_id = None if is_ext_course else ((lab_rows[0].get("lab_engineer_id") if lab_rows else None) or None)
+        lab_id = None if is_ext_course else ((lab_rows[0].get("assigned_lab_id") if lab_rows else None) or None)
 
         val = validate_offering_assignment(
             ctx,
@@ -897,7 +993,7 @@ def build_assignment_workspace_payload(
         )
 
         lec_hours = _component_hours_from_sessions(lec_rows, grp["courseLectureHours"], is_lab=False) if lec_rows or grp["lectureCredits"] > 0 else 0.0
-        lab_hours = _component_hours_from_sessions(lab_rows, grp["courseLabHours"], is_lab=True) if lab_rows or grp["labCredits"] > 0 else 0.0
+        lab_hours = 0.0 if is_ext_course else (_component_hours_from_sessions(lab_rows, grp["courseLabHours"], is_lab=True) if lab_rows or grp["labCredits"] > 0 else 0.0)
         exp_students = max(
             1,
             max(
@@ -910,7 +1006,7 @@ def build_assignment_workspace_payload(
         lab_obj = labs_by_id.get(lab_id or "", {})
 
         req_lec = bool(lec_rows) or grp["lectureCredits"] > 0
-        req_lab = bool(lab_rows) or grp["labCredits"] > 0
+        req_lab = (not is_ext_course) and (bool(lab_rows) or grp["labCredits"] > 0)
 
         item = {
             "id": grp["offeringKey"],
@@ -944,6 +1040,8 @@ def build_assignment_workspace_payload(
             "requiredEquipment": crs.get("required_equipment") or [],
             "requiresLecture": req_lec,
             "requiresLab": req_lab,
+            "isExtendedLecture": is_ext_course,
+            "requiresExtendedLecture": is_ext_course,
             "instructorId": inst_id,
             "instructorName": inst_obj.get("name") or "",
             "instructorCode": inst_obj.get("staff_code") or (inst_id[-6:].upper() if inst_id else ""),
@@ -989,6 +1087,8 @@ def build_assignment_workspace_payload(
             continue
         if comp_f == "lecture_lab" and it["courseType"] != "lecture_lab":
             continue
+        if comp_f == "extended_lecture" and it["courseType"] != "extended_lecture":
+            continue
         if q:
             hay = " ".join(
                 [
@@ -1018,6 +1118,7 @@ def build_assignment_workspace_payload(
         "partialCount": sum(1 for o in scoped_offerings if o["assignmentStatus"] == "partial"),
         "unassignedCount": sum(1 for o in scoped_offerings if o["assignmentStatus"] == "unassigned"),
         "labOfferingsCount": sum(1 for o in scoped_offerings if o["requiresLab"]),
+        "extendedLectureOfferingsCount": sum(1 for o in scoped_offerings if o.get("isExtendedLecture")),
     }
 
     if st_f and st_f != "all":
@@ -1095,6 +1196,8 @@ def build_assignment_workspace_payload(
             "departments": list(dept_opts.values()),
             "cohorts": sorted(cohort_opts),
             "programs": list(program_opts.values()),
+            "academicBatches": sorted(ab_by_id.values(), key=lambda x: (x["batchCode"], x["programId"])),
+            "courses": course_opts,
             "sections": section_opts,
         },
     }
@@ -1128,10 +1231,26 @@ def materialize_missing_offerings(
         if enr.get("course_id") and enr.get("batch_id"):
             enrolled_by_course[str(enr["course_id"])].add(str(enr["batch_id"]))
 
+    default_term_id = semesters[0]["id"] if semesters else ""
     existing_keys = {
-        (s.get("term_id") or eff_term or "", s.get("course_id"), s.get("batch_id"), str(s.get("component_type") or "lecture").lower())
+        (
+            str(s.get("term_id") or default_term_id or ""),
+            str(s.get("course_id") or ""),
+            str(s.get("batch_id") or ""),
+            str(s.get("component_type") or "lecture").lower(),
+        )
         for s in ctx["course_sessions"]
     }
+    if eff_term and eff_term != default_term_id:
+        for s in ctx["course_sessions"]:
+            existing_keys.add(
+                (
+                    str(s.get("term_id") or eff_term or ""),
+                    str(s.get("course_id") or ""),
+                    str(s.get("batch_id") or ""),
+                    str(s.get("component_type") or "lecture").lower(),
+                )
+            )
 
     has_prog_col = client.has_column("course_sessions", "program_id")
     has_status_col = client.has_column("course_sessions", "assignment_status")
@@ -1154,8 +1273,9 @@ def materialize_missing_offerings(
             continue
 
         ctype, lec_cr, lab_cr, _, _ = _course_credit_profile(c)
+        is_ext_c = ctype == "extended_lecture"
         explicit_inst = c.get("assigned_instructor_id") or None
-        explicit_eng = c.get("assigned_lab_engineer_id") or None
+        explicit_eng = None if is_ext_c else (c.get("assigned_lab_engineer_id") or None)
 
         for b in target_batches:
             hier = _infer_cohort_and_program(b, departments, programs)
@@ -1163,7 +1283,35 @@ def materialize_missing_offerings(
             sec_code = hier["sectionCode"]
             t_key = eff_term or ""
 
-            if lec_cr > 0 and (t_key, c["id"], b["id"], "lecture") not in existing_keys:
+            if is_ext_c and (t_key, c["id"], b["id"], "extended_lecture") not in existing_keys:
+                req_rt = str(c.get("required_room_type") or "lecture").lower()
+                row_ext: Dict[str, Any] = {
+                    "id": f"sec-{uuid.uuid4().hex[:8]}",
+                    "institution_id": uni_id,
+                    "term_id": eff_term,
+                    "course_id": c["id"],
+                    "instructor_id": explicit_inst,
+                    "lab_engineer_id": None,
+                    "batch_id": b["id"],
+                    "section_code": sec_code,
+                    "session_type": "Extended Lecture",
+                    "component_type": "extended_lecture",
+                    "sessions_per_week": max(1, min(12, lec_cr)),
+                    "duration_minutes": 180,
+                    "expected_students": exp_students,
+                    "required_room_type": "seminar" if req_rt == "seminar" else "lecture",
+                    "is_atomic_session": False,
+                    "span_slots": 3,
+                    "created_at": now,
+                }
+                if has_prog_col:
+                    row_ext["program_id"] = hier["programId"] or None
+                if has_status_col:
+                    row_ext["assignment_status"] = "assigned" if explicit_inst else "unassigned"
+                to_insert.append(row_ext)
+                existing_keys.add((t_key, c["id"], b["id"], "extended_lecture"))
+
+            if (not is_ext_c) and lec_cr > 0 and (t_key, c["id"], b["id"], "lecture") not in existing_keys:
                 row: Dict[str, Any] = {
                     "id": f"sec-{uuid.uuid4().hex[:8]}",
                     "institution_id": uni_id,
@@ -1179,16 +1327,18 @@ def materialize_missing_offerings(
                     "duration_minutes": 50,
                     "expected_students": exp_students,
                     "required_room_type": c.get("required_room_type") or "lecture",
+                    "is_atomic_session": False,
+                    "span_slots": 1,
                     "created_at": now,
                 }
-                if has_prog_col and hier["programId"]:
-                    row["program_id"] = hier["programId"]
+                if has_prog_col:
+                    row["program_id"] = hier["programId"] or None
                 if has_status_col:
                     row["assignment_status"] = "assigned" if explicit_inst else "unassigned"
                 to_insert.append(row)
                 existing_keys.add((t_key, c["id"], b["id"], "lecture"))
 
-            if lab_cr > 0 and (t_key, c["id"], b["id"], "lab") not in existing_keys:
+            if (not is_ext_c) and lab_cr > 0 and (t_key, c["id"], b["id"], "lab") not in existing_keys:
                 row_lab: Dict[str, Any] = {
                     "id": f"sec-{uuid.uuid4().hex[:8]}",
                     "institution_id": uni_id,
@@ -1208,8 +1358,8 @@ def materialize_missing_offerings(
                     "span_slots": 3,
                     "created_at": now,
                 }
-                if has_prog_col and hier["programId"]:
-                    row_lab["program_id"] = hier["programId"]
+                if has_prog_col:
+                    row_lab["program_id"] = hier["programId"] or None
                 if has_status_col:
                     row_lab["assignment_status"] = "assigned" if explicit_eng else "unassigned"
                 to_insert.append(row_lab)
@@ -1219,6 +1369,167 @@ def materialize_missing_offerings(
         client.insert("course_sessions", to_insert)
 
     return {"createdCount": len(to_insert), "sections": to_insert}
+
+
+def ensure_section_offerings_for_course_batches(
+    client: Any,
+    uni_id: str,
+    term_id: Optional[str],
+    course_id: str,
+    batch_ids: List[str],
+    ctx: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Idempotently materialize ONLY missing course_sessions rows for a specific (term, course, batch_ids)
+    selection without touching sibling sections or auto-assigning course-level staff.
+    Returns { ctx, offeringKeys, createdSessionIds, missingBatchIds }.
+    """
+    working_ctx = ctx or load_institution_assignment_context(client, uni_id)
+    semesters = working_ctx["semesters"]
+    valid_term_ids = {s["id"] for s in semesters if s.get("id")}
+    default_term_id = semesters[0]["id"] if semesters else ""
+    eff_term = sanitize_term_id(term_id, valid_term_ids) or (default_term_id or None)
+    t_key = str(eff_term or "")
+
+    course = next((c for c in working_ctx["courses"] if c.get("id") == course_id), None)
+    if not course:
+        return {"ctx": working_ctx, "course": None, "offeringKeys": [], "createdSessionIds": [], "missingBatchIds": list(batch_ids)}
+
+    batch_by_id = {b["id"]: b for b in working_ctx["batches"] if b.get("id")}
+    missing_batch_ids = [bid for bid in batch_ids if bid not in batch_by_id]
+    valid_batch_ids = [bid for bid in batch_ids if bid in batch_by_id]
+
+    existing_keys = {
+        (
+            str(s.get("term_id") or default_term_id or ""),
+            str(s.get("course_id") or ""),
+            str(s.get("batch_id") or ""),
+            str(s.get("component_type") or "lecture").lower(),
+        )
+        for s in working_ctx["course_sessions"]
+    }
+    if t_key and t_key != default_term_id:
+        for s in working_ctx["course_sessions"]:
+            existing_keys.add(
+                (
+                    str(s.get("term_id") or t_key),
+                    str(s.get("course_id") or ""),
+                    str(s.get("batch_id") or ""),
+                    str(s.get("component_type") or "lecture").lower(),
+                )
+            )
+
+    has_prog_col = client.has_column("course_sessions", "program_id")
+    has_status_col = client.has_column("course_sessions", "assignment_status")
+    now = now_iso()
+    ctype, lec_cr, lab_cr, _, _ = _course_credit_profile(course)
+    is_ext_c = ctype == "extended_lecture"
+    to_insert: List[Dict[str, Any]] = []
+    offering_keys: List[str] = []
+
+    for bid in valid_batch_ids:
+        b = batch_by_id[bid]
+        hier = _infer_cohort_and_program(b, working_ctx["departments"], working_ctx["programs"])
+        exp_students = max(1, int(b.get("student_count") or 45))
+        sec_code = hier["sectionCode"]
+        offering_keys.append(f"{t_key}::{course_id}::{bid}::{sec_code}")
+
+        if is_ext_c and (t_key, course_id, bid, "extended_lecture") not in existing_keys:
+            req_rt = str(course.get("required_room_type") or "lecture").lower()
+            row_ext: Dict[str, Any] = {
+                "id": f"sec-{uuid.uuid4().hex[:8]}",
+                "institution_id": uni_id,
+                "term_id": eff_term,
+                "course_id": course_id,
+                "instructor_id": None,
+                "lab_engineer_id": None,
+                "batch_id": bid,
+                "section_code": sec_code,
+                "session_type": "Extended Lecture",
+                "component_type": "extended_lecture",
+                "sessions_per_week": max(1, min(12, lec_cr)),
+                "duration_minutes": 180,
+                "expected_students": exp_students,
+                "required_room_type": "seminar" if req_rt == "seminar" else "lecture",
+                "is_atomic_session": False,
+                "span_slots": 3,
+                "created_at": now,
+            }
+            if has_prog_col:
+                row_ext["program_id"] = hier["programId"] or None
+            if has_status_col:
+                row_ext["assignment_status"] = "unassigned"
+            to_insert.append(row_ext)
+            existing_keys.add((t_key, course_id, bid, "extended_lecture"))
+
+        if (not is_ext_c) and lec_cr > 0 and (t_key, course_id, bid, "lecture") not in existing_keys:
+            row_lec: Dict[str, Any] = {
+                "id": f"sec-{uuid.uuid4().hex[:8]}",
+                "institution_id": uni_id,
+                "term_id": eff_term,
+                "course_id": course_id,
+                "instructor_id": None,
+                "lab_engineer_id": None,
+                "batch_id": bid,
+                "section_code": sec_code,
+                "session_type": "Theory",
+                "component_type": "lecture",
+                "sessions_per_week": max(1, min(6, lec_cr)),
+                "duration_minutes": 50,
+                "expected_students": exp_students,
+                "required_room_type": course.get("required_room_type") or "lecture",
+                "is_atomic_session": False,
+                "span_slots": 1,
+                "created_at": now,
+            }
+            if has_prog_col:
+                row_lec["program_id"] = hier["programId"] or None
+            if has_status_col:
+                row_lec["assignment_status"] = "unassigned"
+            to_insert.append(row_lec)
+            existing_keys.add((t_key, course_id, bid, "lecture"))
+
+        if (not is_ext_c) and lab_cr > 0 and (t_key, course_id, bid, "lab") not in existing_keys:
+            row_lab: Dict[str, Any] = {
+                "id": f"sec-{uuid.uuid4().hex[:8]}",
+                "institution_id": uni_id,
+                "term_id": eff_term,
+                "course_id": course_id,
+                "instructor_id": None,
+                "lab_engineer_id": None,
+                "batch_id": bid,
+                "section_code": sec_code,
+                "session_type": "Lab",
+                "component_type": "lab",
+                "sessions_per_week": max(1, min(6, lab_cr)),
+                "duration_minutes": 180,
+                "expected_students": exp_students,
+                "required_room_type": "lab",
+                "is_atomic_session": True,
+                "span_slots": 3,
+                "created_at": now,
+            }
+            if has_prog_col:
+                row_lab["program_id"] = hier["programId"] or None
+            if has_status_col:
+                row_lab["assignment_status"] = "unassigned"
+            to_insert.append(row_lab)
+            existing_keys.add((t_key, course_id, bid, "lab"))
+
+    created_ids: List[str] = []
+    if to_insert:
+        client.insert("course_sessions", to_insert)
+        created_ids = [str(r["id"]) for r in to_insert]
+        working_ctx = load_institution_assignment_context(client, uni_id)
+
+    return {
+        "ctx": working_ctx,
+        "course": course,
+        "offeringKeys": offering_keys,
+        "createdSessionIds": created_ids,
+        "missingBatchIds": missing_batch_ids,
+        "effectiveTermId": t_key,
+    }
 
 
 def validate_sections_for_optimization(
@@ -1248,8 +1559,9 @@ def validate_sections_for_optimization(
         sec_code = str(sec.get("sectionCode") or sec.get("sectionNumber") or "A")
         batch_id = str(sec.get("studentGroupId") or sec.get("batchId") or "")
         s_type = str(sec.get("sessionType") or sec.get("componentType") or "Theory").lower()
-        is_lab = "lab" in s_type
         ctype = str(crs.get("courseType") or crs.get("course_type") or "").lower()
+        is_ext = "extended" in s_type or ctype == "extended_lecture"
+        is_lab = (not is_ext) and ("lab" in s_type)
 
         inst_id = str(sec.get("instructorId") or sec.get("instructor_id") or "").strip()
         eng_id = str(sec.get("labEngineerId") or sec.get("lab_engineer_id") or "").strip()

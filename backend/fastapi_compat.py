@@ -17,7 +17,7 @@ import re
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 try:
     from fastapi import APIRouter as _RealAPIRouter, FastAPI as _RealFastAPI, HTTPException as _RealHTTPException, Request as _RealRequest
@@ -204,19 +204,21 @@ except ImportError:
             raw_body: bytes,
         ) -> Tuple[int, Dict[str, str], bytes]:
             parsed = urlparse(raw_url)
-            path = parsed.path or "/"
+            raw_path = parsed.path or "/"
+            decoded_path = unquote(raw_path)
             qs_Multi = parse_qs(parsed.query, keep_blank_values=True)
             query_params = {k: v[0] if v else "" for k, v in qs_Multi.items()}
 
             for route in self.routes:
-                path_params = route.match(method, path)
+                path_params = route.match(method, raw_path)
                 if path_params is not None:
+                    decoded_params = {k: unquote(v) for k, v in path_params.items()}
                     req = Request(
                         method=method,
-                        path=path,
+                        path=decoded_path,
                         headers=headers,
                         query_params=query_params,
-                        path_params=path_params,
+                        path_params=decoded_params,
                         raw_body=raw_body,
                     )
                     try:
@@ -225,8 +227,8 @@ except ImportError:
                         for p_name, p_Obj in sig.parameters.items():
                             if p_name in ("request", "req") or p_Obj.annotation is Request or p_Obj.annotation == "Request":
                                 kwargs[p_name] = req
-                            elif p_name in path_params:
-                                kwargs[p_name] = path_params[p_name]
+                            elif p_name in decoded_params:
+                                kwargs[p_name] = decoded_params[p_name]
                             elif p_name in query_params:
                                 kwargs[p_name] = query_params[p_name]
 
@@ -264,7 +266,7 @@ except ImportError:
             return (
                 404,
                 {"Content-Type": "application/json; charset=utf-8"},
-                json.dumps({"error": f"Route {method} {path} not found on Python FastAPI backend."}).encode("utf-8"),
+                json.dumps({"error": f"Route {method} {decoded_path} not found on Python FastAPI backend."}).encode("utf-8"),
             )
 
     def run_fastapi_app(app: FastAPI, host: str = "127.0.0.1", port: int = 8001) -> None:

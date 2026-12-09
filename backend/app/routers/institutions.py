@@ -55,7 +55,12 @@ from fastapi_compat import APIRouter, HTTPException, Request
 router = APIRouter(tags=["institutions"])
 
 
-def _build_time_structure_from_inst(inst: Dict[str, Any]) -> Dict[str, Any]:
+def _build_time_structure_from_inst(
+    inst: Dict[str, Any],
+    inst_meta: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    from app.optimization.constraints import normalize_extended_lecture_durations
+
     raw_days = inst.get("working_days") or "Mon,Tue,Wed,Thu,Fri"
     working_days = [d.strip() for d in str(raw_days).split(",") if d.strip()]
     if not working_days:
@@ -79,6 +84,19 @@ def _build_time_structure_from_inst(inst: Dict[str, Any]) -> Dict[str, Any]:
                 "days": ["Mon", "Tue", "Wed", "Thu"],
             }
         ]
+    meta_ts = (
+        inst_meta.get("timeStructure")
+        if isinstance(inst_meta, dict) and isinstance(inst_meta.get("timeStructure"), dict)
+        else {}
+    )
+    ext_split_raw = inst.get("extended_lecture_split_allowed")
+    if ext_split_raw is None:
+        ext_split_raw = meta_ts.get("extendedLectureSplitAllowed", False)
+    ext_split_allowed = bool(ext_split_raw)
+    ext_durs_raw = inst.get("extended_lecture_session_durations")
+    if ext_durs_raw is None:
+        ext_durs_raw = meta_ts.get("extendedLectureSessionDurations")
+    ext_durations = normalize_extended_lecture_durations(ext_durs_raw, split_allowed=ext_split_allowed)
     return {
         "id": f"ts-{inst.get('id', 'default')}",
         "name": f"{inst.get('name', 'University')} Master Schedule Grid",
@@ -97,6 +115,8 @@ def _build_time_structure_from_inst(inst: Dict[str, Any]) -> Dict[str, Any]:
         "middayBreakDurationMinutes": int(inst.get("midday_break_duration") or 60),
         "labDurationMinutes": int(inst.get("lab_duration_minutes") or 180),
         "labSplitAllowed": bool(inst.get("lab_split_allowed", False)),
+        "extendedLectureSplitAllowed": ext_split_allowed,
+        "extendedLectureSessionDurations": ext_durations,
         "fridayEnabled": bool(inst.get("friday_enabled", "Fri" in working_days)),
         "fridayMode": str(inst.get("friday_mode") or "jummah_break"),
         "fridayStartTime": inst.get("friday_start_time") or str(inst.get("day_start_time") or "09:00"),
@@ -431,7 +451,7 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
         lec_cr = int(c.get("lecture_credit_hours") if c.get("lecture_credit_hours") is not None else lec_h)
         lab_cr = int(c.get("lab_credit_hours") if c.get("lab_credit_hours") is not None else (round(lab_h / 3) if lab_h else 0))
         raw_ct = str(c.get("course_type") or "").strip().lower()
-        if raw_ct in ("lecture", "lab", "lecture_lab"):
+        if raw_ct in ("lecture", "lab", "lecture_lab", "extended_lecture"):
             ct = raw_ct
         elif lec_h > 0 and lab_h > 0:
             ct = "lecture_lab"
@@ -455,8 +475,8 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
                 "lectureHours": lec_h,
                 "labHours": lab_h,
                 "requiredRoomType": c.get("required_room_type") or ("lab" if ct == "lab" else "lecture"),
-                "assignedInstructorId": c.get("assigned_instructor_id") or (first_lec or {}).get("instructor_id") or "",
-                "assignedLabEngineerId": c.get("assigned_lab_engineer_id") or (first_lab or {}).get("lab_engineer_id") or "",
+                "assignedInstructorId": c.get("assigned_instructor_id") or "",
+                "assignedLabEngineerId": "" if ct == "extended_lecture" else (c.get("assigned_lab_engineer_id") or ""),
                 "assignedBatchId": c.get("assigned_batch_id") or "",
                 "enrolledBatchIds": enrolled_by_course.get(c["id"], []),
                 "semester": c.get("semester_number"),
@@ -729,7 +749,7 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
         },
     )
 
-    time_structure = _build_time_structure_from_inst(inst)
+    time_structure = _build_time_structure_from_inst(inst, meta)
     profile = {
         "universityId": inst["id"],
         "universityName": inst["name"],
@@ -894,35 +914,37 @@ def provision_university_for_verified_auth_user(
 
     inst_created = False
     try:
-        client.insert(
-            "institutions",
-            {
-                "id": inst_id,
-                "name": name,
-                "code": clean_code,
-                "campus_code": "MAIN",
-                "campus_name": campus_name,
-                "accreditation": accreditation,
-                "registrar_name": admin_name,
-                "registrar_email": admin_email,
-                "academic_year": "2026–2027",
-                "current_term": "Fall Semester 2026",
-                "working_days": working_days,
-                "day_start_time": day_start_time,
-                "day_end_time": day_end_time,
-                "period_length_minutes": period_length_minutes,
-                "short_break_minutes": short_break_minutes,
-                "midday_break_enabled": midday_break_enabled,
-                "midday_break_start": midday_break_start,
-                "midday_break_duration": midday_break_duration,
-                "lab_duration_minutes": lab_duration_minutes,
-                "timezone": "UTC",
-                "is_sample": False,
-                "is_active": True,
-                "onboarding_completed": False,
-                "created_at": current_iso,
-            },
-        )
+        inst_insert_row: Dict[str, Any] = {
+            "id": inst_id,
+            "name": name,
+            "code": clean_code,
+            "campus_code": "MAIN",
+            "campus_name": campus_name,
+            "accreditation": accreditation,
+            "registrar_name": admin_name,
+            "registrar_email": admin_email,
+            "academic_year": "2026–2027",
+            "current_term": "Fall Semester 2026",
+            "working_days": working_days,
+            "day_start_time": day_start_time,
+            "day_end_time": day_end_time,
+            "period_length_minutes": period_length_minutes,
+            "short_break_minutes": short_break_minutes,
+            "midday_break_enabled": midday_break_enabled,
+            "midday_break_start": midday_break_start,
+            "midday_break_duration": midday_break_duration,
+            "lab_duration_minutes": lab_duration_minutes,
+            "timezone": "UTC",
+            "is_sample": False,
+            "is_active": True,
+            "onboarding_completed": False,
+            "created_at": current_iso,
+        }
+        if client.has_column("institutions", "extended_lecture_split_allowed"):
+            inst_insert_row["extended_lecture_split_allowed"] = False
+        if client.has_column("institutions", "extended_lecture_session_durations"):
+            inst_insert_row["extended_lecture_session_durations"] = [180]
+        client.insert("institutions", inst_insert_row)
         inst_created = True
 
         admin_user_row: Dict[str, Any] = {
@@ -1149,7 +1171,7 @@ def get_institution_onboarding(id: str, request: Request) -> Dict[str, Any]:
             "registrarEmail": inst.get("registrar_email") or "",
             "timetableManagementPolicy": inst.get("timetable_management_policy") or "whole_university",
         },
-        "timeStructure": _build_time_structure_from_inst(inst),
+        "timeStructure": _build_time_structure_from_inst(inst, get_institution_meta(client, inst["id"])),
         "administrators": admins,
     }
 
@@ -1255,7 +1277,7 @@ async def save_onboarding_step(id: str, request: Request) -> Dict[str, Any]:
                 )
 
         elif step_key == "academic_structure":
-            from app.optimization.constraints import canonicalize_working_days
+            from app.optimization.constraints import canonicalize_working_days, validate_extended_lecture_durations
 
             friday_enabled = bool(data.get("fridayEnabled", True))
             raw_days = data.get("workingDays") or inst.get("working_days") or "Mon,Tue,Wed,Thu,Fri"
@@ -1276,6 +1298,22 @@ async def save_onboarding_step(id: str, request: Request) -> Dict[str, Any]:
             friday_mode = str(data.get("fridayMode") or inst.get("friday_mode") or "jummah_break")
             policy = str(data.get("timetableManagementPolicy") or inst.get("timetable_management_policy") or "whole_university")
 
+            existing_meta = get_institution_meta(client, uni_id)
+            meta_ts = existing_meta.get("timeStructure") if isinstance(existing_meta.get("timeStructure"), dict) else {}
+            cur_ext_split = inst.get("extended_lecture_split_allowed")
+            if cur_ext_split is None:
+                cur_ext_split = meta_ts.get("extendedLectureSplitAllowed", False)
+            ext_split_allowed = bool(data["extendedLectureSplitAllowed"]) if "extendedLectureSplitAllowed" in data else bool(cur_ext_split)
+            raw_ext_durs = (
+                data["extendedLectureSessionDurations"]
+                if "extendedLectureSessionDurations" in data
+                else (inst.get("extended_lecture_session_durations") if inst.get("extended_lecture_session_durations") is not None else meta_ts.get("extendedLectureSessionDurations"))
+            )
+            try:
+                ext_durations = validate_extended_lecture_durations(raw_ext_durs, split_allowed=ext_split_allowed)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail={"error": str(exc)})
+
             if day_start >= day_end:
                 raise HTTPException(status_code=400, detail={"error": "Day start time must be earlier than day end time."})
             if not (20 <= period_len <= 180):
@@ -1283,29 +1321,35 @@ async def save_onboarding_step(id: str, request: Request) -> Dict[str, Any]:
             if lab_dur < period_len:
                 raise HTTPException(status_code=400, detail={"error": "Lab block duration must be at least one lecture period."})
 
-            client.update(
-                "institutions",
-                {"id": f"eq.{uni_id}"},
-                {
-                    "working_days": ",".join(working_days),
-                    "day_start_time": day_start,
-                    "day_end_time": day_end,
-                    "period_length_minutes": period_len,
-                    "short_break_minutes": max(0, short_break),
-                    "midday_break_enabled": midday_enabled,
-                    "midday_break_start": midday_start,
-                    "midday_break_duration": max(15, midday_dur) if midday_enabled else 0,
-                    "lab_duration_minutes": lab_dur,
-                    "friday_enabled": friday_enabled,
-                    "friday_mode": friday_mode,
-                    "timetable_management_policy": policy if policy in ("whole_university", "department_wise") else "whole_university",
-                },
-            )
+            acad_patch: Dict[str, Any] = {
+                "working_days": ",".join(working_days),
+                "day_start_time": day_start,
+                "day_end_time": day_end,
+                "period_length_minutes": period_len,
+                "short_break_minutes": max(0, short_break),
+                "midday_break_enabled": midday_enabled,
+                "midday_break_start": midday_start,
+                "midday_break_duration": max(15, midday_dur) if midday_enabled else 0,
+                "lab_duration_minutes": lab_dur,
+                "friday_enabled": friday_enabled,
+                "friday_mode": friday_mode,
+                "timetable_management_policy": policy if policy in ("whole_university", "department_wise") else "whole_university",
+            }
+            if client.has_column("institutions", "extended_lecture_split_allowed"):
+                acad_patch["extended_lecture_split_allowed"] = ext_split_allowed
+            if client.has_column("institutions", "extended_lecture_session_durations"):
+                acad_patch["extended_lecture_session_durations"] = ext_durations
+            client.update("institutions", {"id": f"eq.{uni_id}"}, acad_patch)
             update_institution_meta(
                 client,
                 uni_id,
                 lambda m: {
                     **m,
+                    "timeStructure": {
+                        **(m.get("timeStructure") if isinstance(m.get("timeStructure"), dict) else {}),
+                        "extendedLectureSplitAllowed": ext_split_allowed,
+                        "extendedLectureSessionDurations": ext_durations,
+                    },
                     "onboardingState": {
                         **(m.get("onboardingState") if isinstance(m.get("onboardingState"), dict) else {}),
                         "academicStructureConfigured": True,
@@ -1815,7 +1859,7 @@ def get_universities(request: Request) -> Dict[str, Any]:
 
 @router.patch("/api/universities/{universityId}/settings")
 async def update_university_settings(universityId: str, request: Request) -> Dict[str, Any]:
-    from app.optimization.constraints import canonicalize_working_days
+    from app.optimization.constraints import canonicalize_working_days, validate_extended_lecture_durations
 
     auth_user = require_auth_user(request, allowed_roles=ADMIN_ROLES)
     scoped_uni_id(auth_user, universityId)
@@ -1826,6 +1870,9 @@ async def update_university_settings(universityId: str, request: Request) -> Dic
         existing = client.select_one("institutions", filters={"id": f"eq.{universityId}"})
         if not existing:
             raise HTTPException(status_code=404, detail={"error": "University not found."})
+
+        existing_meta = get_institution_meta(client, universityId)
+        meta_ts = existing_meta.get("timeStructure") if isinstance(existing_meta.get("timeStructure"), dict) else {}
 
         friday_enabled = bool(
             body["fridayEnabled"]
@@ -1866,6 +1913,28 @@ async def update_university_settings(universityId: str, request: Request) -> Dic
         lab_dur = int(body.get("labDurationMinutes") or existing["lab_duration_minutes"])
         if lab_dur < period_len or lab_dur > 360:
             raise HTTPException(status_code=400, detail={"error": "Laboratory duration must be between one lecture period and 360 minutes."})
+
+        cur_ext_split = existing.get("extended_lecture_split_allowed")
+        if cur_ext_split is None:
+            cur_ext_split = meta_ts.get("extendedLectureSplitAllowed", False)
+        ext_split_allowed = (
+            bool(body["extendedLectureSplitAllowed"])
+            if "extendedLectureSplitAllowed" in body
+            else bool(cur_ext_split)
+        )
+        raw_ext_durs = (
+            body["extendedLectureSessionDurations"]
+            if "extendedLectureSessionDurations" in body
+            else (
+                existing.get("extended_lecture_session_durations")
+                if existing.get("extended_lecture_session_durations") is not None
+                else meta_ts.get("extendedLectureSessionDurations")
+            )
+        )
+        try:
+            ext_durations = validate_extended_lecture_durations(raw_ext_durs, split_allowed=ext_split_allowed)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)})
 
         fri_break_start = (
             body.get("fridayBreakStartTime")
@@ -1929,6 +1998,10 @@ async def update_university_settings(universityId: str, request: Request) -> Dic
             ),
             "friday_afternoon_start_time": body.get("fridayAfternoonStartTime") or fri_break_end,
         }
+        if client.has_column("institutions", "extended_lecture_split_allowed"):
+            patch["extended_lecture_split_allowed"] = ext_split_allowed
+        if client.has_column("institutions", "extended_lecture_session_durations"):
+            patch["extended_lecture_session_durations"] = ext_durations
 
         if "breaks" in body and isinstance(body["breaks"], list):
             patch["custom_breaks"] = body["breaks"]
@@ -1956,11 +2029,16 @@ async def update_university_settings(universityId: str, request: Request) -> Dic
         updated_rows = client.update("institutions", {"id": f"eq.{universityId}"}, patch)
         updated = updated_rows[0] if updated_rows else existing
         invalidate_institution_cache(universityId)
-        update_institution_meta(
+        updated_meta = update_institution_meta(
             client,
             universityId,
             lambda m: {
                 **m,
+                "timeStructure": {
+                    **(m.get("timeStructure") if isinstance(m.get("timeStructure"), dict) else {}),
+                    "extendedLectureSplitAllowed": ext_split_allowed,
+                    "extendedLectureSessionDurations": ext_durations,
+                },
                 "onboardingState": {
                     **(m.get("onboardingState") if isinstance(m.get("onboardingState"), dict) else {}),
                     "academicStructureConfigured": True,
@@ -1982,7 +2060,7 @@ async def update_university_settings(universityId: str, request: Request) -> Dic
     return {
         "message": "University scheduling settings updated.",
         "university": updated,
-        "timeStructure": _build_time_structure_from_inst(updated),
+        "timeStructure": _build_time_structure_from_inst(updated, updated_meta),
     }
 
 

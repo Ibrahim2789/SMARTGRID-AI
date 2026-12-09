@@ -28,7 +28,8 @@ import { useInstitutionalData, institutionalStore } from '../data/store';
 import { buildMatrixSchedule } from '../data/solverAdapter';
 import {
   AssignmentWorkspaceSummaryDTO,
-  computeAcademicScheduleConfig
+  computeAcademicScheduleConfig,
+  isLabSession
 } from '../types/institutional';
 import {
   AuthenticatedVotingUser,
@@ -433,10 +434,10 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({
     }
     const missingInstructor = store.sections.filter(s => !s.instructorId).length;
     const missingLabEngineer = store.sections.filter(
-      s => (s.sessionType === 'Lab' || (s.spanSlots && s.spanSlots > 1)) && !s.labEngineerId
+      s => isLabSession(s) && !s.labEngineerId
     ).length;
     const missingLabRoom = store.sections.filter(
-      s => (s.sessionType === 'Lab' || (s.spanSlots && s.spanSlots > 1)) && !s.assignedLabId
+      s => isLabSession(s) && !s.assignedLabId
     ).length;
     const invalidCount = store.sections.filter(s => s.assignmentStatus === 'invalid').length;
     return {
@@ -451,11 +452,9 @@ export const ValidationReportsPage: React.FC<ValidationReportsPageProps> = ({
   }, [assignmentSummary, store.sections]);
 
   const hardConstraintAudit = useMemo(() => {
-    const totalLabs = store.sections.filter(
-      s => s.sessionType === 'Lab' || (s.spanSlots && s.spanSlots > 1)
-    ).length;
+    const totalLabs = store.sections.filter(s => isLabSession(s)).length;
     const placedLabs = store.sections.filter(
-      s => Boolean(s.assignedSlot) && (s.sessionType === 'Lab' || (s.spanSlots && s.spanSlots > 1))
+      s => Boolean(s.assignedSlot) && isLabSession(s)
     ).length;
 
     const instConf = primaryReport

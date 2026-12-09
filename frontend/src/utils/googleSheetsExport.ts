@@ -5,13 +5,18 @@ import {
   UNIVERSITY_SLOTS,
   DayOfWeek,
   StudentGroup,
+  SessionKind,
+  SessionComponentType,
   ComputedAcademicScheduleConfig,
   computeAcademicScheduleConfig,
+  getDurationBlockByStartPeriod,
   getLabBlockByStartPeriod,
   getEffectiveSlotDisplayForDay,
   orderWorkingDaysFridayRightmost,
   minutesToTime24,
-  isReducedDurationFridaySession
+  isReducedDurationFridaySession,
+  isExtendedLectureSession,
+  isLabSession
 } from '../types/institutional';
 
 /**
@@ -87,9 +92,10 @@ export interface CanonicalTimetableExportEntry {
   courseCode: string;
   courseTitle: string;
   credits: number;
-  sessionType: 'Lecture' | 'Lab';
-  componentType: 'lecture' | 'lab';
+  sessionType: SessionKind;
+  componentType: SessionComponentType;
   isSplitLab: boolean;
+  isSplitExtendedLecture: boolean;
   slotSource: 'regular' | 'friday_regular' | 'friday_compressed';
   instructorName: string;
   labEngineerName?: string;
@@ -174,14 +180,25 @@ export function buildCanonicalExportModel(params: {
         if (seenIds.has(cls.id)) return;
         seenIds.add(cls.id);
 
-        const isLab = cls.sessionType === 'Lab' || Boolean(cls.spanSlots && cls.spanSlots > 1) || cls.componentType === 'lab';
+        const isExt = Boolean(cls.isExtendedLecture) || isExtendedLectureSession(cls);
+        const isLab = !isExt && isLabSession(cls);
         const baseSlot = dynamicSlots.find(s => s.period === (cls.time || slotPeriod));
         const effSlot = getEffectiveSlotDisplayForDay(dayNorm, cls.time || slotPeriod, computedTiming);
+        const extMeta = isExt
+          ? getDurationBlockByStartPeriod(
+              cls.time || slotPeriod,
+              cls.durationMinutes || computedTiming.labDurationMinutes || 180,
+              store.timeStructure,
+              dayNorm
+            )
+          : undefined;
         const labMeta = isLab ? getLabBlockByStartPeriod(cls.time || slotPeriod, store.timeStructure, dayNorm) : undefined;
 
         const durationMinutes =
           cls.durationMinutes ||
-          (isLab
+          (isExt
+            ? extMeta?.durationMinutes || 180
+            : isLab
             ? labMeta?.durationMinutes || computedTiming.labDurationMinutes || 180
             : effSlot.isOpen
             ? effSlot.durationMinutes
@@ -196,7 +213,9 @@ export function buildCanonicalExportModel(params: {
         const startTime24 = cls.startTime24 || minutesToTime24(startMinutes);
         const endTime24 = cls.endTime24 || minutesToTime24(endMinutes);
 
-        const timeDisplay = isLab
+        const timeDisplay = isExt
+          ? cls.continuousTimeLabel || extMeta?.continuousLabel || `${startTime24} – ${endTime24}`
+          : isLab
           ? cls.continuousTimeLabel ||
             (dayNorm === 'Fri' ? labMeta?.continuousLabel : undefined) ||
             labMeta?.continuousLabel ||
@@ -224,13 +243,14 @@ export function buildCanonicalExportModel(params: {
           slotKey: cls.time || slotPeriod,
           courseCode: cls.code,
           courseTitle: cleanCourseTitle(cls.title),
-          credits: cls.credits || (isLab ? 1 : 3),
-          sessionType: isLab ? 'Lab' : 'Lecture',
-          componentType: isLab ? 'lab' : 'lecture',
+          credits: cls.credits || (isLab || isExt ? 1 : 3),
+          sessionType: isExt ? 'Extended Lecture' : isLab ? 'Lab' : 'Lecture',
+          componentType: isExt ? 'extended_lecture' : isLab ? 'lab' : 'lecture',
           isSplitLab: Boolean(cls.isSplitLab),
+          isSplitExtendedLecture: Boolean(cls.isSplitExtendedLecture),
           slotSource,
           instructorName: cls.prof || 'Unassigned Instructor',
-          labEngineerName: isLab ? cls.labEngineerName : cls.labEngineerName,
+          labEngineerName: isLab ? cls.labEngineerName : undefined,
           roomCode: cls.room,
           cohortCode: cls.cohort,
           studentGroupId: cls.studentGroupId,
@@ -656,44 +676,62 @@ function populateCompactLandscapeTimetable(params: {
         return;
       }
 
-      const continuousLab = cellEntries.find(
-        e => e.sessionType === 'Lab' && !e.isSplitLab && e.durationMinutes >= 140
+      const continuousBlock = cellEntries.find(
+        e =>
+          (e.sessionType === 'Lab' && !e.isSplitLab && e.durationMinutes >= 140) ||
+          (e.sessionType === 'Extended Lecture' && (e.classItem.spanSlots || 1) >= 2)
       );
-      const labBlock = continuousLab
-        ? getLabBlockByStartPeriod(slotMeta.period, store.timeStructure, day)
+      const isContExt = continuousBlock?.sessionType === 'Extended Lecture';
+      const blockMeta = continuousBlock
+        ? isContExt
+          ? getDurationBlockByStartPeriod(
+              slotMeta.period,
+              continuousBlock.durationMinutes,
+              store.timeStructure,
+              day
+            )
+          : getLabBlockByStartPeriod(slotMeta.period, store.timeStructure, day)
         : undefined;
-      const desiredSpan = continuousLab?.classItem.spanSlots || labBlock?.spanSlots || computedTiming.labSpanSlots || 3;
+      const desiredSpan =
+        continuousBlock?.classItem.spanSlots || blockMeta?.spanSlots || (isContExt ? 2 : computedTiming.labSpanSlots || 3);
       const sameSessionSlots = dynamicSlots
         .slice(slotIdx, slotIdx + desiredSpan)
         .filter(s => s.session === slotMeta.session);
 
-      if (continuousLab && cellEntries.length === 1 && sameSessionSlots.length >= 2) {
+      if (continuousBlock && cellEntries.length === 1 && sameSessionSlots.length >= 2) {
         sameSessionSlots.slice(1).forEach(subSlot => {
           coveredByMerge.add(`${subSlot.slotNumber}_${dIdx}`);
         });
 
-        const staffLine = continuousLab.labEngineerName
-          ? `Instructor: ${continuousLab.instructorName}\nLab Eng: ${continuousLab.labEngineerName}`
-          : `Instructor: ${continuousLab.instructorName}`;
+        const staffLine =
+          continuousBlock.sessionType === 'Lab' && continuousBlock.labEngineerName
+            ? `Instructor: ${continuousBlock.instructorName}\nLab Eng: ${continuousBlock.labEngineerName}`
+            : `Instructor: ${continuousBlock.instructorName}`;
+        const tagLabel =
+          continuousBlock.sessionType === 'Extended Lecture'
+            ? continuousBlock.isSplitExtendedLecture
+              ? 'SPLIT EXT LEC'
+              : 'EXT LEC'
+            : 'LAB';
 
         cell.value = {
           richText: [
             {
               font: { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF171717' } },
-              text: `${continuousLab.courseCode} — ${continuousLab.courseTitle}\n`
+              text: `${continuousBlock.courseCode} — ${continuousBlock.courseTitle}\n`
             },
             {
               font: { name: 'Calibri', size: 8, bold: true, color: { argb: 'FF292929' } },
-              text: `[LAB • ${continuousLab.startTime24}–${continuousLab.endTime24} (${continuousLab.durationMinutes}m)]\n`
+              text: `[${tagLabel} • ${continuousBlock.startTime24}–${continuousBlock.endTime24} (${continuousBlock.durationMinutes}m)]\n`
             },
             {
               font: { name: 'Calibri', size: 8, bold: false, color: { argb: 'FF333330' } },
-              text: `${staffLine}\n${continuousLab.roomCode}${isSingleClassSheet ? '' : ` · ${continuousLab.cohortCode}`}`
+              text: `${staffLine}\n${continuousBlock.roomCode}${isSingleClassSheet ? '' : ` · ${continuousBlock.cohortCode}`}`
             }
           ]
         };
 
-        const pastel = getCourseArgb(continuousLab.courseCode);
+        const pastel = getCourseArgb(continuousBlock.courseCode);
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: pastel.argb } };
         cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
 
@@ -701,7 +739,7 @@ function populateCompactLandscapeTimetable(params: {
           startRowNumber: currentRowNum,
           endRowNumber: currentRowNum + sameSessionSlots.length - 1,
           colNumber: colNum,
-          entry: continuousLab
+          entry: continuousBlock
         });
       } else {
         // Render ALL entries in the cell cleanly (never drop concurrent sections)
@@ -714,11 +752,16 @@ function populateCompactLandscapeTimetable(params: {
             });
           }
           const isReducedFri = isReducedDurationFridaySession(entry, computedTiming);
-          const badge = entry.sessionType === 'Lab'
-            ? entry.isSplitLab
-              ? `SPLIT LAB ${entry.durationMinutes}m`
-              : `LAB ${entry.durationMinutes}m`
-            : `LEC ${entry.durationMinutes}m`;
+          const badge =
+            entry.sessionType === 'Extended Lecture'
+              ? entry.isSplitExtendedLecture
+                ? `SPLIT EXT ${entry.durationMinutes}m`
+                : `EXT LEC ${entry.durationMinutes}m`
+              : entry.sessionType === 'Lab'
+              ? entry.isSplitLab
+                ? `SPLIT LAB ${entry.durationMinutes}m`
+                : `LAB ${entry.durationMinutes}m`
+              : `LEC ${entry.durationMinutes}m`;
           const friTag = isReducedFri ? ' · REDUCED' : '';
           const staffStr =
             entry.sessionType === 'Lab' && entry.labEngineerName

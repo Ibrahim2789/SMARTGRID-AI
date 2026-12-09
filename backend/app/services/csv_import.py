@@ -156,7 +156,7 @@ CATEGORY_DEFINITIONS: Dict[str, Dict[str, Any]] = {
             {"key": "batchCode", "label": "Batch (e.g. 2K25)", "required": False, "type": "string", "synonyms": ["batch_code", "batch", "intake", "batch_year", "cohort_year"]},
             {"key": "section", "label": "Section (e.g. A)", "required": False, "type": "string", "synonyms": ["section", "section_code", "section_letter", "sec"]},
             {"key": "studentCount", "label": "Expected Students", "required": False, "type": "int", "synonyms": ["student_count", "expected_students", "cohort_size", "size", "enrollment"]},
-            {"key": "courseType", "label": "Course Type (lecture/lab/lecture_lab)", "required": False, "type": "enum:lecture,lab,lecture_lab", "synonyms": ["course_type", "type", "category", "mode"]},
+            {"key": "courseType", "label": "Course Type (lecture/lab/lecture_lab/extended_lecture)", "required": False, "type": "enum:lecture,lab,lecture_lab,extended_lecture", "synonyms": ["course_type", "type", "category", "mode"]},
             {"key": "creditHours", "label": "Total Credit Hours", "required": False, "type": "int", "synonyms": ["credit_hours", "credits", "credit", "cr_hrs", "units"]},
             {"key": "lectureCredits", "label": "Lecture Credits", "required": False, "type": "int", "synonyms": ["lecture_credits", "theory_credits", "lec_credits", "lec_cr", "lecture_credit_hours"]},
             {"key": "labCredits", "label": "Lab Credits", "required": False, "type": "int", "synonyms": ["lab_credits", "practical_credits", "lab_cr", "lab_credit_hours"]},
@@ -237,7 +237,7 @@ CATEGORY_DEFINITIONS: Dict[str, Dict[str, Any]] = {
             {"key": "labEngineerEmail", "label": "Lab Engineer Email (Optional)", "required": False, "type": "email", "synonyms": ["lab_engineer_email", "engineer_email"]},
             {"key": "instructor", "label": "Instructor (name or optional email)", "required": False, "type": "fk:instructor", "synonyms": ["instructor", "teacher", "faculty"]},
             {"key": "labEngineer", "label": "Lab Engineer (name or optional email)", "required": False, "type": "fk:instructor", "synonyms": ["lab_engineer", "assigned_lab_engineer", "engineer"]},
-            {"key": "sessionType", "label": "Session Type (Theory/Lab/Tutorial)", "required": False, "type": "enum:Theory,Lab,Tutorial", "synonyms": ["session_type", "type", "component_type"]},
+            {"key": "sessionType", "label": "Session Type (Theory/Lab/Tutorial/Extended Lecture)", "required": False, "type": "enum:Theory,Lab,Tutorial,Extended Lecture", "synonyms": ["session_type", "type", "component_type"]},
             {"key": "sessionsPerWeek", "label": "Sessions Per Week (1–6)", "required": False, "type": "int", "synonyms": ["sessions_per_week", "weekly_sessions", "frequency"]},
             {"key": "durationMinutes", "label": "Duration Minutes (30–300)", "required": False, "type": "int", "synonyms": ["duration_minutes", "duration", "minutes"]},
             {"key": "expectedStudents", "label": "Expected Students", "required": False, "type": "int", "synonyms": ["expected_students", "enrollment", "student_count", "size"]},
@@ -466,7 +466,7 @@ def _all_category_fields(category: str) -> List[Dict[str, Any]]:
             {"key": "courseTitle", "label": "Course Title", "group": "Courses", "required": False, "type": "string", "synonyms": ["course_title", "course_name", "subject", "subject_name"]},
             {"key": "programCode", "label": "Program / Field", "group": "Courses", "required": False, "type": "string", "synonyms": ["program_code", "prog_code", "degree_code", "program", "program_field", "field", "degree_program", "program_name"]},
             {"key": "academicTerm", "label": "Academic Term", "group": "Courses", "required": False, "type": "string", "synonyms": ["academic_term", "term", "term_code", "term_name", "session_term"]},
-            {"key": "courseType", "label": "Course Type (lecture/lab/lecture_lab)", "group": "Courses", "required": False, "type": "enum:lecture,lab,lecture_lab", "synonyms": ["course_type", "course_mode"]},
+            {"key": "courseType", "label": "Course Type (lecture/lab/lecture_lab/extended_lecture)", "group": "Courses", "required": False, "type": "enum:lecture,lab,lecture_lab,extended_lecture", "synonyms": ["course_type", "course_mode"]},
             {"key": "creditHours", "label": "Total Credit Hours", "group": "Courses", "required": False, "type": "int", "synonyms": ["credit_hours", "credits", "credit", "cr_hrs", "units"]},
             {"key": "lectureCredits", "label": "Lecture Credits", "group": "Courses", "required": False, "type": "int", "synonyms": ["lecture_credits", "theory_credits", "lec_credits", "lec_cr", "lecture_credit_hours"]},
             {"key": "labCredits", "label": "Lab Credits", "group": "Courses", "required": False, "type": "int", "synonyms": ["lab_credits", "practical_credits", "lab_cr", "lab_credit_hours"]},
@@ -493,7 +493,7 @@ def _all_category_fields(category: str) -> List[Dict[str, Any]]:
             {"key": "homeRoom", "label": "Home Room Code", "group": "Batches & Sections", "required": False, "type": "fk:room_or_lab", "synonyms": ["home_room", "default_room", "assigned_room"]},
 
             # Course Assignments & Enrollments
-            {"key": "sessionType", "label": "Session Type (Theory/Lab/Tutorial)", "group": "Assignments & Enrollments", "required": False, "type": "enum:Theory,Lab,Tutorial", "synonyms": ["session_type", "component_type"]},
+            {"key": "sessionType", "label": "Session Type (Theory/Lab/Tutorial/Extended Lecture)", "group": "Assignments & Enrollments", "required": False, "type": "enum:Theory,Lab,Tutorial,Extended Lecture", "synonyms": ["session_type", "component_type"]},
             {"key": "sessionsPerWeek", "label": "Sessions Per Week (1–6)", "group": "Assignments & Enrollments", "required": False, "type": "int", "synonyms": ["sessions_per_week", "weekly_sessions", "frequency"]},
             {"key": "durationMinutes", "label": "Session Duration Minutes (30–300)", "group": "Assignments & Enrollments", "required": False, "type": "int", "synonyms": ["duration_minutes", "duration", "minutes"]},
             {"key": "expectedStudents", "label": "Expected Students", "group": "Assignments & Enrollments", "required": False, "type": "int", "synonyms": ["expected_students", "enrollment"]},
@@ -2072,8 +2072,9 @@ def validate_and_stage_import(
             else:
                 add_err("departmentCode", "missing_required", "Department code is required for every new course.", "Provide an existing department code such as CS.")
 
-            if ctype_raw and ctype_raw not in ("lecture", "theory", "lab", "lecture_lab", "lecture+lab", "both"):
-                add_err("courseType", "invalid_type", f"Invalid course type '{ctype_raw}'.", "Allowed values: lecture, lab, lecture_lab.")
+            if ctype_raw and ctype_raw not in ("lecture", "theory", "lab", "lecture_lab", "lecture+lab", "both", "extended_lecture", "extended lecture", "extended", "ext_lecture"):
+                add_err("courseType", "invalid_type", f"Invalid course type '{ctype_raw}'.", "Allowed values: lecture, lab, lecture_lab, extended_lecture.")
+            is_ext_type = ctype_raw in ("extended_lecture", "extended lecture", "extended", "ext_lecture")
 
             if lab_mode_raw not in ("continuous", "split_allowed"):
                 add_err("labSessionMode", "invalid_type", f"Invalid lab session mode '{lab_mode_raw}'.", "Allowed values: continuous or split_allowed.")
@@ -2101,8 +2102,10 @@ def validate_and_stage_import(
                 if existing_catalog and not (cr_raw or ctype_raw):
                     lec_cr = int(existing_catalog.get("lecture_credit_hours") or existing_catalog.get("lecture_hours_per_week") or 3)
                     lab_cr = int(existing_catalog.get("lab_credit_hours") or 0)
+                    if str(existing_catalog.get("course_type") or "").lower() == "extended_lecture":
+                        is_ext_type = True
                 else:
-                    base_cr = total_cr if total_cr is not None else 3
+                    base_cr = total_cr if total_cr is not None else (1 if is_ext_type else 3)
                     if ctype_raw == "lab":
                         lec_cr, lab_cr = 0, min(4, base_cr)
                     elif ctype_raw in ("lecture_lab", "lecture+lab", "both"):
@@ -2111,12 +2114,16 @@ def validate_and_stage_import(
                         lec_cr, lab_cr = base_cr, 0
             else:
                 lec_cr = lec_cr or 0
-                lab_cr = lab_cr or 0
+                lab_cr = 0 if is_ext_type else (lab_cr or 0)
+
+            if is_ext_type and lec_cr <= 0:
+                lec_cr = max(1, total_cr or 1)
+                lab_cr = 0
 
             if lec_cr + lab_cr <= 0:
                 add_err("creditHours", "invalid_type", "Course must have at least 1 lecture or lab credit hour.", "Set lecture_credits or lab_credits to >= 1.")
             effective_total_cr = min(6, max(1, total_cr or (lec_cr + lab_cr)))
-            effective_type = "lecture_lab" if (lec_cr > 0 and lab_cr > 0) else ("lab" if lab_cr > 0 else "lecture")
+            effective_type = "extended_lecture" if is_ext_type else ("lecture_lab" if (lec_cr > 0 and lab_cr > 0) else ("lab" if lab_cr > 0 else "lecture"))
 
             is_compulsory = True
             try:
@@ -2255,14 +2262,15 @@ def validate_and_stage_import(
                         "code": code,
                         "title": title,
                         "credit_hours": effective_total_cr,
-                        "lecture_hours_per_week": lec_cr,
-                        "lab_hours_per_week": lab_cr * 3,
+                        "lecture_hours_per_week": (lec_cr * 3) if effective_type == "extended_lecture" else lec_cr,
+                        "lab_hours_per_week": 0 if effective_type == "extended_lecture" else (lab_cr * 3),
                         "course_type": effective_type,
                         "lecture_credit_hours": lec_cr,
                         "lab_credit_hours": lab_cr,
                         "assigned_instructor_id": None if has_offering_ctx else (inst_obj["id"] if inst_obj else None),
-                        "assigned_lab_engineer_id": None if has_offering_ctx else (lab_eng_obj["id"] if lab_eng_obj else None),
+                        "assigned_lab_engineer_id": None if (has_offering_ctx or effective_type == "extended_lecture") else (lab_eng_obj["id"] if lab_eng_obj else None),
                         "lab_session_mode": lab_mode_raw,
+                        "required_room_type": "lab" if effective_type == "lab" else "lecture",
                         "is_compulsory": is_compulsory,
                         "required_equipment": req_equip,
                         "sub_department": sub_dept or None,
@@ -2289,13 +2297,13 @@ def validate_and_stage_import(
                             "department_id": dept_id or existing_catalog.get("department_id"),
                             "program_id": course_prog_id or existing_catalog.get("program_id"),
                             "credit_hours": effective_total_cr,
-                            "lecture_hours_per_week": lec_cr,
-                            "lab_hours_per_week": lab_cr * 3,
+                            "lecture_hours_per_week": (lec_cr * 3) if effective_type == "extended_lecture" else lec_cr,
+                            "lab_hours_per_week": 0 if effective_type == "extended_lecture" else (lab_cr * 3),
                             "course_type": effective_type,
                             "lecture_credit_hours": lec_cr,
                             "lab_credit_hours": lab_cr,
                             "assigned_instructor_id": inst_obj["id"] if inst_obj else existing_catalog.get("assigned_instructor_id"),
-                            "assigned_lab_engineer_id": lab_eng_obj["id"] if lab_eng_obj else existing_catalog.get("assigned_lab_engineer_id"),
+                            "assigned_lab_engineer_id": None if effective_type == "extended_lecture" else (lab_eng_obj["id"] if lab_eng_obj else existing_catalog.get("assigned_lab_engineer_id")),
                             "lab_session_mode": lab_mode_raw,
                             "is_compulsory": is_compulsory,
                             "required_equipment": req_equip or existing_catalog.get("required_equipment") or [],
@@ -2366,12 +2374,15 @@ def validate_and_stage_import(
                             "batchCode": batch_obj["code"],
                         })
 
-                    # Stage independent Theory & Lab sessions
+                    # Stage independent Theory / Extended Lecture & Lab sessions
                     components_to_process: List[Tuple[str, str, int, int, str, Optional[Dict[str, Any]]]] = []
-                    if lec_cr > 0:
-                        components_to_process.append(("Theory", "lecture", max(1, min(6, lec_cr)), 50, "lecture", inst_obj))
-                    if lab_cr > 0:
-                        components_to_process.append(("Lab", "lab", max(1, min(6, lab_cr)), 180, "lab", lab_eng_obj))
+                    if effective_type == "extended_lecture":
+                        components_to_process.append(("Extended Lecture", "extended_lecture", max(1, min(12, lec_cr)), 180, "lecture", inst_obj))
+                    else:
+                        if lec_cr > 0:
+                            components_to_process.append(("Theory", "lecture", max(1, min(6, lec_cr)), 50, "lecture", inst_obj))
+                        if lab_cr > 0:
+                            components_to_process.append(("Lab", "lab", max(1, min(6, lab_cr)), 180, "lab", lab_eng_obj))
 
                     for s_type, c_type, spw_eff, dur_eff, r_type, staff_rec in components_to_process:
                         s_key = (course_obj["id"], eff_term_id, batch_obj["id"], eff_section, s_type.lower())
@@ -2403,7 +2414,7 @@ def validate_and_stage_import(
                                 "required_equipment": req_equip if s_type == "Lab" else [],
                                 "assignment_status": "assigned" if staff_id_val else "unassigned",
                                 "is_atomic_session": s_type == "Lab",
-                                "span_slots": 3 if s_type == "Lab" else 1,
+                                "span_slots": 3 if s_type in ("Lab", "Extended Lecture") else 1,
                                 "created_at": now_iso(),
                             }
                             row_tent_sessions.append((s_key, s_pay))
@@ -2791,23 +2802,25 @@ def validate_and_stage_import(
 
             sess_type = "Theory"
             st_low = sess_type_raw.lower()
-            if st_low in ("theory", "lecture"):
+            if st_low in ("extended lecture", "extended_lecture", "extended", "ext_lecture"):
+                sess_type = "Extended Lecture"
+            elif st_low in ("theory", "lecture"):
                 sess_type = "Theory"
             elif st_low == "lab":
                 sess_type = "Lab"
             elif st_low == "tutorial":
                 sess_type = "Tutorial"
             else:
-                add_err("sessionType", "invalid_type", f"Invalid session type '{sess_type_raw}'.", "Allowed values: Theory, Lab, Tutorial.")
+                add_err("sessionType", "invalid_type", f"Invalid session type '{sess_type_raw}'.", "Allowed values: Theory, Lab, Tutorial, Extended Lecture.")
 
-            spw = 1 if sess_type == "Lab" else 3
+            spw = 1 if sess_type in ("Lab", "Extended Lecture") else 3
             if spw_raw:
                 try:
-                    spw = parse_strict_int(spw_raw, "Sessions per week", min_val=1, max_val=6)
+                    spw = parse_strict_int(spw_raw, "Sessions per week", min_val=1, max_val=12)
                 except ValueError as exc:
-                    add_err("sessionsPerWeek", "invalid_type", str(exc), "Enter integer 1–6.")
+                    add_err("sessionsPerWeek", "invalid_type", str(exc), "Enter integer 1–12.")
 
-            dur = 180 if sess_type == "Lab" else 50
+            dur = 180 if sess_type in ("Lab", "Extended Lecture") else 50
             if dur_raw:
                 try:
                     dur = parse_strict_int(dur_raw, "Duration minutes", min_val=30, max_val=300)
@@ -2822,6 +2835,8 @@ def validate_and_stage_import(
                     add_err("expectedStudents", "invalid_type", str(exc), "Enter integer 1–1000.")
 
             req_room_type = rtype_raw or ("lab" if sess_type == "Lab" else "lecture")
+            if sess_type == "Extended Lecture" and req_room_type == "lab":
+                req_room_type = "lecture"
             if req_room_type not in ("lecture", "lab", "seminar"):
                 add_err("requiredRoomType", "invalid_type", f"Invalid room type '{req_room_type}'.", "Allowed: lecture, lab, seminar.")
 
@@ -2877,7 +2892,7 @@ def validate_and_stage_import(
             offering_status = "create"
             if course_obj and batch_obj and not errors:
                 s_key = (course_obj["id"], eff_term_id, batch_obj["id"], section_code, sess_type.lower())
-                comp_type = "lab" if sess_type == "Lab" else ("tutorial" if sess_type == "Tutorial" else "lecture")
+                comp_type = "extended_lecture" if sess_type == "Extended Lecture" else ("lab" if sess_type == "Lab" else ("tutorial" if sess_type == "Tutorial" else "lecture"))
                 inst_col_val = inst_obj["id"] if (inst_obj and sess_type != "Lab") else None
                 eng_col_val = lab_eng_obj["id"] if (lab_eng_obj and sess_type == "Lab") else None
                 assigned_staff_val = eng_col_val if sess_type == "Lab" else inst_col_val
@@ -2966,7 +2981,7 @@ def validate_and_stage_import(
                         "required_equipment": [],
                         "assignment_status": "assigned" if assigned_staff_val else "unassigned",
                         "is_atomic_session": sess_type == "Lab",
-                        "span_slots": 3 if sess_type == "Lab" else 1,
+                        "span_slots": max(1, round(dur / 60)) if sess_type in ("Lab", "Extended Lecture") else 1,
                         "created_at": now_iso(),
                     }
                     staged_session_by_key[s_key] = payload
@@ -3168,8 +3183,8 @@ def validate_and_stage_import(
                 except ValueError as exc:
                     add_err("maxDailyClasses", "invalid_type", str(exc), "Enter integer 1–10.")
 
-            if ctype_raw and ctype_raw not in ("lecture", "theory", "lab", "lecture_lab", "lecture+lab", "both"):
-                add_err("courseType", "invalid_type", f"Invalid course type '{ctype_raw}'.", "Allowed values: lecture, lab, lecture_lab.")
+            if ctype_raw and ctype_raw not in ("lecture", "theory", "lab", "lecture_lab", "lecture+lab", "both", "extended_lecture", "extended lecture", "extended", "ext_lecture"):
+                add_err("courseType", "invalid_type", f"Invalid course type '{ctype_raw}'.", "Allowed values: lecture, lab, lecture_lab, extended_lecture.")
             if lab_mode_raw not in ("continuous", "split_allowed"):
                 add_err("labSessionMode", "invalid_type", f"Invalid lab session mode '{lab_mode_raw}'.", "Allowed values: continuous or split_allowed.")
             lec_cr_val: Optional[int] = None
@@ -3229,21 +3244,23 @@ def validate_and_stage_import(
             sess_type = "Theory"
             if sess_type_raw:
                 st_low = sess_type_raw.lower()
-                if st_low in ("theory", "lecture"):
+                if st_low in ("extended lecture", "extended_lecture", "extended", "ext_lecture"):
+                    sess_type = "Extended Lecture"
+                elif st_low in ("theory", "lecture"):
                     sess_type = "Theory"
                 elif st_low == "lab":
                     sess_type = "Lab"
                 elif st_low == "tutorial":
                     sess_type = "Tutorial"
                 else:
-                    add_err("sessionType", "invalid_type", f"Invalid session type '{sess_type_raw}'.", "Allowed values: Theory, Lab, Tutorial.")
-            spw_val = 1 if sess_type == "Lab" else 3
+                    add_err("sessionType", "invalid_type", f"Invalid session type '{sess_type_raw}'.", "Allowed values: Theory, Lab, Tutorial, Extended Lecture.")
+            spw_val = 1 if sess_type in ("Lab", "Extended Lecture") else 3
             if spw_raw:
                 try:
-                    spw_val = parse_strict_int(spw_raw, "Sessions per week", min_val=1, max_val=6)
+                    spw_val = parse_strict_int(spw_raw, "Sessions per week", min_val=1, max_val=12)
                 except ValueError as exc:
-                    add_err("sessionsPerWeek", "invalid_type", str(exc), "Enter integer 1–6.")
-            dur_val = 180 if sess_type == "Lab" else 50
+                    add_err("sessionsPerWeek", "invalid_type", str(exc), "Enter integer 1–12.")
+            dur_val = 180 if sess_type in ("Lab", "Extended Lecture") else 50
             if dur_raw:
                 try:
                     dur_val = parse_strict_int(dur_raw, "Duration minutes", min_val=30, max_val=300)
@@ -3256,6 +3273,8 @@ def validate_and_stage_import(
                 except ValueError as exc:
                     add_err("expectedStudents", "invalid_type", str(exc), "Enter integer 1–1000.")
             req_rtype_val = req_rtype_raw or ("lab" if sess_type == "Lab" else "lecture")
+            if sess_type == "Extended Lecture" and req_rtype_val == "lab":
+                req_rtype_val = "lecture"
             if req_rtype_raw and req_rtype_raw not in ("lecture", "lab", "seminar"):
                 add_err("requiredRoomType", "invalid_type", f"Invalid room type '{req_rtype_raw}'.", "Allowed: lecture, lab, seminar.")
 
@@ -3510,8 +3529,9 @@ def validate_and_stage_import(
                 eff_c_type = "lecture"
                 active_course_id = None
                 if course_code and not errors:
+                    is_ext_all = ctype_raw in ("extended_lecture", "extended lecture", "extended", "ext_lecture")
                     if lec_cr_val is None and lab_cr_val is None:
-                        base_cr = total_cr_val if total_cr_val is not None else 3
+                        base_cr = total_cr_val if total_cr_val is not None else (1 if is_ext_all else 3)
                         if ctype_raw == "lab":
                             lec_cr_eff, lab_cr_eff = 0, min(4, base_cr)
                         elif ctype_raw in ("lecture_lab", "lecture+lab", "both"):
@@ -3520,14 +3540,18 @@ def validate_and_stage_import(
                             lec_cr_eff, lab_cr_eff = base_cr, 0
                     else:
                         lec_cr_eff = lec_cr_val or 0
-                        lab_cr_eff = lab_cr_val or 0
+                        lab_cr_eff = 0 if is_ext_all else (lab_cr_val or 0)
+
+                    if is_ext_all and lec_cr_eff <= 0:
+                        lec_cr_eff = max(1, total_cr_val or 1)
+                        lab_cr_eff = 0
 
                     if lec_cr_eff + lab_cr_eff <= 0:
                         add_err("creditHours", "invalid_type", "Course must have at least 1 lecture or lab credit hour.", "Set lecture_credits or lab_credits >= 1.")
 
                     eff_total_cr = min(6, max(1, total_cr_val or (lec_cr_eff + lab_cr_eff)))
                     eff_lec_cr, eff_lab_cr = lec_cr_eff, lab_cr_eff
-                    eff_c_type = "lecture_lab" if (lec_cr_eff > 0 and lab_cr_eff > 0) else ("lab" if lab_cr_eff > 0 else "lecture")
+                    eff_c_type = "extended_lecture" if is_ext_all else ("lecture_lab" if (lec_cr_eff > 0 and lab_cr_eff > 0) else ("lab" if lab_cr_eff > 0 else "lecture"))
 
                     eff_course_sem = course_sem_val if course_sem_val is not None else (sem_val if sem_raw else None)
                     existing_c = staged_courses_by_code.get(course_code)
@@ -3544,13 +3568,13 @@ def validate_and_stage_import(
                             "code": course_code,
                             "title": course_title or course_code,
                             "credit_hours": eff_total_cr,
-                            "lecture_hours_per_week": lec_cr_eff,
-                            "lab_hours_per_week": lab_cr_eff * 3,
+                            "lecture_hours_per_week": (lec_cr_eff * 3) if eff_c_type == "extended_lecture" else lec_cr_eff,
+                            "lab_hours_per_week": 0 if eff_c_type == "extended_lecture" else (lab_cr_eff * 3),
                             "course_type": eff_c_type,
                             "lecture_credit_hours": lec_cr_eff,
                             "lab_credit_hours": lab_cr_eff,
                             "assigned_instructor_id": None if cohort_code else course_inst_id,
-                            "assigned_lab_engineer_id": None if cohort_code else course_lab_eng_id,
+                            "assigned_lab_engineer_id": None if (cohort_code or eff_c_type == "extended_lecture") else course_lab_eng_id,
                             "lab_session_mode": lab_mode_raw,
                             "is_compulsory": is_compulsory_val,
                             "is_elective": not is_compulsory_val,
@@ -3569,6 +3593,8 @@ def validate_and_stage_import(
                         row_course_obj = existing_c
                         row_course_status = "new" if course_code not in db_course_codes else "matched"
                         active_course_id = existing_c["id"]
+                        if not (lec_raw or lab_raw or cr_raw or ctype_raw):
+                            eff_c_type = str(existing_c.get("course_type") or eff_c_type).lower()
                         eff_lec_cr = int(existing_c.get("lecture_credit_hours") if not (lec_raw or lab_raw or cr_raw or ctype_raw) else lec_cr_eff)
                         eff_lab_cr = int(existing_c.get("lab_credit_hours") if not (lec_raw or lab_raw or cr_raw or ctype_raw) else lab_cr_eff)
                         if course_code in staged_new_course_codes and eff_course_sem is not None and course_sem_val is None:
@@ -3582,8 +3608,8 @@ def validate_and_stage_import(
                                 "department_id": active_dept_id or existing_c.get("department_id"),
                                 "sub_department": course_sub_dept or existing_c.get("sub_department"),
                                 "credit_hours": eff_total_cr if (lec_raw or lab_raw or cr_raw) else existing_c.get("credit_hours", eff_total_cr),
-                                "lecture_hours_per_week": lec_cr_eff if (lec_raw or lab_raw or cr_raw) else existing_c.get("lecture_hours_per_week", lec_cr_eff),
-                                "lab_hours_per_week": (lab_cr_eff * 3) if (lec_raw or lab_raw or cr_raw) else existing_c.get("lab_hours_per_week", 0),
+                                "lecture_hours_per_week": ((lec_cr_eff * 3) if eff_c_type == "extended_lecture" else lec_cr_eff) if (lec_raw or lab_raw or cr_raw or ctype_raw) else existing_c.get("lecture_hours_per_week", lec_cr_eff),
+                                "lab_hours_per_week": (0 if eff_c_type == "extended_lecture" else (lab_cr_eff * 3)) if (lec_raw or lab_raw or cr_raw or ctype_raw) else existing_c.get("lab_hours_per_week", 0),
                                 "course_type": eff_c_type if (ctype_raw or lec_raw or lab_raw) else existing_c.get("course_type", eff_c_type),
                                 "lecture_credit_hours": lec_cr_eff if (lec_raw or lab_raw or cr_raw) else existing_c.get("lecture_credit_hours", lec_cr_eff),
                                 "lab_credit_hours": lab_cr_eff if (lec_raw or lab_raw or cr_raw) else existing_c.get("lab_credit_hours", lab_cr_eff),
@@ -3710,7 +3736,7 @@ def validate_and_stage_import(
                     eff_prog_id = (row_prog_obj["id"] if row_prog_obj else None) or (row_batch_obj.get("program_id") if row_batch_obj else None)
                     session_specs: List[Tuple[str, str, int, int, str, Optional[str], Optional[str]]] = []
                     if sess_type_raw:
-                        comp_t = "lab" if sess_type == "Lab" else ("tutorial" if sess_type == "Tutorial" else "lecture")
+                        comp_t = "extended_lecture" if sess_type == "Extended Lecture" else ("lab" if sess_type == "Lab" else ("tutorial" if sess_type == "Tutorial" else "lecture"))
                         session_specs.append((
                             sess_type,
                             comp_t,
@@ -3720,6 +3746,8 @@ def validate_and_stage_import(
                             assign_inst_id if sess_type != "Lab" else None,
                             assign_lab_eng_id if sess_type == "Lab" else None,
                         ))
+                    elif eff_c_type == "extended_lecture":
+                        session_specs.append(("Extended Lecture", "extended_lecture", max(1, min(12, eff_lec_cr)), 180, "lecture", assign_inst_id, None))
                     else:
                         if eff_lec_cr > 0:
                             session_specs.append(("Theory", "lecture", max(1, min(6, eff_lec_cr)), 50, "lecture", assign_inst_id, None))
@@ -3763,10 +3791,10 @@ def validate_and_stage_import(
                                 "duration_minutes": dur_i,
                                 "expected_students": exp_students_val,
                                 "required_room_type": rtype_i,
-                                "required_equipment": req_equip,
+                                "required_equipment": req_equip if s_type_lbl == "Lab" else [],
                                 "assignment_status": "assigned" if (s_eng_i if s_type_lbl == "Lab" else s_inst_i) else "unassigned",
                                 "is_atomic_session": s_type_lbl == "Lab",
-                                "span_slots": 3 if s_type_lbl == "Lab" else 1,
+                                "span_slots": max(1, round(dur_i / 60)) if s_type_lbl in ("Lab", "Extended Lecture") else 1,
                                 "created_at": now_iso(),
                             }
                             row_tent_sessions.append((s_key, s_pay))

@@ -99,6 +99,8 @@ class TimeSlotConfig:
         midday_break_duration: int = 60,
         lab_duration_minutes: int = 180,
         lab_split_allowed: bool = False,
+        extended_lecture_split_allowed: bool = False,
+        extended_lecture_session_durations: Optional[List[int]] = None,
         friday_enabled: bool = True,
         friday_mode: str = "jummah_break",
         friday_start_time: Optional[str] = None,
@@ -134,6 +136,11 @@ class TimeSlotConfig:
         self.midday_break_end_min = self.midday_break_start_min + self.midday_break_duration
         self.lab_duration_minutes = max(self.period_length_minutes, int(lab_duration_minutes))
         self.lab_split_allowed = bool(lab_split_allowed)
+        self.extended_lecture_split_allowed = bool(extended_lecture_split_allowed)
+        self.extended_lecture_session_durations = normalize_extended_lecture_durations(
+            extended_lecture_session_durations,
+            self.extended_lecture_split_allowed,
+        )
         self.custom_breaks: List[Dict[str, Any]] = [
             dict(b) for b in (custom_breaks or []) if isinstance(b, dict)
         ]
@@ -228,6 +235,14 @@ class TimeSlotConfig:
             ),
             lab_duration_minutes=int(raw.get("labDurationMinutes") or raw.get("lab_duration_minutes") or 180),
             lab_split_allowed=bool(raw.get("labSplitAllowed", raw.get("lab_split_allowed", False))),
+            extended_lecture_split_allowed=bool(
+                raw.get("extendedLectureSplitAllowed", raw.get("extended_lecture_split_allowed", False))
+            ),
+            extended_lecture_session_durations=(
+                raw.get("extendedLectureSessionDurations")
+                if raw.get("extendedLectureSessionDurations") is not None
+                else raw.get("extended_lecture_session_durations")
+            ),
             friday_enabled=bool(friday_enabled),
             friday_mode=raw.get("fridayMode") or raw.get("friday_mode") or "jummah_break",
             friday_start_time=raw.get("fridayStartTime") or raw.get("friday_start_time"),
@@ -546,8 +561,8 @@ class TimeSlotConfig:
         else:
             day_close = min(day_close, self.day_end_min)
 
-        # Multi-hour / continuous Lab or 2h Lecture span
-        if is_lab or duration_minutes > anchor.end_min - anchor.start_min + 15:
+        # Multi-hour / continuous Lab, Extended Lecture, or custom multi-slot duration block
+        if is_lab or duration_minutes > anchor.end_min - anchor.start_min:
             needed_slots = max(1, round(duration_minutes / max(1, (anchor.cycle_end_min - anchor.start_min))))
             if needed_slots > 1 and slot_index + needed_slots <= len(day_slots):
                 covered = day_slots[slot_index : slot_index + needed_slots]
@@ -557,9 +572,14 @@ class TimeSlotConfig:
                 end_min = covered[-1].end_min
                 # Exact continuous block clamped cleanly
                 is_compressed_fri = day == "Fri" and (covered[-1].end_min - covered[-1].start_min) < self.period_length_minutes
-                if is_lab and duration_minutes >= 165 and not is_compressed_fri:
-                    # Preserve full configured lab end (e.g., 12:00 for 09:00 3h lab when step is 60m)
+                if duration_minutes >= 165 and not is_compressed_fri:
+                    # Preserve full configured block end (e.g., 12:00 for 09:00 3h Lab or 180m Extended Lecture)
                     end_min = max(end_min, start_min + duration_minutes)
+                    if end_min > day_close:
+                        return None
+                elif not is_lab and not is_compressed_fri and duration_minutes > (anchor.end_min - anchor.start_min):
+                    # Preserve exact split Extended Lecture duration (e.g. 90m -> 09:00-10:30, 120m -> 09:00-11:00)
+                    end_min = start_min + duration_minutes
                     if end_min > day_close:
                         return None
                 elif end_min > day_close:
@@ -568,9 +588,14 @@ class TimeSlotConfig:
                 for b_start, b_end in breaks:
                     if start_min < b_end and end_min > b_start:
                         return None
-                return (start_min, end_min, [s.slot_index for s in covered])
+                covered_indices = [
+                    s.slot_index for s in day_slots if s.start_min < end_min and s.end_min > start_min
+                ] or [s.slot_index for s in covered]
+                if len({day_slots[i].session for i in covered_indices if 0 <= i < len(day_slots)}) > 1:
+                    return None
+                return (start_min, end_min, covered_indices)
 
-            # What if duration fits by clock time inside a continuous morning/afternoon block without breaking?
+            # Single-slot span or non-standard clock span (e.g. 60m split chunk on a 50m+10m grid)
             end_min = start_min + duration_minutes
             if end_min > day_close:
                 return None
@@ -580,6 +605,8 @@ class TimeSlotConfig:
             covered_indices = [
                 s.slot_index for s in day_slots if s.start_min < end_min and s.end_min > start_min
             ]
+            if len({day_slots[i].session for i in covered_indices if 0 <= i < len(day_slots)}) > 1:
+                return None
             return (start_min, end_min, covered_indices or [slot_index])
 
         # Standard single-period lecture (uses day's exact lecture slot duration)
@@ -602,7 +629,13 @@ class TimeSlotConfig:
                 valid_starts.append(s.start_time)
         return valid_starts
 
-    def covered_lecture_slots(self, start_time: str, is_lab: bool = False, day: str = "Mon") -> List[str]:
+    def covered_lecture_slots(
+        self,
+        start_time: str,
+        is_lab: bool = False,
+        day: str = "Mon",
+        duration_minutes: Optional[int] = None,
+    ) -> List[str]:
         """Return all HH:MM slot start times covered by a session beginning at start_time."""
         target_day = day if day in self.day_slots_by_day else (self.working_days[0] if self.working_days else "Mon")
         slots = self.get_day_slots(target_day)
@@ -616,7 +649,11 @@ class TimeSlotConfig:
             if diff < best_diff:
                 best_diff = diff
                 slot_idx = s.slot_index
-        dur = self.lab_duration_minutes if is_lab else self.period_length_minutes
+        dur = (
+            int(duration_minutes)
+            if duration_minutes is not None and int(duration_minutes) > 0
+            else (self.lab_duration_minutes if is_lab else self.period_length_minutes)
+        )
         win = self.compute_session_window(target_day, slot_idx, dur, is_lab=is_lab)
         if win is None:
             return [start_time]
@@ -653,6 +690,8 @@ class TimeSlotConfig:
             "middayBreakDuration": self.midday_break_duration,
             "labDurationMinutes": self.lab_duration_minutes,
             "labSplitAllowed": self.lab_split_allowed,
+            "extendedLectureSplitAllowed": self.extended_lecture_split_allowed,
+            "extendedLectureSessionDurations": list(self.extended_lecture_session_durations),
             "fridayEnabled": self.friday_enabled,
             "fridayMode": self.friday_mode,
             "fridayStartTime": self.friday_start_time,
@@ -699,9 +738,9 @@ class ScheduleSession:
     course_id: str
     course_code: str
     course_title: str
-    session_type: str  # "Theory" | "Lab" | "Tutorial"
-    component_type: str  # "lecture" | "lab" | "tutorial"
-    course_type: str  # "lecture" | "lab" | "lecture_lab"
+    session_type: str  # "Theory" | "Lab" | "Tutorial" | "Extended Lecture"
+    component_type: str  # "lecture" | "lab" | "tutorial" | "extended_lecture"
+    course_type: str  # "lecture" | "lab" | "lecture_lab" | "extended_lecture"
     meeting_index: int
     meetings_total: int
     duration_minutes: int
@@ -722,6 +761,8 @@ class ScheduleSession:
     assigned_lab_id: Optional[str] = None
     assigned_instructor_locked: bool = True
     is_split_lab: bool = False
+    is_extended_lecture: bool = False
+    is_split_extended_lecture: bool = False
     lecture_credit_hours: int = 3
     lab_credit_hours: int = 0
     credit_hours: int = 3
@@ -873,8 +914,46 @@ def get_compatible_rooms(session: ScheduleSession, rooms: List[Any]) -> List[Roo
     return compat
 
 
+def validate_extended_lecture_durations(raw_durations: Any) -> List[int]:
+    """Validate university split session durations for Extended Lectures (must sum strictly to 180 minutes)."""
+    if isinstance(raw_durations, str):
+        parts = [p.strip() for p in raw_durations.split(",") if p.strip()]
+    elif isinstance(raw_durations, (list, tuple)):
+        parts = list(raw_durations)
+    else:
+        raise ValueError("Extended Lecture split session durations must be a non-empty list of minute values.")
+
+    if not parts:
+        raise ValueError("Specify at least one session duration whose total equals 180 minutes.")
+
+    durations: List[int] = []
+    for item in parts:
+        try:
+            val = int(item)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid Extended Lecture session duration '{item}'.") from exc
+        if val < 30 or val > 180:
+            raise ValueError(f"Each Extended Lecture split session duration must be between 30 and 180 minutes (got {val}).")
+        durations.append(val)
+
+    total = sum(durations)
+    if total != 180:
+        raise ValueError(f"Extended Lecture split session durations must total exactly 180 minutes (got {total} minutes).")
+    return durations
+
+
+def normalize_extended_lecture_durations(raw_durations: Any, split_allowed: bool) -> List[int]:
+    """Return [180] when splitting is disabled; otherwise validated split pattern totaling 180 minutes."""
+    if not split_allowed:
+        return [180]
+    try:
+        return validate_extended_lecture_durations(raw_durations)
+    except ValueError:
+        return [180]
+
+
 def _infer_course_components(course: Dict[str, Any]) -> Tuple[str, int, int]:
-    """Derive canonical (course_type, lecture_credits, lab_credits) adhering strictly to 1 CR lec=1h, 1 CR lab=3h."""
+    """Derive canonical (course_type, lecture_credits, lab_credits) for lecture (1:1), lab (1:3), and extended_lecture (1:3)."""
     raw_type = str(course.get("courseType") or course.get("course_type") or "").strip().lower()
     legacy_type = str(course.get("type") or course.get("requiredRoomType") or course.get("required_room_type") or "").strip().lower()
     code = str(course.get("code") or "").upper()
@@ -883,6 +962,17 @@ def _infer_course_components(course: Dict[str, Any]) -> Tuple[str, int, int]:
     lab_cr_raw = course.get("labCredits", course.get("lab_credit_hours"))
     lec_hrs_raw = course.get("lectureHours", course.get("lecture_hours_per_week"))
     lab_hrs_raw = course.get("labHours", course.get("lab_hours_per_week"))
+
+    if raw_type in ("extended_lecture", "extended lecture", "extended"):
+        if lec_cr_raw is not None and int(lec_cr_raw or 0) > 0:
+            ext_cr = max(1, int(lec_cr_raw))
+        elif course.get("creditHours") or course.get("credit_hours"):
+            ext_cr = max(1, int(course.get("creditHours") or course.get("credit_hours") or 1))
+        elif lec_hrs_raw is not None and int(lec_hrs_raw or 0) > 0:
+            ext_cr = max(1, round(int(lec_hrs_raw) / 3))
+        else:
+            ext_cr = 1
+        return "extended_lecture", ext_cr, 0
 
     if lec_cr_raw is not None or lab_cr_raw is not None:
         lec_cr = max(0, int(lec_cr_raw or 0))
@@ -901,7 +991,7 @@ def _infer_course_components(course: Dict[str, Any]) -> Tuple[str, int, int]:
             lec_cr = credits
             lab_cr = 0
 
-    if raw_type in ("lecture", "lab", "lecture_lab"):
+    if raw_type in ("lecture", "lab", "lecture_lab", "extended_lecture"):
         ctype = raw_type
     elif lec_cr > 0 and lab_cr > 0:
         ctype = "lecture_lab"
@@ -960,43 +1050,62 @@ def expand_sections_to_sessions(
     if not raw_sections and courses:
         for idx, c in enumerate(courses):
             ctype, lec_cr, lab_cr = _infer_course_components(c)
-            if lec_cr > 0:
+            if ctype == "extended_lecture":
+                c_room = str(c.get("requiredRoomType") or c.get("required_room_type") or "lecture").lower()
                 raw_sections.append(
                     {
-                        "id": f"sec-{c['id']}-lec",
+                        "id": f"sec-{c['id']}-ext",
                         "courseId": c["id"],
                         "instructorId": c.get("assignedInstructorId") or c.get("assigned_instructor_id") or c.get("instructor_id") or "",
                         "batchId": c.get("assignedBatchId") or c.get("assigned_batch_id") or c.get("batch_id") or f"batch-default-{idx}",
                         "batchCode": c.get("batchCode") or c.get("batch_code") or "Cohort",
                         "sectionCode": "A",
-                        "sessionType": "Theory",
-                        "componentType": "lecture",
-                        "sessionsPerWeek": lec_cr,
-                        "durationMinutes": cfg.period_length_minutes,
+                        "sessionType": "Extended Lecture",
+                        "componentType": "extended_lecture",
+                        "durationMinutes": 180,
                         "expectedStudents": c.get("studentCount") or c.get("student_count") or 45,
-                        "requiredRoomType": c.get("requiredRoomType") or c.get("required_room_type") or "lecture",
+                        "requiredRoomType": "lecture" if c_room == "lab" else c_room,
                         "requiredEquipment": c.get("requiredEquipment") or c.get("required_equipment") or [],
                     }
                 )
-            if lab_cr > 0:
-                raw_sections.append(
-                    {
-                        "id": f"sec-{c['id']}-lab",
-                        "courseId": c["id"],
-                        "instructorId": c.get("assignedInstructorId") or c.get("assigned_instructor_id") or c.get("instructor_id") or "",
-                        "labEngineerId": c.get("assignedLabEngineerId") or c.get("assigned_lab_engineer_id") or c.get("lab_engineer_id") or "",
-                        "batchId": c.get("assignedBatchId") or c.get("assigned_batch_id") or c.get("batch_id") or f"batch-default-{idx}",
-                        "batchCode": c.get("batchCode") or c.get("batch_code") or "Cohort",
-                        "sectionCode": "A",
-                        "sessionType": "Lab",
-                        "componentType": "lab",
-                        "sessionsPerWeek": lab_cr,
-                        "durationMinutes": cfg.lab_duration_minutes,
-                        "expectedStudents": c.get("studentCount") or c.get("student_count") or 40,
-                        "requiredRoomType": "lab",
-                        "requiredEquipment": c.get("requiredEquipment") or c.get("required_equipment") or [],
-                    }
-                )
+            else:
+                if lec_cr > 0:
+                    raw_sections.append(
+                        {
+                            "id": f"sec-{c['id']}-lec",
+                            "courseId": c["id"],
+                            "instructorId": c.get("assignedInstructorId") or c.get("assigned_instructor_id") or c.get("instructor_id") or "",
+                            "batchId": c.get("assignedBatchId") or c.get("assigned_batch_id") or c.get("batch_id") or f"batch-default-{idx}",
+                            "batchCode": c.get("batchCode") or c.get("batch_code") or "Cohort",
+                            "sectionCode": "A",
+                            "sessionType": "Theory",
+                            "componentType": "lecture",
+                            "sessionsPerWeek": lec_cr,
+                            "durationMinutes": cfg.period_length_minutes,
+                            "expectedStudents": c.get("studentCount") or c.get("student_count") or 45,
+                            "requiredRoomType": c.get("requiredRoomType") or c.get("required_room_type") or "lecture",
+                            "requiredEquipment": c.get("requiredEquipment") or c.get("required_equipment") or [],
+                        }
+                    )
+                if lab_cr > 0:
+                    raw_sections.append(
+                        {
+                            "id": f"sec-{c['id']}-lab",
+                            "courseId": c["id"],
+                            "instructorId": c.get("assignedInstructorId") or c.get("assigned_instructor_id") or c.get("instructor_id") or "",
+                            "labEngineerId": c.get("assignedLabEngineerId") or c.get("assigned_lab_engineer_id") or c.get("lab_engineer_id") or "",
+                            "batchId": c.get("assignedBatchId") or c.get("assigned_batch_id") or c.get("batch_id") or f"batch-default-{idx}",
+                            "batchCode": c.get("batchCode") or c.get("batch_code") or "Cohort",
+                            "sectionCode": "A",
+                            "sessionType": "Lab",
+                            "componentType": "lab",
+                            "sessionsPerWeek": lab_cr,
+                            "durationMinutes": cfg.lab_duration_minutes,
+                            "expectedStudents": c.get("studentCount") or c.get("student_count") or 40,
+                            "requiredRoomType": "lab",
+                            "requiredEquipment": c.get("requiredEquipment") or c.get("required_equipment") or [],
+                        }
+                    )
 
     # Pre-scan batches to detect multi-section generic cohorts (e.g., batch '2K23' split by section_code A..E)
     batch_single_sections: Dict[str, set[str]] = {}
@@ -1026,14 +1135,23 @@ def expand_sections_to_sessions(
         ctype, lec_cr, lab_cr = _infer_course_components(course)
         sec_type_raw = str(sec.get("sessionType") or sec.get("session_type") or "").strip().lower()
         comp_raw = str(sec.get("componentType") or sec.get("component_type") or "").strip().lower()
-        pure_lab_course = ctype == "lab" and lec_cr == 0 and lab_cr > 0
-        is_lab = (
+        is_extended_lecture = (
+            ctype == "extended_lecture"
+            or comp_raw == "extended_lecture"
+            or "extended" in sec_type_raw
+        )
+        pure_lab_course = (not is_extended_lecture) and ctype == "lab" and lec_cr == 0 and lab_cr > 0
+        is_lab = (not is_extended_lecture) and (
             comp_raw == "lab"
             or "lab" in sec_type_raw
             or str(sec.get("requiredRoomType") or sec.get("required_room_type") or "").lower() == "lab"
             or pure_lab_course
         )
-        component_type = "lab" if is_lab else ("tutorial" if "tutorial" in sec_type_raw else "lecture")
+        component_type = (
+            "extended_lecture"
+            if is_extended_lecture
+            else ("lab" if is_lab else ("tutorial" if "tutorial" in sec_type_raw else "lecture"))
+        )
 
         is_atomic = bool(sec.get("isAtomicSession") or sec.get("is_atomic_session"))
         explicit_meetings = sec.get("sessionsPerWeek", sec.get("sessions_per_week", sec.get("meetingsPerWeek")))
@@ -1047,7 +1165,33 @@ def expand_sections_to_sessions(
         )
 
         # Determine number of meetings & per-meeting duration cleanly
-        if is_atomic or (explicit_meetings is not None and int(explicit_meetings) == 1):
+        is_split_extended_lecture = False
+        if is_extended_lecture:
+            if is_atomic:
+                meetings_count = 1
+                default_ext_dur = int(sec.get("durationMinutes") or sec.get("duration_minutes") or 180)
+                durations = [default_ext_dur]
+                is_split_extended_lecture = default_ext_dur < 180
+            else:
+                ext_credits = max(
+                    1,
+                    int(lec_cr or course.get("creditHours") or course.get("credit_hours") or 1),
+                )
+                if cfg.extended_lecture_split_allowed:
+                    split_pattern = normalize_extended_lecture_durations(
+                        cfg.extended_lecture_session_durations,
+                        True,
+                    )
+                    durations = split_pattern * ext_credits
+                    meetings_count = len(durations)
+                    is_split_extended_lecture = len(split_pattern) > 1
+                else:
+                    # Default rule: strictly one continuous 180-minute session per credit; NEVER silently split
+                    meetings_count = ext_credits
+                    durations = [180] * ext_credits
+                    is_split_extended_lecture = False
+            is_split_lab = False
+        elif is_atomic or (explicit_meetings is not None and int(explicit_meetings) == 1):
             meetings_count = 1
             if is_lab:
                 default_dur = int(sec.get("durationMinutes") or sec.get("duration_minutes") or cfg.lab_duration_minutes)
@@ -1102,11 +1246,15 @@ def expand_sections_to_sessions(
             or ""
         )
         assigned_course_lab_eng = (
-            sec.get("labEngineerId")
-            or sec.get("lab_engineer_id")
-            or course.get("assignedLabEngineerId")
-            or course.get("assigned_lab_engineer_id")
-            or course.get("lab_engineer_id")
+            None
+            if is_extended_lecture
+            else (
+                sec.get("labEngineerId")
+                or sec.get("lab_engineer_id")
+                or course.get("assignedLabEngineerId")
+                or course.get("assigned_lab_engineer_id")
+                or course.get("lab_engineer_id")
+            )
         )
 
         primary_staff_id = str(assigned_course_inst or "")
@@ -1119,7 +1267,7 @@ def expand_sections_to_sessions(
         )
         lab_eng_name = (
             (inst_by_id.get(lab_eng_id, {}).get("name") if lab_eng_id else None)
-            or sec.get("labEngineerName")
+            or (None if is_extended_lecture else sec.get("labEngineerName"))
             or (lab_eng_id if lab_eng_id else None)
         )
 
@@ -1205,6 +1353,16 @@ def expand_sections_to_sessions(
                     if sg and sg not in cohort_keys:
                         cohort_keys.append(sg)
 
+            raw_req_room = str(
+                sec.get("requiredRoomType") or sec.get("required_room_type") or course.get("requiredRoomType") or "lecture"
+            ).lower()
+            if is_lab:
+                eff_req_room = "lab"
+            elif is_extended_lecture and raw_req_room == "lab":
+                eff_req_room = "lecture"
+            else:
+                eff_req_room = raw_req_room
+
             expanded.append(
                 ScheduleSession(
                     session_id=sess_id,
@@ -1212,9 +1370,13 @@ def expand_sections_to_sessions(
                     course_id=course_id,
                     course_code=str(course.get("code") or sec.get("courseCode") or "COURSE"),
                     course_title=str(course.get("title") or course.get("name") or sec.get("courseTitle") or "Academic Session"),
-                    session_type="Lab" if is_lab else ("Tutorial" if component_type == "tutorial" else "Theory"),
+                    session_type=(
+                        "Extended Lecture"
+                        if is_extended_lecture
+                        else ("Lab" if is_lab else ("Tutorial" if component_type == "tutorial" else "Theory"))
+                    ),
                     component_type=component_type,
-                    course_type=ctype,
+                    course_type="extended_lecture" if is_extended_lecture else ctype,
                     meeting_index=m_idx,
                     meetings_total=meetings_count,
                     duration_minutes=durations[m_idx],
@@ -1227,7 +1389,7 @@ def expand_sections_to_sessions(
                     department_code=dept_code,
                     section_code=sec_code_str,
                     expected_students=max(1, int(sec.get("expectedStudents") or sec.get("expected_students") or sec.get("expectedEnrollment") or 45)),
-                    required_room_type="lab" if is_lab else str(sec.get("requiredRoomType") or sec.get("required_room_type") or course.get("requiredRoomType") or "lecture").lower(),
+                    required_room_type=eff_req_room,
                     required_equipment=list(
                         sec.get("requiredEquipment")
                         or sec.get("required_equipment")
@@ -1235,14 +1397,16 @@ def expand_sections_to_sessions(
                         or []
                     ),
                     shared_group_ids=shared_raw,
-                    lab_engineer_id=lab_eng_id,
-                    lab_engineer_name=lab_eng_name,
+                    lab_engineer_id=None if is_extended_lecture else lab_eng_id,
+                    lab_engineer_name=None if is_extended_lecture else lab_eng_name,
                     assigned_lab_id=assigned_lab_raw if is_lab else None,
                     assigned_instructor_locked=True,
                     is_split_lab=is_split_lab,
+                    is_extended_lecture=is_extended_lecture,
+                    is_split_extended_lecture=is_split_extended_lecture,
                     lecture_credit_hours=lec_cr,
-                    lab_credit_hours=lab_cr,
-                    credit_hours=max(1, lec_cr + lab_cr),
+                    lab_credit_hours=0 if is_extended_lecture else lab_cr,
+                    credit_hours=max(1, lec_cr + (0 if is_extended_lecture else lab_cr)),
                     friday_eligible=friday_ok,
                     is_locked=locked_flag,
                     pinned_slot=pinned_tuple,
@@ -1436,12 +1600,17 @@ def validate_pre_generation_inputs(
                     errors.append(msg)
                     blockers.append({"sessionId": sess.session_id, "reasonCode": "assigned_lab_capacity", "message": msg})
         else:
+            sess_label = "Extended Lecture" if sess.is_extended_lecture else "Lecture"
             if not sess.instructor_id:
-                msg = f"Lecture session {sess.course_code} ({sess.batch_code}) has no assigned Instructor."
+                msg = f"{sess_label} session {sess.course_code} ({sess.batch_code}) has no assigned Instructor."
                 errors.append(msg)
                 blockers.append({"sessionId": sess.session_id, "reasonCode": "missing_instructor", "message": msg})
             if not lec_rooms and not avail_rooms:
-                msg = f"Lecture session {sess.course_code} has no available classroom."
+                msg = f"{sess_label} session {sess.course_code} has no available classroom."
+                errors.append(msg)
+                blockers.append({"sessionId": sess.session_id, "reasonCode": "no_lecture_rooms", "message": msg})
+            elif not lec_rooms:
+                msg = f"{sess_label} session {sess.course_code} requires a classroom/lecture hall (laboratories cannot be used)."
                 errors.append(msg)
                 blockers.append({"sessionId": sess.session_id, "reasonCode": "no_lecture_rooms", "message": msg})
 

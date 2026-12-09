@@ -84,7 +84,7 @@ def _repair_conflicts(
         room_ok = bool(rm and _is_room_compatible(sess, rm))
         sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
         eligible_days = len([d for d in time_config.working_days if not (enforce_friday_policy and d == "Fri" and not sess.friday_eligible)])
-        enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, eligible_days)
+        enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and (sess.duration_minutes < 95 or getattr(sess, "is_extended_lecture", False)) and sess.meetings_total <= max(1, eligible_days)
         same_day_dup = enforces_unique_day and lecture_section_day_used[(sec_key, gene.day)] > 0
 
         staff_blocked = any(
@@ -110,7 +110,7 @@ def _repair_conflicts(
         room_busy[(gene.room_id, gene.day)].append((st_m, en_m))
         for gk in sess.student_group_keys:
             group_busy[(gk, gene.day)].append((st_m, en_m))
-        if not sess.is_lab and sess.duration_minutes < 95:
+        if not sess.is_lab and (sess.duration_minutes < 95 or getattr(sess, "is_extended_lecture", False)):
             lecture_section_day_used[(sec_key, gene.day)] += 1
 
     for sess in needs_relocation:
@@ -119,7 +119,7 @@ def _repair_conflicts(
             continue
         sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
         eligible_days = [d for d in time_config.working_days if not (enforce_friday_policy and d == "Fri" and not sess.friday_eligible)]
-        enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, len(eligible_days))
+        enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and (sess.duration_minutes < 95 or getattr(sess, "is_extended_lecture", False)) and sess.meetings_total <= max(1, len(eligible_days))
 
         # Two passes: pass 0 strictly forbids same-day duplicate lectures; pass 1 relaxes only if impossible
         placed = False
@@ -165,7 +165,7 @@ def _repair_conflicts(
                         room_busy[(r_id, day)].append((st_m, en_m))
                         for gk in sess.student_group_keys:
                             group_busy[(gk, day)].append((st_m, en_m))
-                        if not sess.is_lab and sess.duration_minutes < 95:
+                        if not sess.is_lab and (sess.duration_minutes < 95 or getattr(sess, "is_extended_lecture", False)):
                             lecture_section_day_used[(sec_key, day)] += 1
                         placed = True
                         break
@@ -382,7 +382,7 @@ def propose_fairness_swap_or_relocation(
         for gk in s.student_group_keys:
             group_occ[(gk, g.day)].append((s.session_id, g.start_min, g.end_min))
         room_occ[(g.room_id, g.day)].append((s.session_id, g.start_min, g.end_min))
-        if not s.is_lab and s.duration_minutes < 95:
+        if not s.is_lab and (s.duration_minutes < 95 or getattr(s, "is_extended_lecture", False)):
             sec_key = f"{s.batch_id}::{s.course_id}::{s.base_section_code}"
             lecture_days[(sec_key, g.day)].add(s.session_id)
 
@@ -402,7 +402,7 @@ def propose_fairness_swap_or_relocation(
         st_m, en_m, cov = win
 
         eligible_days = [d for d in time_config.working_days if not (d == "Fri" and not sess_obj.friday_eligible)]
-        if not sess_obj.is_lab and sess_obj.duration_minutes < 95 and sess_obj.meetings_total <= max(1, len(eligible_days)):
+        if not sess_obj.is_lab and (sess_obj.duration_minutes < 95 or getattr(sess_obj, "is_extended_lecture", False)) and sess_obj.meetings_total <= max(1, len(eligible_days)):
             sec_key = f"{sess_obj.batch_id}::{sess_obj.course_id}::{sess_obj.base_section_code}"
             if lecture_days[(sec_key, day)] - exclude_ids:
                 return None
@@ -678,7 +678,7 @@ def mutate_chromosome(
         if g:
             for gk in s.student_group_keys:
                 group_day_genes[(gk, g.day)].append(g)
-            if not s.is_lab and s.duration_minutes < 95:
+            if not s.is_lab and (s.duration_minutes < 95 or getattr(s, "is_extended_lecture", False)):
                 sec_key = f"{s.batch_id}::{s.course_id}::{s.base_section_code}"
                 lecture_section_days[(sec_key, g.day)].add(s.session_id)
 
@@ -695,7 +695,7 @@ def mutate_chromosome(
             continue
 
         sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
-        enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, len(eligible_days))
+        enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and (sess.duration_minutes < 95 or getattr(sess, "is_extended_lecture", False)) and sess.meetings_total <= max(1, len(eligible_days))
         valid_days = [
             d
             for d in eligible_days
@@ -758,7 +758,7 @@ def mutate_chromosome(
         chosen_room = rng.choice(unblocked_rooms[: max(1, min(3, len(unblocked_rooms)))])["id"]
 
         old_day = cur_gene.day
-        if not sess.is_lab and sess.duration_minutes < 95:
+        if not sess.is_lab and (sess.duration_minutes < 95 or getattr(sess, "is_extended_lecture", False)):
             lecture_section_days[(sec_key, old_day)].discard(sess.session_id)
             lecture_section_days[(sec_key, target_day)].add(sess.session_id)
 

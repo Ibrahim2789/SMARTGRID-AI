@@ -83,7 +83,7 @@ def _generate_gap_aware_neighbor(
         for st_id in s.staff_ids:
             staff_day_windows[(st_id, g.day)].append((g.session_id, g.start_min, g.end_min))
         room_day_windows[(g.room_id, g.day)].append((g.session_id, g.start_min, g.end_min))
-        if not s.is_lab and s.duration_minutes < 95:
+        if not s.is_lab and (s.duration_minutes < 95 or getattr(s, "is_extended_lecture", False)):
             sec_key = f"{s.batch_id}::{s.course_id}::{s.base_section_code}"
             lecture_section_days[(sec_key, g.day)].add(s.session_id)
 
@@ -94,7 +94,7 @@ def _generate_gap_aware_neighbor(
         return None
 
     sec_key = f"{sess.batch_id}::{sess.course_id}::{sess.base_section_code}"
-    enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and sess.duration_minutes < 95 and sess.meetings_total <= max(1, len(eligible_days))
+    enforces_unique_day = enforce_same_day_dup and (not sess.is_lab) and (sess.duration_minutes < 95 or getattr(sess, "is_extended_lecture", False)) and sess.meetings_total <= max(1, len(eligible_days))
     candidate_days = [
         d
         for d in eligible_days

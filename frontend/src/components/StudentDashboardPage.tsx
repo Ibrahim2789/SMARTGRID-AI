@@ -347,7 +347,8 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
     [normalizedSessions]
   );
 
-  const cohortLecturesCount = scheduledSessions.filter(s => !s.isLab).length;
+  const cohortLecturesCount = scheduledSessions.filter(s => !s.isLab && !s.isExtendedLecture).length;
+  const cohortExtLecturesCount = scheduledSessions.filter(s => s.isExtendedLecture).length;
   const cohortLabsCount = scheduledSessions.filter(s => s.isLab).length;
   const todayDay = getTodayDayOfWeek();
   const focusDay = workingDays.includes(todayDay) ? todayDay : workingDays[0];
@@ -364,6 +365,7 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
         instructorName: string;
         labEngineerName?: string;
         lectureCount: number;
+        extLectureCount: number;
         labCount: number;
         rooms: string[];
       }
@@ -377,12 +379,14 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
         instructorName: item.instructor?.name || 'Instructor TBA',
         labEngineerName: item.labEngineer?.name,
         lectureCount: 0,
+        extLectureCount: 0,
         labCount: 0,
         rooms: []
       };
-      if (item.isLab) existing.labCount += 1;
+      if (item.isExtendedLecture) existing.extLectureCount += 1;
+      else if (item.isLab) existing.labCount += 1;
       else existing.lectureCount += 1;
-      if (item.labEngineer?.name && !existing.labEngineerName) {
+      if (item.isLab && item.labEngineer?.name && !existing.labEngineerName) {
         existing.labEngineerName = item.labEngineer.name;
       }
       if (item.room?.code && !existing.rooms.includes(item.room.code)) {
@@ -1027,7 +1031,7 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
                   ? `Lab Eng: ${nextUpcoming.item.labEngineer.name}`
                   : nextUpcoming.item.instructor?.name || 'Instructor TBA'
               }`
-            : `Assigned cohort ${matchedCohort?.code || syncedUser.batchCode || ''} (${cohortLecturesCount} lectures and ${cohortLabsCount} lab blocks scheduled weekly).`
+            : `Assigned cohort ${matchedCohort?.code || syncedUser.batchCode || ''} (${cohortLecturesCount} lectures${cohortExtLecturesCount > 0 ? `, ${cohortExtLecturesCount} extended lectures` : ''} and ${cohortLabsCount} lab blocks scheduled weekly).`
         }
         action={
           <div className="flex flex-wrap items-center gap-2.5">
@@ -1092,8 +1096,8 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
         />
         <MetricCard
           label="Weekly Sessions"
-          value={cohortLecturesCount + cohortLabsCount}
-          sublabel={`${cohortLecturesCount}L · ${cohortLabsCount}Lab · ${enrolledCourseSummaries.length} course${enrolledCourseSummaries.length === 1 ? '' : 's'}`}
+          value={cohortLecturesCount + cohortExtLecturesCount + cohortLabsCount}
+          sublabel={`${cohortLecturesCount}L${cohortExtLecturesCount > 0 ? ` · ${cohortExtLecturesCount}Ext` : ''} · ${cohortLabsCount}Lab · ${enrolledCourseSummaries.length} course${enrolledCourseSummaries.length === 1 ? '' : 's'}`}
           accentTone="navy"
           icon={<GraduationCap className="w-5 h-5" />}
         />
@@ -1317,6 +1321,11 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
                       {course.lectureCount > 0 && (
                         <Badge tone="cyan">
                           {course.lectureCount} Lecture{course.lectureCount === 1 ? '' : 's'}
+                        </Badge>
+                      )}
+                      {course.extLectureCount > 0 && (
+                        <Badge tone="navy">
+                          {course.extLectureCount} Ext. Lecture{course.extLectureCount === 1 ? '' : 's'}
                         </Badge>
                       )}
                       {course.labCount > 0 && (

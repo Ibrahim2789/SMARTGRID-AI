@@ -8,8 +8,10 @@ Students and Batch Representatives (BR) are strictly denied access.
 
 from __future__ import annotations
 
+import threading
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import unquote
 
 from app.database.http_pool import run_parallel
 from app.database.supabase import SupabaseQueryError, require_supabase_client
@@ -35,6 +37,7 @@ from app.services.assignment_validation import (
     _build_offering_groups,
     build_assignment_workspace_payload,
     compute_staff_workloads,
+    ensure_section_offerings_for_course_batches,
     load_institution_assignment_context,
     materialize_missing_offerings,
     validate_offering_assignment,
@@ -68,13 +71,17 @@ def _resolve_offering_or_404(
     offering_id: str,
 ) -> Dict[str, Any]:
     _, lookup = _build_offering_groups(ctx)
-    target = lookup.get(offering_id)
+    decoded_id = unquote(offering_id)
+    target = lookup.get(offering_id) or lookup.get(decoded_id)
     if not target:
         raise HTTPException(
             status_code=404,
-            detail={"error": f"Course offering '{offering_id}' was not found in this university."},
+            detail={"error": f"Course offering '{decoded_id}' was not found in this university."},
         )
     return target
+
+
+_ROLLBACK_LOCK = threading.Lock()
 
 
 def _persist_offering_change(
@@ -89,6 +96,7 @@ def _persist_offering_change(
     set_instructor: bool = True,
     set_lab_engineer: bool = True,
     set_assigned_lab: bool = True,
+    rollback_sink: Optional[List[Tuple[str, str, Optional[Dict[str, Any]]]]] = None,
 ) -> List[Tuple[str, str, Optional[Dict[str, Any]]]]:
     """
     Persist changes for one grouped offering onto its course_sessions rows and return rollback log
@@ -105,16 +113,24 @@ def _persist_offering_change(
 
     write_tasks: List[Any] = []
 
+    def _record_success(rec: Tuple[str, str, Optional[Dict[str, Any]]]) -> None:
+        rollback_records.append(rec)
+        if rollback_sink is not None:
+            with _ROLLBACK_LOCK:
+                rollback_sink.append(rec)
+
     def _queue_patch(rows: List[Dict[str, Any]], patch_fields: Dict[str, Any]) -> None:
         for row in rows:
             sid = str(row["id"])
             snapshot = {k: row.get(k) for k in patch_fields.keys()}
-            rollback_records.append(("update", sid, snapshot))
-            write_tasks.append(
-                lambda s=sid, p=dict(patch_fields): client.update("course_sessions", {"id": f"eq.{s}"}, p)
-            )
 
-    # Lecture rows update
+            def _do_update(s: str = sid, p: Dict[str, Any] = dict(patch_fields), snap: Dict[str, Any] = snapshot) -> None:
+                client.update("course_sessions", {"id": f"eq.{s}"}, p)
+                _record_success(("update", s, snap))
+
+            write_tasks.append(_do_update)
+
+    # Lecture rows update or materialize if course requires lecture/extended_lecture
     if lec_rows and (set_instructor or set_lab_engineer or set_assigned_lab):
         lec_patch: Dict[str, Any] = {
             "assignment_status": validation["status"],
@@ -125,8 +141,42 @@ def _persist_offering_change(
         if set_instructor:
             lec_patch["instructor_id"] = next_inst_id or None
         _queue_patch(lec_rows, lec_patch)
+    elif not lec_rows and (offering["lectureCredits"] > 0 or offering["courseType"] == "extended_lecture") and set_instructor:
+        is_ext = offering["courseType"] == "extended_lecture"
+        new_lec_id = f"sec-{uuid.uuid4().hex[:8]}"
+        req_rt = str(crs.get("required_room_type") or "lecture").lower()
+        new_lec_row = {
+            "id": new_lec_id,
+            "institution_id": uni_id,
+            "term_id": sanitize_term_id(offering.get("termId")),
+            "program_id": hier["programId"] or None,
+            "course_id": crs["id"],
+            "instructor_id": next_inst_id or None,
+            "lab_engineer_id": None,
+            "batch_id": batch["id"],
+            "section_code": hier["sectionCode"],
+            "session_type": "Extended Lecture" if is_ext else "Theory",
+            "component_type": "extended_lecture" if is_ext else "lecture",
+            "sessions_per_week": max(1, min(12 if is_ext else 6, offering["lectureCredits"])),
+            "duration_minutes": 180 if is_ext else 50,
+            "expected_students": max(1, int(batch.get("student_count") or 45)),
+            "required_room_type": "seminar" if req_rt == "seminar" else "lecture",
+            "is_atomic_session": False,
+            "span_slots": 3 if is_ext else 1,
+            "assignment_status": validation["status"],
+            "validation_errors": validation["errors"],
+            "assigned_by": user_ref,
+            "assigned_at": now,
+            "created_at": now,
+        }
 
-    # Lab rows update or materialize if course requires lab but lab session row was not yet materialized
+        def _do_insert_lec(row_data: Dict[str, Any] = new_lec_row, rid: str = new_lec_id) -> None:
+            client.insert("course_sessions", row_data)
+            _record_success(("insert", rid, None))
+
+        write_tasks.append(_do_insert_lec)
+
+    # Lab rows update or materialize if course requires lab (never copy lecture instructor onto lab rows)
     if lab_rows and (set_lab_engineer or set_assigned_lab or set_instructor):
         lab_patch: Dict[str, Any] = {
             "assignment_status": validation["status"],
@@ -134,14 +184,12 @@ def _persist_offering_change(
             "assigned_by": user_ref,
             "assigned_at": now,
         }
-        if set_instructor:
-            lab_patch["instructor_id"] = next_inst_id or None
         if set_lab_engineer:
             lab_patch["lab_engineer_id"] = next_eng_id or None
         if set_assigned_lab:
             lab_patch["assigned_lab_id"] = next_lab_id or None
         _queue_patch(lab_rows, lab_patch)
-    elif not lab_rows and offering["labCredits"] > 0 and (set_lab_engineer or set_assigned_lab):
+    elif not lab_rows and offering["labCredits"] > 0 and offering["courseType"] != "extended_lecture" and (set_lab_engineer or set_assigned_lab):
         new_lab_id = f"sec-{uuid.uuid4().hex[:8]}"
         new_lab_row = {
             "id": new_lab_id,
@@ -149,7 +197,7 @@ def _persist_offering_change(
             "term_id": sanitize_term_id(offering.get("termId")),
             "program_id": hier["programId"] or None,
             "course_id": crs["id"],
-            "instructor_id": next_inst_id or None,
+            "instructor_id": None,
             "lab_engineer_id": next_eng_id or None,
             "assigned_lab_id": next_lab_id or None,
             "batch_id": batch["id"],
@@ -168,8 +216,12 @@ def _persist_offering_change(
             "assigned_at": now,
             "created_at": now,
         }
-        rollback_records.append(("insert", new_lab_id, None))
-        write_tasks.append(lambda row_data=new_lab_row: client.insert("course_sessions", row_data))
+
+        def _do_insert_lab(row_data: Dict[str, Any] = new_lab_row, rid: str = new_lab_id) -> None:
+            client.insert("course_sessions", row_data)
+            _record_success(("insert", rid, None))
+
+        write_tasks.append(_do_insert_lab)
 
     if write_tasks:
         run_parallel({f"op_{idx}": fn for idx, fn in enumerate(write_tasks)})
@@ -259,6 +311,237 @@ async def sync_course_offerings(request: Request) -> Dict[str, Any]:
     return {
         "message": f"Synchronized {res['createdCount']} missing section course offering(s).",
         "createdCount": res["createdCount"],
+    }
+
+
+@router.post("/api/assignments/sections/assign")
+async def assign_sections_for_course(request: Request) -> Dict[str, Any]:
+    """
+    Assign or clear an instructor, lab engineer, and/or assigned laboratory across one or multiple
+    sections (batches) of a course in an academic term without overwriting untouched roles or sibling sections.
+    Automatically materializes missing course_sessions rows for selected sections.
+    """
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
+    body = await parse_json_body(request)
+    uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
+    course_id = str(body.get("courseId") or "").strip()
+    raw_batch_ids = body.get("batchIds") or body.get("sectionIds") or []
+    batch_ids = list(dict.fromkeys(str(x).strip() for x in raw_batch_ids if str(x).strip()))
+    term_id = sanitize_term_id(body.get("termId"))
+
+    has_inst_key = "instructorId" in body
+    has_eng_key = "labEngineerId" in body
+    has_lab_key = "assignedLabId" in body
+
+    if not course_id or not batch_ids:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "courseId and at least one batch/section id are required."},
+        )
+    if not (has_inst_key or has_eng_key or has_lab_key):
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "Specify instructorId, labEngineerId, or assignedLabId to assign or remove."},
+        )
+
+    prop_inst = (str(body.get("instructorId") or "").strip() or None) if has_inst_key else None
+    prop_eng = (str(body.get("labEngineerId") or "").strip() or None) if has_eng_key else None
+    prop_lab = (str(body.get("assignedLabId") or "").strip() or None) if has_lab_key else None
+    allow_override = bool(body.get("allowWorkloadOverride", False))
+    confirm_impact = bool(body.get("confirmTimetableImpact", False))
+
+    client = require_supabase_client()
+    rollback_log: List[Tuple[str, str, Optional[Dict[str, Any]]]] = []
+
+    try:
+        ctx = load_institution_assignment_context(client, uni_id)
+        course_row = next((c for c in ctx["courses"] if c.get("id") == course_id), None)
+        if not course_row:
+            raise HTTPException(status_code=404, detail={"error": "Selected course was not found in this university."})
+        assert_department_access(auth_user, course_row.get("department_id"), "course assignments")
+
+        batch_map = {str(b["id"]): b for b in ctx["batches"] if b.get("id")}
+        unknown_batches = [bid for bid in batch_ids if bid not in batch_map]
+        if unknown_batches:
+            raise HTTPException(
+                status_code=404,
+                detail={"error": f"Unknown section(s) in university: {', '.join(unknown_batches)}"},
+            )
+        if is_department_admin(auth_user):
+            for bid in batch_ids:
+                b_dept = resolve_batch_department_id(batch_map[bid], ctx["departments"], ctx["programs"])
+                assert_department_access(auth_user, b_dept, "course section assignments")
+
+        ensured = ensure_section_offerings_for_course_batches(
+            client,
+            uni_id,
+            term_id=term_id,
+            course_id=course_id,
+            batch_ids=batch_ids,
+            ctx=ctx,
+        )
+        for sid in ensured["createdSessionIds"]:
+            rollback_log.append(("insert", sid, None))
+
+        working_ctx = ensured["ctx"]
+        offerings_raw, lookup = _build_offering_groups(working_ctx)
+        targets: List[Dict[str, Any]] = []
+        for okey in ensured["offeringKeys"]:
+            grp = lookup.get(okey)
+            if grp:
+                targets.append(grp)
+
+        if not targets:
+            raise HTTPException(
+                status_code=422,
+                detail={"error": "Could not resolve any section offerings for the selected course and sections."},
+            )
+
+        from copy import deepcopy
+
+        sim_ctx = deepcopy(working_ctx)
+        sim_offerings, sim_lookup = _build_offering_groups(sim_ctx)
+        planned: List[Dict[str, Any]] = []
+
+        for grp in targets:
+            lec_rows = grp["lectureRows"]
+            lab_rows = grp["labRows"]
+            cur_inst = (lec_rows[0].get("instructor_id") if lec_rows else None) or None
+            cur_eng = (lab_rows[0].get("lab_engineer_id") if lab_rows else None) or None
+            cur_lab = (lab_rows[0].get("assigned_lab_id") if lab_rows else None) or None
+
+            is_ext = grp["courseType"] == "extended_lecture"
+            req_lec = bool(lec_rows) or grp["lectureCredits"] > 0 or is_ext
+            req_lab = (not is_ext) and (bool(lab_rows) or grp["labCredits"] > 0)
+
+            eff_inst = (prop_inst if req_lec else None) if has_inst_key else cur_inst
+            eff_eng = (prop_eng if req_lab else None) if has_eng_key else cur_eng
+            eff_lab = (prop_lab if req_lab else None) if has_lab_key else cur_lab
+
+            changed_fields: List[str] = []
+            if has_inst_key and req_lec and eff_inst != cur_inst:
+                changed_fields.append("instructorId")
+            if has_eng_key and req_lab and eff_eng != cur_eng:
+                changed_fields.append("labEngineerId")
+            if has_lab_key and req_lab and eff_lab != cur_lab:
+                changed_fields.append("assignedLabId")
+
+            sgrp = sim_lookup.get(grp["offeringKey"])
+            if sgrp:
+                for r in sgrp["lectureRows"]:
+                    r["instructor_id"] = eff_inst
+                for r in sgrp["labRows"]:
+                    r["lab_engineer_id"] = eff_eng
+                    r["assigned_lab_id"] = eff_lab
+
+            planned.append(
+                {
+                    "grp": grp,
+                    "effInst": eff_inst,
+                    "effEng": eff_eng,
+                    "effLab": eff_lab,
+                    "changedFields": changed_fields,
+                }
+            )
+
+        cum_workloads = compute_staff_workloads(sim_ctx, offerings_raw=sim_offerings)
+        invalid_items: List[Dict[str, Any]] = []
+        impact_count = 0
+        warnings_out: List[Dict[str, Any]] = []
+
+        for pc in planned:
+            grp = pc["grp"]
+            val = validate_offering_assignment(
+                working_ctx,
+                grp,
+                proposed_instructor_id=pc["effInst"],
+                proposed_lab_engineer_id=pc["effEng"],
+                proposed_assigned_lab_id=pc["effLab"],
+                workloads_by_staff=cum_workloads,
+                allow_workload_override=allow_override,
+            )
+            pc["validation"] = val
+            warnings_out.extend(val["warnings"])
+            if not val["valid"]:
+                invalid_items.append(
+                    {
+                        "offeringId": grp["offeringKey"],
+                        "sectionLabel": grp["hierarchy"]["sectionLabel"],
+                        "errors": val["errors"],
+                    }
+                )
+            if pc["changedFields"] and (val["timetableImpact"]["hasPublishedImpact"] or val["timetableImpact"]["hasLockedSlot"]):
+                impact_count += 1
+
+        if invalid_items:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": invalid_items[0]["errors"][0]["message"]
+                    if invalid_items[0]["errors"]
+                    else "Section assignment failed validation.",
+                    "invalidTargets": invalid_items,
+                },
+            )
+        if impact_count > 0 and not confirm_impact:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error": f"{impact_count} section offering(s) appear in published/locked timetables. Confirm timetable impact before saving.",
+                    "requiresConfirmation": True,
+                    "publishedImpactCount": impact_count,
+                },
+            )
+
+        run_parallel(
+            {
+                f"sec_assign_{idx}": (
+                    lambda p=pc: _persist_offering_change(
+                        client,
+                        uni_id,
+                        auth_user,
+                        p["grp"],
+                        next_inst_id=p["effInst"],
+                        next_eng_id=p["effEng"],
+                        next_lab_id=p["effLab"],
+                        validation=p["validation"],
+                        set_instructor=has_inst_key and ("instructorId" in p["changedFields"]),
+                        set_lab_engineer=has_eng_key and ("labEngineerId" in p["changedFields"]),
+                        set_assigned_lab=has_lab_key and ("assignedLabId" in p["changedFields"]),
+                        rollback_sink=rollback_log,
+                    )
+                )
+                for idx, pc in enumerate(planned)
+            }
+        )
+
+        write_audit_log(
+            client,
+            uni_id,
+            auth_user,
+            "update",
+            "assignment",
+            course_id,
+            f"Assigned section staff for {course_row.get('code')} across {len(planned)} section(s)",
+        )
+    except HTTPException:
+        if rollback_log:
+            _rollback_offering_changes(client, rollback_log)
+        raise
+    except SupabaseQueryError as err:
+        if rollback_log:
+            _rollback_offering_changes(client, rollback_log)
+        raise_supabase_http_error(err)
+    except Exception:
+        if rollback_log:
+            _rollback_offering_changes(client, rollback_log)
+        raise
+
+    return {
+        "message": f"Saved assignments for {course_row.get('code')} across {len(planned)} section(s).",
+        "updatedCount": len(planned),
+        "offeringIds": [pc["grp"]["offeringKey"] for pc in planned],
+        "warnings": warnings_out,
     }
 
 
@@ -714,7 +997,7 @@ async def apply_bulk_assignment(request: Request) -> Dict[str, Any]:
 
         changed_rows = [row for row in plan["_internal_rows"] if row["_internal"]["willChangeFields"]]
         if changed_rows:
-            results_map = run_parallel(
+            run_parallel(
                 {
                     f"bulk_{idx}": (
                         lambda r=row: _persist_offering_change(
@@ -729,13 +1012,12 @@ async def apply_bulk_assignment(request: Request) -> Dict[str, Any]:
                             set_instructor="instructorId" in r["_internal"]["willChangeFields"],
                             set_lab_engineer="labEngineerId" in r["_internal"]["willChangeFields"],
                             set_assigned_lab="assignedLabId" in r["_internal"]["willChangeFields"],
+                            rollback_sink=rollback_log,
                         )
                     )
                     for idx, row in enumerate(changed_rows)
                 }
             )
-            for idx in range(len(changed_rows)):
-                rollback_log.extend(results_map.get(f"bulk_{idx}") or [])
             applied_count = len(changed_rows)
 
         write_audit_log(

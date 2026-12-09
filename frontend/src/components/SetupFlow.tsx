@@ -26,8 +26,11 @@ import {
   DayOfWeek,
   RoomType,
   StaffRole,
+  SessionKind,
   computeAcademicScheduleConfig,
-  getEffectiveSlotDisplayForDay
+  getEffectiveSlotDisplayForDay,
+  isExtendedLectureSession,
+  isLabSession
 } from '../types/institutional';
 import {
   Check,
@@ -186,7 +189,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
   const [courseDeptFilter, setCourseDeptFilter] = useState<string>(() =>
     isDeptAdmin && authorizedDeptId ? authorizedDeptId : 'ALL'
   );
-  const [courseTypeFilter, setCourseTypeFilter] = useState<'ALL' | 'lecture' | 'lab' | 'elective'>('ALL');
+  const [courseTypeFilter, setCourseTypeFilter] = useState<
+    'ALL' | 'lecture' | 'extended_lecture' | 'lab' | 'elective'
+  >('ALL');
   const [courseSortKey, setCourseSortKey] = useState<'code' | 'title' | 'type' | 'sections'>('code');
   const [courseSortAsc, setCourseSortAsc] = useState(true);
 
@@ -220,7 +225,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
   }, [isDeptAdmin, authorizedDeptId, courseDeptFilter, instDeptFilter, progDeptFilter, batchDeptFilter, groupDeptFilter]);
 
   const [sectionSearch, setSectionSearch] = useState('');
-  const [sectionTypeFilter, setSectionTypeFilter] = useState<'ALL' | 'Lecture' | 'Lab'>('ALL');
+  const [sectionTypeFilter, setSectionTypeFilter] = useState<
+    'ALL' | 'Lecture' | 'Extended Lecture' | 'Lab'
+  >('ALL');
 
   // Pagination states
   const PAGE_SIZE = 15;
@@ -254,11 +261,10 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     code: '',
     title: '',
     departmentId: store.departments[0]?.id || 'dept-cs',
+    programId: '',
     courseType: 'lecture' as CourseType,
     lectureCredits: 3,
     labCredits: 0,
-    assignedInstructorId: '',
-    assignedLabEngineerId: '',
     assignedBatchId: '',
     semester: 1,
     labSessionMode: 'continuous' as LabSessionMode,
@@ -317,7 +323,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     courseId: store.courses[0]?.id || '',
     instructorId: '',
     studentGroupId: store.studentGroups[0]?.id || '',
-    sessionType: 'Lecture' as 'Lecture' | 'Lab',
+    sessionType: 'Lecture' as SessionKind,
     sharedGroupIds: [] as string[],
     expectedEnrollment: 35
   });
@@ -769,21 +775,25 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     setValidationError(null);
     if (course) {
       setEditingItem(course);
-      const isPureLab = course.requiredRoomType === 'lab' || course.code.endsWith('-L');
-      const inferredLabCr =
-        course.labCredits ??
-        (course.labHours && course.labHours > 0
-          ? Math.max(1, Math.round(course.labHours / 3))
-          : isPureLab
-            ? course.creditHours || 1
-            : 0);
-      const inferredLecCr =
-        course.lectureCredits ??
-        (course.lectureHours && course.lectureHours > 0
-          ? course.lectureHours
-          : isPureLab
-            ? 0
-            : Math.max(0, (course.creditHours || 3) - inferredLabCr));
+      const isExtCourse = course.courseType === 'extended_lecture';
+      const isPureLab =
+        !isExtCourse && (course.requiredRoomType === 'lab' || course.code.endsWith('-L'));
+      const inferredLabCr = isExtCourse
+        ? 0
+        : (course.labCredits ??
+          (course.labHours && course.labHours > 0
+            ? Math.max(1, Math.round(course.labHours / 3))
+            : isPureLab
+              ? course.creditHours || 1
+              : 0));
+      const inferredLecCr = isExtCourse
+        ? (course.lectureCredits ?? (course.creditHours || 1))
+        : (course.lectureCredits ??
+          (course.lectureHours && course.lectureHours > 0
+            ? course.lectureHours
+            : isPureLab
+              ? 0
+              : Math.max(0, (course.creditHours || 3) - inferredLabCr)));
       const inferredType: CourseType =
         course.courseType ||
         (inferredLecCr > 0 && inferredLabCr > 0
@@ -795,17 +805,19 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         code: course.code,
         title: course.title,
         departmentId: course.departmentId || store.departments[0]?.id || 'dept-cs',
+        programId: course.programId || '',
         courseType: inferredType,
         lectureCredits: inferredLecCr,
         labCredits: inferredLabCr,
-        assignedInstructorId: course.assignedInstructorId || '',
-        assignedLabEngineerId: course.assignedLabEngineerId || '',
         assignedBatchId: course.assignedBatchId || '',
         semester: course.semester || 1,
         labSessionMode: course.labSessionMode || 'continuous',
         isElective: Boolean(course.isElective),
         electivePoolName: course.electivePoolName || '',
-        requiredRoomType: course.requiredRoomType
+        requiredRoomType:
+          isExtCourse && course.requiredRoomType === 'lab'
+            ? 'lecture'
+            : course.requiredRoomType
       });
     } else {
       setEditingItem(null);
@@ -813,11 +825,10 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         code: '',
         title: '',
         departmentId: (isDeptAdmin && authorizedDeptId) || store.departments[0]?.id || 'dept-cs',
+        programId: '',
         courseType: 'lecture',
         lectureCredits: 3,
         labCredits: 0,
-        assignedInstructorId: '',
-        assignedLabEngineerId: '',
         assignedBatchId: '',
         semester: 1,
         labSessionMode: 'continuous',
@@ -836,25 +847,42 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       return;
     }
 
+    const isExtendedLecture = courseForm.courseType === 'extended_lecture';
     const lecCr = courseForm.courseType === 'lab' ? 0 : Math.max(0, Number(courseForm.lectureCredits) || 0);
-    const labCr = courseForm.courseType === 'lecture' ? 0 : Math.max(0, Number(courseForm.labCredits) || 0);
+    const labCr =
+      courseForm.courseType === 'lecture' || isExtendedLecture
+        ? 0
+        : Math.max(0, Number(courseForm.labCredits) || 0);
     const totalCr = lecCr + labCr;
     if (totalCr <= 0) {
-      setValidationError('Specify at least 1 Lecture Credit or 1 Lab Credit.');
+      setValidationError(
+        isExtendedLecture
+          ? 'Specify at least 1 Extended Lecture Credit.'
+          : 'Specify at least 1 Lecture Credit or 1 Lab Credit.'
+      );
       return;
     }
 
     const authUser = requireAuthUser();
     if (!authUser) return;
 
-    // Standard academic rule: 1 Lecture credit = 1h/week; 1 Lab credit = 3 continuous hrs/week
-    const lecHours = lecCr * 1;
+    // Academic rules:
+    // - Lecture: 1 CR = 1 scheduled hr/wk
+    // - Lab: 1 CR = 3 scheduled hrs/wk (Laboratory room + Lab Engineer)
+    // - Extended Lecture: 1 CR = 3 scheduled hrs/wk (180 min/CR in Classroom + Faculty Instructor)
+    const lecHours = isExtendedLecture ? lecCr * 3 : lecCr * 1;
     const labHours = labCr * 3;
     const weeklyContactHours = lecHours + labHours;
-    const effectiveCourseType: CourseType =
-      lecCr > 0 && labCr > 0 ? 'lecture_lab' : labCr > 0 ? 'lab' : 'lecture';
-    const effectiveRoomType: RoomType =
-      labCr > 0 && lecCr === 0
+    const effectiveCourseType: CourseType = isExtendedLecture
+      ? 'extended_lecture'
+      : lecCr > 0 && labCr > 0
+        ? 'lecture_lab'
+        : labCr > 0
+          ? 'lab'
+          : 'lecture';
+    const effectiveRoomType: RoomType = isExtendedLecture
+      ? (courseForm.requiredRoomType === 'lab' ? 'lecture' : courseForm.requiredRoomType)
+      : labCr > 0 && lecCr === 0
         ? 'lab'
         : courseForm.requiredRoomType === 'lab' && lecCr > 0
           ? 'lecture'
@@ -865,8 +893,6 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     const cleanPool = courseForm.isElective ? courseForm.electivePoolName.trim() || undefined : undefined;
     const deptCode =
       store.departments.find(d => d.id === courseForm.departmentId)?.code || 'BSCS';
-    const assignedInst = lecCr > 0 && courseForm.assignedInstructorId ? courseForm.assignedInstructorId : undefined;
-    const assignedLabEng = labCr > 0 && courseForm.assignedLabEngineerId ? courseForm.assignedLabEngineerId : undefined;
     const uniId = store.institutionProfile?.id || institutionalStore.getCurrentInstitutionId();
 
     const payload = {
@@ -875,13 +901,11 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       title: cleanTitle,
       departmentId: courseForm.departmentId,
       departmentCode: deptCode,
+      programId: courseForm.programId || undefined,
       batchId: courseForm.assignedBatchId || undefined,
       assignedBatchId: courseForm.assignedBatchId || undefined,
       semester: Number(courseForm.semester) || undefined,
-      instructorId: assignedInst || assignedLabEng,
-      assignedInstructorId: assignedInst,
-      assignedLabEngineerId: assignedLabEng,
-      type: effectiveCourseType === 'lab' ? 'Lab' : 'Theory',
+      type: effectiveCourseType === 'lab' ? 'Lab' : isExtendedLecture ? 'Extended Lecture' : 'Theory',
       courseType: effectiveCourseType,
       creditHours: totalCr,
       lectureCredits: lecCr,
@@ -890,7 +914,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       labHours: labHours,
       hoursPerWeek: weeklyContactHours,
       requiredRoomType: effectiveRoomType,
-      labSessionMode: courseForm.labSessionMode,
+      labSessionMode: isExtendedLecture ? 'continuous' : courseForm.labSessionMode,
       isElective: courseForm.isElective,
       electivePoolName: cleanPool
     };
@@ -903,10 +927,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           code: cleanCode,
           title: cleanTitle,
           departmentId: courseForm.departmentId,
+          programId: courseForm.programId || undefined,
           assignedBatchId: courseForm.assignedBatchId || undefined,
           semester: Number(courseForm.semester) || undefined,
-          assignedInstructorId: assignedInst,
-          assignedLabEngineerId: assignedLabEng,
           courseType: effectiveCourseType,
           creditHours: totalCr,
           lectureCredits: lecCr,
@@ -915,7 +938,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           labHours: labHours,
           weeklyContactHours,
           requiredRoomType: effectiveRoomType,
-          labSessionMode: courseForm.labSessionMode,
+          labSessionMode: isExtendedLecture ? 'continuous' : courseForm.labSessionMode,
           isElective: courseForm.isElective,
           electivePoolName: cleanPool
         });
@@ -927,6 +950,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         institutionalStore.addCourse({
           id: String(created.id || `crs-${Date.now()}`),
           departmentId: String(created.department_id || created.departmentId || courseForm.departmentId),
+          programId: String(created.program_id || created.programId || courseForm.programId || '') || undefined,
           code: String(created.code || cleanCode),
           title: String(created.title || cleanTitle),
           courseType: effectiveCourseType,
@@ -937,11 +961,9 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           labHours: labHours,
           weeklyContactHours,
           requiredRoomType: effectiveRoomType,
-          assignedInstructorId: assignedInst,
-          assignedLabEngineerId: assignedLabEng,
           assignedBatchId: courseForm.assignedBatchId || undefined,
           semester: Number(courseForm.semester) || undefined,
-          labSessionMode: courseForm.labSessionMode,
+          labSessionMode: isExtendedLecture ? 'continuous' : courseForm.labSessionMode,
           isElective: courseForm.isElective,
           electivePoolName: cleanPool
         });
@@ -1534,7 +1556,14 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       return;
     }
 
-    const isLab = sectionForm.sessionType === 'Lab';
+    const isExt = sectionForm.sessionType === 'Extended Lecture';
+    const isLab = !isExt && sectionForm.sessionType === 'Lab';
+    const sessionSpan = isExt
+      ? (computedTiming.labSpanSlots || 3)
+      : isLab
+        ? (computedTiming.labSpanSlots || 3)
+        : 1;
+    const sessionDuration = isExt ? 180 : isLab ? (computedTiming.labDurationMinutes || 180) : computedTiming.periodLengthMinutes;
     const extraCohorts = sectionForm.sharedGroupIds.filter(id => id !== studentGroupId);
     const totalExpected =
       (store.studentGroups.find(g => g.id === studentGroupId)?.size || 35) +
@@ -1549,8 +1578,8 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         courseId,
         termId: activeTerm?.id,
         sectionNumber: nextSectionNum,
-        sessionType: isLab ? 'Lab' : 'Lecture',
-        spanSlots: isLab ? 3 : 1,
+        sessionType: sectionForm.sessionType,
+        spanSlots: sessionSpan,
         expectedEnrollment: totalExpected || Number(sectionForm.expectedEnrollment) || 35,
         instructorId,
         studentGroupId,
@@ -1562,9 +1591,10 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         courseId,
         termId: activeTerm?.id || '',
         sectionNumber: String(created.section_code || created.sectionNumber || nextSectionNum),
-        sessionType: isLab ? 'Lab' : 'Lecture',
-        componentType: isLab ? 'lab' : 'lecture',
-        spanSlots: isLab ? 3 : 1,
+        sessionType: sectionForm.sessionType,
+        componentType: isExt ? 'extended_lecture' : isLab ? 'lab' : 'lecture',
+        spanSlots: sessionSpan,
+        durationMinutes: sessionDuration,
         expectedEnrollment: totalExpected || Number(sectionForm.expectedEnrollment) || 35,
         instructorId,
         studentGroupId,
@@ -1574,7 +1604,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       const course = store.courses.find(c => c.id === courseId);
       const group = store.studentGroups.find(g => g.id === studentGroupId);
       showToast(
-        `Added ${isLab ? 'Lab (3h)' : 'Lecture (1h)'} section for ${course?.code} (${group?.code}${
+        `Added ${isExt ? 'Extended Lecture (3h)' : isLab ? 'Lab (3h)' : 'Lecture (1h)'} section for ${course?.code} (${group?.code}${
           extraCohorts.length > 0 ? ` +${extraCohorts.length} shared` : ''
         }).`
       );
@@ -1624,22 +1654,26 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     const q = courseSearch.trim().toLowerCase();
     const list = store.courses.filter(c => {
       if (courseDeptFilter !== 'ALL' && c.departmentId !== courseDeptFilter) return false;
+      const isExt = c.courseType === 'extended_lecture';
       const hasLab =
-        c.requiredRoomType === 'lab' ||
-        c.code.endsWith('-L') ||
-        (c.labCredits && c.labCredits > 0) ||
-        (c.labHours && c.labHours > 0);
+        !isExt &&
+        (c.requiredRoomType === 'lab' ||
+          c.code.endsWith('-L') ||
+          (c.labCredits && c.labCredits > 0) ||
+          (c.labHours && c.labHours > 0));
       const hasLecture =
+        !isExt &&
         (c.lectureCredits !== undefined ? c.lectureCredits > 0 : c.requiredRoomType !== 'lab');
       if (courseTypeFilter === 'lab' && !hasLab) return false;
       if (courseTypeFilter === 'lecture' && !hasLecture) return false;
+      if (courseTypeFilter === 'extended_lecture' && !isExt) return false;
       if (courseTypeFilter === 'elective' && !c.isElective) return false;
       if (!q) return true;
       return (
         c.code.toLowerCase().includes(q) ||
         c.title.toLowerCase().includes(q) ||
         (c.electivePoolName || '').toLowerCase().includes(q) ||
-        c.requiredRoomType.toLowerCase().includes(q)
+        (isExt ? 'extended lecture' : c.requiredRoomType).toLowerCase().includes(q)
       );
     });
     return [...list].sort((a, b) => {
@@ -1881,9 +1915,20 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           : false;
         if (!matchesCourse && !matchesGroup) return false;
       }
-      const isLab = sec.sessionType === 'Lab' || (sec.spanSlots && sec.spanSlots > 1);
+      const isExt = isExtendedLectureSession({
+        sessionType: sec.sessionType,
+        componentType: sec.componentType,
+        courseType: store.courses.find(c => c.id === sec.courseId)?.courseType
+      });
+      const isLab = !isExt && isLabSession({
+        sessionType: sec.sessionType,
+        componentType: sec.componentType,
+        spanSlots: sec.spanSlots,
+        sectionNumber: sec.sectionNumber
+      });
       if (sectionTypeFilter === 'Lab' && !isLab) return false;
-      if (sectionTypeFilter === 'Lecture' && isLab) return false;
+      if (sectionTypeFilter === 'Extended Lecture' && !isExt) return false;
+      if (sectionTypeFilter === 'Lecture' && (isLab || isExt)) return false;
       if (!q) return true;
       const course = store.courses.find(c => c.id === sec.courseId);
       const inst = store.instructors.find(i => i.id === sec.instructorId);
@@ -2630,6 +2675,14 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   Delete All Rows
                 </Button>
                 <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => onNavigate('assignments')}
+                  leftIcon={<Users className="w-3.5 h-3.5" />}
+                >
+                  Course Assignments
+                </Button>
+                <Button
                   variant="primary"
                   size="sm"
                   onClick={() => handleOpenAddCourse()}
@@ -2708,6 +2761,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       [
                         { id: 'ALL', label: 'All Types' },
                         { id: 'lecture', label: 'Lectures' },
+                        { id: 'extended_lecture', label: 'Extended Lectures' },
                         { id: 'lab', label: 'Labs (3h)' },
                         { id: 'elective', label: 'Electives' }
                       ] as const
@@ -2771,7 +2825,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                             <ArrowUpDown className="w-3 h-3" />
                           </button>
                         </th>
-                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Eligible Faculty / Lab Eng.</th>
+                        <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">Section Staff Assignments</th>
                         <th className="py-3 px-4 font-semibold uppercase tracking-[0.06em] text-[11px]">
                           <button
                             type="button"
@@ -2812,40 +2866,62 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                           const isSelected = selectedIdSet.has(course.id);
                           const dept = store.departments.find(d => d.id === course.departmentId);
                           const courseSections = store.sections.filter(s => s.courseId === course.id);
-                          const primaryInst =
-                            store.instructors.find(i => i.id === course.assignedInstructorId) ||
-                            store.instructors.find(
-                              i =>
-                                i.id ===
-                                courseSections.find(s => s.sessionType !== 'Lab')?.instructorId
-                            );
-                          const primaryLabEng =
-                            store.instructors.find(i => i.id === course.assignedLabEngineerId) ||
-                            store.instructors.find(
-                              i =>
-                                i.id ===
-                                courseSections.find(s => s.sessionType === 'Lab')?.labEngineerId
-                            );
+                          const lecSectionRows = courseSections.filter(
+                            s =>
+                              !isLabSession({
+                                sessionType: s.sessionType,
+                                componentType: s.componentType,
+                                spanSlots: s.spanSlots,
+                                sectionNumber: s.sectionNumber
+                              })
+                          );
+                          const labSectionRows = courseSections.filter(s =>
+                            isLabSession({
+                              sessionType: s.sessionType,
+                              componentType: s.componentType,
+                              spanSlots: s.spanSlots,
+                              sectionNumber: s.sectionNumber
+                            })
+                          );
+                          const assignedLecNames = Array.from(
+                            new Set(
+                              lecSectionRows
+                                .map(s => store.instructors.find(i => i.id === s.instructorId)?.name)
+                                .filter((name): name is string => Boolean(name))
+                            )
+                          );
+                          const assignedLabNames = Array.from(
+                            new Set(
+                              labSectionRows
+                                .map(s => store.instructors.find(i => i.id === (s.labEngineerId || s.instructorId))?.name)
+                                .filter((name): name is string => Boolean(name))
+                            )
+                          );
                           const primaryGroup =
                             store.studentGroups.find(g => g.id === course.assignedBatchId) ||
                             store.studentGroups.find(g => g.id === courseSections[0]?.studentGroupId);
+                          const isExtCourse = course.courseType === 'extended_lecture';
                           const isPureLab =
-                            course.courseType === 'lab' ||
-                            course.requiredRoomType === 'lab' ||
-                            course.code.endsWith('-L') ||
-                            ((course.labCredits ?? 0) > 0 && (course.lectureCredits ?? 0) === 0);
-                          const lecCr =
-                            course.lectureCredits ??
-                            (isPureLab ? 0 : Math.max(0, course.creditHours - (course.labCredits || 0)));
-                          const labCr =
-                            course.labCredits ??
-                            (course.labHours && course.labHours > 0
-                              ? Math.max(1, Math.round(course.labHours / 3))
-                              : isPureLab
-                                ? course.creditHours || 1
-                                : 0);
-                          const creditSplitLabel =
-                            lecCr > 0 && labCr > 0
+                            !isExtCourse &&
+                            (course.courseType === 'lab' ||
+                              course.requiredRoomType === 'lab' ||
+                              course.code.endsWith('-L') ||
+                              ((course.labCredits ?? 0) > 0 && (course.lectureCredits ?? 0) === 0));
+                          const lecCr = isExtCourse
+                            ? (course.lectureCredits ?? (course.creditHours || 1))
+                            : (course.lectureCredits ??
+                              (isPureLab ? 0 : Math.max(0, course.creditHours - (course.labCredits || 0))));
+                          const labCr = isExtCourse
+                            ? 0
+                            : (course.labCredits ??
+                              (course.labHours && course.labHours > 0
+                                ? Math.max(1, Math.round(course.labHours / 3))
+                                : isPureLab
+                                  ? course.creditHours || 1
+                                  : 0));
+                          const creditSplitLabel = isExtCourse
+                            ? `${lecCr} Ext Lec Cr (${lecCr * 3}h/wk · Classroom)`
+                            : lecCr > 0 && labCr > 0
                               ? `${lecCr} Lec + ${labCr} Lab Cr (${lecCr}h + ${labCr * 3}h Lab)`
                               : labCr > 0
                                 ? `${labCr} Lab Cr (${labCr * 3}h/wk Lab)`
@@ -2879,26 +2955,29 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                 </div>
                               </td>
                               <td className="py-3 px-4 text-[#062b42]">
-                                {primaryInst ? (
-                                  <div>
-                                    <span>
-                                      {primaryInst.name}
-                                      {course.assignedInstructorId && (
-                                        <span className="text-[10px] text-[#062b42]/60 ml-1">(Assigned)</span>
-                                      )}
-                                    </span>
-                                    {labCr > 0 && primaryLabEng && (
-                                      <div className="text-[11px] text-[#062b42]/60">
-                                        Lab Eng: {primaryLabEng.name}
+                                {assignedLecNames.length > 0 || (labCr > 0 && assignedLabNames.length > 0) ? (
+                                  <div className="space-y-0.5">
+                                    {assignedLecNames.length > 0 && (
+                                      <div className="text-xs text-[#062b42]">
+                                        Faculty: {assignedLecNames.slice(0, 2).join(', ')}
+                                        {assignedLecNames.length > 2 ? ` +${assignedLecNames.length - 2}` : ''}
+                                      </div>
+                                    )}
+                                    {labCr > 0 && assignedLabNames.length > 0 && (
+                                      <div className="text-[11px] text-[#062b42]/65">
+                                        Lab Eng: {assignedLabNames.slice(0, 2).join(', ')}
+                                        {assignedLabNames.length > 2 ? ` +${assignedLabNames.length - 2}` : ''}
                                       </div>
                                     )}
                                   </div>
-                                ) : labCr > 0 && primaryLabEng ? (
-                                  <div className="text-xs text-[#062b42]">
-                                    Lab Eng: {primaryLabEng.name}
-                                  </div>
                                 ) : (
-                                  <span className="text-[#062b42]/55">Department Staff</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => onNavigate('assignments')}
+                                    className="text-[11px] font-semibold text-[#062b42]/70 hover:text-[#fd5c2b] underline-offset-2 hover:underline cursor-pointer"
+                                  >
+                                    Assign per section →
+                                  </button>
                                 )}
                               </td>
                               <td className="py-3 px-4 font-mono-tabular text-[#062b42]/75">
@@ -2918,12 +2997,24 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                               </td>
                               <td className="py-3 px-4">
                                 <div className="flex items-center gap-1.5">
-                                  <Badge tone={lecCr > 0 && labCr > 0 ? 'orange' : isPureLab ? 'violet' : 'cyan'}>
-                                    {lecCr > 0 && labCr > 0
-                                      ? 'Lecture + Lab'
-                                      : isPureLab
-                                        ? 'Lab (3h/cr)'
-                                        : 'Lecture (1h/cr)'}
+                                  <Badge
+                                    tone={
+                                      isExtCourse
+                                        ? 'navy'
+                                        : lecCr > 0 && labCr > 0
+                                          ? 'orange'
+                                          : isPureLab
+                                            ? 'violet'
+                                            : 'cyan'
+                                    }
+                                  >
+                                    {isExtCourse
+                                      ? 'Extended Lecture (3h/cr)'
+                                      : lecCr > 0 && labCr > 0
+                                        ? 'Lecture + Lab'
+                                        : isPureLab
+                                          ? 'Lab (3h/cr)'
+                                          : 'Lecture (1h/cr)'}
                                   </Badge>
                                 </div>
                                 <div className="text-[11px] text-[#062b42]/60 mt-1">
@@ -3202,11 +3293,25 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                           const instSections = store.sections.filter(
                             s => s.instructorId === inst.id || s.labEngineerId === inst.id
                           );
-                          const assignedHours = instSections.reduce(
-                            (acc, s) =>
-                              acc + (s.sessionType === 'Lab' || (s.spanSlots && s.spanSlots > 1) ? 3 : 1),
-                            0
-                          );
+                          const assignedHours = instSections.reduce((acc, s) => {
+                            if (s.durationMinutes && s.durationMinutes >= 60) {
+                              return acc + Math.round((s.durationMinutes / 60) * 10) / 10;
+                            }
+                            const crs = store.courses.find(c => c.id === s.courseId);
+                            const isExt = isExtendedLectureSession({
+                              sessionType: s.sessionType,
+                              componentType: s.componentType,
+                              courseType: crs?.courseType
+                            });
+                            if (isExt) return acc + 3;
+                            const isLab = isLabSession({
+                              sessionType: s.sessionType,
+                              componentType: s.componentType,
+                              spanSlots: s.spanSlots,
+                              sectionNumber: s.sectionNumber
+                            });
+                            return acc + (isLab ? 3 : 1);
+                          }, 0);
                           const isLabEng = inst.staffRole === 'lab_engineer';
                           const qualifiedCodes = (inst.qualifiedCourseIds || [])
                             .map(cid => store.courses.find(c => c.id === cid)?.code)
@@ -4368,13 +4473,15 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       onChange={e => {
                         const cid = e.target.value;
                         const pickedCourse = store.courses.find(c => c.id === cid);
+                        const prefersExt = pickedCourse?.courseType === 'extended_lecture';
                         const prefersLab =
-                          pickedCourse?.requiredRoomType === 'lab' ||
-                          ((pickedCourse?.labCredits ?? 0) > 0 && (pickedCourse?.lectureCredits ?? 0) === 0);
+                          !prefersExt &&
+                          (pickedCourse?.requiredRoomType === 'lab' ||
+                            ((pickedCourse?.labCredits ?? 0) > 0 && (pickedCourse?.lectureCredits ?? 0) === 0));
                         setSectionForm({
                           ...sectionForm,
                           courseId: cid,
-                          sessionType: prefersLab ? 'Lab' : 'Lecture'
+                          sessionType: prefersExt ? 'Extended Lecture' : prefersLab ? 'Lab' : 'Lecture'
                         });
                       }}
                     >
@@ -4393,11 +4500,12 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       onChange={e =>
                         setSectionForm({
                           ...sectionForm,
-                          sessionType: e.target.value as 'Lecture' | 'Lab'
+                          sessionType: e.target.value as SessionKind
                         })
                       }
                     >
                       <option value="Lecture">Lecture (1h slot · Faculty)</option>
+                      <option value="Extended Lecture">Extended Lecture (3h · Classroom)</option>
                       <option value="Lab">Lab (3h continuous · Lab Eng.)</option>
                     </Select>
                   </div>
@@ -4494,7 +4602,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                 />
 
                 <div className="inline-flex flex-wrap items-center gap-1.5">
-                  {(['ALL', 'Lecture', 'Lab'] as const).map(t => (
+                  {(['ALL', 'Lecture', 'Extended Lecture', 'Lab'] as const).map(t => (
                     <button
                       key={t}
                       type="button"
@@ -4560,7 +4668,18 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                             .map(gid => store.studentGroups.find(g => g.id === gid)?.code)
                             .filter(Boolean);
                           const room = store.rooms.find(r => r.id === sec.assignedSlot?.roomId);
-                          const isLab = sec.sessionType === 'Lab' || (sec.spanSlots && sec.spanSlots > 1);
+                          const isExt = isExtendedLectureSession({
+                            sessionType: sec.sessionType,
+                            componentType: sec.componentType,
+                            courseType: course?.courseType
+                          });
+                          const isLab = !isExt && isLabSession({
+                            sessionType: sec.sessionType,
+                            componentType: sec.componentType,
+                            spanSlots: sec.spanSlots,
+                            sectionNumber: sec.sectionNumber
+                          });
+                          const extDurMin = sec.assignedSlot?.durationMinutes || sec.durationMinutes || 180;
                           const isSelected = selectedIdSet.has(sec.id);
                           return (
                             <tr
@@ -4598,8 +4717,12 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                 ) : null}
                               </td>
                               <td className="py-2.5 px-4">
-                                <Badge tone={isLab ? 'violet' : 'cyan'}>
-                                  {isLab ? 'Lab (3h continuous)' : 'Lecture (1h)'}
+                                <Badge tone={isExt ? 'navy' : isLab ? 'violet' : 'cyan'}>
+                                  {isExt
+                                    ? `Extended Lecture (${extDurMin}m)`
+                                    : isLab
+                                      ? 'Lab (3h continuous)'
+                                      : 'Lecture (1h)'}
                                 </Badge>
                               </td>
                               <td className="py-2.5 px-4 font-mono-tabular text-xs">
@@ -4891,7 +5014,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         value={courseForm.departmentId}
                         disabled={isDeptAdmin && Boolean(authorizedDeptId)}
                         onChange={e =>
-                          setCourseForm({ ...courseForm, departmentId: e.target.value })
+                          setCourseForm({ ...courseForm, departmentId: e.target.value, programId: '' })
                         }
                       >
                         {store.departments
@@ -4913,25 +5036,64 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                           setCourseForm(prev => ({
                             ...prev,
                             courseType: nextType,
-                            lectureCredits: nextType === 'lab' ? 0 : Math.max(1, prev.lectureCredits || 3),
-                            labCredits: nextType === 'lecture' ? 0 : Math.max(1, prev.labCredits || 1),
-                            requiredRoomType: nextType === 'lab' ? 'lab' : prev.requiredRoomType === 'lab' ? 'lecture' : prev.requiredRoomType
+                            lectureCredits:
+                              nextType === 'lab'
+                                ? 0
+                                : nextType === 'extended_lecture'
+                                  ? Math.max(1, prev.lectureCredits || 1)
+                                  : Math.max(1, prev.lectureCredits || 3),
+                            labCredits:
+                              nextType === 'lecture' || nextType === 'extended_lecture'
+                                ? 0
+                                : Math.max(1, prev.labCredits || 1),
+                            requiredRoomType:
+                              nextType === 'lab'
+                                ? 'lab'
+                                : prev.requiredRoomType === 'lab'
+                                  ? 'lecture'
+                                  : prev.requiredRoomType
                           }));
                         }}
                       >
                         <option value="lecture">Lecture Only (1 CR = 1h/wk)</option>
+                        <option value="extended_lecture">Extended Lecture (1 CR = 3h/wk · Classroom)</option>
                         <option value="lab">Laboratory Only (1 CR = 3h/wk)</option>
                         <option value="lecture_lab">Lecture + Laboratory</option>
                       </Select>
                     </div>
                   </div>
 
-                  {/* Lecture Credits (1:1) & Lab Credits (1:3 continuous) */}
+                  {/* Optional Program Metadata */}
+                  {store.programs.some(p => !courseForm.departmentId || p.departmentId === courseForm.departmentId) && (
+                    <div>
+                      <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                        Academic Program (Optional)
+                      </label>
+                      <Select
+                        size="md"
+                        value={courseForm.programId}
+                        onChange={e => setCourseForm({ ...courseForm, programId: e.target.value })}
+                      >
+                        <option value="">Shared across department / unassigned</option>
+                        {store.programs
+                          .filter(p => !courseForm.departmentId || p.departmentId === courseForm.departmentId)
+                          .map(p => (
+                            <option key={p.id} value={p.id}>
+                              {p.code} — {p.name}
+                            </option>
+                          ))}
+                      </Select>
+                    </div>
+                  )}
+
+                  {/* Lecture / Extended Lecture Credits & Lab Credits */}
                   <div className="p-3.5 rounded-2xl bg-[#fcf7f1] border border-[#062b42]/12 space-y-3">
                     <div className="grid grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs font-semibold text-[#062b42] mb-1">
-                          Lecture Credits (1 cr = 1h)
+                          {courseForm.courseType === 'extended_lecture'
+                            ? 'Extended Lecture Credits (1 cr = 3h)'
+                            : 'Lecture Credits (1 cr = 1h)'}
                         </label>
                         <input
                           type="number"
@@ -4944,7 +5106,14 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                             setCourseForm(prev => ({
                               ...prev,
                               lectureCredits: nextLec,
-                              courseType: nextLec > 0 && prev.labCredits > 0 ? 'lecture_lab' : prev.labCredits > 0 ? 'lab' : 'lecture'
+                              courseType:
+                                prev.courseType === 'extended_lecture'
+                                  ? 'extended_lecture'
+                                  : nextLec > 0 && prev.labCredits > 0
+                                    ? 'lecture_lab'
+                                    : prev.labCredits > 0
+                                      ? 'lab'
+                                      : 'lecture'
                             }));
                           }}
                           className="input-field font-mono-tabular bg-white disabled:opacity-50"
@@ -4958,8 +5127,16 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                           type="number"
                           min="0"
                           max="3"
-                          disabled={courseForm.courseType === 'lecture'}
-                          value={courseForm.courseType === 'lecture' ? 0 : courseForm.labCredits}
+                          disabled={
+                            courseForm.courseType === 'lecture' ||
+                            courseForm.courseType === 'extended_lecture'
+                          }
+                          value={
+                            courseForm.courseType === 'lecture' ||
+                            courseForm.courseType === 'extended_lecture'
+                              ? 0
+                              : courseForm.labCredits
+                          }
                           onChange={e => {
                             const nextLab = Math.max(0, Number(e.target.value));
                             setCourseForm(prev => ({
@@ -4977,70 +5154,44 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         Total Credits:{' '}
                         <strong className="text-[#062b42]">
                           {(courseForm.courseType === 'lab' ? 0 : courseForm.lectureCredits) +
-                            (courseForm.courseType === 'lecture' ? 0 : courseForm.labCredits)}{' '}
+                            (courseForm.courseType === 'lecture' ||
+                            courseForm.courseType === 'extended_lecture'
+                              ? 0
+                              : courseForm.labCredits)}{' '}
                           Cr
                         </strong>
                       </span>
                       <span>
                         Weekly Hours:{' '}
                         <strong className="text-[#062b42]">
-                          {(courseForm.courseType === 'lab' ? 0 : courseForm.lectureCredits) * 1 +
-                            (courseForm.courseType === 'lecture' ? 0 : courseForm.labCredits) * 3}
+                          {courseForm.courseType === 'extended_lecture'
+                            ? courseForm.lectureCredits * 3
+                            : (courseForm.courseType === 'lab' ? 0 : courseForm.lectureCredits) * 1 +
+                              (courseForm.courseType === 'lecture' ? 0 : courseForm.labCredits) * 3}
                           h/wk
                         </strong>
                       </span>
                     </div>
+                    {courseForm.courseType === 'extended_lecture' && (
+                      <div className="text-[11px] text-[#062b42]/75 pt-1 border-t border-[#062b42]/10">
+                        University policy: <strong>{computedTiming.extendedLecturePatternLabel}</strong> per credit in a lecture hall (Faculty only, Lab Engineer not required).
+                      </div>
+                    )}
                   </div>
 
-                  {/* Admin-Assigned Lecture Instructor & Lab Engineer */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {courseForm.courseType !== 'lab' && (
-                      <div>
-                        <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
-                          Assigned Lecture Instructor
-                        </label>
-                        <Select
-                          size="md"
-                          value={courseForm.assignedInstructorId}
-                          onChange={e =>
-                            setCourseForm({ ...courseForm, assignedInstructorId: e.target.value })
-                          }
-                        >
-                          <option value="">Auto-match qualified faculty</option>
-                          {store.instructors
-                            .filter(i => i.staffRole !== 'lab_engineer')
-                            .map(inst => (
-                              <option key={inst.id} value={inst.id}>
-                                {inst.name} ({inst.title})
-                              </option>
-                            ))}
-                        </Select>
-                      </div>
-                    )}
-
-                    {courseForm.courseType !== 'lecture' && (
-                      <div>
-                        <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
-                          Assigned Lab Engineer
-                        </label>
-                        <Select
-                          size="md"
-                          value={courseForm.assignedLabEngineerId}
-                          onChange={e =>
-                            setCourseForm({ ...courseForm, assignedLabEngineerId: e.target.value })
-                          }
-                        >
-                          <option value="">Auto-match lab engineer</option>
-                          {store.instructors
-                            .filter(i => i.staffRole === 'lab_engineer' || i.title.toLowerCase().includes('engineer'))
-                            .map(eng => (
-                              <option key={eng.id} value={eng.id}>
-                                {eng.name} ({eng.title})
-                              </option>
-                            ))}
-                        </Select>
-                      </div>
-                    )}
+                  <div className="rounded-xl border border-[#062b42]/12 bg-[#f9f0e5]/60 px-3 py-2.5 text-[11px] text-[#062b42]/75">
+                    Instructors and lab engineers are assigned per batch &amp; section in{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSideDrawerOpen(false);
+                        onNavigate('assignments');
+                      }}
+                      className="font-semibold text-[#062b42] underline underline-offset-2 hover:text-[#fd5c2b] cursor-pointer"
+                    >
+                      Course Assignments
+                    </button>
+                    .
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -5084,14 +5235,17 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                         onChange={e => setCourseForm({ ...courseForm, requiredRoomType: e.target.value as RoomType })}
                       >
                         <option value="lecture">Lecture Hall</option>
-                        <option value="lab">Laboratory Only</option>
+                        {courseForm.courseType !== 'extended_lecture' && (
+                          <option value="lab">Laboratory Only</option>
+                        )}
                         <option value="seminar">Seminar Room</option>
                         <option value="studio">Design Studio</option>
                       </Select>
                     </div>
                   </div>
 
-                  {courseForm.courseType !== 'lecture' && (
+                  {courseForm.courseType !== 'lecture' &&
+                    courseForm.courseType !== 'extended_lecture' && (
                     <div>
                       <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                         Lab Scheduling Policy

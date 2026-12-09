@@ -4,7 +4,9 @@ import { useInstitutionalData, institutionalStore, useWorkspaceLoadState } from 
 import {
   TimetableScenario,
   computeAcademicScheduleConfig,
-  getCoveredPeriodsForAssignment
+  getCoveredPeriodsForAssignment,
+  isExtendedLectureSession,
+  isLabSession
 } from '../types/institutional';
 import {
   ThumbsUp,
@@ -584,17 +586,13 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
 
   const scopedLecturesCount = useMemo(
     () =>
-      scopedScheduled.filter(
-        s => s.sessionType !== 'Lab' && (!s.spanSlots || s.spanSlots === 1)
-      ).length,
+      scopedScheduled.filter(s => !isLabSession(s)).length,
     [scopedScheduled]
   );
 
   const scopedLabsCount = useMemo(
     () =>
-      scopedScheduled.filter(
-        s => s.sessionType === 'Lab' || (s.spanSlots && s.spanSlots > 1)
-      ).length,
+      scopedScheduled.filter(s => isLabSession(s)).length,
     [scopedScheduled]
   );
 
@@ -606,21 +604,19 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
   const dailyRows = useMemo(() => {
     return days.map(day => {
       const daySections = scopedScheduled.filter(s => s.assignedSlot?.day === day);
-      const dayLectures = daySections.filter(
-        s => s.sessionType !== 'Lab' && (!s.spanSlots || s.spanSlots === 1)
-      ).length;
-      const dayLabs = daySections.filter(
-        s => s.sessionType === 'Lab' || (s.spanSlots && s.spanSlots > 1)
-      ).length;
+      const dayLectures = daySections.filter(s => !isLabSession(s)).length;
+      const dayLabs = daySections.filter(s => isLabSession(s)).length;
       const activeCohortsCount = new Set(daySections.map(s => s.studentGroupId)).size;
 
       const occupiedPeriods = new Set<string>();
       daySections.forEach(sec => {
         if (!sec.assignedSlot) return;
+        const isExt = isExtendedLectureSession(sec);
+        const isLab = !isExt && isLabSession(sec);
         const span =
           sec.assignedSlot.spanSlots ||
           sec.spanSlots ||
-          (sec.sessionType === 'Lab' ? computedTiming.labSpanSlots || 3 : 1);
+          (isLab || isExt ? computedTiming.labSpanSlots || 3 : 1);
         const covered = getCoveredPeriodsForAssignment(
           sec.assignedSlot.timeSlot,
           span,
@@ -656,8 +652,13 @@ export const FeedbackScreen: React.FC<FeedbackScreenProps> = ({ onNavigate, curr
         s => s.assignedSlot?.roomId === room.id
       );
       const occupiedSlotHours = assignedSections.reduce((sum, sec) => {
-        const isLab = sec.sessionType === 'Lab' || (sec.spanSlots && sec.spanSlots > 1);
-        return sum + (isLab ? computedTiming.labSpanSlots || 3 : 1);
+        const span =
+          sec.assignedSlot?.spanSlots ||
+          sec.spanSlots ||
+          (isLabSession(sec) || isExtendedLectureSession(sec)
+            ? computedTiming.labSpanSlots || 3
+            : 1);
+        return sum + span;
       }, 0);
 
       const rawPct = Math.round((occupiedSlotHours / totalWeeklySlotsPerRoom) * 100);

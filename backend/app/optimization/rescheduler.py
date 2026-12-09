@@ -222,7 +222,12 @@ def generate_rescheduling_proposal(
     affected_session_ids: Set[str] = set()
     for sess in sessions:
         day, st, rm_id = original_genes[sess.session_id]
-        covered = time_config.covered_lecture_slots(st, sess.is_lab, day=day)
+        covered = time_config.covered_lecture_slots(
+            st,
+            sess.is_lab,
+            day=day,
+            duration_minutes=sess.duration_minutes,
+        )
         if disruption_type in ("instructor_unavailable", "lab_engineer_unavailable") and affected_resource_id in sess.staff_ids:
             if any((affected_resource_id, day, c_st) in disr_inst_tuples for c_st in covered):
                 affected_session_ids.add(sess.session_id)

@@ -12,7 +12,9 @@ import { buildMatrixSchedule } from '../data/solverAdapter';
 import {
   computeAcademicScheduleConfig,
   TimetableManagementPolicy,
-  validateAcademicTimingConfig
+  validateAcademicTimingConfig,
+  isExtendedLectureSession,
+  isLabSession
 } from '../types/institutional';
 import {
   getAuthorizedDepartmentId,
@@ -372,10 +374,18 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
       const crs = courseById.get(s.courseId);
       const code = crs?.code || s.courseId;
       const secCode = s.sectionNumber || 'A';
-      const isLab =
-        s.sessionType === 'Lab' ||
-        s.componentType === 'lab' ||
-        Boolean(s.spanSlots && s.spanSlots > 1);
+      const isExt = isExtendedLectureSession({
+        sessionType: s.sessionType,
+        componentType: s.componentType,
+        courseType: crs?.courseType
+      });
+      const isLab = !isExt && isLabSession({
+        sessionType: s.sessionType,
+        componentType: s.componentType,
+        courseType: crs?.courseType,
+        spanSlots: s.spanSlots,
+        sectionNumber: s.sectionNumber
+      });
 
       if (isLab) {
         const staffId = s.labEngineerId || s.instructorId;
@@ -410,7 +420,9 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
           blockers.push({
             courseCode: code,
             sectionCode: secCode,
-            reason: 'Missing assigned Lecture Instructor'
+            reason: isExt
+              ? 'Missing assigned Faculty Instructor for Extended Lecture'
+              : 'Missing assigned Lecture Instructor'
           });
         } else {
           const st = instById.get(s.instructorId);

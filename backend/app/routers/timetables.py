@@ -101,7 +101,10 @@ def _sync_sections_from_version_entries(client: Any, uni_id: str, entries: List[
             continue
         seen.add(sec_id)
         cur = sess_by_id[sec_id]
-        is_lab = str(e.get("session_type") or "").lower() == "lab" or str(e.get("component_type") or "").lower() == "lab"
+        raw_stype = str(e.get("session_type") or "").lower()
+        raw_ctype = str(e.get("component_type") or "").lower()
+        is_ext = "extended" in raw_stype or raw_ctype == "extended_lecture"
+        is_lab = (not is_ext) and (raw_stype == "lab" or raw_ctype == "lab")
         resolved_room = e.get("classroom_id") or e.get("laboratory_id") or e.get("room_id")
         if (
             cur.get("assigned_day") == e.get("day_of_week")
@@ -109,15 +112,17 @@ def _sync_sections_from_version_entries(client: Any, uni_id: str, entries: List[
             and cur.get("assigned_room_id") == resolved_room
         ):
             continue
+        dur_mins = int(e.get("duration_minutes") or (180 if (is_lab or is_ext) else 50))
         slot_json = {
             "day": e.get("day_of_week"),
             "startTime24": e.get("start_time"),
             "endTime24": e.get("end_time"),
             "timeSlot": e.get("start_time"),
             "roomId": resolved_room,
-            "durationMinutes": int(e.get("duration_minutes") or (180 if is_lab else 50)),
-            "sessionType": "Lab" if is_lab else "Lecture",
-            "spanSlots": 3 if is_lab else 1,
+            "durationMinutes": dur_mins,
+            "sessionType": "Extended Lecture" if is_ext else ("Lab" if is_lab else "Lecture"),
+            "componentType": "extended_lecture" if is_ext else ("lab" if is_lab else "lecture"),
+            "spanSlots": max(1, round(dur_mins / 60)) if (is_lab or is_ext or dur_mins >= 90) else 1,
             "slotSource": e.get("slot_source") or "regular",
         }
         patch = {
@@ -905,13 +910,24 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
             if end_24:
                 entry_patch["end_time"] = end_24
             if room_id:
-                is_lab_entry = bool(
+                is_ext_entry = bool(
+                    target_entry and (
+                        str(target_entry.get("component_type") or "").lower() == "extended_lecture"
+                        or "extended" in str(target_entry.get("session_type") or "").lower()
+                    )
+                )
+                is_lab_entry = (not is_ext_entry) and bool(
                     target_entry and (
                         str(target_entry.get("component_type") or "").lower() == "lab"
                         or str(target_entry.get("session_type") or "").lower() == "lab"
                     )
                 )
-                if room_id in valid_lab_ids and (is_lab_entry or room_id not in valid_classroom_ids):
+                if is_ext_entry and room_id in valid_lab_ids and room_id not in valid_classroom_ids:
+                    raise HTTPException(
+                        status_code=400,
+                        detail={"error": "Extended Lecture sessions must be assigned to a Lecture Hall or Classroom, not a Laboratory."},
+                    )
+                if (not is_ext_entry) and room_id in valid_lab_ids and (is_lab_entry or room_id not in valid_classroom_ids):
                     entry_patch["laboratory_id"] = room_id
                     entry_patch["classroom_id"] = None
                     entry_patch["room_id"] = room_id
@@ -919,7 +935,7 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
                     entry_patch["classroom_id"] = room_id
                     entry_patch["laboratory_id"] = None
                     entry_patch["room_id"] = room_id
-                elif room_id in valid_lab_ids:
+                elif (not is_ext_entry) and room_id in valid_lab_ids:
                     entry_patch["laboratory_id"] = room_id
                     entry_patch["classroom_id"] = None
                     entry_patch["room_id"] = room_id
