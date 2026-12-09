@@ -544,6 +544,8 @@ class LocalInMemorySupabaseClient:
             "courses",
             "course_enrollments",
             "course_sessions",
+            "elective_groups",
+            "elective_group_members",
             "scheduling_constraints",
             "timetable_versions",
             "timetable_entries",
@@ -808,7 +810,7 @@ class LocalInMemorySupabaseClient:
                     "designation": ins.get("designation") or "Professor",
                     "staff_role": "faculty",
                     "is_active": True,
-                    "max_weekly_hours": int(ins.get("max_weekly_hours") or 30),
+                    "max_weekly_hours": int(ins.get("max_weekly_hours") or 50),
                     "max_daily_classes": int(ins.get("max_lectures_per_day") or 3),
                     "created_at": ins.get("created_at") or "2026-11-15T09:22:14.000Z",
                 }

@@ -10,6 +10,7 @@ from app.routers import (
     assignments,
     auth,
     catalog,
+    elective_groups,
     health,
     imports,
     institutions,
@@ -33,6 +34,7 @@ api_router.include_router(auth.router)
 api_router.include_router(voting.router)
 api_router.include_router(catalog.router)
 api_router.include_router(assignments.router)
+api_router.include_router(elective_groups.router)
 api_router.include_router(imports.router)
 api_router.include_router(preferences.router)
 api_router.include_router(optimization.router)

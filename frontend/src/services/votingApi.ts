@@ -3,6 +3,9 @@ import type {
   AssignmentWorkspaceResponseDTO,
   BulkPreviewResponseDTO,
   CopySectionResponseDTO,
+  ElectiveEligibleStudentsResponseDTO,
+  ElectiveGroupDTO,
+  ElectiveGroupsListResponseDTO,
   StaffWorkloadDTO
 } from '../types/institutional';
 import {
@@ -4444,3 +4447,206 @@ export async function completeSupabaseRecoveryPasswordUpdate(
   markSessionActive(synced);
   return synced;
 }
+
+// =========================================================================
+// Administrator-Managed Elective Groups APIs
+// =========================================================================
+
+export async function fetchElectiveGroupsApi(
+  user: AuthenticatedVotingUser,
+  filters?: {
+    universityId?: string;
+    courseId?: string;
+    termId?: string;
+    departmentId?: string;
+    search?: string;
+  }
+): Promise<ElectiveGroupsListResponseDTO> {
+  const params = new URLSearchParams();
+  if (filters?.universityId || user.institutionId) {
+    params.set('universityId', String(filters?.universityId || user.institutionId));
+  }
+  if (filters?.courseId && filters.courseId !== 'all') params.set('courseId', filters.courseId);
+  if (filters?.termId && filters.termId !== 'all') params.set('termId', filters.termId);
+  if (filters?.departmentId && filters.departmentId !== 'all') {
+    params.set('departmentId', filters.departmentId);
+  }
+  if (filters?.search?.trim()) params.set('search', filters.search.trim());
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  return authorizedFetch<ElectiveGroupsListResponseDTO>(`/api/elective-groups${qs}`, user);
+}
+
+export async function fetchMyElectiveGroupsApi(
+  user: AuthenticatedVotingUser,
+  universityId?: string
+): Promise<{ universityId: string; role: string; groups: ElectiveGroupDTO[] }> {
+  const params = new URLSearchParams();
+  if (universityId || user.institutionId) {
+    params.set('universityId', String(universityId || user.institutionId));
+  }
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  return authorizedFetch<{ universityId: string; role: string; groups: ElectiveGroupDTO[] }>(
+    `/api/elective-groups/my${qs}`,
+    user
+  );
+}
+
+export async function fetchElectiveEligibleStudentsApi(
+  user: AuthenticatedVotingUser,
+  filters: {
+    universityId?: string;
+    groupId?: string;
+    courseId?: string;
+    termId?: string;
+    departmentId?: string;
+    programId?: string;
+    academicBatchId?: string;
+    batchCode?: string;
+    sectionId?: string;
+    search?: string;
+  }
+): Promise<ElectiveEligibleStudentsResponseDTO> {
+  const params = new URLSearchParams();
+  if (filters.universityId || user.institutionId) {
+    params.set('universityId', String(filters.universityId || user.institutionId));
+  }
+  if (filters.groupId) params.set('groupId', filters.groupId);
+  if (filters.courseId) params.set('courseId', filters.courseId);
+  if (filters.termId && filters.termId !== 'all') params.set('termId', filters.termId);
+  if (filters.departmentId && filters.departmentId !== 'all') {
+    params.set('departmentId', filters.departmentId);
+  }
+  if (filters.programId && filters.programId !== 'all') {
+    params.set('programId', filters.programId);
+  }
+  if (filters.academicBatchId && filters.academicBatchId !== 'all') {
+    params.set('academicBatchId', filters.academicBatchId);
+  }
+  if (filters.batchCode && filters.batchCode !== 'all') {
+    params.set('batchCode', filters.batchCode);
+  }
+  if (filters.sectionId && filters.sectionId !== 'all') {
+    params.set('sectionId', filters.sectionId);
+  }
+  if (filters.search?.trim()) params.set('search', filters.search.trim());
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  return authorizedFetch<ElectiveEligibleStudentsResponseDTO>(
+    `/api/elective-groups/eligible-students${qs}`,
+    user
+  );
+}
+
+export async function createElectiveGroupApi(
+  user: AuthenticatedVotingUser,
+  payload: {
+    universityId?: string;
+    courseId: string;
+    name: string;
+    groupCode?: string;
+    termId?: string;
+    departmentId?: string;
+    capacity: number;
+    instructorId?: string | null;
+    labEngineerId?: string | null;
+    assignedLabId?: string | null;
+    eligibleDepartmentIds?: string[];
+    eligibleProgramIds?: string[];
+    eligibleSemesters?: number[];
+    notes?: string;
+    isActive?: boolean;
+  }
+): Promise<{ message: string; group: ElectiveGroupDTO }> {
+  return authorizedFetch<{ message: string; group: ElectiveGroupDTO }>(
+    '/api/elective-groups',
+    user,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        universityId: payload.universityId || user.institutionId,
+        ...payload
+      })
+    }
+  );
+}
+
+export async function updateElectiveGroupApi(
+  user: AuthenticatedVotingUser,
+  groupId: string,
+  payload: {
+    name?: string;
+    groupCode?: string;
+    termId?: string;
+    departmentId?: string;
+    capacity?: number;
+    instructorId?: string | null;
+    labEngineerId?: string | null;
+    assignedLabId?: string | null;
+    eligibleDepartmentIds?: string[];
+    eligibleProgramIds?: string[];
+    eligibleSemesters?: number[];
+    notes?: string;
+    isActive?: boolean;
+  }
+): Promise<{ message: string; group: ElectiveGroupDTO }> {
+  return authorizedFetch<{ message: string; group: ElectiveGroupDTO }>(
+    `/api/elective-groups/${encodeURIComponent(groupId)}`,
+    user,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
+export async function deleteElectiveGroupApi(
+  user: AuthenticatedVotingUser,
+  groupId: string
+): Promise<{ message: string; deletedGroupId: string; deletedName: string }> {
+  return authorizedFetch<{ message: string; deletedGroupId: string; deletedName: string }>(
+    `/api/elective-groups/${encodeURIComponent(groupId)}`,
+    user,
+    {
+      method: 'DELETE'
+    }
+  );
+}
+
+export async function addElectiveGroupMembersApi(
+  user: AuthenticatedVotingUser,
+  groupId: string,
+  payload: {
+    studentIds?: string[];
+    sectionBatchId?: string;
+    sectionBatchIds?: string[];
+    skipIneligible?: boolean;
+  }
+): Promise<{
+  message: string;
+  addedCount: number;
+  skipped: Array<{ studentId: string; name?: string; reasonCode: string; reason: string }>;
+  group: ElectiveGroupDTO;
+}> {
+  return authorizedFetch(
+    `/api/elective-groups/${encodeURIComponent(groupId)}/members`,
+    user,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
+export async function removeElectiveGroupMemberApi(
+  user: AuthenticatedVotingUser,
+  groupId: string,
+  studentId: string
+): Promise<{ message: string; group: ElectiveGroupDTO }> {
+  return authorizedFetch<{ message: string; group: ElectiveGroupDTO }>(
+    `/api/elective-groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(studentId)}`,
+    user,
+    {
+      method: 'DELETE'
+    }
+  );
+}
+

@@ -274,6 +274,9 @@ def dsatur_construct_schedule(
         unavail_room = normalize_unavailable_slots_map(unavailable_room_slots, None)
         p_unavail_room = preparse_unavailable_map(unavail_room)
 
+    unavail_cohort = normalize_unavailable_slots_map(c_cfg.get("unavailable_cohort_slots"), None)
+    p_unavail_cohort = preparse_unavailable_map(unavail_cohort) if unavail_cohort else {}
+
     w = weights or {}
     gap_w = max(0.25, float(w.get("student_gap_minimization", 0.35)) / 0.35)
     pref_w = max(0.25, float(w.get("preferences", 0.15)) / 0.15)
@@ -511,7 +514,7 @@ def dsatur_construct_schedule(
             for st_id in sess.staff_ids:
                 inst_obj = inst_by_id.get(st_id) or {}
                 if enforce_weekly_hrs:
-                    cap_h = float(inst_obj.get("max_weekly_hours") or inst_obj.get("maxWeeklyHours") or 18)
+                    cap_h = float(inst_obj.get("max_weekly_hours") or inst_obj.get("maxWeeklyHours") or 50)
                     if (staff_weekly_mins[st_id] + (en_m - st_m)) / 60.0 > cap_h + 1e-6:
                         return True
                 if enforce_daily_cls:
@@ -568,8 +571,10 @@ def dsatur_construct_schedule(
                 if _violates_staff_workload(day, st_m, en_m):
                     continue
 
-                # Check student cohort clashes
+                # Check student cohort clashes & cross-scope published student blocks
                 if any(_interval_overlaps_any(st_m, en_m, group_busy[(gk, day)]) for gk in sess.student_group_keys):
+                    continue
+                if p_unavail_cohort and any(is_parsed_slot_blocked(p_unavail_cohort.get(gk), day, st_m, en_m, cov) for gk in sess.student_group_keys):
                     continue
 
                 # Compute slot-level heuristic ONCE outside the room loop

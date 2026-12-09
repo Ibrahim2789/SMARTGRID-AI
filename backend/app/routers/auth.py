@@ -489,7 +489,7 @@ def _create_faculty_profile_for_auth_user(
                 "email": clean_email,
                 "designation": "Faculty Member",
                 "staff_role": "faculty",
-                "max_weekly_hours": 30,
+                "max_weekly_hours": 50,
                 "max_daily_classes": 3,
                 "created_at": now_iso(),
             },

@@ -1,5 +1,56 @@
-import { Instructor, StudentGroup } from '../types/institutional';
+import { ElectiveGroupDTO, Instructor, StudentGroup } from '../types/institutional';
 import { AuthenticatedVotingUser } from '../services/votingApi';
+
+export function extractElectiveGroupId(
+  sec?: { electiveGroupId?: string; studentGroupId?: string } | null
+): string {
+  if (!sec) return '';
+  if (sec.electiveGroupId && String(sec.electiveGroupId).trim()) {
+    return String(sec.electiveGroupId).trim();
+  }
+  const sg = String(sec.studentGroupId || '').trim();
+  if (sg.startsWith('eg::')) {
+    return sg.slice(4).trim();
+  }
+  return '';
+}
+
+export function isElectiveSection(
+  sec?: { isElectiveGroup?: boolean; electiveGroupId?: string; studentGroupId?: string } | null
+): boolean {
+  return Boolean(sec?.isElectiveGroup || extractElectiveGroupId(sec));
+}
+
+export function isElectiveSectionEnrolledForUser(
+  sec:
+    | {
+        isElectiveGroup?: boolean;
+        electiveGroupId?: string;
+        studentGroupId?: string;
+        enrolledStudentIds?: string[];
+      }
+    | null
+    | undefined,
+  userId?: string | null,
+  electiveGroups?: ElectiveGroupDTO[]
+): boolean {
+  const egId = extractElectiveGroupId(sec);
+  if (!egId || !userId) return false;
+  if (Array.isArray(sec?.enrolledStudentIds) && sec.enrolledStudentIds.includes(userId)) {
+    return true;
+  }
+  if (Array.isArray(electiveGroups)) {
+    const matched = electiveGroups.find(g => g.id === egId);
+    if (
+      matched &&
+      Array.isArray(matched.enrolledStudentIds) &&
+      matched.enrolledStudentIds.includes(userId)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export type NormalizedUserRole = 'admin' | 'br' | 'faculty' | 'student';
 export type DetailedSystemRole =

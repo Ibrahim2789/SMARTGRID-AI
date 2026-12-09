@@ -36,7 +36,8 @@ import {
   parseTime24ToMinutes,
   minutesToTime24,
   orderWorkingDaysFridayRightmost,
-  ContinuousLabBlockMeta
+  ContinuousLabBlockMeta,
+  ElectiveGroupDTO
 } from '../types/institutional';
 import {
   RegisteredInstitutionDTO,
@@ -105,7 +106,18 @@ export function collapseSplitSectionsForSolver(
       spanSlots: base.spanSlots || (isExt ? 3 : isLab ? 3 : 1),
       sessionsPerWeek: canonicalSpw,
       enrollment: base.expectedEnrollment || 45,
-      isLocked: group.some(x => Boolean(x.isLocked))
+      isLocked: group.some(x => Boolean(x.isLocked)),
+      ...(base.electiveGroupId
+        ? {
+            electiveGroupId: base.electiveGroupId,
+            electiveGroupName: base.electiveGroupName,
+            electiveGroupCode: base.electiveGroupCode,
+            enrolledCount: base.enrolledCount,
+            sourceSectionsSummary: base.sourceSectionsSummary,
+            enrolledStudentIds: base.enrolledStudentIds,
+            enrolledHomeBatchIds: base.enrolledHomeBatchIds
+          }
+        : {})
     });
   });
 
@@ -543,6 +555,7 @@ export interface InstitutionalDataStore {
   courses: Course[];
   instructors: Instructor[];
   studentGroups: StudentGroup[];
+  electiveGroups?: ElectiveGroupDTO[];
   sections: Section[];
   timeStructure: TimeStructure;
   constraints: ConstraintRule[];
@@ -585,6 +598,7 @@ export function getBlankInitialData(): InstitutionalDataStore {
     courses: [],
     instructors: [],
     studentGroups: [],
+    electiveGroups: [],
     sections: [],
     timeStructure: DEFAULT_TIME_STRUCTURE,
     constraints: DEFAULT_CONSTRAINT_RULES,
@@ -2042,7 +2056,7 @@ export const institutionalStore = {
             name,
             email,
             title: inst.title?.trim() || (inferredRole === 'lab_engineer' ? 'Lab Engineer' : 'Assistant Professor'),
-            maxWeeklyHours: Math.max(1, Number(inst.maxWeeklyHours) || 30),
+            maxWeeklyHours: Math.max(1, Number(inst.maxWeeklyHours) || 50),
             maxConsecutiveHours: 3,
             preferredDays:
               currentStore.timeStructure.workingDays?.length > 0
@@ -2516,6 +2530,12 @@ export const institutionalStore = {
         : 0;
 
       if (course.isElective) {
+        // Admin-managed Elective Groups are created and maintained explicitly in Course Assignments -> Elective Groups
+        const hasManagedElectiveGroups = (currentStore.electiveGroups || []).some(
+          eg => eg.courseId === course.id && eg.isActive !== false
+        );
+        if (hasManagedElectiveGroups) return;
+
         // Electives schedule only for enrolled cohorts (shared across all enrolled cohorts if not already mapped)
         const existingForCourse = newSections.filter(s => s.courseId === course.id);
         if (existingForCourse.length > 0) return;
@@ -3933,24 +3953,99 @@ export const institutionalStore = {
       }
     }
 
-    // 4. Check Cohort Collision (including sharedGroupIds for cross-cohort electives)
-    const secGroups = [sec.studentGroupId, ...(sec.sharedGroupIds || [])].filter(Boolean);
-    if (secGroups.length > 0) {
-      const cohortConflict = sectionsAtTarget.find(s => {
-        const otherGroups = [s.studentGroupId, ...(s.sharedGroupIds || [])].filter(Boolean);
-        return otherGroups.some(og => secGroups.includes(og));
-      });
-      if (cohortConflict) {
-        const otherCourse = currentStore.courses.find(c => c.id === cohortConflict.courseId);
-        const overlappingGroupId = [cohortConflict.studentGroupId, ...(cohortConflict.sharedGroupIds || [])].find(og =>
-          secGroups.includes(og)
-        );
-        const overlappingCohort = currentStore.studentGroups.find(g => g.id === overlappingGroupId) || cohort;
-        conflicts.push({
-          type: 'cohort',
-          message: `Cohort ${overlappingCohort?.code || 'Class'} already has ${otherCourse?.code || 'another session'} scheduled at ${targetDay} ${targetPeriod}.`,
-          severity: 'hard'
-        });
+    // 4. Check Cohort & Student-Level Elective Collision
+    const resolveElectiveMeta = (item: Section) => {
+      const egId =
+        item.electiveGroupId ||
+        (item.studentGroupId?.startsWith('eg::') ? item.studentGroupId.slice(4) : undefined);
+      if (!egId) return null;
+      const dto = (currentStore.electiveGroups || []).find(g => g.id === egId);
+      const studentIds = new Set(
+        (item.enrolledStudentIds && item.enrolledStudentIds.length > 0
+          ? item.enrolledStudentIds
+          : dto?.enrolledStudentIds) || []
+      );
+      const homeBatchIds = new Set(
+        (item.enrolledHomeBatchIds && item.enrolledHomeBatchIds.length > 0
+          ? item.enrolledHomeBatchIds
+          : dto?.enrolledHomeBatchIds) || []
+      );
+      return {
+        egId,
+        label: item.electiveGroupName || dto?.name || item.electiveGroupCode || dto?.groupCode || 'Elective Group',
+        studentIds,
+        homeBatchIds
+      };
+    };
+
+    const secElective = resolveElectiveMeta(sec);
+    if (secElective) {
+      for (const other of sectionsAtTarget) {
+        const otherElective = resolveElectiveMeta(other);
+        const otherCourse = currentStore.courses.find(c => c.id === other.courseId);
+        if (otherElective) {
+          if (otherElective.egId === secElective.egId) {
+            conflicts.push({
+              type: 'cohort',
+              message: `Elective group "${secElective.label}" already has ${otherCourse?.code || 'a session'} scheduled at ${targetDay} ${targetPeriod}.`,
+              severity: 'hard'
+            });
+            break;
+          }
+          const sharedStudent = Array.from(secElective.studentIds).some(sid => otherElective.studentIds.has(sid));
+          if (sharedStudent) {
+            conflicts.push({
+              type: 'cohort',
+              message: `Enrolled student overlap between "${secElective.label}" and "${otherElective.label}" (${otherCourse?.code || 'elective'}) at ${targetDay} ${targetPeriod}.`,
+              severity: 'hard'
+            });
+            break;
+          }
+        } else {
+          const otherGroups = [other.studentGroupId, ...(other.sharedGroupIds || [])].filter(Boolean);
+          const overlappingBatchId = otherGroups.find(og => secElective.homeBatchIds.has(og));
+          if (overlappingBatchId) {
+            const overlappingCohort = currentStore.studentGroups.find(g => g.id === overlappingBatchId);
+            conflicts.push({
+              type: 'cohort',
+              message: `Students from ${overlappingCohort?.code || overlappingBatchId} enrolled in "${secElective.label}" also have ${otherCourse?.code || 'a compulsory class'} at ${targetDay} ${targetPeriod}.`,
+              severity: 'hard'
+            });
+            break;
+          }
+        }
+      }
+    } else {
+      const secGroups = [sec.studentGroupId, ...(sec.sharedGroupIds || [])].filter(Boolean);
+      if (secGroups.length > 0) {
+        for (const other of sectionsAtTarget) {
+          const otherElective = resolveElectiveMeta(other);
+          const otherCourse = currentStore.courses.find(c => c.id === other.courseId);
+          if (otherElective) {
+            const overlappingBatchId = secGroups.find(sg => otherElective.homeBatchIds.has(sg));
+            if (overlappingBatchId) {
+              const overlappingCohort = currentStore.studentGroups.find(g => g.id === overlappingBatchId) || cohort;
+              conflicts.push({
+                type: 'cohort',
+                message: `Students in ${overlappingCohort?.code || 'Class'} are enrolled in elective "${otherElective.label}" (${otherCourse?.code || 'Elective'}) at ${targetDay} ${targetPeriod}.`,
+                severity: 'hard'
+              });
+              break;
+            }
+          } else {
+            const otherGroups = [other.studentGroupId, ...(other.sharedGroupIds || [])].filter(Boolean);
+            const overlappingGroupId = otherGroups.find(og => secGroups.includes(og));
+            if (overlappingGroupId) {
+              const overlappingCohort = currentStore.studentGroups.find(g => g.id === overlappingGroupId) || cohort;
+              conflicts.push({
+                type: 'cohort',
+                message: `Cohort ${overlappingCohort?.code || 'Class'} already has ${otherCourse?.code || 'another session'} scheduled at ${targetDay} ${targetPeriod}.`,
+                severity: 'hard'
+              });
+              break;
+            }
+          }
+        }
       }
     }
 
@@ -4097,6 +4192,7 @@ export const institutionalStore = {
       courses: Array.isArray(payload.courses) ? payload.courses : base.courses,
       instructors: Array.isArray(payload.instructors) ? payload.instructors : base.instructors,
       studentGroups: Array.isArray(payload.studentGroups) ? payload.studentGroups : base.studentGroups,
+      electiveGroups: Array.isArray(payload.electiveGroups) ? payload.electiveGroups : (base.electiveGroups || []),
       sections: Array.isArray(payload.sections) ? payload.sections : base.sections,
       timeStructure: payload.timeStructure ? { ...base.timeStructure, ...payload.timeStructure } : base.timeStructure,
       constraints: Array.isArray(payload.constraints) && payload.constraints.length > 0 ? payload.constraints : base.constraints,
@@ -4154,16 +4250,45 @@ export const institutionalStore = {
       ? computedTs.continuousLabBlocks
       : VALID_CONTINUOUS_LAB_BLOCKS;
 
+    const wsElectiveGroups = Array.isArray(workspace.electiveGroups)
+      ? (workspace.electiveGroups as ElectiveGroupDTO[])
+      : [];
+    const egMap = new Map<string, ElectiveGroupDTO>();
+    wsElectiveGroups.forEach(eg => {
+      if (eg?.id) egMap.set(eg.id, eg);
+    });
+
     const rawSections = Array.isArray(workspace.sections) ? (workspace.sections as Section[]) : [];
     const baseSections: Section[] = rawSections.map(sec => {
-      if (!sec.assignedSlot) return sec;
-      const day = (String(sec.assignedSlot.day || 'Mon').slice(0, 3) as DayOfWeek) || 'Mon';
-      const tsStr = String(sec.assignedSlot.timeSlot || sec.assignedSlot.startTime24 || '');
+      const egId =
+        sec.electiveGroupId ||
+        (sec.studentGroupId?.startsWith('eg::') ? sec.studentGroupId.slice(4) : undefined);
+      const egMeta = egId ? egMap.get(egId) : undefined;
+      const enrichedSec: Section = egId
+        ? {
+            ...sec,
+            studentGroupId: `eg::${egId}`,
+            sharedGroupIds: [],
+            electiveGroupId: egId,
+            electiveGroupName: sec.electiveGroupName || egMeta?.name || '',
+            electiveGroupCode: sec.electiveGroupCode || egMeta?.groupCode || sec.sectionNumber,
+            enrolledCount: sec.enrolledCount ?? egMeta?.enrolledCount ?? sec.expectedEnrollment,
+            sourceSectionsSummary:
+              sec.sourceSectionsSummary ||
+              (typeof egMeta?.sourceSectionsSummary === 'string' ? egMeta.sourceSectionsSummary : ''),
+            enrolledStudentIds: sec.enrolledStudentIds || egMeta?.enrolledStudentIds || [],
+            enrolledHomeBatchIds: sec.enrolledHomeBatchIds || egMeta?.enrolledHomeBatchIds || []
+          }
+        : sec;
+
+      if (!enrichedSec.assignedSlot) return enrichedSec;
+      const day = (String(enrichedSec.assignedSlot.day || 'Mon').slice(0, 3) as DayOfWeek) || 'Mon';
+      const tsStr = String(enrichedSec.assignedSlot.timeSlot || enrichedSec.assignedSlot.startTime24 || '');
       const normalizedPeriod = /^\d{1,2}:\d{2}$/.test(tsStr.trim()) ? mapPeriodFromStart(day, tsStr) : tsStr;
       return {
-        ...sec,
+        ...enrichedSec,
         assignedSlot: {
-          ...sec.assignedSlot,
+          ...enrichedSec.assignedSlot,
           day,
           timeSlot: normalizedPeriod
         }
@@ -4366,9 +4491,11 @@ export const institutionalStore = {
         if (consumedEntryIndices.has(idx)) return;
         const courseCodeUpper = String(entry.course_code || '').trim().toUpperCase();
         const matchedCourse = wsCourses.find(c => c.code.trim().toUpperCase() === courseCodeUpper);
+        const entryEgId = String(entry.electiveGroupId || entry.elective_group_id || '').trim();
+        const egMeta = entryEgId ? egMap.get(entryEgId) : undefined;
         const batchId = String(entry.batch_id || '');
-        const matchedGroup = wsGroups.find(g => g.id === batchId) || wsGroups[0];
-        if (!matchedCourse || !matchedGroup) return;
+        const matchedGroup = !entryEgId ? (wsGroups.find(g => g.id === batchId) || wsGroups[0]) : undefined;
+        if (!matchedCourse || (!entryEgId && !matchedGroup)) return;
 
         const slot = buildAssignedSlotFromDbEntry(entry);
         const isExt = slot.sessionType === 'Extended Lecture' || matchedCourse.courseType === 'extended_lecture';
@@ -4383,20 +4510,43 @@ export const institutionalStore = {
           meetingIndex: meetingIdx,
           courseId: matchedCourse.id,
           termId: defaultTermId,
-          sectionNumber: String(entry.section_code || matchedGroup.section || 'A'),
-          expectedEnrollment: Math.min(matchedGroup.size || 45, 60),
+          sectionNumber: String(
+            (entryEgId ? (entry.electiveGroupCode || egMeta?.groupCode) : undefined) ||
+              entry.section_code ||
+              matchedGroup?.section ||
+              'A'
+          ),
+          expectedEnrollment: entryEgId
+            ? Math.max(Number(entry.enrolledCount ?? egMeta?.enrolledCount ?? 1), 1)
+            : Math.min(matchedGroup?.size || 45, 60),
           instructorId: String(entry.instructor_id || matchedCourse.assignedInstructorId || ''),
           labEngineerId: isLab ? (String(entry.lab_engineer_id || matchedCourse.assignedLabEngineerId || '') || undefined) : undefined,
           assignedLabId: isLab && resolvedRoomId ? resolvedRoomId : undefined,
-          programId: matchedGroup.programId,
-          studentGroupId: matchedGroup.id,
+          programId: matchedGroup?.programId || matchedCourse.programId || '',
+          studentGroupId: entryEgId ? `eg::${entryEgId}` : (matchedGroup?.id || ''),
+          sharedGroupIds: [],
           sessionType: isExt ? 'Extended Lecture' : isLab ? 'Lab' : 'Lecture',
           componentType: isExt ? 'extended_lecture' : isLab ? 'lab' : 'lecture',
           isAtomicSession: true,
           sessionsPerWeek: 1,
           spanSlots: slot.spanSlots || (isExt || isLab ? 3 : 1),
           assignedSlot: slot,
-          isLocked: Boolean(entry.is_locked)
+          isLocked: Boolean(entry.is_locked),
+          ...(entryEgId
+            ? {
+                electiveGroupId: entryEgId,
+                electiveGroupName: String(entry.electiveGroupName || entry.elective_group_name || egMeta?.name || ''),
+                electiveGroupCode: String(entry.electiveGroupCode || egMeta?.groupCode || entry.section_code || ''),
+                enrolledCount: Number(entry.enrolledCount ?? egMeta?.enrolledCount ?? 0),
+                sourceSectionsSummary: String(
+                  entry.sourceSectionsSummary ||
+                    (typeof egMeta?.sourceSectionsSummary === 'string' ? egMeta.sourceSectionsSummary : '') ||
+                    ''
+                ),
+                enrolledStudentIds: egMeta?.enrolledStudentIds || [],
+                enrolledHomeBatchIds: egMeta?.enrolledHomeBatchIds || []
+              }
+            : {})
         });
       });
 
@@ -4523,6 +4673,7 @@ export const institutionalStore = {
       courses: Array.isArray(workspace.courses) ? (workspace.courses as Course[]) : [],
       instructors: Array.isArray(workspace.instructors) ? (workspace.instructors as Instructor[]) : [],
       studentGroups,
+      electiveGroups: wsElectiveGroups,
       sections: hydratedSections,
       timeStructure: hydratedTimeStructure,
       constraints:
@@ -4766,12 +4917,13 @@ export const institutionalStore = {
 
     const newSections: Section[] = [];
     currentStore.sections.forEach(sec => {
-      if (targetGroupSet && !targetGroupSet.has(sec.studentGroupId)) {
+      const matchedEntries = entriesBySectionId.get(sec.id);
+      const assign = params.assignments?.[sec.id];
+      const hasBackendPlacement = Boolean((matchedEntries && matchedEntries.length > 0) || assign);
+      if (targetGroupSet && !hasBackendPlacement && !targetGroupSet.has(sec.studentGroupId)) {
         newSections.push(sec);
         return;
       }
-      const matchedEntries = entriesBySectionId.get(sec.id);
-      const assign = params.assignments?.[sec.id];
 
       if (matchedEntries && matchedEntries.length > 0) {
         matchedEntries.forEach((entry, mIdx) => {

@@ -151,7 +151,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
     matchedInstructor?.preferCompactSchedule ?? true
   );
   const [maxWeeklyHours, setMaxWeeklyHours] = useState<number>(
-    matchedInstructor?.maxWeeklyHours || 30
+    matchedInstructor?.maxWeeklyHours || 50
   );
   const [maxDailyClasses, setMaxDailyClasses] = useState<number>(
     matchedInstructor?.maxDailyClasses || 3
@@ -238,7 +238,7 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
     setPreferredStartTime(matchedInstructor.preferredStartTime || '09:00');
     setPreferredEndTime(matchedInstructor.preferredEndTime || '17:00');
     setPreferCompactSchedule(matchedInstructor.preferCompactSchedule ?? true);
-    setMaxWeeklyHours(matchedInstructor.maxWeeklyHours || 30);
+    setMaxWeeklyHours(matchedInstructor.maxWeeklyHours || 50);
     setMaxDailyClasses(matchedInstructor.maxDailyClasses || 3);
     setMaxConsecutiveHours(matchedInstructor.maxConsecutiveHours || 3);
     setNotes(matchedInstructor.notes || '');
@@ -590,7 +590,11 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
               nextUpcoming
                 ? `${nextUpcoming.item.day} · ${nextUpcoming.item.startTime24}–${nextUpcoming.item.endTime24} · ${
                     nextUpcoming.item.room ? `${nextUpcoming.item.room.code} (${nextUpcoming.item.room.name})` : 'Room TBA'
-                  } · ${nextUpcoming.item.cohort?.code || ''} Sec ${nextUpcoming.item.section.sectionNumber}`
+                  } · ${
+                    nextUpcoming.item.isElectiveGroup
+                      ? `${nextUpcoming.item.electiveGroupName || 'Elective Group'} (${nextUpcoming.item.enrolledCount ?? 0} enrolled)`
+                      : `${nextUpcoming.item.cohort?.code || ''} Sec ${nextUpcoming.item.section.sectionNumber}`
+                  }`
                 : matchedInstructor
                 ? `${scheduledSessions.length} scheduled sessions across ${uniqueCourseCount} assigned course offering${uniqueCourseCount === 1 ? '' : 's'}.`
                 : 'Your account is active. Course offerings assigned to your staff profile will populate automatically.'
@@ -734,9 +738,16 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
                                 <span className="font-mono-tabular text-[12px] font-bold text-[#062b42]">
                                   {item.course?.code}
                                 </span>
-                                <Badge tone={item.isLab ? 'violet' : 'cyan'}>
-                                  {item.isLab ? `Lab · ${item.durationLabel}` : `Lecture · ${item.durationLabel}`}
+                                <Badge tone={item.isExtendedLecture ? 'navy' : item.isLab ? 'violet' : 'cyan'}>
+                                  {item.isExtendedLecture
+                                    ? `Extended Lecture · ${item.durationLabel}`
+                                    : item.isLab
+                                    ? `Lab · ${item.durationLabel}`
+                                    : `Lecture · ${item.durationLabel}`}
                                 </Badge>
+                                {item.isElectiveGroup && (
+                                  <Badge tone="violet">Elective</Badge>
+                                )}
                                 {changeBadge && (
                                   <Badge tone={changeBadge.tone} dot>
                                     {changeBadge.label}
@@ -752,7 +763,11 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
                                 </span>
                                 <span>·</span>
                                 <span>
-                                  {item.cohort?.code} · Sec {item.section.sectionNumber}
+                                  {item.isElectiveGroup
+                                    ? `${item.electiveGroupName || 'Elective Group'} (${item.enrolledCount ?? 0} enrolled)${
+                                        item.sourceSectionsSummary ? ` · ${item.sourceSectionsSummary}` : ''
+                                      }`
+                                    : `${item.cohort?.code || ''} · Sec ${item.section.sectionNumber}`}
                                 </span>
                               </div>
                             </div>
@@ -802,16 +817,29 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
                                     ? 'Lecture & Lab'
                                     : isLabRole
                                     ? 'Lab Engineer'
+                                    : off.isExtendedLecture
+                                    ? 'Extended Lecture Instructor'
                                     : 'Lecture Instructor'}
                                 </Badge>
+                                {off.isElectiveGroup && (
+                                  <Badge tone="violet">Elective Group</Badge>
+                                )}
                                 <span className="text-[11.5px] font-mono-tabular text-[#062b42]/70">
-                                  {off.batchCode || off.sectionCode}
+                                  {off.isElectiveGroup
+                                    ? `${off.electiveGroupName || off.sectionCode || 'Elective'} (${off.enrolledCount ?? off.expectedStudents ?? 0} enrolled)`
+                                    : off.batchCode || off.sectionCode}
                                 </span>
                               </div>
                               <div className="text-[13.5px] font-semibold text-[#062b42] truncate">
                                 {off.courseTitle}
                               </div>
-                              {off.assignedLabName && (
+                              {off.isElectiveGroup && off.sourceSectionsSummary && (
+                                <div className="text-[11.5px] text-[#062b42]/70">
+                                  Source Sections:{' '}
+                                  <span className="font-mono-tabular">{off.sourceSectionsSummary}</span>
+                                </div>
+                              )}
+                              {off.requiresLab && off.assignedLabName && (
                                 <div className="text-[11.5px] text-[#062b42]/68 font-mono-tabular">
                                   Pinned Lab: {off.assignedLabName}
                                 </div>
@@ -831,7 +859,15 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
                         new Map(assignedSections.map(s => [`${s.courseId}-${s.studentGroupId}`, s])).values()
                       ).map(sec => {
                         const course = store.courses.find(c => c.id === sec.courseId);
-                        const cohort = store.studentGroups.find(g => g.id === sec.studentGroupId);
+                        const egId =
+                          sec.electiveGroupId ||
+                          (sec.studentGroupId?.startsWith('eg::') ? sec.studentGroupId.slice(4) : undefined);
+                        const electiveGroup = egId
+                          ? (store.electiveGroups || []).find(eg => eg.id === egId)
+                          : undefined;
+                        const cohort = egId
+                          ? undefined
+                          : store.studentGroups.find(g => g.id === sec.studentGroupId);
                         const isLabRole = sec.labEngineerId === matchedInstructor?.id && sec.instructorId !== matchedInstructor?.id;
                         return (
                           <div
@@ -839,20 +875,28 @@ export const FacultyDashboardPage: React.FC<FacultyDashboardPageProps> = ({
                             className="rounded-2xl border border-[#062b42]/12 bg-[#fcf7f1] p-3.5 flex items-center justify-between gap-3"
                           >
                             <div className="min-w-0 space-y-0.5">
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-mono-tabular text-[12px] font-bold text-[#062b42]">
                                   {course?.code || sec.courseId}
                                 </span>
                                 <Badge tone={isLabRole ? 'violet' : 'navy'}>
                                   {isLabRole ? 'Lab Engineer' : 'Lecture Instructor'}
                                 </Badge>
+                                {egId && <Badge tone="violet">Elective Group</Badge>}
                               </div>
                               <div className="text-[13.5px] font-semibold text-[#062b42] truncate">
                                 {course?.title || 'Assigned Course'}
                               </div>
+                              {egId && (sec.sourceSectionsSummary || typeof electiveGroup?.sourceSectionsSummary === 'string') && (
+                                <div className="text-[11.5px] text-[#062b42]/68 font-mono-tabular">
+                                  Source Sections: {sec.sourceSectionsSummary || (electiveGroup?.sourceSectionsSummary as string)}
+                                </div>
+                              )}
                             </div>
                             <span className="font-mono-tabular text-[12px] font-semibold text-[#062b42]/75 shrink-0">
-                              {cohort?.code || sec.studentGroupId} · Sec {sec.sectionNumber}
+                              {egId
+                                ? `${sec.electiveGroupName || electiveGroup?.name || 'Elective'} (${sec.enrolledCount ?? electiveGroup?.enrolledCount ?? 0} enrolled)`
+                                : `${cohort?.code || sec.studentGroupId} · Sec ${sec.sectionNumber}`}
                             </span>
                           </div>
                         );

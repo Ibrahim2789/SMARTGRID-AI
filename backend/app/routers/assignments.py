@@ -153,7 +153,7 @@ def _persist_offering_change(
             "course_id": crs["id"],
             "instructor_id": next_inst_id or None,
             "lab_engineer_id": None,
-            "batch_id": batch["id"],
+            "batch_id": None if hier.get("isElectiveGroup") else batch["id"],
             "section_code": hier["sectionCode"],
             "session_type": "Extended Lecture" if is_ext else "Theory",
             "component_type": "extended_lecture" if is_ext else "lecture",
@@ -169,6 +169,8 @@ def _persist_offering_change(
             "assigned_at": now,
             "created_at": now,
         }
+        if hier.get("electiveGroupId") and client.has_column("course_sessions", "elective_group_id"):
+            new_lec_row["elective_group_id"] = hier["electiveGroupId"]
 
         def _do_insert_lec(row_data: Dict[str, Any] = new_lec_row, rid: str = new_lec_id) -> None:
             client.insert("course_sessions", row_data)
@@ -200,7 +202,7 @@ def _persist_offering_change(
             "instructor_id": None,
             "lab_engineer_id": next_eng_id or None,
             "assigned_lab_id": next_lab_id or None,
-            "batch_id": batch["id"],
+            "batch_id": None if hier.get("isElectiveGroup") else batch["id"],
             "section_code": hier["sectionCode"],
             "session_type": "Lab",
             "component_type": "lab",
@@ -216,6 +218,8 @@ def _persist_offering_change(
             "assigned_at": now,
             "created_at": now,
         }
+        if hier.get("electiveGroupId") and client.has_column("course_sessions", "elective_group_id"):
+            new_lab_row["elective_group_id"] = hier["electiveGroupId"]
 
         def _do_insert_lab(row_data: Dict[str, Any] = new_lab_row, rid: str = new_lab_id) -> None:
             client.insert("course_sessions", row_data)
@@ -225,6 +229,21 @@ def _persist_offering_change(
 
     if write_tasks:
         run_parallel({f"op_{idx}": fn for idx, fn in enumerate(write_tasks)})
+
+    # Keep elective_groups table synchronized if edited via Assignments tab
+    eg_id = str(hier.get("electiveGroupId") or "").strip()
+    if eg_id and (set_instructor or set_lab_engineer or set_assigned_lab):
+        eg_patch: Dict[str, Any] = {"updated_at": now}
+        if set_instructor:
+            eg_patch["instructor_id"] = next_inst_id or None
+        if set_lab_engineer:
+            eg_patch["lab_engineer_id"] = next_eng_id or None
+        if set_assigned_lab:
+            eg_patch["assigned_lab_id"] = next_lab_id or None
+        try:
+            client.update("elective_groups", {"id": f"eq.{eg_id}", "institution_id": f"eq.{uni_id}"}, eg_patch)
+        except Exception:
+            pass
 
     return rollback_records
 

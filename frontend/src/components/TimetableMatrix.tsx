@@ -70,9 +70,12 @@ import {
 } from '../services/votingApi';
 import { showAppPopup } from './ToastPopupHost';
 import {
+  extractElectiveGroupId,
   getAuthorizedDepartmentId,
   getNormalizedUserRole,
   isDepartmentAdminRole,
+  isElectiveSection,
+  isElectiveSectionEnrolledForUser,
   resolveUserCohort,
   resolveBrBatchCohorts,
   resolveFacultyInstructor
@@ -339,6 +342,11 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       setSelectedInstructorId(matchedFaculty?.id || '');
       return;
     }
+    const selectedIsElectiveCohort = String(selectedCohortId || '').startsWith('eg::') &&
+      (store.electiveGroups || []).some(eg => `eg::${eg.id}` === selectedCohortId);
+    if (selectedIsElectiveCohort) {
+      return;
+    }
     if (store.selectedClassGroupId && store.studentGroups.some(g => g.id === store.selectedClassGroupId)) {
       setSelectedCohortId(store.selectedClassGroupId);
     } else if (!store.studentGroups.some(g => g.id === selectedCohortId) && store.studentGroups[0]) {
@@ -401,11 +409,36 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
         })
         .sort((a, b) => a.code.localeCompare(b.code));
 
-  const activeGroupIndex = departmentFilteredGroups.findIndex(g => g.id === effectiveCohortId);
+  const filteredElectiveGroups = isAdmin
+    ? (store.electiveGroups || [])
+        .filter(eg => {
+          if (eg.isActive === false) return false;
+          if (selectedDeptId === 'all') return true;
+          if (eg.departmentId === selectedDeptId) return true;
+          const crs = store.courses.find(c => c.id === eg.courseId);
+          return crs ? doesCourseMatchDepartment(crs, selectedDeptId, store.departments) : false;
+        })
+        .sort((a, b) => `${a.courseCode}-${a.name}`.localeCompare(`${b.courseCode}-${b.name}`))
+    : [];
+
+  const adminCohortCycleIds = [
+    ...departmentFilteredGroups.map(g => g.id),
+    ...filteredElectiveGroups.map(eg => `eg::${eg.id}`)
+  ];
+
+  const activeElectiveGroupObj = isAdmin && effectiveCohortId.startsWith('eg::')
+    ? (store.electiveGroups || []).find(eg => eg.id === effectiveCohortId.slice(4)) || null
+    : null;
+
+  const activeGroupIndex = isAdmin
+    ? adminCohortCycleIds.findIndex(id => id === effectiveCohortId)
+    : departmentFilteredGroups.findIndex(g => g.id === effectiveCohortId);
   const activeGroupObj = isStudent
     ? matchedStudentCohort
     : isBr
     ? brBatchCohorts.find(g => g.id === effectiveCohortId) || defaultBrCohort || null
+    : activeElectiveGroupObj
+    ? null
     : departmentFilteredGroups.find(g => g.id === effectiveCohortId) ||
       store.studentGroups.find(g => g.id === effectiveCohortId) ||
       departmentFilteredGroups[0] ||
@@ -413,19 +446,18 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       null;
 
   const handlePrevCohort = () => {
-    if (departmentFilteredGroups.length <= 1) return;
-    const prevIdx =
-      activeGroupIndex <= 0 ? departmentFilteredGroups.length - 1 : activeGroupIndex - 1;
-    handleSelectCohort(departmentFilteredGroups[prevIdx].id);
+    const cycleList = isAdmin ? adminCohortCycleIds : departmentFilteredGroups.map(g => g.id);
+    if (cycleList.length <= 1) return;
+    const prevIdx = activeGroupIndex <= 0 ? cycleList.length - 1 : activeGroupIndex - 1;
+    handleSelectCohort(cycleList[prevIdx]);
   };
 
   const handleNextCohort = () => {
-    if (departmentFilteredGroups.length <= 1) return;
+    const cycleList = isAdmin ? adminCohortCycleIds : departmentFilteredGroups.map(g => g.id);
+    if (cycleList.length <= 1) return;
     const nextIdx =
-      activeGroupIndex < 0 || activeGroupIndex >= departmentFilteredGroups.length - 1
-        ? 0
-        : activeGroupIndex + 1;
-    handleSelectCohort(departmentFilteredGroups[nextIdx].id);
+      activeGroupIndex < 0 || activeGroupIndex >= cycleList.length - 1 ? 0 : activeGroupIndex + 1;
+    handleSelectCohort(cycleList[nextIdx]);
   };
 
   const computedTiming = useMemo(() => computeAcademicScheduleConfig(store.timeStructure), [store.timeStructure]);
@@ -781,11 +813,18 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
 
   const filterClass = (cls: ClassItem) => {
     if (effectivePerspective === 'cohort') {
-      if (
-        !effectiveCohortId ||
-        (cls.studentGroupId !== effectiveCohortId && !cls.sharedGroupIds?.includes(effectiveCohortId))
-      ) {
-        return false;
+      const isPersonalCohort = isStudent || (isBr && (!defaultBrCohort || effectiveCohortId === defaultBrCohort.id));
+      const enrolledPersonalElective =
+        isPersonalCohort &&
+        isElectiveSection(cls) &&
+        isElectiveSectionEnrolledForUser(cls, currentUser?.id, store.electiveGroups);
+      if (!enrolledPersonalElective) {
+        if (
+          !effectiveCohortId ||
+          (cls.studentGroupId !== effectiveCohortId && !cls.sharedGroupIds?.includes(effectiveCohortId))
+        ) {
+          return false;
+        }
       }
     } else if (effectivePerspective === 'instructor') {
       if (
@@ -801,8 +840,11 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       const grpMatch = grp
         ? doesGroupMatchDepartment(grp, selectedDeptId, store.programs, store.departments, store.academicBatches || [])
         : false;
+      const egId = extractElectiveGroupId(cls);
+      const egObj = egId ? (store.electiveGroups || []).find(eg => eg.id === egId) : undefined;
+      const egMatch = egObj?.departmentId === selectedDeptId;
       const crsMatch = cls.departmentId === selectedDeptId;
-      if (!grpMatch && !crsMatch) return false;
+      if (!grpMatch && !crsMatch && !egMatch) return false;
     }
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
@@ -812,7 +854,10 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
         cls.prof.toLowerCase().includes(q) ||
         (cls.labEngineerName || '').toLowerCase().includes(q) ||
         cls.room.toLowerCase().includes(q) ||
-        cls.cohort.toLowerCase().includes(q);
+        cls.cohort.toLowerCase().includes(q) ||
+        (cls.electiveGroupName || '').toLowerCase().includes(q) ||
+        (cls.electiveGroupCode || '').toLowerCase().includes(q) ||
+        (cls.sourceSectionsSummary || '').toLowerCase().includes(q);
       if (!match) return false;
     }
     return true;
@@ -820,6 +865,9 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
 
   const getActiveScopeLabel = () => {
     if (effectivePerspective === 'cohort') {
+      if (activeElectiveGroupObj) {
+        return `Elective_${(activeElectiveGroupObj.groupCode || activeElectiveGroupObj.name).replace(/\s+/g, '_')}`;
+      }
       const g = store.studentGroups.find(x => x.id === effectiveCohortId);
       return g ? `Class_${g.code}` : currentUser?.batchCode ? `Class_${currentUser.batchCode}` : 'My_Timetable';
     }
@@ -1242,6 +1290,14 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
   const activeFilteredSections = store.sections.filter(s => {
     if (!s.assignedSlot) return false;
     if (effectivePerspective === 'cohort') {
+      const isPersonalCohort = isStudent || (isBr && (!defaultBrCohort || effectiveCohortId === defaultBrCohort.id));
+      if (
+        isPersonalCohort &&
+        isElectiveSection(s) &&
+        isElectiveSectionEnrolledForUser(s, currentUser?.id, store.electiveGroups)
+      ) {
+        return true;
+      }
       return (
         Boolean(effectiveCohortId) &&
         (s.studentGroupId === effectiveCohortId || Boolean(s.sharedGroupIds?.includes(effectiveCohortId!)))
@@ -1258,6 +1314,11 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       const grp = store.studentGroups.find(g => g.id === s.studentGroupId);
       if (grp && doesGroupMatchDepartment(grp, selectedDeptId, store.programs, store.departments, store.academicBatches || [])) {
         return true;
+      }
+      const egId = extractElectiveGroupId(s);
+      if (egId) {
+        const egObj = (store.electiveGroups || []).find(eg => eg.id === egId);
+        if (egObj?.departmentId === selectedDeptId) return true;
       }
       const crs = store.courses.find(c => c.id === s.courseId);
       return crs ? doesCourseMatchDepartment(crs, selectedDeptId, store.departments) : false;
@@ -1489,6 +1550,8 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
               ? `Batch Timetable · ${activeGroupObj?.code || currentUser?.batchCode || 'Batch'}`
               : isFaculty
               ? `Teaching Timetable · ${currentInstructorObj?.name || currentUser?.name || 'Faculty'}`
+              : effectivePerspective === 'cohort' && activeElectiveGroupObj
+              ? `Elective · ${activeElectiveGroupObj.name} (${activeElectiveGroupObj.courseCode})`
               : effectivePerspective === 'cohort' && activeGroupObj
               ? `Timetable · ${getGroupBatch(activeGroupObj)} ${activeGroupObj.departmentCode || activeGroupObj.code.split('-')[1] || ''} Sec ${getGroupSection(activeGroupObj)}`
               : effectivePerspective === 'instructor' && currentInstructorObj
@@ -1964,13 +2027,26 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                   size="sm"
                   value={effectiveCohortId}
                   onChange={e => handleSelectCohort(e.target.value)}
-                  className="w-[225px]"
+                  className="w-[245px]"
                 >
-                  {departmentFilteredGroups.map(g => (
-                    <option key={g.id} value={g.id}>
-                      {g.code} — Sec {getGroupSection(g)}
-                    </option>
-                  ))}
+                  {departmentFilteredGroups.length > 0 && (
+                    <optgroup label="Class Sections">
+                      {departmentFilteredGroups.map(g => (
+                        <option key={g.id} value={g.id}>
+                          {g.code} — Sec {getGroupSection(g)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {filteredElectiveGroups.length > 0 && (
+                    <optgroup label="Elective Groups">
+                      {filteredElectiveGroups.map(eg => (
+                        <option key={eg.id} value={`eg::${eg.id}`}>
+                          {eg.courseCode} — {eg.name} ({eg.enrolledCount ?? 0} enrolled)
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </Select>
                 <button
                   type="button"
@@ -2185,6 +2261,8 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
               Course Agenda —{' '}
               {isFaculty
                 ? currentInstructorObj?.name || currentUser?.name
+                : effectivePerspective === 'cohort' && activeElectiveGroupObj
+                ? `${activeElectiveGroupObj.name} (${activeElectiveGroupObj.courseCode})`
                 : effectivePerspective === 'cohort' && activeGroupObj
                 ? activeGroupObj.code
                 : 'All Scheduled Sessions'}
@@ -2242,6 +2320,11 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                         {isLab && (
                           <span className="px-1.5 py-0.5 rounded-full bg-[#062b42] text-[#f9f0e5] text-[9.5px] font-semibold">
                             {cls.isSplitLab ? `SPLIT LAB · ${durMins}m` : `LAB · ${durMins}m`}
+                          </span>
+                        )}
+                        {cls.isElectiveGroup && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-[#5300ff] text-white text-[9.5px] font-semibold">
+                            Elective
                           </span>
                         )}
                         {isReducedFri && (
@@ -2363,6 +2446,9 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                           )}
                           {isLab && (
                             <Badge tone="violet">LAB · {durMins}m</Badge>
+                          )}
+                          {cls.isElectiveGroup && (
+                            <Badge tone="violet">Elective</Badge>
                           )}
                           {isReduced && (
                             <span className="px-1.5 py-0.5 rounded bg-[#fef3c7] border border-[#d97706]/35 text-[#92400e] text-[10px] font-semibold">
@@ -2833,6 +2919,11 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
                                           ? `LAB ${durationMinutes}m`
                                           : 'LAB'
                                         : `${durationMinutes}m`}
+                                    </span>
+                                  )}
+                                  {cls.isElectiveGroup && !isNarrowLane && (
+                                    <span className="px-1 py-0.2 rounded-full bg-[#5300ff]/14 text-[#5300ff] text-[8px] font-bold shrink-0">
+                                      ELEC
                                     </span>
                                   )}
                                 </span>

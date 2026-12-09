@@ -39,7 +39,11 @@ import {
   markNotificationReadBackend,
   saveStudentPreferenceBackend
 } from '../services/votingApi';
-import { resolveUserCohort } from '../utils/userTimetableScope';
+import {
+  isElectiveSection,
+  isElectiveSectionEnrolledForUser,
+  resolveUserCohort
+} from '../utils/userTimetableScope';
 import { showAppPopup } from './ToastPopupHost';
 import { DashboardSkeleton, SkeletonBlock } from './loading';
 import {
@@ -292,14 +296,35 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
   const studentBatch = batches.find(b => b.id === syncedUser.batchId) || null;
   const matchedCohort = resolveUserCohort(syncedUser, store.studentGroups);
 
+  const myEnrolledElectiveGroups = useMemo(
+    () =>
+      (store.electiveGroups || []).filter(
+        eg =>
+          eg.isActive !== false &&
+          isElectiveSectionEnrolledForUser(
+            { electiveGroupId: eg.id, enrolledStudentIds: eg.enrolledStudentIds },
+            syncedUser.id,
+            store.electiveGroups
+          )
+      ),
+    [store.electiveGroups, syncedUser.id]
+  );
+
   const cohortAllSections = useMemo(
     () =>
-      matchedCohort
-        ? store.sections.filter(
-            s => s.studentGroupId === matchedCohort.id || Boolean(s.sharedGroupIds?.includes(matchedCohort.id))
-          )
-        : [],
-    [matchedCohort, store.sections]
+      store.sections.filter(s => {
+        if (
+          matchedCohort &&
+          (s.studentGroupId === matchedCohort.id || Boolean(s.sharedGroupIds?.includes(matchedCohort.id)))
+        ) {
+          return true;
+        }
+        return (
+          isElectiveSection(s) &&
+          isElectiveSectionEnrolledForUser(s, syncedUser.id, store.electiveGroups)
+        );
+      }),
+    [matchedCohort, store.sections, store.electiveGroups, syncedUser.id]
   );
 
   const scopedCourseCodes = useMemo(() => {
@@ -364,6 +389,8 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
         title: string;
         instructorName: string;
         labEngineerName?: string;
+        isElectiveGroup?: boolean;
+        electiveGroupName?: string;
         lectureCount: number;
         extLectureCount: number;
         labCount: number;
@@ -371,13 +398,17 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
       }
     >();
     normalizedSessions.forEach(item => {
-      const id = item.section.courseId;
+      const id = item.isElectiveGroup && item.electiveGroupId
+        ? `${item.section.courseId}::eg::${item.electiveGroupId}`
+        : item.section.courseId;
       const existing = byCourse.get(id) || {
         courseId: id,
-        code: item.course?.code || id,
+        code: item.course?.code || item.section.courseId,
         title: item.course?.title || 'Academic Course',
         instructorName: item.instructor?.name || 'Instructor TBA',
         labEngineerName: item.labEngineer?.name,
+        isElectiveGroup: item.isElectiveGroup,
+        electiveGroupName: item.electiveGroupName,
         lectureCount: 0,
         extLectureCount: 0,
         labCount: 0,
@@ -413,10 +444,18 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
       await exportTimetableToGoogleSheetsWorkbook({
         store,
         scheduleData,
-        filterClass: c =>
-          matchedCohort
-            ? c.studentGroupId === matchedCohort.id || Boolean(c.sharedGroupIds?.includes(matchedCohort.id))
-            : false,
+        filterClass: c => {
+          if (
+            matchedCohort &&
+            (c.studentGroupId === matchedCohort.id || Boolean(c.sharedGroupIds?.includes(matchedCohort.id)))
+          ) {
+            return true;
+          }
+          return (
+            isElectiveSection(c) &&
+            isElectiveSectionEnrolledForUser(c, syncedUser.id, store.electiveGroups)
+          );
+        },
         scope: 'filtered',
         scopeLabel: matchedCohort?.name || syncedUser.batchCode || 'Student_Schedule',
         studentOrUserName: syncedUser.name
@@ -1295,84 +1334,134 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
 
       {/* TAB 2: ENROLLED COURSES */}
       {activeOverviewTab === 'courses' && (
-        <Card
-          title="Enrolled Courses & Teaching Staff"
-          subtitle={`Courses assigned to ${matchedCohort?.code || syncedUser.batchCode || 'your cohort'} in ${activeTerm?.name || 'this term'}.`}
-          action={<Badge tone="navy">{enrolledCourseSummaries.length} courses</Badge>}
-        >
-          {enrolledCourseSummaries.length === 0 ? (
-            <EmptyState
-              icon={<BookOpen className="w-5 h-5" />}
-              title="No Enrolled Courses Scheduled Yet"
-              description="Course assignments for your section will appear automatically once generated."
-            />
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {enrolledCourseSummaries.map(course => (
-                <div
-                  key={course.courseId}
-                  className="rounded-[18px] border border-[#062b42]/12 bg-[#fcf7f1] p-4 space-y-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono-tabular text-[12px] font-bold text-[#062b42]">
-                      {course.code}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      {course.lectureCount > 0 && (
-                        <Badge tone="cyan">
-                          {course.lectureCount} Lecture{course.lectureCount === 1 ? '' : 's'}
-                        </Badge>
-                      )}
-                      {course.extLectureCount > 0 && (
-                        <Badge tone="navy">
-                          {course.extLectureCount} Ext. Lecture{course.extLectureCount === 1 ? '' : 's'}
-                        </Badge>
-                      )}
-                      {course.labCount > 0 && (
-                        <Badge tone="violet">
-                          <span className="inline-flex items-center gap-1">
-                            <FlaskConical className="w-3 h-3" />
-                            <span>
-                              {course.labCount} Lab{course.labCount === 1 ? '' : 's'}
-                            </span>
-                          </span>
-                        </Badge>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="font-serif-editorial text-[18px] text-[#062b42] leading-snug">
-                    {course.title}
-                  </div>
-
-                  <div className="pt-2 border-t border-[#062b42]/10 space-y-1 text-[12px] text-[#062b42]/75">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5">
-                        <Users className="w-3.5 h-3.5 text-[#5300ff]" />
-                        <span>Instructor</span>
+        <div className="space-y-6">
+          {myEnrolledElectiveGroups.length > 0 && (
+            <Card
+              title="My Enrolled Electives"
+              subtitle="Administrator-assigned elective groups included in your personal weekly timetable."
+              action={<Badge tone="violet">{myEnrolledElectiveGroups.length} enrolled</Badge>}
+            >
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {myEnrolledElectiveGroups.map(eg => (
+                  <div
+                    key={eg.id}
+                    className="rounded-[18px] border border-[#5300ff]/22 bg-[#dddcff]/22 p-4 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono-tabular text-[12px] font-bold text-[#062b42]">
+                        {eg.courseCode}
                       </span>
-                      <span className="font-semibold text-[#062b42]">{course.instructorName}</span>
+                      <Badge tone="violet">{eg.name}</Badge>
                     </div>
-                    {course.labEngineerName && (
+                    <div className="font-serif-editorial text-[17px] text-[#062b42] leading-snug">
+                      {eg.courseTitle}
+                    </div>
+                    <div className="pt-2 border-t border-[#062b42]/10 space-y-1 text-[12px] text-[#062b42]/75">
                       <div className="flex items-center justify-between gap-2">
-                        <span>Lab Engineer</span>
+                        <span>Instructor</span>
                         <span className="font-semibold text-[#062b42]">
-                          {course.labEngineerName}
+                          {eg.instructorName || 'Instructor TBA'}
                         </span>
                       </div>
-                    )}
-                    <div className="flex items-center justify-between gap-2">
-                      <span>Rooms</span>
-                      <span className="font-mono-tabular font-semibold text-[#062b42]">
-                        {course.rooms.length > 0 ? course.rooms.join(', ') : 'TBA'}
-                      </span>
+                      {eg.requiresLab && (eg.labEngineerName || eg.assignedLabName) && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span>Lab Support</span>
+                          <span className="font-semibold text-[#062b42]">
+                            {[eg.labEngineerName, eg.assignedLabName].filter(Boolean).join(' · ')}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            </Card>
           )}
-        </Card>
+
+          <Card
+            title="Enrolled Courses & Teaching Staff"
+            subtitle={`Courses assigned to ${matchedCohort?.code || syncedUser.batchCode || 'your cohort'} and your enrolled electives in ${activeTerm?.name || 'this term'}.`}
+            action={<Badge tone="navy">{enrolledCourseSummaries.length} courses</Badge>}
+          >
+            {enrolledCourseSummaries.length === 0 ? (
+              <EmptyState
+                icon={<BookOpen className="w-5 h-5" />}
+                title="No Enrolled Courses Scheduled Yet"
+                description="Course assignments for your section will appear automatically once generated."
+              />
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {enrolledCourseSummaries.map(course => (
+                  <div
+                    key={course.courseId}
+                    className="rounded-[18px] border border-[#062b42]/12 bg-[#fcf7f1] p-4 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono-tabular text-[12px] font-bold text-[#062b42]">
+                        {course.code}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {course.isElectiveGroup && (
+                          <Badge tone="violet">
+                            Elective · {course.electiveGroupName || 'Group'}
+                          </Badge>
+                        )}
+                        {course.lectureCount > 0 && (
+                          <Badge tone="cyan">
+                            {course.lectureCount} Lecture{course.lectureCount === 1 ? '' : 's'}
+                          </Badge>
+                        )}
+                        {course.extLectureCount > 0 && (
+                          <Badge tone="navy">
+                            {course.extLectureCount} Ext. Lecture{course.extLectureCount === 1 ? '' : 's'}
+                          </Badge>
+                        )}
+                        {course.labCount > 0 && (
+                          <Badge tone="violet">
+                            <span className="inline-flex items-center gap-1">
+                              <FlaskConical className="w-3 h-3" />
+                              <span>
+                                {course.labCount} Lab{course.labCount === 1 ? '' : 's'}
+                              </span>
+                            </span>
+                          </Badge>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="font-serif-editorial text-[18px] text-[#062b42] leading-snug">
+                      {course.title}
+                    </div>
+
+                    <div className="pt-2 border-t border-[#062b42]/10 space-y-1 text-[12px] text-[#062b42]/75">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Users className="w-3.5 h-3.5 text-[#5300ff]" />
+                          <span>Instructor</span>
+                        </span>
+                        <span className="font-semibold text-[#062b42]">{course.instructorName}</span>
+                      </div>
+                      {course.labEngineerName && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span>Lab Engineer</span>
+                          <span className="font-semibold text-[#062b42]">
+                            {course.labEngineerName}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Rooms</span>
+                        <span className="font-mono-tabular font-semibold text-[#062b42]">
+                          {course.rooms.length > 0 ? course.rooms.join(', ') : 'TBA'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </div>
       )}
 
       {/* TAB 3: ANNOUNCEMENTS & TIMETABLE UPDATES */}

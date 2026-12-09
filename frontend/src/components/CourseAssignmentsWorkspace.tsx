@@ -19,6 +19,7 @@ import {
   MoreHorizontal
 } from 'lucide-react';
 import { RouteType } from './SmartGridNav';
+import { ElectiveGroupsPanel } from './ElectiveGroupsPanel';
 import { showAppPopup } from './ToastPopupHost';
 import { institutionalStore } from '../data/store';
 import { getAuthorizedDepartmentId, isDepartmentAdminRole } from '../utils/userTimetableScope';
@@ -70,7 +71,7 @@ interface CourseAssignmentsWorkspaceProps {
   onNavigate: (route: RouteType) => void;
 }
 
-type WorkspaceTab = 'offerings' | 'workload' | 'history';
+type WorkspaceTab = 'offerings' | 'elective_groups' | 'workload' | 'history';
 type SortField = 'course' | 'section' | 'hours' | 'status';
 
 interface PendingImpactConfirm {
@@ -1242,6 +1243,11 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
               badge: workspace?.offerings.length
             },
             {
+              id: 'elective_groups',
+              label: 'Elective Groups',
+              badge: workspace?.offerings.filter(o => o.isElectiveGroup).length || undefined
+            },
+            {
               id: 'workload',
               label: 'Staff Workload Overview',
               badge: staffDirectory.length
@@ -1260,6 +1266,23 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
           </Badge>
         )}
       </div>
+
+      {/* TAB: ELECTIVE GROUPS MANAGEMENT */}
+      {activeTab === 'elective_groups' && (
+        <ElectiveGroupsPanel
+          currentUser={currentUser}
+          institutionId={institutionId}
+          isDeptAdmin={isDeptAdmin}
+          authorizedDeptId={authorizedDeptId}
+          staffDirectory={staffDirectory}
+          laboratories={laboratories}
+          hierarchy={hierarchy}
+          onDataChanged={() => {
+            void loadWorkspace(true);
+            void syncStoreWithInstitution().catch(() => {});
+          }}
+        />
+      )}
 
       {/* Error State */}
       {loadError && (
@@ -2079,16 +2102,28 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                             </div>
                           </td>
                           <td className="py-3 px-3 align-top">
-                            <div className="font-mono-tabular font-semibold text-[#062b42]">
-                              {off.sectionLabel}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono-tabular font-semibold text-[#062b42]">
+                                {off.isElectiveGroup ? (off.electiveGroupName || off.sectionLabel) : off.sectionLabel}
+                              </span>
+                              {off.isElectiveGroup && (
+                                <Badge tone="violet">Elective Group</Badge>
+                              )}
                             </div>
                             <div className="text-[11px] text-[#6c7c89]">
                               {off.departmentCode || 'GEN'} · {off.cohortCode}
                               {off.programCode ? ` · ${off.programCode}` : ''}
                             </div>
                             <div className="font-mono-tabular text-[11px] text-[#6c7c89]">
-                              {off.expectedStudents} students
+                              {off.isElectiveGroup
+                                ? `${off.enrolledCount ?? off.expectedStudents} enrolled`
+                                : `${off.expectedStudents} students`}
                             </div>
+                            {off.isElectiveGroup && off.sourceSectionsSummary && (
+                              <div className="text-[10.5px] text-[#4a6274] truncate max-w-[200px]" title={off.sourceSectionsSummary}>
+                                {off.sourceSectionsSummary}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 px-3 align-top text-right font-mono-tabular whitespace-nowrap">
                             <div className="font-semibold text-[#062b42]">
@@ -2832,8 +2867,15 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                       <div>
                         <span className="font-mono-tabular font-bold text-[#062b42]">{ao.courseCode}</span>{' '}
                         <span className="text-[#4a6274]">— {ao.courseTitle}</span>
-                        <div className="text-[11px] text-[#6c7c89] mt-0.5">
-                          Section {ao.sectionLabel} · {ao.role}
+                        <div className="text-[11px] text-[#6c7c89] mt-0.5 flex flex-wrap items-center gap-1.5">
+                          <span>
+                            {ao.isElectiveGroup ? (ao.electiveGroupName || ao.sectionLabel) : `Section ${ao.sectionLabel}`} · {ao.role}
+                          </span>
+                          {ao.isElectiveGroup && (
+                            <Badge tone="violet">
+                              Elective{typeof ao.enrolledCount === 'number' ? ` · ${ao.enrolledCount} students` : ''}
+                            </Badge>
+                          )}
                         </div>
                       </div>
                       <Badge tone="navy">

@@ -80,6 +80,9 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
   const instIntervals = new Map<string, IntervalRecord[]>();
   const engIntervals = new Map<string, IntervalRecord[]>();
   const groupIntervals = new Map<string, IntervalRecord[]>();
+  const studentIntervals = new Map<string, IntervalRecord[]>();
+  const electiveBatchIntervals = new Map<string, IntervalRecord[]>();
+  const electiveGroupsById = new Map((store.electiveGroups || []).map(g => [g.id, g]));
 
   const checkAndRecord = (
     map: Map<string, IntervalRecord[]>,
@@ -125,11 +128,17 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
     const course = store.courses.find(c => c.id === sec.courseId);
     const room = store.rooms.find(r => r.id === roomId);
     const instructor = store.instructors.find(i => i.id === (sec.instructorId || course?.assignedInstructorId));
-    const group = store.studentGroups.find(g => g.id === sec.studentGroupId);
-    const sharedGroups = (sec.sharedGroupIds || [])
-      .map(id => store.studentGroups.find(g => g.id === id))
-      .filter((g): g is NonNullable<typeof g> => Boolean(g));
-    const dept = store.departments.find(d => d.id === course?.departmentId);
+    const resolvedEgId =
+      sec.electiveGroupId ||
+      (sec.studentGroupId?.startsWith('eg::') ? sec.studentGroupId.slice(4) : undefined);
+    const electiveGroup = resolvedEgId ? electiveGroupsById.get(resolvedEgId) : undefined;
+    const group = resolvedEgId ? undefined : store.studentGroups.find(g => g.id === sec.studentGroupId);
+    const sharedGroups = resolvedEgId
+      ? []
+      : (sec.sharedGroupIds || [])
+          .map(id => store.studentGroups.find(g => g.id === id))
+          .filter((g): g is NonNullable<typeof g> => Boolean(g));
+    const dept = store.departments.find(d => d.id === (course?.departmentId || electiveGroup?.departmentId));
 
     const isExtendedLecture = isExtendedLectureSession({
       sessionType: sec.assignedSlot.sessionType || sec.sessionType,
@@ -155,15 +164,23 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
       ? store.instructors.find(i => i.id === resolvedLabEngId)
       : undefined;
 
-    const code = course?.code || 'CRS-101';
-    const title = course?.title || 'Academic Seminar';
+    const code = course?.code || electiveGroup?.courseCode || 'CRS-101';
+    const title = course?.title || electiveGroup?.courseTitle || 'Academic Seminar';
     const roomCode = room?.code || 'Hall A1';
-    const profName = instructor?.name || 'Unassigned Instructor';
+    const profName = instructor?.name || electiveGroup?.instructorName || 'Unassigned Instructor';
     const labEngineerName = labEngineer?.name;
-    const cohortCode =
-      sharedGroups.length > 0
-        ? `${group?.code || 'Cohort'} + ${sharedGroups.map(g => g.code).join(', ')}`
-        : group?.code || 'All-STEM';
+    const egDisplayName =
+      sec.electiveGroupName ||
+      electiveGroup?.name ||
+      sec.electiveGroupCode ||
+      electiveGroup?.groupCode ||
+      sec.sectionNumber ||
+      'Elective Group';
+    const cohortCode = resolvedEgId
+      ? egDisplayName
+      : sharedGroups.length > 0
+      ? `${group?.code || 'Cohort'} + ${sharedGroups.map(g => g.code).join(', ')}`
+      : group?.code || 'All-STEM';
 
     const effectiveDaySlot = getEffectiveSlotDisplayForDay(day, timeSlot, computedTiming);
     const baseSlotMeta = computedTiming.slots.find(s => s.period === timeSlot);
@@ -282,26 +299,104 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
       }
     }
 
-    const allGroupIds = Array.from(new Set([sec.studentGroupId, ...(sec.sharedGroupIds || [])].filter(Boolean)));
-    allGroupIds.forEach(gid => {
-      const grp = store.studentGroups.find(g => g.id === gid);
+    if (resolvedEgId) {
       if (
         checkAndRecord(
           groupIntervals,
-          `${day}__${gid}`,
-          { secId: sec.id, code, startMinutes, endMinutes, label: grp?.code || gid },
-          other => `Cohort ${grp?.code || gid} has overlapping classes on ${day} (${startTime24}–${endTime24}): ${code} and ${other.code}`,
-          'cohort',
+          `${day}__eg::${resolvedEgId}`,
+          { secId: sec.id, code, startMinutes, endMinutes, label: egDisplayName },
+          other => `Elective group "${egDisplayName}" has overlapping classes on ${day} (${startTime24}–${endTime24}): ${code} and ${other.code}`,
+          'elective-self',
           day,
           effectiveDisplayTime
         )
       ) {
         hasConflict = true;
       }
-    });
+      const stuIds =
+        (sec.enrolledStudentIds && sec.enrolledStudentIds.length > 0
+          ? sec.enrolledStudentIds
+          : electiveGroup?.enrolledStudentIds) || [];
+      let flaggedStudentOverlap = false;
+      stuIds.forEach(sid => {
+        const existingStu = studentIntervals.get(`${day}__${sid}`) || [];
+        if (!flaggedStudentOverlap) {
+          const hit = existingStu.find(
+            other => other.secId !== sec.id && intervalsOverlap(startMinutes, endMinutes, other.startMinutes, other.endMinutes)
+          );
+          if (hit) {
+            flaggedStudentOverlap = true;
+            hasConflict = true;
+            conflicts.push({
+              id: `conflict-stu-${sec.id}-${hit.secId}`,
+              description: `Enrolled student overlap on ${day} (${startTime24}–${endTime24}): ${code} (${egDisplayName}) conflicts with ${hit.code} (${hit.label})`,
+              day,
+              time: effectiveDisplayTime
+            });
+          }
+        }
+        existingStu.push({ secId: sec.id, code, startMinutes, endMinutes, label: egDisplayName });
+        studentIntervals.set(`${day}__${sid}`, existingStu);
+      });
+
+      const hbIds =
+        (sec.enrolledHomeBatchIds && sec.enrolledHomeBatchIds.length > 0
+          ? sec.enrolledHomeBatchIds
+          : electiveGroup?.enrolledHomeBatchIds) || [];
+      hbIds.forEach(hbId => {
+        const hbGrp = store.studentGroups.find(g => g.id === hbId);
+        const regularAtTime = (groupIntervals.get(`${day}__${hbId}`) || []).find(
+          other => other.secId !== sec.id && intervalsOverlap(startMinutes, endMinutes, other.startMinutes, other.endMinutes)
+        );
+        if (regularAtTime) {
+          hasConflict = true;
+          conflicts.push({
+            id: `conflict-eb-${sec.id}-${regularAtTime.secId}-${hbId}`,
+            description: `Students from ${hbGrp?.code || hbId} in "${egDisplayName}" (${code}) overlap ${regularAtTime.code} on ${day} (${startTime24}–${endTime24})`,
+            day,
+            time: effectiveDisplayTime
+          });
+        }
+        const ebList = electiveBatchIntervals.get(`${day}__${hbId}`) || [];
+        ebList.push({ secId: sec.id, code, startMinutes, endMinutes, label: egDisplayName });
+        electiveBatchIntervals.set(`${day}__${hbId}`, ebList);
+      });
+    } else {
+      const allGroupIds = Array.from(new Set([sec.studentGroupId, ...(sec.sharedGroupIds || [])].filter(Boolean)));
+      allGroupIds.forEach(gid => {
+        const grp = store.studentGroups.find(g => g.id === gid);
+        if (
+          checkAndRecord(
+            groupIntervals,
+            `${day}__${gid}`,
+            { secId: sec.id, code, startMinutes, endMinutes, label: grp?.code || gid },
+            other => `Cohort ${grp?.code || gid} has overlapping classes on ${day} (${startTime24}–${endTime24}): ${code} and ${other.code}`,
+            'cohort',
+            day,
+            effectiveDisplayTime
+          )
+        ) {
+          hasConflict = true;
+        }
+        const elecOverlap = (electiveBatchIntervals.get(`${day}__${gid}`) || []).find(
+          other => other.secId !== sec.id && intervalsOverlap(startMinutes, endMinutes, other.startMinutes, other.endMinutes)
+        );
+        if (elecOverlap) {
+          hasConflict = true;
+          conflicts.push({
+            id: `conflict-eb-${sec.id}-${elecOverlap.secId}-${gid}`,
+            description: `Students from ${grp?.code || gid} attending ${elecOverlap.code} (${elecOverlap.label}) overlap compulsory ${code} on ${day} (${startTime24}–${endTime24})`,
+            day,
+            time: effectiveDisplayTime
+          });
+        }
+      });
+    }
 
     const capacity = room?.capacity || 40;
-    const enrolled = sec.expectedEnrollment || group?.size || 30;
+    const enrolled = resolvedEgId
+      ? Math.max(sec.enrolledCount ?? electiveGroup?.enrolledCount ?? sec.expectedEnrollment ?? 1, 1)
+      : (sec.expectedEnrollment || group?.size || 30);
 
     const classItem: ClassItem = {
       id: sec.id,
@@ -314,11 +409,28 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
       labEngineerId: labEngineer?.id,
       labEngineerName,
       cohort: cohortCode,
-      studentGroupId: group?.id,
-      sharedGroupIds: sec.sharedGroupIds,
+      studentGroupId: resolvedEgId ? `eg::${resolvedEgId}` : group?.id,
+      sharedGroupIds: resolvedEgId ? [] : sec.sharedGroupIds,
+      isElectiveGroup: Boolean(resolvedEgId),
+      electiveGroupId: resolvedEgId,
+      electiveGroupName: sec.electiveGroupName || electiveGroup?.name,
+      electiveGroupCode: sec.electiveGroupCode || electiveGroup?.groupCode,
+      enrolledCount: resolvedEgId ? (sec.enrolledCount ?? electiveGroup?.enrolledCount ?? 0) : undefined,
+      enrolledStudentIds: resolvedEgId
+        ? ((sec.enrolledStudentIds && sec.enrolledStudentIds.length > 0
+            ? sec.enrolledStudentIds
+            : electiveGroup?.enrolledStudentIds) || [])
+        : undefined,
+      sourceSectionsSummary:
+        sec.sourceSectionsSummary ||
+        (typeof electiveGroup?.sourceSectionsSummary === 'string'
+          ? electiveGroup.sourceSectionsSummary
+          : undefined),
       departmentId: dept?.id,
       departmentName: dept?.name || 'General Sciences',
-      sectionNumber: sec.sectionNumber,
+      sectionNumber: resolvedEgId
+        ? (sec.electiveGroupCode || electiveGroup?.groupCode || sec.sectionNumber)
+        : sec.sectionNumber,
       capacity,
       enrolled,
       time: timeSlot,

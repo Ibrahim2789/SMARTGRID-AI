@@ -770,6 +770,11 @@ class ScheduleSession:
     is_locked: bool = False
     pinned_slot: Optional[Tuple[str, int, str]] = None
     cohort_keys: List[str] = field(default_factory=list)
+    elective_group_id: Optional[str] = None
+    elective_group_name: Optional[str] = None
+    elective_group_code: Optional[str] = None
+    enrolled_student_ids: List[str] = field(default_factory=list)
+    enrolled_count: int = 0
 
     @property
     def base_section_code(self) -> str:
@@ -1271,15 +1276,29 @@ def expand_sections_to_sessions(
             or (lab_eng_id if lab_eng_id else None)
         )
 
-        batch_id = str(
-            sec.get("studentGroupId")
-            or sec.get("batchId")
-            or sec.get("batch_id")
-            or course.get("assignedBatchId")
-            or course.get("assigned_batch_id")
-            or "cohort-default"
-        )
-        batch_code = str(sec.get("batchCode") or sec.get("batch_code") or sec.get("cohortCode") or batch_id)
+        eg_id = str(sec.get("electiveGroupId") or sec.get("elective_group_id") or "").strip() or None
+        eg_name = str(sec.get("electiveGroupName") or sec.get("elective_group_name") or "").strip() or None
+        eg_code = str(sec.get("electiveGroupCode") or sec.get("elective_group_code") or "").strip() or None
+        enrolled_sids = [
+            str(x).strip()
+            for x in (sec.get("enrolledStudentIds") or sec.get("enrolled_student_ids") or [])
+            if str(x).strip()
+        ]
+        enrolled_cnt = int(sec.get("enrolledCount") or sec.get("enrolled_count") or len(enrolled_sids) or 0)
+
+        if eg_id:
+            batch_id = f"eg::{eg_id}"
+            batch_code = str(eg_code or eg_name or sec.get("batchCode") or sec.get("sectionCode") or eg_id)
+        else:
+            batch_id = str(
+                sec.get("studentGroupId")
+                or sec.get("batchId")
+                or sec.get("batch_id")
+                or course.get("assignedBatchId")
+                or course.get("assigned_batch_id")
+                or "cohort-default"
+            )
+            batch_code = str(sec.get("batchCode") or sec.get("batch_code") or sec.get("cohortCode") or batch_id)
         dept_id = str(sec.get("departmentId") or sec.get("department_id") or course.get("departmentId") or course.get("department_id") or "")
         dept_code = str(sec.get("departmentCode") or sec.get("department_code") or course.get("departmentCode") or course.get("department_code") or "")
 
@@ -1327,31 +1346,44 @@ def expand_sections_to_sessions(
                 or None
             )
 
-            sec_code_str = str(sec.get("sectionCode") or sec.get("sectionNumber") or "A")
+            sec_code_str = str(eg_code or sec.get("sectionCode") or sec.get("sectionNumber") or "A")
             shared_raw = list(sec.get("sharedGroupIds") or sec.get("shared_group_ids") or [])
-            distinct_secs = batch_single_sections.get(batch_id, set())
-            if len(distinct_secs) > 1:
-                upper_sc = sec_code_str.strip().upper()
-                if upper_sc == "ALL":
-                    cohort_keys = [f"{batch_id}::sec::{s_tok}" for s_tok in sorted(distinct_secs)]
-                elif "+" in upper_sc or "/" in upper_sc:
-                    parts = [
-                        normalize_base_section_code(p)
-                        for p in upper_sc.replace("/", "+").split("+")
-                        if normalize_base_section_code(p)
-                    ]
-                    cohort_keys = [f"{batch_id}::sec::{p}" for p in parts] or [batch_id]
-                else:
-                    base_sc = normalize_base_section_code(sec_code_str)
-                    cohort_keys = [f"{batch_id}::sec::{base_sc}"]
-                for sg in shared_raw:
-                    if sg and sg not in cohort_keys:
-                        cohort_keys.append(sg)
+            if eg_id:
+                cohort_keys = [f"eg::{eg_id}"]
+                for sid in enrolled_sids:
+                    sk = f"stu::{sid}"
+                    if sk not in cohort_keys:
+                        cohort_keys.append(sk)
             else:
-                cohort_keys = [batch_id]
-                for sg in shared_raw:
-                    if sg and sg not in cohort_keys:
-                        cohort_keys.append(sg)
+                distinct_secs = batch_single_sections.get(batch_id, set())
+                if len(distinct_secs) > 1:
+                    upper_sc = sec_code_str.strip().upper()
+                    if upper_sc == "ALL":
+                        cohort_keys = [f"{batch_id}::sec::{s_tok}" for s_tok in sorted(distinct_secs)]
+                    elif "+" in upper_sc or "/" in upper_sc:
+                        parts = [
+                            normalize_base_section_code(p)
+                            for p in upper_sc.replace("/", "+").split("+")
+                            if normalize_base_section_code(p)
+                        ]
+                        cohort_keys = [f"{batch_id}::sec::{p}" for p in parts] or [batch_id]
+                    else:
+                        base_sc = normalize_base_section_code(sec_code_str)
+                        cohort_keys = [f"{batch_id}::sec::{base_sc}"]
+                    for sg in shared_raw:
+                        if sg and sg not in cohort_keys:
+                            cohort_keys.append(sg)
+                else:
+                    cohort_keys = [batch_id]
+                    for sg in shared_raw:
+                        if sg and sg not in cohort_keys:
+                            cohort_keys.append(sg)
+                for sid in (sec.get("electiveConflictStudentIds") or []):
+                    s_tok = str(sid).strip()
+                    if s_tok:
+                        sk = f"stu::{s_tok}"
+                        if sk not in cohort_keys:
+                            cohort_keys.append(sk)
 
             raw_req_room = str(
                 sec.get("requiredRoomType") or sec.get("required_room_type") or course.get("requiredRoomType") or "lecture"
@@ -1411,6 +1443,11 @@ def expand_sections_to_sessions(
                     is_locked=locked_flag,
                     pinned_slot=pinned_tuple,
                     cohort_keys=cohort_keys,
+                    elective_group_id=eg_id,
+                    elective_group_name=eg_name,
+                    elective_group_code=eg_code,
+                    enrolled_student_ids=enrolled_sids,
+                    enrolled_count=enrolled_cnt,
                 )
             )
 
@@ -1686,7 +1723,8 @@ def validate_pre_generation_inputs(
         for staff_id in sess.staff_ids:
             inst_hours[staff_id] = inst_hours.get(staff_id, 0.0) + (sess.duration_minutes / 60.0)
         for gk in sess.student_group_keys:
-            group_minutes[gk] = group_minutes.get(gk, 0) + sess.duration_minutes
+            if not str(gk).startswith("stu::"):
+                group_minutes[gk] = group_minutes.get(gk, 0) + sess.duration_minutes
 
         # Check locked pinned_slot validity, room compatibility, and mutual collisions
         if sess.is_locked and sess.pinned_slot:
@@ -1738,7 +1776,7 @@ def validate_pre_generation_inputs(
     for staff_id, req_hrs in inst_hours.items():
         inst = inst_by_id.get(staff_id)
         if inst:
-            max_cap = float(inst.get("max_weekly_hours") or inst.get("maxWeeklyHours") or 40)
+            max_cap = float(inst.get("max_weekly_hours") or inst.get("maxWeeklyHours") or 50)
             if req_hrs > max_cap:
                 msg = f"Staff member {inst.get('name', staff_id)} is assigned {req_hrs:.1f}h/week (cap: {max_cap:.0f}h/week)."
                 if enforce_weekly_hard:

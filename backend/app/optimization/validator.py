@@ -138,6 +138,7 @@ def validate_timetable_assignments(
 
     unavail_inst = normalize_unavailable_slots_map(unavailable_instructor_slots, instructors) if enforce_unavail else {}
     unavail_room = _coerce_slot_dict(unavailable_room_slots)
+    unavail_cohort = _coerce_slot_dict(c_cfg.get("unavailable_cohort_slots"))
 
     genes = _to_session_genes(session_assignments, sessions, time_config)
 
@@ -427,6 +428,18 @@ def validate_timetable_assignments(
         for grp_key in sess.student_group_keys:
             if not sess.is_lab:
                 group_day_lectures[(grp_key, gene.day)].append(sess.session_id)
+            if unavail_cohort and is_slot_blocked(unavail_cohort.get(grp_key, []), gene.day, gene.start_min, gene.end_min, occupied_slots):
+                violations.append(
+                    ConstraintViolation(
+                        violation_type="student_group_conflict",
+                        severity="hard",
+                        session_ids=[sess.session_id],
+                        message=(
+                            f"Enrolled student/cohort {grp_key} has a published class conflict on {gene.day} at "
+                            f"{format_minutes_24h(gene.start_min)}–{format_minutes_24h(gene.end_min)}."
+                        ),
+                    )
+                )
             for ex_s, ex_e, other_sid in group_intervals[(grp_key, gene.day)]:
                 if other_sid != sess.session_id and gene.start_min < ex_e and ex_s < gene.end_min:
                     violations.append(
@@ -452,7 +465,7 @@ def validate_timetable_assignments(
     if enforce_weekly_hrs:
         for staff_id, total_m in staff_weekly_mins.items():
             inst = inst_by_id.get(staff_id) or {}
-            cap_h = float(inst.get("max_weekly_hours") or inst.get("maxWeeklyHours") or 18)
+            cap_h = float(inst.get("max_weekly_hours") or inst.get("maxWeeklyHours") or 50)
             actual_h = total_m / 60.0
             if actual_h > cap_h + 1e-6:
                 violations.append(

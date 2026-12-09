@@ -1917,9 +1917,12 @@ def collect_cross_scope_published_locks(
     scoped_batch_ids: Set[str],
     scoped_session_ids: Set[str],
     exclude_version_id: Optional[str] = None,
+    elective_members_by_group: Optional[Dict[str, List[str]]] = None,
+    elective_students_by_batch: Optional[Dict[str, Set[str]]] = None,
+    elective_group_by_session: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """
-    Collect occupied instructor/lab-engineer/room slots and workload counts from sibling
+    Collect occupied instructor/lab-engineer/room/student slots and workload counts from sibling
     PUBLISHED timetable versions in overlapping terms whose entries belong outside the
     active generation scope.
     """
@@ -1927,6 +1930,7 @@ def collect_cross_scope_published_locks(
         return {
             "unavailable_instructor_slots": {},
             "unavailable_room_slots": {},
+            "unavailable_cohort_slots": {},
             "instructor_weekly_hours": {},
             "locked_version_ids": [],
             "locked_entry_count": 0,
@@ -1957,6 +1961,7 @@ def collect_cross_scope_published_locks(
         return {
             "unavailable_instructor_slots": {},
             "unavailable_room_slots": {},
+            "unavailable_cohort_slots": {},
             "instructor_weekly_hours": {},
             "locked_version_ids": [],
             "locked_entry_count": 0,
@@ -1972,8 +1977,12 @@ def collect_cross_scope_published_locks(
 
     unavail_inst: Dict[str, List[str]] = defaultdict(list)
     unavail_room: Dict[str, List[str]] = defaultdict(list)
+    unavail_cohort: Dict[str, List[str]] = defaultdict(list)
     inst_weekly_mins: Dict[str, int] = defaultdict(int)
     locked_entry_count = 0
+    eg_members = elective_members_by_group or {}
+    eg_stu_by_batch = elective_students_by_batch or {}
+    eg_by_sess = elective_group_by_session or {}
 
     sibling_ver_set = set(sibling_ver_ids)
     for e in pub_entries:
@@ -1981,6 +1990,7 @@ def collect_cross_scope_published_locks(
             continue
         e_batch = str(e.get("batch_id") or "").strip()
         e_sess = strip_synthetic_session_suffix(e.get("course_session_id"))
+        e_eg_id = str(e.get("elective_group_id") or eg_by_sess.get(e_sess) or "").strip()
         # Entries inside the active scope are being re-optimized in this run unless pinned
         if (e_batch and e_batch in scoped_batch_ids) or (e_sess and e_sess in scoped_session_ids):
             continue
@@ -2033,10 +2043,24 @@ def collect_cross_scope_published_locks(
                 if tok not in unavail_room[room_id]:
                     unavail_room[room_id].append(tok)
 
+        if e_eg_id and e_eg_id in eg_members:
+            for sid in eg_members[e_eg_id]:
+                c_key = f"stu::{sid}"
+                for tok in slot_tokens:
+                    if tok not in unavail_cohort[c_key]:
+                        unavail_cohort[c_key].append(tok)
+        elif e_batch and e_batch in eg_stu_by_batch:
+            for sid in eg_stu_by_batch[e_batch]:
+                c_key = f"stu::{sid}"
+                for tok in slot_tokens:
+                    if tok not in unavail_cohort[c_key]:
+                        unavail_cohort[c_key].append(tok)
+
     inst_weekly_hours = {iid: round(mins / 60.0, 2) for iid, mins in inst_weekly_mins.items()}
     return {
         "unavailable_instructor_slots": dict(unavail_inst),
         "unavailable_room_slots": dict(unavail_room),
+        "unavailable_cohort_slots": dict(unavail_cohort),
         "instructor_weekly_hours": inst_weekly_hours,
         "locked_version_ids": sibling_ver_ids,
         "locked_entry_count": locked_entry_count,
@@ -2094,6 +2118,14 @@ def load_university_optimization_inputs(
                     "inst_prefs": lambda: client.select("instructor_preferences", filters={"institution_id": f"eq.{university_id}"}),
                     "inst_avails": lambda: client.select("instructor_availability", filters={"institution_id": f"eq.{university_id}"}),
                     "constraints": lambda: client.select("scheduling_constraints", filters={"institution_id": f"eq.{university_id}"}),
+                    "elective_groups": lambda: safe_select_optional(client, "elective_groups", filters={"institution_id": f"eq.{university_id}"}),
+                    "elective_group_members": lambda: safe_select_optional(client, "elective_group_members", filters={"institution_id": f"eq.{university_id}"}),
+                    "student_users": lambda: safe_select_optional(
+                        client,
+                        "users",
+                        filters={"institution_id": f"eq.{university_id}", "role": "in.(student,br)"},
+                        select="id,batch_id,role,is_active",
+                    ),
                 }
             )
             inst_row = fetched["inst_row"] or {}
@@ -2112,11 +2144,15 @@ def load_university_optimization_inputs(
             db_inst_prefs = fetched["inst_prefs"]
             db_inst_avails = fetched["inst_avails"]
             db_constraints = fetched["constraints"]
+            db_elective_groups = fetched["elective_groups"]
+            db_elective_members = fetched["elective_group_members"]
+            db_student_users = fetched["student_users"]
         else:
             inst_row = {}
             db_courses = db_sessions = db_classrooms = db_labs = db_equip = []
             db_batches = db_instructors = db_departments = db_programs = db_semesters = []
             db_enrollments = raw_student_prefs = db_inst_prefs = db_inst_avails = db_constraints = []
+            db_elective_groups = db_elective_members = db_student_users = []
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -2530,15 +2566,82 @@ def load_university_optimization_inputs(
     }
     time_config = TimeSlotConfig.from_dict(merged_ts)
 
+    # Index active elective groups & student memberships for scheduling & student-level conflict isolation
+    student_home_batch: Dict[str, str] = {}
+    for su in db_student_users:
+        if su.get("is_active") is False:
+            continue
+        uid = str(su.get("id") or "").strip()
+        bid = str(su.get("batch_id") or "").strip()
+        if uid and bid:
+            student_home_batch[uid] = bid
+
+    course_dept_map: Dict[str, str] = {
+        str(c["id"]): str(c.get("department_id") or "").strip()
+        for c in db_courses
+        if c.get("id")
+    }
+    elective_groups_by_id: Dict[str, Dict[str, Any]] = {}
+    for eg in db_elective_groups:
+        eg_id = str(eg.get("id") or "").strip()
+        if not eg_id or not bool(eg.get("is_active", True)):
+            continue
+        eg_term = str(eg.get("term_id") or "").strip()
+        if scoped_term_set and eg_term and eg_term not in scoped_term_set:
+            continue
+        elective_groups_by_id[eg_id] = eg
+
+    members_by_group: Dict[str, List[str]] = defaultdict(list)
+    home_batches_by_group: Dict[str, Set[str]] = defaultdict(set)
+    elective_students_by_batch: Dict[str, Set[str]] = defaultdict(set)
+    for m in db_elective_members:
+        eg_id = str(m.get("elective_group_id") or "").strip()
+        sid = str(m.get("student_id") or "").strip()
+        if not eg_id or not sid or eg_id not in elective_groups_by_id:
+            continue
+        if sid not in members_by_group[eg_id]:
+            members_by_group[eg_id].append(sid)
+        hb = str(m.get("home_batch_id") or student_home_batch.get(sid) or "").strip()
+        if hb:
+            home_batches_by_group[eg_id].add(hb)
+            elective_students_by_batch[hb].add(sid)
+
+    elective_group_by_session: Dict[str, str] = {}
+    for s in db_sessions:
+        sid = str(s.get("id") or "").strip()
+        eg_id = str(s.get("elective_group_id") or "").strip()
+        if sid and eg_id:
+            elective_group_by_session[sid] = eg_id
+
     # Filter batches & sessions to canonical scope + active term(s)
     scoped_batches = [b for b in db_batches if str(b.get("id") or "") in scoped_batch_ids] if db_batches else []
     batch_by_id = {b["id"]: b for b in scoped_batches}
     default_batch_id = scoped_batches[0]["id"] if scoped_batches else ""
+    scoped_dept_id = scope.get("departmentId")
+
+    def _elective_group_in_scope(eg: Dict[str, Any]) -> bool:
+        eg_id = str(eg.get("id") or "").strip()
+        if eg_id not in elective_groups_by_id:
+            return False
+        if not scoped_batch_ids:
+            return len(db_batches) == 0
+        if scope.get("mode") == "whole_university":
+            return True
+        eg_dept = str(eg.get("department_id") or course_dept_map.get(str(eg.get("course_id") or ""), "")).strip()
+        if scope.get("mode") == "department_wise" and scoped_dept_id and eg_dept == scoped_dept_id:
+            return True
+        if any(hb in scoped_batch_ids for hb in home_batches_by_group.get(eg_id, set())):
+            return True
+        return False
 
     def _session_in_scope(s: Dict[str, Any]) -> bool:
         s_term = str(s.get("term_id") or "").strip()
         if scoped_term_set and s_term and s_term not in scoped_term_set:
             return False
+        s_eg_id = str(s.get("elective_group_id") or "").strip()
+        if s_eg_id:
+            eg_obj = elective_groups_by_id.get(s_eg_id)
+            return bool(eg_obj and _elective_group_in_scope(eg_obj))
         if not scoped_batch_ids:
             return len(db_batches) == 0
         s_bid = str(s.get("batch_id") or "").strip()
@@ -2561,7 +2664,11 @@ def load_university_optimization_inputs(
         scoped_batch_ids=scoped_batch_ids,
         scoped_session_ids=scoped_session_ids,
         exclude_version_id=exclude_version_id,
+        elective_members_by_group=members_by_group,
+        elective_students_by_batch=elective_students_by_batch,
+        elective_group_by_session=elective_group_by_session,
     )
+    constraints_config["unavailable_cohort_slots"] = dict(cross_locks.get("unavailable_cohort_slots") or {})
     for iid, toks in (cross_locks.get("unavailable_instructor_slots") or {}).items():
         for tok in toks:
             if tok not in unavail_inst[iid]:
@@ -2577,6 +2684,11 @@ def load_university_optimization_inputs(
         if s.get("course_id"):
             sessions_by_course[s["course_id"]].append(s)
 
+    in_scope_eg_by_course: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for eg in elective_groups_by_id.values():
+        if _elective_group_in_scope(eg):
+            in_scope_eg_by_course[str(eg.get("course_id") or "")].append(eg)
+
     force_reschedule_all = bool(body.get("forceRescheduleAll", False))
     lab_dur_cfg = int(ts_override.get("labDurationMinutes") or inst_row.get("lab_duration_minutes") or 180)
     period_len_cfg = int(ts_override.get("periodLengthMinutes") or inst_row.get("period_length_minutes") or 50)
@@ -2584,11 +2696,11 @@ def load_university_optimization_inputs(
     normalized_courses: List[Dict[str, Any]] = []
     default_sections: List[Dict[str, Any]] = []
     referenced_instructor_ids: Set[str] = set()
-    scoped_dept_id = scope.get("departmentId")
 
     for c in db_courses:
         c_sessions = sessions_by_course.get(c["id"], [])
-        # Keep courses that have in-scope sessions OR match scoped batches
+        c_egs = in_scope_eg_by_course.get(c["id"], [])
+        # Keep courses that have in-scope sessions/elective groups OR match scoped batches
         target_batches = resolve_matching_batches_for_course(
             c,
             scoped_batches,
@@ -2597,7 +2709,7 @@ def load_university_optimization_inputs(
             enrolled_batch_ids=enrolled_batches_by_course.get(c["id"]),
         )
         c_dept = str(c.get("department_id") or "").strip()
-        in_scope_course = bool(c_sessions) or bool(target_batches) or (
+        in_scope_course = bool(c_sessions) or bool(c_egs) or bool(target_batches) or (
             scope["mode"] == "whole_university" and (not scoped_dept_id or c_dept == scoped_dept_id)
         )
         if not in_scope_course:
@@ -2690,13 +2802,30 @@ def load_university_optimization_inputs(
                     raw_dur = period_len_cfg
 
             comp_key = "extended_lecture" if s_is_ext else ("lab" if s_is_lab else "lecture")
-            s_batch_id = str(s.get("batch_id") or default_batch_id)
-            s_sec_code = str(s.get("section_code") or "A")
+            s_eg_id = str(s.get("elective_group_id") or "").strip() or None
+            eg_obj = elective_groups_by_id.get(s_eg_id) if s_eg_id else None
+            s_batch_id = f"eg::{s_eg_id}" if s_eg_id else str(s.get("batch_id") or default_batch_id)
+            s_sec_code = str((eg_obj or {}).get("group_code") or s.get("section_code") or "A")
             base_sec = normalize_base_section_code(s_sec_code)
             covered_pairs.add((s_batch_id, base_sec, comp_key))
 
-            eff_inst_id = s.get("instructor_id") or ("" if s_is_lab else assigned_inst_id) or ""
-            eff_eng_id = "" if s_is_ext else (s.get("lab_engineer_id") or assigned_lab_eng_id or "")
+            if eg_obj:
+                eff_inst_id = s.get("instructor_id") or eg_obj.get("instructor_id") or ("" if s_is_lab else assigned_inst_id) or ""
+                eff_eng_id = "" if s_is_ext else (s.get("lab_engineer_id") or eg_obj.get("lab_engineer_id") or assigned_lab_eng_id or "")
+                eff_lab_id = None if s_is_ext else (s.get("assigned_lab_id") or eg_obj.get("assigned_lab_id") or None)
+                enrolled_ids = list(members_by_group.get(s_eg_id, []))
+                enrolled_cnt = len(enrolled_ids)
+                exp_students = max(1, enrolled_cnt) if enrolled_cnt > 0 else max(1, int(s.get("expected_students") or 1))
+                home_batches = sorted(home_batches_by_group.get(s_eg_id, set()) | {str(x) for x in (s.get("shared_group_ids") or []) if x})
+            else:
+                eff_inst_id = s.get("instructor_id") or ("" if s_is_lab else assigned_inst_id) or ""
+                eff_eng_id = "" if s_is_ext else (s.get("lab_engineer_id") or assigned_lab_eng_id or "")
+                eff_lab_id = None if s_is_ext else (s.get("assigned_lab_id") or None)
+                enrolled_ids = []
+                enrolled_cnt = 0
+                exp_students = int(s.get("expected_students") or 60)
+                home_batches = s.get("shared_group_ids") if isinstance(s.get("shared_group_ids"), list) else []
+
             if eff_inst_id:
                 referenced_instructor_ids.add(str(eff_inst_id))
             if eff_eng_id:
@@ -2715,43 +2844,163 @@ def load_university_optimization_inputs(
                 if isinstance(slot_json, dict) and slot_json.get("day") and slot_json.get("roomId"):
                     pinned_slot = slot_json
 
-            existing_batch_secs.setdefault(
-                (s_batch_id, base_sec),
-                {
-                    "sectionCode": base_sec,
-                    "enrollment": int(s.get("expected_students") or 60),
-                    "termId": s.get("term_id") or "",
-                    "programId": s.get("program_id") or "",
-                    "instructorId": eff_inst_id,
-                    "labEngineerId": eff_eng_id,
-                    "assignedLabId": None if s_is_ext else (s.get("assigned_lab_id") or None),
-                },
-            )
-            default_sections.append(
-                {
-                    "id": s["id"],
-                    "courseId": c["id"],
-                    "courseCode": c["code"],
-                    "termId": s.get("term_id") or "",
-                    "programId": s.get("program_id") or "",
-                    "instructorId": eff_inst_id,
-                    "labEngineerId": eff_eng_id,
-                    "assignedLabId": None if s_is_ext else (s.get("assigned_lab_id") or None),
-                    "assignmentStatus": s.get("assignment_status") or "unassigned",
-                    "studentGroupId": s_batch_id,
-                    "sharedGroupIds": s.get("shared_group_ids") if isinstance(s.get("shared_group_ids"), list) else [],
-                    "sectionCode": s_sec_code,
-                    "sessionType": raw_s_type,
-                    "componentType": raw_comp_type or comp_key,
-                    "requiredRoomType": req_room_type or ("lab" if s_is_lab else "lecture"),
-                    "sessionsPerWeek": raw_spw,
-                    "durationMinutes": raw_dur,
-                    "isAtomicSession": bool(s.get("is_atomic_session", False if s_is_ext else s_is_lab)),
-                    "enrollment": int(s.get("expected_students") or 60),
-                    "isLocked": is_locked_row,
-                    "pinnedSlot": pinned_slot,
-                }
-            )
+            if not s_eg_id:
+                existing_batch_secs.setdefault(
+                    (s_batch_id, base_sec),
+                    {
+                        "sectionCode": base_sec,
+                        "enrollment": exp_students,
+                        "termId": s.get("term_id") or "",
+                        "programId": s.get("program_id") or "",
+                        "instructorId": eff_inst_id,
+                        "labEngineerId": eff_eng_id,
+                        "assignedLabId": eff_lab_id,
+                    },
+                )
+            sec_payload: Dict[str, Any] = {
+                "id": s["id"],
+                "courseId": c["id"],
+                "courseCode": c["code"],
+                "termId": s.get("term_id") or (eg_obj or {}).get("term_id") or "",
+                "programId": s.get("program_id") or "",
+                "departmentId": (eg_obj or {}).get("department_id") or c_dept or "",
+                "instructorId": eff_inst_id,
+                "labEngineerId": eff_eng_id,
+                "assignedLabId": eff_lab_id,
+                "assignmentStatus": s.get("assignment_status") or "unassigned",
+                "studentGroupId": s_batch_id,
+                "sharedGroupIds": home_batches,
+                "sectionCode": s_sec_code,
+                "sessionType": raw_s_type,
+                "componentType": raw_comp_type or comp_key,
+                "requiredRoomType": req_room_type or ("lab" if s_is_lab else "lecture"),
+                "sessionsPerWeek": raw_spw,
+                "durationMinutes": raw_dur,
+                "isAtomicSession": bool(s.get("is_atomic_session", False if s_is_ext else s_is_lab)),
+                "enrollment": exp_students,
+                "expectedStudents": exp_students,
+                "isLocked": is_locked_row,
+                "pinnedSlot": pinned_slot,
+            }
+            if s_eg_id:
+                sec_payload["electiveGroupId"] = s_eg_id
+                sec_payload["electiveGroupName"] = (eg_obj or {}).get("name") or s_sec_code
+                sec_payload["electiveGroupCode"] = (eg_obj or {}).get("group_code") or s_sec_code
+                sec_payload["enrolledStudentIds"] = enrolled_ids
+                sec_payload["enrolledCount"] = enrolled_cnt
+                sec_payload["batchCode"] = (eg_obj or {}).get("group_code") or (eg_obj or {}).get("name") or s_sec_code
+            else:
+                sec_payload["electiveConflictStudentIds"] = sorted(elective_students_by_batch.get(s_batch_id, set()))
+            default_sections.append(sec_payload)
+
+        # Synthesize missing sections for active in-scope elective groups if course_sessions haven't been synced yet
+        covered_eg_comps = {
+            (str(s.get("elective_group_id") or ""), "extended_lecture" if "extended" in str(s.get("session_type") or "").lower() or str(s.get("component_type") or "").lower() == "extended_lecture" else ("lab" if str(s.get("session_type") or "").lower() == "lab" or str(s.get("component_type") or "").lower() == "lab" else "lecture"))
+            for s in c_sessions
+            if s.get("elective_group_id")
+        }
+        for eg in c_egs:
+            eg_id = str(eg["id"])
+            eg_code = str(eg.get("group_code") or eg.get("name") or "G1")
+            eg_name = str(eg.get("name") or eg_code)
+            enrolled_ids = list(members_by_group.get(eg_id, []))
+            enrolled_cnt = len(enrolled_ids)
+            exp_stu = max(1, enrolled_cnt)
+            home_batches = sorted(home_batches_by_group.get(eg_id, set()))
+            eg_inst = str(eg.get("instructor_id") or assigned_inst_id or "")
+            eg_eng = "" if is_ext_course else str(eg.get("lab_engineer_id") or assigned_lab_eng_id or "")
+            eg_lab = None if is_ext_course else (eg.get("assigned_lab_id") or None)
+            if eg_inst:
+                referenced_instructor_ids.add(eg_inst)
+            if eg_eng:
+                referenced_instructor_ids.add(eg_eng)
+            if is_ext_course and (eg_id, "extended_lecture") not in covered_eg_comps:
+                default_sections.append(
+                    {
+                        "id": f"sec-{c['id']}-{eg_id}-ext",
+                        "courseId": c["id"],
+                        "courseCode": c["code"],
+                        "termId": eg.get("term_id") or "",
+                        "programId": c.get("program_id") or "",
+                        "departmentId": eg.get("department_id") or c_dept or "",
+                        "instructorId": eg_inst,
+                        "studentGroupId": f"eg::{eg_id}",
+                        "sharedGroupIds": home_batches,
+                        "sectionCode": eg_code,
+                        "batchCode": eg_code,
+                        "sessionType": "Extended Lecture",
+                        "componentType": "extended_lecture",
+                        "requiredRoomType": "lecture",
+                        "sessionsPerWeek": max(1, lec_cr),
+                        "durationMinutes": 180,
+                        "isAtomicSession": False,
+                        "enrollment": exp_stu,
+                        "expectedStudents": exp_stu,
+                        "electiveGroupId": eg_id,
+                        "electiveGroupName": eg_name,
+                        "electiveGroupCode": eg_code,
+                        "enrolledStudentIds": enrolled_ids,
+                        "enrolledCount": enrolled_cnt,
+                    }
+                )
+            elif (not is_ext_course) and (lec_cr > 0 or lab_cr == 0) and (eg_id, "lecture") not in covered_eg_comps:
+                default_sections.append(
+                    {
+                        "id": f"sec-{c['id']}-{eg_id}-lec",
+                        "courseId": c["id"],
+                        "courseCode": c["code"],
+                        "termId": eg.get("term_id") or "",
+                        "programId": c.get("program_id") or "",
+                        "departmentId": eg.get("department_id") or c_dept or "",
+                        "instructorId": eg_inst,
+                        "studentGroupId": f"eg::{eg_id}",
+                        "sharedGroupIds": home_batches,
+                        "sectionCode": eg_code,
+                        "batchCode": eg_code,
+                        "sessionType": "Theory",
+                        "componentType": "lecture",
+                        "requiredRoomType": "lecture",
+                        "sessionsPerWeek": max(1, lec_cr),
+                        "durationMinutes": period_len_cfg,
+                        "enrollment": exp_stu,
+                        "expectedStudents": exp_stu,
+                        "electiveGroupId": eg_id,
+                        "electiveGroupName": eg_name,
+                        "electiveGroupCode": eg_code,
+                        "enrolledStudentIds": enrolled_ids,
+                        "enrolledCount": enrolled_cnt,
+                    }
+                )
+            if (not is_ext_course) and lab_cr > 0 and (eg_id, "lab") not in covered_eg_comps:
+                default_sections.append(
+                    {
+                        "id": f"sec-{c['id']}-{eg_id}-lab",
+                        "courseId": c["id"],
+                        "courseCode": c["code"],
+                        "termId": eg.get("term_id") or "",
+                        "programId": c.get("program_id") or "",
+                        "departmentId": eg.get("department_id") or c_dept or "",
+                        "instructorId": eg_inst,
+                        "labEngineerId": eg_eng,
+                        "assignedLabId": eg_lab,
+                        "studentGroupId": f"eg::{eg_id}",
+                        "sharedGroupIds": home_batches,
+                        "sectionCode": eg_code,
+                        "batchCode": eg_code,
+                        "sessionType": "Lab",
+                        "componentType": "lab",
+                        "requiredRoomType": "lab",
+                        "sessionsPerWeek": lab_cr,
+                        "durationMinutes": lab_dur_cfg,
+                        "enrollment": exp_stu,
+                        "expectedStudents": exp_stu,
+                        "electiveGroupId": eg_id,
+                        "electiveGroupName": eg_name,
+                        "electiveGroupCode": eg_code,
+                        "enrolledStudentIds": enrolled_ids,
+                        "enrolledCount": enrolled_cnt,
+                    }
+                )
 
         is_elective = bool(c.get("is_elective", not c.get("is_compulsory", True)))
         if not is_elective:
@@ -2886,8 +3135,15 @@ def load_university_optimization_inputs(
                                 "sessionsPerWeek": lab_cr,
                                 "durationMinutes": lab_dur_cfg,
                                 "enrollment": b_size,
+                                "electiveConflictStudentIds": sorted(elective_students_by_batch.get(b_id, set())),
                             }
                         )
+
+        # Ensure all non-elective synthesized sections also carry electiveConflictStudentIds
+        for ds in default_sections:
+            if ds.get("courseId") == c["id"] and not ds.get("electiveGroupId") and "electiveConflictStudentIds" not in ds:
+                ds_bid = str(ds.get("studentGroupId") or "")
+                ds["electiveConflictStudentIds"] = sorted(elective_students_by_batch.get(ds_bid, set()))
 
     inst_prefs_by_iid = {
         str(p.get("instructor_id") or p.get("instructorId")): p
@@ -2911,7 +3167,7 @@ def load_university_optimization_inputs(
         prior_hours = (cross_locks.get("instructor_weekly_hours") or {}).get(iid, 0.0)
         eff_max_weekly = max(
             0.0,
-            float(inst.get("max_weekly_hours") or 30) - float(prior_hours),
+            float(inst.get("max_weekly_hours") or 50) - float(prior_hours),
         )
         ipref = inst_prefs_by_iid.get(iid) or {}
         max_consec = ipref.get("max_consecutive_hours") or ipref.get("avoid_back_to_back_more_than") or inst.get("max_consecutive_hours")

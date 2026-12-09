@@ -22,6 +22,7 @@ from app.deps import (
     is_department_admin,
     load_university_optimization_inputs,
     normalize_generation_scope,
+    normalize_system_role,
     parse_json_body,
     raise_supabase_http_error,
     require_auth_user,
@@ -333,6 +334,108 @@ def _entry_interval(e: Dict[str, Any]) -> Optional[Tuple[str, int, int]]:
     return day, s_min, e_min
 
 
+def _load_elective_overlap_context(client: Any, uni_id: str) -> Dict[str, Any]:
+    fetched = run_parallel(
+        {
+            "elective_groups": lambda: safe_select_optional(client, "elective_groups", filters={"institution_id": f"eq.{uni_id}"}),
+            "elective_members": lambda: safe_select_optional(client, "elective_group_members", filters={"institution_id": f"eq.{uni_id}"}),
+            "sessions": lambda: safe_select_optional(client, "course_sessions", filters={"institution_id": f"eq.{uni_id}"}, select="id,elective_group_id"),
+            "batches": lambda: safe_select_optional(client, "batches", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name"),
+            "student_users": lambda: safe_select_optional(client, "users", filters={"institution_id": f"eq.{uni_id}", "role": "in.(student,br)"}, select="id,batch_id,is_active"),
+        }
+    )
+    eg_by_id = {str(g["id"]): g for g in fetched["elective_groups"] if g.get("id")}
+    session_eg_by_id = {
+        str(s["id"]): str(s.get("elective_group_id") or "").strip()
+        for s in fetched["sessions"]
+        if s.get("id") and s.get("elective_group_id")
+    }
+    batch_by_id = {str(b["id"]): b for b in fetched["batches"] if b.get("id")}
+    student_home_batch: Dict[str, str] = {}
+    for su in fetched["student_users"]:
+        if su.get("is_active") is False:
+            continue
+        uid = str(su.get("id") or "").strip()
+        hb = str(su.get("batch_id") or "").strip()
+        if uid and hb:
+            student_home_batch[uid] = hb
+
+    eg_members: Dict[str, set[str]] = defaultdict(set)
+    batch_elective_students: Dict[str, set[str]] = defaultdict(set)
+    eg_source_counts: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for m in fetched["elective_members"]:
+        gid = str(m.get("elective_group_id") or "").strip()
+        sid = str(m.get("student_id") or "").strip()
+        hb = str(m.get("home_batch_id") or student_home_batch.get(sid) or "").strip()
+        if not gid or not sid:
+            continue
+        eg_members[gid].add(sid)
+        if hb:
+            batch_elective_students[hb].add(sid)
+        hb_lbl = str((batch_by_id.get(hb) or {}).get("code") or "Other")
+        eg_source_counts[gid][hb_lbl] += 1
+
+    eg_source_summary = {
+        gid: ", ".join(f"{lbl} ({cnt})" for lbl, cnt in sorted(counts.items(), key=lambda x: (-x[1], x[0])))
+        for gid, counts in eg_source_counts.items()
+    }
+    return {
+        "eg_by_id": eg_by_id,
+        "session_eg_by_id": session_eg_by_id,
+        "eg_members": eg_members,
+        "batch_elective_students": batch_elective_students,
+        "eg_source_summary": eg_source_summary,
+    }
+
+
+def _resolve_entry_eg_id(entry: Dict[str, Any], ov_ctx: Dict[str, Any]) -> str:
+    raw = str(entry.get("elective_group_id") or entry.get("electiveGroupId") or "").strip()
+    if raw:
+        return raw
+    cs_id = strip_synthetic_session_suffix(str(entry.get("course_session_id") or entry.get("sectionId") or "").strip())
+    if cs_id and cs_id in ov_ctx["session_eg_by_id"]:
+        return ov_ctx["session_eg_by_id"][cs_id]
+    b_id = str(entry.get("batch_id") or entry.get("batchId") or "").strip()
+    if b_id.startswith("eg::"):
+        return b_id[4:].strip()
+    return ""
+
+
+def _resolve_entry_student_ids(entry: Dict[str, Any], ov_ctx: Dict[str, Any]) -> set[str]:
+    eg_id = _resolve_entry_eg_id(entry, ov_ctx)
+    if eg_id:
+        return set(ov_ctx["eg_members"].get(eg_id, set()))
+    b_id = str(entry.get("batch_id") or entry.get("batchId") or "").strip()
+    if b_id:
+        return set(ov_ctx["batch_elective_students"].get(b_id, set()))
+    return set()
+
+
+def _enrich_and_filter_entry(
+    entry: Dict[str, Any],
+    ov_ctx: Dict[str, Any],
+    *,
+    is_student_viewer: bool,
+    viewer_uid: str,
+) -> Optional[Dict[str, Any]]:
+    eg_id = _resolve_entry_eg_id(entry, ov_ctx)
+    if not eg_id:
+        return entry
+    members = ov_ctx["eg_members"].get(eg_id, set())
+    if is_student_viewer and (not viewer_uid or viewer_uid not in members):
+        return None
+    eg_meta = ov_ctx["eg_by_id"].get(eg_id, {})
+    return {
+        **entry,
+        "elective_group_id": eg_id,
+        "electiveGroupId": eg_id,
+        "electiveGroupName": str(entry.get("elective_group_name") or entry.get("electiveGroupName") or eg_meta.get("name") or ""),
+        "electiveGroupCode": str(entry.get("electiveGroupCode") or eg_meta.get("group_code") or entry.get("section_code") or entry.get("sectionCode") or ""),
+        "enrolledCount": len(members),
+        "sourceSectionsSummary": ov_ctx["eg_source_summary"].get(eg_id, ""),
+    }
+
+
 def find_cross_scope_published_conflicts(
     client: Any,
     uni_id: str,
@@ -379,6 +482,7 @@ def find_cross_scope_published_conflicts(
     if not sibling_versions or not candidate_entries:
         return []
 
+    ov_ctx = _load_elective_overlap_context(client, uni_id)
     sib_entries = client.select(
         "timetable_entries",
         filters={"timetable_version_id": f"in.({','.join(sibling_versions.keys())})"},
@@ -403,6 +507,7 @@ def find_cross_scope_published_conflicts(
         c_room = str(ce.get("classroom_id") or ce.get("laboratory_id") or ce.get("room_id") or "").strip()
         c_staff = {x for x in (c_inst, c_eng) if x}
         c_code = str(ce.get("course_code") or ce.get("course_session_id") or "")
+        c_stu = _resolve_entry_student_ids(ce, ov_ctx)
 
         for ss, se_end, se in sib_by_day.get(day, []):
             if not (cs < se_end and ss < ce_end):
@@ -441,6 +546,22 @@ def find_cross_scope_published_conflicts(
                         ),
                     }
                 )
+            if c_stu:
+                s_stu = _resolve_entry_student_ids(se, ov_ctx)
+                shared_stu = sorted(c_stu & s_stu)
+                if shared_stu:
+                    conflicts.append(
+                        {
+                            "type": "cross_scope_student_elective_conflict",
+                            "resourceId": shared_stu[0],
+                            "day": day,
+                            "startTime": ce.get("start_time"),
+                            "message": (
+                                f"{len(shared_stu)} enrolled elective student(s) in {c_code} clash on {day} ({ce.get('start_time')}) "
+                                f"with {s_code} in published timetable '{sv_name}'."
+                            ),
+                        }
+                    )
     return conflicts
 
 
@@ -510,27 +631,57 @@ def list_timetable_versions(request: Request) -> Dict[str, Any]:
                     filters={"timetable_version_id": v_ids},
                     select="timetable_version_id,assignments_snapshot,parameters",
                 ),
+                "ov_ctx": lambda: _load_elective_overlap_context(client, uni_id),
             }
         )
         entries_rows = fetched["entries"]
         opt_runs = fetched["opt_runs"]
+        ov_ctx = fetched["ov_ctx"]
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
+    role = normalize_system_role(auth_user.get("role"))
+    viewer_uid = str(auth_user.get("userId") or "").strip()
+    is_student_viewer = role in ("student", "br")
+
     entries_by_ver: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for e in entries_rows:
-        entries_by_ver[e["timetable_version_id"]].append(e)
+        enriched_e = _enrich_and_filter_entry(e, ov_ctx, is_student_viewer=is_student_viewer, viewer_uid=viewer_uid)
+        if enriched_e is not None:
+            entries_by_ver[e["timetable_version_id"]].append(enriched_e)
 
     snapshot_by_ver: Dict[str, Any] = {}
     scope_by_ver: Dict[str, Dict[str, Any]] = {}
     for run in opt_runs:
         vid = run.get("timetable_version_id")
-        if vid and run.get("assignments_snapshot"):
-            snapshot_by_ver[vid] = run["assignments_snapshot"]
+        snap = run.get("assignments_snapshot")
+        if vid and snap:
+            if isinstance(snap, list):
+                filtered_snap = [
+                    item
+                    for item in (
+                        _enrich_and_filter_entry(x, ov_ctx, is_student_viewer=is_student_viewer, viewer_uid=viewer_uid)
+                        if isinstance(x, dict)
+                        else x
+                        for x in snap
+                    )
+                    if item is not None
+                ]
+                snapshot_by_ver[vid] = filtered_snap
+            elif isinstance(snap, dict) and is_student_viewer:
+                filtered_dict: Dict[str, Any] = {}
+                for k, val in snap.items():
+                    if isinstance(val, dict):
+                        eg_id = _resolve_entry_eg_id({"course_session_id": k, **val}, ov_ctx)
+                        if eg_id and (not viewer_uid or viewer_uid not in ov_ctx["eg_members"].get(eg_id, set())):
+                            continue
+                    filtered_dict[k] = val
+                snapshot_by_ver[vid] = filtered_dict
+            else:
+                snapshot_by_ver[vid] = snap
         if vid and isinstance(run.get("parameters"), dict) and isinstance(run["parameters"].get("scope"), dict):
             scope_by_ver[vid] = run["parameters"]["scope"]
 
-    role = str(auth_user.get("role") or "").lower()
     auth_depts = set(get_authorized_department_ids(auth_user)) if is_department_admin(auth_user) else set()
 
     enriched = []
@@ -966,6 +1117,7 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
                             moved_sim_indices.append(tidx)
 
         # Pre-validate moved entries against intra-version conflicts & cross-scope published locks BEFORE mutating DB
+        ov_ctx = _load_elective_overlap_context(client, target_uni_id) if moved_sim_indices else None
         patch_conflicts: List[Dict[str, Any]] = []
         moved_entries_for_cross: List[Dict[str, Any]] = []
         for tidx in moved_sim_indices:
@@ -980,6 +1132,8 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
             c_batch = str(cand.get("batch_id") or "").strip()
             c_sec = str(cand.get("section_code") or "").strip()
             c_id = str(cand.get("id") or f"idx-{tidx}")
+            c_eg = _resolve_entry_eg_id(cand, ov_ctx) if ov_ctx else ""
+            c_stu = _resolve_entry_student_ids(cand, ov_ctx) if ov_ctx else set()
 
             for oidx, other in enumerate(simulated_entries):
                 if oidx == tidx:
@@ -994,6 +1148,7 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
                 o_staff = {x for x in (str(other.get("instructor_id") or "").strip(), str(other.get("lab_engineer_id") or "").strip()) if x}
                 o_batch = str(other.get("batch_id") or "").strip()
                 o_sec = str(other.get("section_code") or "").strip()
+                o_eg = _resolve_entry_eg_id(other, ov_ctx) if ov_ctx else ""
 
                 if c_room and c_room == o_room:
                     patch_conflicts.append({
@@ -1014,6 +1169,24 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
                         "entryId": c_id,
                         "message": f"Cohort section {c_batch} ({c_sec or 'All'}) has an overlapping class on {c_day} at {cand.get('start_time')}.",
                     })
+                elif c_eg and c_eg == o_eg:
+                    patch_conflicts.append({
+                        "type": "student_group_conflict",
+                        "entryId": c_id,
+                        "message": f"Elective group {cand.get('course_code')} ({c_sec or c_eg}) already has a class at {c_day} {cand.get('start_time')}.",
+                    })
+                elif c_stu and ov_ctx:
+                    o_stu = _resolve_entry_student_ids(other, ov_ctx)
+                    shared_stu = sorted(c_stu & o_stu)
+                    if shared_stu:
+                        patch_conflicts.append({
+                            "type": "student_elective_conflict",
+                            "entryId": c_id,
+                            "message": (
+                                f"{len(shared_stu)} enrolled elective student(s) in {cand.get('course_code')} "
+                                f"clash with {other.get('course_code')} on {c_day} at {cand.get('start_time')}."
+                            ),
+                        })
 
         if moved_entries_for_cross:
             target_scope, _ = load_version_generation_scope(client, target_uni_id, existing)

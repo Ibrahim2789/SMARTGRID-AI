@@ -43,6 +43,13 @@ export interface ClassItem {
   cohort: string;
   studentGroupId?: string;
   sharedGroupIds?: string[];
+  isElectiveGroup?: boolean;
+  electiveGroupId?: string;
+  electiveGroupName?: string;
+  electiveGroupCode?: string;
+  enrolledCount?: number;
+  enrolledStudentIds?: string[];
+  sourceSectionsSummary?: string;
   departmentId?: string;
   departmentName?: string;
   sectionNumber?: string;
@@ -382,6 +389,9 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
                     } / ${displayDurationMinutes}m)`
                   : `Lecture (${displayDurationMinutes} Mins)`}
               </Badge>
+              {classItem.isElectiveGroup && (
+                <Badge tone="violet">Elective Group</Badge>
+              )}
               <span className="font-mono-tabular">{classItem.credits || 4} credits</span>
               {isLocked && (
                 <Badge tone="navy">
@@ -391,12 +401,22 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
               )}
             </div>
             <div className="text-xs text-[#062b42]/68">
-              Cohort Track:{' '}
+              {classItem.isElectiveGroup ? 'Elective Group:' : 'Cohort Track:'}{' '}
               <span className="font-semibold text-[#062b42] font-mono-tabular">
-                {classItem.cohort}
+                {classItem.isElectiveGroup
+                  ? classItem.electiveGroupName || classItem.cohort
+                  : classItem.cohort}
               </span>
               {classItem.departmentName ? ` · ${classItem.departmentName}` : ''}
             </div>
+            {classItem.isElectiveGroup && classItem.sourceSectionsSummary && (
+              <div className="text-[11px] text-[#062b42]/68">
+                Participating sections:{' '}
+                <span className="font-mono-tabular font-medium text-[#062b42]">
+                  {classItem.sourceSectionsSummary}
+                </span>
+              </div>
+            )}
           </div>
         ) : undefined
       }
@@ -519,10 +539,10 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
                   </span>
                 </div>
                 <div className="text-xs font-semibold text-[#062b42]">{classItem.prof}</div>
-                {!isExtLecture && (isLab || resolvedLabEngName) && (
+                {isLab && !isExtLecture && resolvedLabEngName && (
                   <div className="text-[11px] text-[#062b42]/70 pt-0.5">
                     Lab Engineer:{' '}
-                    <strong className="text-[#062b42]">{resolvedLabEngName || 'Unassigned'}</strong>
+                    <strong className="text-[#062b42]">{resolvedLabEngName}</strong>
                   </div>
                 )}
               </div>

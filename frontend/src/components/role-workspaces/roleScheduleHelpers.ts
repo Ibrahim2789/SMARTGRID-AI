@@ -57,6 +57,12 @@ export interface NormalizedSessionItem {
   isLab: boolean;
   isExtendedLecture: boolean;
   isUnscheduled: boolean;
+  isElectiveGroup?: boolean;
+  electiveGroupId?: string;
+  electiveGroupName?: string;
+  electiveGroupCode?: string;
+  enrolledCount?: number;
+  sourceSectionsSummary?: string;
   changeMeta?: ReschedulingComparisonRowDTO;
 }
 
@@ -70,8 +76,33 @@ export function normalizeRoleSections(params: {
 
   const items: NormalizedSessionItem[] = sections.map(sec => {
     const course = store.courses.find(c => c.id === sec.courseId);
-    const cohort = store.studentGroups.find(g => g.id === sec.studentGroupId);
-    const instructor = store.instructors.find(i => i.id === sec.instructorId);
+    const resolvedEgId =
+      sec.electiveGroupId ||
+      (sec.studentGroupId?.startsWith('eg::') ? sec.studentGroupId.slice(4) : undefined);
+    const electiveGroup = resolvedEgId
+      ? (store.electiveGroups || []).find(eg => eg.id === resolvedEgId)
+      : undefined;
+    const isElectiveGroup = Boolean(resolvedEgId);
+    const electiveGroupName =
+      sec.electiveGroupName ||
+      electiveGroup?.name ||
+      (isElectiveGroup ? sec.sectionNumber : undefined);
+    const electiveGroupCode = sec.electiveGroupCode || electiveGroup?.groupCode;
+    const enrolledCount = isElectiveGroup
+      ? sec.enrolledCount ?? electiveGroup?.enrolledCount ?? sec.expectedEnrollment ?? 0
+      : undefined;
+    const sourceSectionsSummary =
+      sec.sourceSectionsSummary ||
+      (typeof electiveGroup?.sourceSectionsSummary === 'string'
+        ? electiveGroup.sourceSectionsSummary
+        : undefined);
+
+    const cohort = isElectiveGroup
+      ? undefined
+      : store.studentGroups.find(g => g.id === sec.studentGroupId);
+    const instructor = store.instructors.find(
+      i => i.id === (sec.instructorId || electiveGroup?.instructorId)
+    );
 
     const isExtendedLecture = isExtendedLectureSession({
       sessionType: sec.assignedSlot?.sessionType || sec.sessionType,
@@ -90,8 +121,8 @@ export function normalizeRoleSections(params: {
       });
 
     const labEngineer =
-      isLab && sec.labEngineerId
-        ? store.instructors.find(i => i.id === sec.labEngineerId)
+      isLab && (sec.labEngineerId || electiveGroup?.labEngineerId)
+        ? store.instructors.find(i => i.id === (sec.labEngineerId || electiveGroup?.labEngineerId))
         : undefined;
 
     const changeMeta =
@@ -127,6 +158,12 @@ export function normalizeRoleSections(params: {
         isLab,
         isExtendedLecture,
         isUnscheduled: true,
+        isElectiveGroup,
+        electiveGroupId: resolvedEgId,
+        electiveGroupName,
+        electiveGroupCode,
+        enrolledCount,
+        sourceSectionsSummary,
         changeMeta
       };
     }
@@ -203,6 +240,12 @@ export function normalizeRoleSections(params: {
       isLab,
       isExtendedLecture,
       isUnscheduled: false,
+      isElectiveGroup,
+      electiveGroupId: resolvedEgId,
+      electiveGroupName,
+      electiveGroupCode,
+      enrolledCount,
+      sourceSectionsSummary,
       changeMeta
     };
   });

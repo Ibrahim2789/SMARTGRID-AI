@@ -17,6 +17,7 @@ import {
   isLabSession
 } from '../types/institutional';
 import {
+  extractElectiveGroupId,
   getAuthorizedDepartmentId,
   isDepartmentAdminRole,
   isUniversityAdminRole
@@ -299,15 +300,42 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     return store.instructors;
   }, [store.instructors, scopeMode, selectedDeptId]);
 
-  const scopedSections = useMemo(() => {
+  const scopedElectiveGroups = useMemo(() => {
     const groupSet = new Set(scopedGroups.map(g => g.id));
     const selectedTermSet = new Set(selectedTermIds);
-    return store.sections.filter(
-      s =>
-        (selectedTermSet.size === 0 || !s.termId || selectedTermSet.has(s.termId)) &&
-        (groupSet.has(s.studentGroupId) || (s.sharedGroupIds || []).some(gid => groupSet.has(gid)))
-    );
-  }, [store.sections, scopedGroups, selectedTermIds]);
+    const courseById = new Map(store.courses.map(c => [c.id, c]));
+    return (store.electiveGroups || []).filter(eg => {
+      if (eg.isActive === false) return false;
+      if (selectedTermSet.size > 0 && eg.termId && !selectedTermSet.has(eg.termId)) return false;
+      if (scopeMode === 'whole_university') return true;
+      if (scopeMode === 'department_wise' && selectedDeptId && selectedDeptId !== 'all') {
+        if (eg.departmentId === selectedDeptId) return true;
+        const crs = courseById.get(eg.courseId);
+        return crs ? doesCourseMatchDepartment(crs, selectedDeptId, store.departments) : false;
+      }
+      return (eg.enrolledHomeBatchIds || []).some(bid => groupSet.has(bid));
+    });
+  }, [
+    store.electiveGroups,
+    store.courses,
+    store.departments,
+    scopedGroups,
+    selectedTermIds,
+    scopeMode,
+    selectedDeptId
+  ]);
+
+  const scopedSections = useMemo(() => {
+    const groupSet = new Set(scopedGroups.map(g => g.id));
+    const electiveGroupSet = new Set(scopedElectiveGroups.map(eg => eg.id));
+    const selectedTermSet = new Set(selectedTermIds);
+    return store.sections.filter(s => {
+      if (selectedTermSet.size > 0 && s.termId && !selectedTermSet.has(s.termId)) return false;
+      const egId = extractElectiveGroupId(s);
+      if (egId) return electiveGroupSet.has(egId);
+      return groupSet.has(s.studentGroupId) || (s.sharedGroupIds || []).some(gid => groupSet.has(gid));
+    });
+  }, [store.sections, scopedGroups, scopedElectiveGroups, selectedTermIds]);
 
   useEffect(() => {
     return () => {
@@ -369,11 +397,16 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     const courseById = new Map(store.courses.map(c => [c.id, c]));
     const instById = new Map(store.instructors.map(i => [i.id, i]));
     const roomById = new Map(store.rooms.map(r => [r.id, r]));
+    const egById = new Map((store.electiveGroups || []).map(eg => [eg.id, eg]));
 
     scopedSections.forEach(s => {
       const crs = courseById.get(s.courseId);
       const code = crs?.code || s.courseId;
-      const secCode = s.sectionNumber || 'A';
+      const egId = extractElectiveGroupId(s);
+      const matchedEg = egId ? egById.get(egId) : undefined;
+      const secCode = egId
+        ? s.electiveGroupName || matchedEg?.name || s.sectionNumber || 'Elective Group'
+        : s.sectionNumber || 'A';
       const isExt = isExtendedLectureSession({
         sessionType: s.sessionType,
         componentType: s.componentType,
@@ -649,12 +682,31 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
           : freshStore.courses;
 
       const freshGroupSet = new Set(freshGroups.map(g => g.id));
-      const freshSections = freshStore.sections.filter(
-        s =>
-          matchesFreshTerm(s) &&
-          (freshGroupSet.has(s.studentGroupId) ||
-            (s.sharedGroupIds || []).some(gid => freshGroupSet.has(gid)))
+      const freshCourseById = new Map(freshStore.courses.map(c => [c.id, c]));
+      const freshElectiveSet = new Set(
+        (freshStore.electiveGroups || [])
+          .filter(eg => {
+            if (eg.isActive === false) return false;
+            if (!matchesFreshTerm(eg)) return false;
+            if (scopeMode === 'whole_university') return true;
+            if (scopeMode === 'department_wise' && selectedDeptId && selectedDeptId !== 'all') {
+              if (eg.departmentId === selectedDeptId) return true;
+              const crs = freshCourseById.get(eg.courseId);
+              return crs ? doesCourseMatchDepartment(crs, selectedDeptId, freshStore.departments) : false;
+            }
+            return (eg.enrolledHomeBatchIds || []).some(bid => freshGroupSet.has(bid));
+          })
+          .map(eg => eg.id)
       );
+      const freshSections = freshStore.sections.filter(s => {
+        if (!matchesFreshTerm(s)) return false;
+        const egId = extractElectiveGroupId(s);
+        if (egId) return freshElectiveSet.has(egId);
+        return (
+          freshGroupSet.has(s.studentGroupId) ||
+          (s.sharedGroupIds || []).some(gid => freshGroupSet.has(gid))
+        );
+      });
 
       if (freshGroups.length === 0) {
         const activeDeptCode = freshStore.departments.find(d => d.id === selectedDeptId)?.code || 'selected department';
@@ -1203,7 +1255,9 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                   </span>
                 </div>
                 <Badge tone="navy" className="font-mono-tabular shrink-0">
-                  {store.studentGroups.length} Sections · {store.sections.length} Sessions
+                  {store.studentGroups.length} Sections
+                  {scopedElectiveGroups.length > 0 ? ` + ${scopedElectiveGroups.length} Electives` : ''} ·{' '}
+                  {scopedSections.length} Sessions
                 </Badge>
               </>
             )}
@@ -1241,7 +1295,9 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                 </div>
                 <div className="flex items-center gap-3 shrink-0">
                   <Badge tone="cyan" className="font-mono-tabular">
-                    {scopedGroups.length} Sections · {scopedSections.length} Sessions
+                    {scopedGroups.length} Sections
+                    {scopedElectiveGroups.length > 0 ? ` + ${scopedElectiveGroups.length} Electives` : ''} ·{' '}
+                    {scopedSections.length} Sessions
                   </Badge>
                   {!isDeptAdmin && scopedGroups.length === 0 && store.studentGroups.length > 0 && (
                     <button
@@ -1316,9 +1372,11 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
             accentTone="violet"
           />
           <MetricCard
-            label="Sections & Courses"
-            value={scopedGroups.length}
-            sublabel={`${scopedCourses.length} Courses · ${scopedSections.length} Sessions`}
+            label="Sections & Electives"
+            value={scopedGroups.length + scopedElectiveGroups.length}
+            sublabel={`${scopedCourses.length} Courses · ${scopedSections.length} Sessions${
+              scopedElectiveGroups.length > 0 ? ` (${scopedElectiveGroups.length} Elective)` : ''
+            }`}
             accentTone="orange"
           />
           <MetricCard

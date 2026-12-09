@@ -283,7 +283,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     departmentId: store.departments[0]?.id || 'dept-cs',
     subDepartment: '',
     qualifiedCourseIds: [] as string[],
-    maxWeeklyHours: 30
+    maxWeeklyHours: 50
   });
 
   const [progForm, setProgForm] = useState({
@@ -1007,7 +1007,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
         departmentId: (isDeptAdmin && authorizedDeptId) || store.departments[0]?.id || 'dept-cs',
         subDepartment: '',
         qualifiedCourseIds: [],
-        maxWeeklyHours: 30
+        maxWeeklyHours: 50
       });
     }
     setSideDrawerOpen(true);
@@ -1017,6 +1017,11 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     e.preventDefault();
     if (!instructorForm.name.trim()) {
       setValidationError('Staff member name is required.');
+      return;
+    }
+    const maxWeeklyVal = Number(instructorForm.maxWeeklyHours);
+    if (!Number.isFinite(maxWeeklyVal) || maxWeeklyVal < 1 || maxWeeklyVal > 50) {
+      setValidationError('Max weekly hours must be between 1 and 50.');
       return;
     }
     const authUser = requireAuthUser();
@@ -5402,6 +5407,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       <input
                         type="number"
                         min="1"
+                        max="50"
                         value={instructorForm.maxWeeklyHours}
                         onChange={e => setInstructorForm({ ...instructorForm, maxWeeklyHours: Number(e.target.value) })}
                         className="input-field font-mono-tabular"

@@ -67,6 +67,9 @@ export const PersonalSchedulePanel: React.FC<PersonalSchedulePanelProps> = ({
         item.course?.title,
         item.cohort?.code,
         item.cohort?.name,
+        item.electiveGroupName,
+        item.electiveGroupCode,
+        item.sourceSectionsSummary,
         item.room?.code,
         item.room?.name,
         item.instructor?.name,
@@ -125,6 +128,11 @@ export const PersonalSchedulePanel: React.FC<PersonalSchedulePanelProps> = ({
                   <span>Lecture · {item.durationLabel}</span>
                 )}
               </Badge>
+              {item.isElectiveGroup && (
+                <Badge tone="violet">
+                  Elective · {item.electiveGroupName || item.electiveGroupCode || 'Group'}
+                </Badge>
+              )}
               {changeBadge && (
                 <Badge tone={changeBadge.tone} dot>
                   {changeBadge.label}
@@ -151,8 +159,11 @@ export const PersonalSchedulePanel: React.FC<PersonalSchedulePanelProps> = ({
                 <span className="inline-flex items-center gap-1.5">
                   <Users className="w-3.5 h-3.5 text-[#5300ff]" />
                   <span>
-                    {item.cohort?.code || item.section.studentGroupId} · Sec{' '}
-                    {item.section.sectionNumber}
+                    {item.isElectiveGroup
+                      ? `${item.electiveGroupName || 'Elective Group'} (${item.enrolledCount ?? 0} enrolled)${
+                          item.sourceSectionsSummary ? ` · ${item.sourceSectionsSummary}` : ''
+                        }`
+                      : `${item.cohort?.code || item.section.studentGroupId} · Sec ${item.section.sectionNumber}`}
                   </span>
                 </span>
               ) : (
@@ -249,10 +260,12 @@ export const PersonalSchedulePanel: React.FC<PersonalSchedulePanelProps> = ({
                 <span>·</span>
                 <span>
                   {roleKind === 'faculty'
-                    ? `${nextUpcoming.item.cohort?.code || ''} · Sec ${nextUpcoming.item.section.sectionNumber}`
+                    ? nextUpcoming.item.isElectiveGroup
+                      ? `${nextUpcoming.item.electiveGroupName || 'Elective Group'} (${nextUpcoming.item.enrolledCount ?? 0} enrolled)`
+                      : `${nextUpcoming.item.cohort?.code || ''} · Sec ${nextUpcoming.item.section.sectionNumber}`
                     : nextUpcoming.item.isLab && nextUpcoming.item.labEngineer
-                    ? nextUpcoming.item.labEngineer.name
-                    : nextUpcoming.item.instructor?.name || 'Instructor TBA'}
+                    ? `${nextUpcoming.item.labEngineer.name}${nextUpcoming.item.isElectiveGroup && nextUpcoming.item.electiveGroupName ? ` · ${nextUpcoming.item.electiveGroupName}` : ''}`
+                    : `${nextUpcoming.item.instructor?.name || 'Instructor TBA'}${nextUpcoming.item.isElectiveGroup && nextUpcoming.item.electiveGroupName ? ` · ${nextUpcoming.item.electiveGroupName}` : ''}`}
                 </span>
               </div>
             </div>

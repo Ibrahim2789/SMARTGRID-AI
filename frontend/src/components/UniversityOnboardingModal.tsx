@@ -497,7 +497,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
             departmentCode: deptCodeById.get(String(i.departmentId || '')) || fallbackDeptCode,
             staffRole: i.staffRole === 'lab_engineer' ? 'lab_engineer' : 'faculty',
             designation: String(i.title || 'Faculty Member'),
-            maxWeeklyHours: Number(i.maxWeeklyHours || 30)
+            maxWeeklyHours: Number(i.maxWeeklyHours || 50)
           }))
         );
 
@@ -1991,7 +1991,7 @@ export const UniversityOnboardingModal: React.FC<UniversityOnboardingModalProps>
                                       staffRole: newStaffRole,
                                       designation:
                                         newStaffRole === 'lab_engineer' ? 'Lab Engineer' : 'Faculty Member',
-                                      maxWeeklyHours: 30
+                                      maxWeeklyHours: 50
                                     }
                                   ]);
                                   setNewStaffName('');

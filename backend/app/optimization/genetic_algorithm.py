@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from .chromosome import SessionGene, TimetableChromosome
 from .constraints import ScheduleSession, TimeSlotConfig
 from .fitness import (
+    _coerce_slot_dict,
     evaluate_timetable_fitness,
     is_slot_blocked,
     normalize_unavailable_slots_map,
@@ -51,6 +52,7 @@ def _repair_conflicts(
     enforce_friday_policy = bool(c_cfg.get("enforce_friday_policy", True))
     u_inst = (unavail_inst or {}) if enforce_unavail else {}
     u_room = unavail_room or {}
+    u_cohort = c_cfg.get("unavailable_cohort_slots") or {}
     comp_map = compatible_rooms_by_session or _build_compatible_rooms_map(sessions, rooms)
     room_by_id = {r["id"]: r for r in rooms if r.get("id")}
 
@@ -91,11 +93,15 @@ def _repair_conflicts(
             is_slot_blocked(u_inst.get(st_id, []), gene.day, st_m, en_m, cov) for st_id in sess.staff_ids
         )
         room_blocked = is_slot_blocked(u_room.get(gene.room_id, []), gene.day, st_m, en_m, cov)
+        cohort_blocked = bool(u_cohort) and any(
+            is_slot_blocked(u_cohort.get(gk, []), gene.day, st_m, en_m, cov) for gk in sess.student_group_keys
+        )
 
         has_conflict = (
             not room_ok
             or staff_blocked
             or room_blocked
+            or cohort_blocked
             or same_day_dup
             or any(st_m < e and s < en_m for st_id in sess.staff_ids for s, e in staff_busy[(st_id, gene.day)])
             or any(st_m < e and s < en_m for s, e in room_busy[(gene.room_id, gene.day)])
@@ -141,6 +147,8 @@ def _repair_conflicts(
                     if any(st_m < e and s < en_m for st_id in sess.staff_ids for s, e in staff_busy[(st_id, day)]):
                         continue
                     if any(st_m < e and s < en_m for gk in sess.student_group_keys for s, e in group_busy[(gk, day)]):
+                        continue
+                    if u_cohort and any(is_slot_blocked(u_cohort.get(gk, []), day, st_m, en_m, cov) for gk in sess.student_group_keys):
                         continue
                     for r in comp_rooms:
                         r_id = r["id"]
@@ -319,13 +327,19 @@ def propose_fairness_swap_or_relocation(
     unavail_room: Optional[Dict[str, List[Any]]] = None,
     comp_map: Optional[Dict[str, List[Dict[str, Any]]]] = None,
     student_preferences: Optional[List[Dict[str, Any]]] = None,
+    constraints_config: Optional[Dict[str, Any]] = None,
 ) -> Optional[TimetableChromosome]:
     """
     Propose a strictly conflict-free slot swap (between a disadvantaged batch and a lower-penalty batch)
     or a valid preference/gap-improving relocation for a disadvantaged batch without changing assigned staff.
     """
-    u_inst = unavail_inst or {}
+    c_cfg = constraints_config or {}
+    enforce_unavail = bool(c_cfg.get("respect_instructor_unavailability", True))
+    enforce_same_day_dup = bool(c_cfg.get("prevent_same_day_duplicate_course", True))
+    enforce_friday_policy = bool(c_cfg.get("enforce_friday_policy", True))
+    u_inst = (unavail_inst or {}) if enforce_unavail else {}
     u_room = unavail_room or {}
+    u_cohort = _coerce_slot_dict(c_cfg.get("unavailable_cohort_slots"))
     room_map = comp_map or _build_compatible_rooms_map(sessions, rooms)
     room_by_id = {r["id"]: r for r in rooms if r.get("id")}
 
@@ -394,7 +408,7 @@ def propose_fairness_swap_or_relocation(
         exclude_ids: Set[str],
         override_other_gene: Optional[Tuple[ScheduleSession, str, int, int]] = None,
     ) -> Optional[Tuple[str, int, int, List[int]]]:
-        if day == "Fri" and not sess_obj.friday_eligible:
+        if enforce_friday_policy and day == "Fri" and not sess_obj.friday_eligible:
             return None
         win = time_config.compute_session_window(day, slot_idx, sess_obj.duration_minutes, sess_obj.is_lab)
         if win is None:
@@ -402,7 +416,7 @@ def propose_fairness_swap_or_relocation(
         st_m, en_m, cov = win
 
         eligible_days = [d for d in time_config.working_days if not (d == "Fri" and not sess_obj.friday_eligible)]
-        if not sess_obj.is_lab and (sess_obj.duration_minutes < 95 or getattr(sess_obj, "is_extended_lecture", False)) and sess_obj.meetings_total <= max(1, len(eligible_days)):
+        if enforce_same_day_dup and not sess_obj.is_lab and (sess_obj.duration_minutes < 95 or getattr(sess_obj, "is_extended_lecture", False)) and sess_obj.meetings_total <= max(1, len(eligible_days)):
             sec_key = f"{sess_obj.batch_id}::{sess_obj.course_id}::{sess_obj.base_section_code}"
             if lecture_days[(sec_key, day)] - exclude_ids:
                 return None
@@ -421,6 +435,9 @@ def propose_fairness_swap_or_relocation(
             for oid, os, oe in group_occ[(gk, day)]
         ):
             return None
+        if u_cohort:
+            if any(is_slot_blocked(u_cohort.get(gk, []), day, st_m, en_m, cov) for gk in sess_obj.student_group_keys):
+                return None
 
         if override_other_gene is not None:
             o_sess, o_day, o_sm, o_em = override_other_gene
@@ -663,6 +680,7 @@ def mutate_chromosome(
             unavail_room=u_room,
             comp_map=comp_map,
             student_preferences=student_preferences,
+            constraints_config=c_cfg,
         )
         if swapped is not None:
             return swapped

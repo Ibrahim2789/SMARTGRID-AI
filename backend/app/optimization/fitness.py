@@ -191,6 +191,8 @@ def evaluate_student_gaps(
     max_run_limit = max(60, int(max_continuous_mins or 240))
 
     for gid, pairs in sessions_by_group.items():
+        if str(gid).startswith("stu::"):
+            continue
         day_buckets: Dict[str, List[Tuple[int, int, ScheduleSession, SessionGene]]] = defaultdict(list)
         for sess, gene in pairs:
             if gene.end_min <= gene.start_min:
@@ -339,6 +341,7 @@ def evaluate_timetable_fitness(
     unavail_room = _coerce_slot_dict(unavailable_room_slots)
     parsed_unavail_inst = preparse_unavailable_map(unavail_inst) if enforce_unavail else {}
     parsed_unavail_room = preparse_unavailable_map(unavail_room)
+    parsed_unavail_cohort = preparse_unavailable_map(_coerce_slot_dict(c_cfg.get("unavailable_cohort_slots")))
 
     hard_violations = 0
     violation_reasons: List[str] = []
@@ -349,7 +352,8 @@ def evaluate_timetable_fitness(
     placed_sessions_by_inst: Dict[str, int] = defaultdict(int)
     for s in sessions:
         for gk in s.student_group_keys:
-            expected_sessions_by_group[gk] += 1
+            if not str(gk).startswith("stu::"):
+                expected_sessions_by_group[gk] += 1
         for sid in s.staff_ids:
             expected_sessions_by_inst[sid] += 1
 
@@ -377,7 +381,8 @@ def evaluate_timetable_fitness(
         gene.sync_timing(sess, time_config)
         placed_pairs.append((sess, gene))
         for gk in sess.student_group_keys:
-            placed_sessions_by_group[gk] += 1
+            if not str(gk).startswith("stu::"):
+                placed_sessions_by_group[gk] += 1
         for sid in sess.staff_ids:
             placed_sessions_by_inst[sid] += 1
 
@@ -445,6 +450,14 @@ def evaluate_timetable_fitness(
             hard_violations += 1
             violation_reasons.append(f"Room {gene.room_id} unavailable on {gene.day}.")
 
+        # 5b. Cross-scope student/cohort unavailable slots check
+        if parsed_unavail_cohort:
+            for grp_key in sess.student_group_keys:
+                if is_parsed_slot_blocked(parsed_unavail_cohort.get(grp_key), gene.day, gene.start_min, gene.end_min, occupied):
+                    hard_violations += 1
+                    violation_reasons.append(f"Enrolled student/cohort {grp_key} has a published class conflict on {gene.day}.")
+                    break
+
         # 6. Same-course single-period lectures on the same day (hard when enough distinct eligible days exist)
         if enforce_same_day_dup and not sess.is_lab and (sess.duration_minutes < 95 or getattr(sess, "is_extended_lecture", False)):
             eligible_days = all_days_cnt if sess.friday_eligible else non_fri_days_cnt
@@ -482,8 +495,9 @@ def evaluate_timetable_fitness(
                 if g_start < other_gene.end_min and other_gene.start_min < g_end:
                     hard_violations += 1
             gd_list.append(gene)
-            group_schedule[grp_key].append((sess, gene))
-            course_day_counts[(grp_key, sess.course_id, g_day)] += 1
+            if not str(grp_key).startswith("stu::"):
+                group_schedule[grp_key].append((sess, gene))
+                course_day_counts[(grp_key, sess.course_id, g_day)] += 1
 
     # --- Student-Centric Gap, Compactness & Workload Evaluation ---
     gap_report = evaluate_student_gaps(
@@ -686,7 +700,7 @@ def evaluate_timetable_fitness(
             by_day[g.day].append((g.start_min, g.end_min))
             total_hrs += s.duration_minutes / 60.0
 
-        max_weekly = float(inst.get("max_weekly_hours") or inst.get("maxWeeklyHours") or 30)
+        max_weekly = float(inst.get("max_weekly_hours") or inst.get("maxWeeklyHours") or 50)
         if total_hrs > max_weekly:
             ov = (total_hrs - max_weekly) * 8.0
             i_score -= ov

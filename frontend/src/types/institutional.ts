@@ -224,6 +224,13 @@ export interface Section extends BaseEntity {
   validationErrors?: Array<{ code: string; field: string; message: string }>;
   assignedSlot?: SectionSlotAssignment;
   isLocked?: boolean;
+  electiveGroupId?: string;
+  electiveGroupName?: string;
+  electiveGroupCode?: string;
+  enrolledCount?: number;
+  sourceSectionsSummary?: string;
+  enrolledStudentIds?: string[];
+  enrolledHomeBatchIds?: string[];
 }
 
 export interface UniversitySlotMeta {
@@ -1912,6 +1919,12 @@ export interface AssignmentOfferingDTO {
   isLocked: boolean;
   assignedBy?: string | null;
   assignedAt?: string | null;
+  isElectiveGroup?: boolean;
+  electiveGroupId?: string | null;
+  electiveGroupName?: string | null;
+  electiveGroupCode?: string | null;
+  enrolledCount?: number;
+  sourceSectionsSummary?: string;
 }
 
 export interface StaffWorkloadDTO {
@@ -1945,6 +1958,10 @@ export interface StaffWorkloadDTO {
     sectionLabel: string;
     role: string;
     hours: number;
+    isElectiveGroup?: boolean;
+    electiveGroupId?: string | null;
+    electiveGroupName?: string | null;
+    enrolledCount?: number;
   }>;
   unavailableSlots: Array<{ day: string; startTime: string; endTime: string }>;
   committedPublishedSlots: Array<{ day: string; startTime: string; endTime: string; courseCode: string; sectionCode: string }>;
@@ -2090,4 +2107,147 @@ export interface CopySectionResponseDTO {
   message?: string;
   copiedCount?: number;
 }
+
+export interface ElectiveGroupSourceSummaryDTO {
+  batchId: string;
+  batchCode: string;
+  sectionCode: string;
+  departmentCode: string;
+  programCode: string;
+  count: number;
+}
+
+export interface ElectiveGroupMemberDTO {
+  studentId: string;
+  membershipId?: string;
+  name: string;
+  email?: string;
+  registrationNumber?: string;
+  role?: string;
+  isActive?: boolean;
+  homeBatchId?: string;
+  homeBatchCode?: string;
+  homeBatchName?: string;
+  batchCode?: string;
+  academicBatchId?: string;
+  sectionName?: string;
+  semester?: number;
+  departmentId?: string;
+  departmentCode?: string;
+  departmentName?: string;
+  programId?: string;
+  programCode?: string;
+  programName?: string;
+  addedAt?: string;
+}
+
+export interface ElectiveGroupDTO {
+  id: string;
+  universityId: string;
+  courseId: string;
+  courseCode: string;
+  courseTitle: string;
+  courseType: CourseType;
+  creditHours?: number;
+  lectureCredits?: number;
+  labCredits?: number;
+  lectureHours?: number;
+  labHours?: number;
+  requiresLecture?: boolean;
+  requiresLab: boolean;
+  isExtendedLecture: boolean;
+  termId: string;
+  termName: string;
+  departmentId: string;
+  departmentCode: string;
+  departmentName: string;
+  name: string;
+  groupCode: string;
+  capacity: number;
+  enrolledCount: number;
+  remainingSeats?: number;
+  isFull?: boolean;
+  instructorId: string | null;
+  instructorName: string;
+  instructorCode?: string;
+  labEngineerId: string | null;
+  labEngineerName: string;
+  labEngineerCode?: string;
+  assignedLabId: string | null;
+  assignedLabCode?: string;
+  assignedLabName: string;
+  eligibleDepartmentIds?: string[];
+  eligibleProgramIds?: string[];
+  eligibleSemesters?: number[];
+  notes?: string;
+  isActive: boolean;
+  sourceSectionsSummary?: ElectiveGroupSourceSummaryDTO[] | string;
+  enrolledStudentIds?: string[];
+  enrolledHomeBatchIds?: string[];
+  enrolledStudents?: ElectiveGroupMemberDTO[];
+  primarySessionId?: string | null;
+  sessionIds?: string[];
+  hasPublishedImpact?: boolean;
+  hasDraftImpact?: boolean;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface ElectiveCourseOptionDTO {
+  id: string;
+  code: string;
+  title: string;
+  departmentId: string;
+  programId: string;
+  semester?: number | null;
+  courseType: CourseType;
+  creditHours: number;
+  lectureCredits: number;
+  labCredits: number;
+  lectureHours: number;
+  labHours: number;
+  requiresLecture: boolean;
+  requiresLab: boolean;
+  isExtendedLecture: boolean;
+}
+
+export interface ElectiveGroupsListResponseDTO {
+  universityId: string;
+  groups: ElectiveGroupDTO[];
+  electiveCourses: ElectiveCourseOptionDTO[];
+  summary: {
+    totalGroups: number;
+    totalEnrolledStudents: number;
+    totalCapacity: number;
+    unassignedInstructorCount: number;
+    electiveCoursesCount: number;
+  };
+}
+
+export interface ElectiveEligibleStudentDTO extends ElectiveGroupMemberDTO {
+  eligible: boolean;
+  reasonCode: string | null;
+  reason: string | null;
+  alreadyInGroup: boolean;
+  conflictGroup: {
+    id: string;
+    name: string;
+    groupCode: string;
+  } | null;
+}
+
+export interface ElectiveEligibleStudentsResponseDTO {
+  universityId: string;
+  groupId: string | null;
+  courseId: string;
+  students: ElectiveEligibleStudentDTO[];
+  counts: {
+    total: number;
+    eligible: number;
+    alreadyInGroup: number;
+    conflictingGroup: number;
+    ineligible: number;
+  };
+}
+
 

@@ -175,6 +175,8 @@ def load_institution_assignment_context(
             "laboratories": lambda: client.select("laboratories", filters={"institution_id": f"eq.{uni_id}"}, order="code.asc"),
             "equipment": lambda: client.select("room_equipment_capacities", filters={"institution_id": f"eq.{uni_id}"}),
             "course_sessions": lambda: client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"}, order="created_at.asc"),
+            "elective_groups": lambda: safe_select_optional(client, "elective_groups", filters={"institution_id": f"eq.{uni_id}"}, order="created_at.asc"),
+            "elective_group_members": lambda: safe_select_optional(client, "elective_group_members", filters={"institution_id": f"eq.{uni_id}"}, order="created_at.asc"),
             "enrollments": lambda: safe_select_optional(client, "course_enrollments", filters={"institution_id": f"eq.{uni_id}"}),
             "timetable_versions": lambda: safe_select_optional(
                 client,
@@ -212,11 +214,22 @@ def _build_offering_groups(
     batches = ctx["batches"]
     courses = ctx["courses"]
     course_sessions = ctx["course_sessions"]
+    elective_groups = ctx.get("elective_groups") or []
+    elective_members = ctx.get("elective_group_members") or []
     versions = ctx["timetable_versions"]
     entries = ctx["timetable_entries"]
 
     course_by_id = {c["id"]: c for c in courses if c.get("id")}
     batch_by_id = {b["id"]: b for b in batches if b.get("id")}
+    dept_by_id = {str(d["id"]): d for d in departments if d.get("id")}
+    prog_by_id = {str(p["id"]): p for p in programs if p.get("id")}
+    eg_by_id = {str(g["id"]): g for g in elective_groups if g.get("id")}
+    members_by_eg: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for m in elective_members:
+        gid = str(m.get("elective_group_id") or "").strip()
+        if gid:
+            members_by_eg[gid].append(m)
+
     sem_by_id = {s["id"]: s for s in semesters if s.get("id")}
     default_term = semesters[0] if semesters else {"id": "", "name": "Current Term"}
     version_by_id = {v["id"]: v for v in versions if v.get("id")}
@@ -237,23 +250,76 @@ def _build_offering_groups(
 
     for s in course_sessions:
         c_id = str(s.get("course_id") or "")
+        eg_id = str(s.get("elective_group_id") or "").strip()
         b_id = str(s.get("batch_id") or "")
-        if not c_id or not b_id or c_id not in course_by_id or b_id not in batch_by_id:
+        if not c_id or c_id not in course_by_id:
             continue
         course = course_by_id[c_id]
-        batch = batch_by_id[b_id]
-        hierarchy = _infer_cohort_and_program(batch, departments, programs)
-        term_id = str(s.get("term_id") or batch.get("term_id") or default_term.get("id") or "")
-        base_sec = strip_lab_suffix(str(s.get("section_code") or hierarchy["sectionCode"] or "A"))
 
-        gkey = (term_id, c_id, b_id, base_sec)
+        if eg_id and eg_id in eg_by_id:
+            eg = eg_by_id[eg_id]
+            eg_members = members_by_eg.get(eg_id, [])
+            enrolled_cnt = len(eg_members)
+            exp_stu = max(enrolled_cnt, int(s.get("expected_students") or 1), 1)
+            source_counts: Dict[str, int] = defaultdict(int)
+            for m in eg_members:
+                hb = str(m.get("home_batch_id") or "").strip()
+                hb_label = str((batch_by_id.get(hb) or {}).get("code") or "Unassigned")
+                source_counts[hb_label] += 1
+            source_summary = ", ".join(
+                f"{lbl} ({cnt})" for lbl, cnt in sorted(source_counts.items(), key=lambda x: (-x[1], x[0]))
+            )
+            term_id = str(s.get("term_id") or eg.get("term_id") or default_term.get("id") or "")
+            eg_code = str(eg.get("group_code") or s.get("section_code") or "G1")
+            eg_name = str(eg.get("name") or eg_code)
+            dept_id = str(eg.get("department_id") or course.get("department_id") or "")
+            dept_obj = dept_by_id.get(dept_id, {})
+            prog_id = str(s.get("program_id") or course.get("program_id") or "")
+            prog_obj = prog_by_id.get(prog_id, {})
+            syn_bid = f"eg::{eg_id}"
+            batch = {
+                "id": syn_bid,
+                "code": eg_code,
+                "name": eg_name,
+                "student_count": exp_stu,
+                "term_id": term_id,
+            }
+            hierarchy = {
+                "departmentId": dept_id,
+                "departmentCode": str(dept_obj.get("code") or "").upper(),
+                "departmentName": str(dept_obj.get("name") or dept_obj.get("code") or "Cross-Dept Elective"),
+                "cohortCode": "Elective Group",
+                "programId": prog_id,
+                "programCode": str(prog_obj.get("code") or "ELEC").upper(),
+                "programName": str(prog_obj.get("name") or "Elective Group"),
+                "sectionCode": eg_code,
+                "sectionLabel": f"{eg_name} ({eg_code})",
+                "isElectiveGroup": True,
+                "electiveGroupId": eg_id,
+                "electiveGroupName": eg_name,
+                "electiveGroupCode": eg_code,
+                "enrolledCount": enrolled_cnt,
+                "sourceSectionsSummary": source_summary,
+            }
+            b_key = syn_bid
+            base_sec = eg_code
+        else:
+            if not b_id or b_id not in batch_by_id:
+                continue
+            batch = batch_by_id[b_id]
+            hierarchy = _infer_cohort_and_program(batch, departments, programs)
+            term_id = str(s.get("term_id") or batch.get("term_id") or default_term.get("id") or "")
+            base_sec = strip_lab_suffix(str(s.get("section_code") or hierarchy["sectionCode"] or "A"))
+            b_key = b_id
+
+        gkey = (term_id, c_id, b_key, base_sec)
         session_to_offering_key[str(s["id"])] = gkey
 
         if gkey not in grouped:
             ctype, lec_cr, lab_cr, lec_hrs_c, lab_hrs_c = _course_credit_profile(course)
             term_obj = sem_by_id.get(term_id, default_term)
             grouped[gkey] = {
-                "offeringKey": f"{term_id}::{c_id}::{b_id}::{base_sec}",
+                "offeringKey": f"{term_id}::{c_id}::{b_key}::{base_sec}",
                 "course": course,
                 "batch": batch,
                 "hierarchy": hierarchy,
@@ -364,7 +430,7 @@ def compute_staff_workloads(
     staff_state: Dict[str, Dict[str, Any]] = {}
     for ins in instructors:
         d_obj = dept_by_id.get(ins.get("department_id") or "", {})
-        max_w = max(1, int(ins.get("max_weekly_hours") or 30))
+        max_w = max(1, int(ins.get("max_weekly_hours") or 50))
         staff_state[ins["id"]] = {
             "id": ins["id"],
             "staffCode": ins.get("staff_code") or ins["id"][-6:].upper(),
@@ -415,7 +481,12 @@ def compute_staff_workloads(
             )
             if eff_inst_id and eff_inst_id in staff_state:
                 shared = sorted({str(x) for x in safe_json_loads(lec_rows[0].get("shared_group_ids"), []) if x})
-                group_sig = f"shared:{','.join(shared)}" if shared else f"batch:{batch['id']}:{hier['sectionCode']}"
+                if hier.get("electiveGroupId"):
+                    group_sig = f"eg:{hier['electiveGroupId']}"
+                elif shared:
+                    group_sig = f"shared:{','.join(shared)}"
+                else:
+                    group_sig = f"batch:{batch['id']}:{hier['sectionCode']}"
                 dedup_key = (grp["termId"], crs["id"], group_sig, "lecture")
                 if dedup_key not in staff_state[eff_inst_id]["_seen_lec_keys"]:
                     staff_state[eff_inst_id]["_seen_lec_keys"].add(dedup_key)
@@ -433,6 +504,10 @@ def compute_staff_workloads(
                             "sectionLabel": hier["sectionLabel"],
                             "role": "Lecture Instructor",
                             "hours": hrs,
+                            "isElectiveGroup": bool(hier.get("isElectiveGroup")),
+                            "electiveGroupId": hier.get("electiveGroupId"),
+                            "electiveGroupName": hier.get("electiveGroupName"),
+                            "enrolledCount": hier.get("enrolledCount"),
                         }
                     )
 
@@ -445,7 +520,12 @@ def compute_staff_workloads(
             )
             if eff_eng_id and eff_eng_id in staff_state:
                 shared = sorted({str(x) for x in safe_json_loads(lab_rows[0].get("shared_group_ids"), []) if x})
-                group_sig = f"shared:{','.join(shared)}" if shared else f"batch:{batch['id']}:{hier['sectionCode']}"
+                if hier.get("electiveGroupId"):
+                    group_sig = f"eg:{hier['electiveGroupId']}"
+                elif shared:
+                    group_sig = f"shared:{','.join(shared)}"
+                else:
+                    group_sig = f"batch:{batch['id']}:{hier['sectionCode']}"
                 dedup_key = (grp["termId"], crs["id"], group_sig, "lab")
                 if dedup_key not in staff_state[eff_eng_id]["_seen_lab_keys"]:
                     staff_state[eff_eng_id]["_seen_lab_keys"].add(dedup_key)
@@ -463,6 +543,10 @@ def compute_staff_workloads(
                             "sectionLabel": hier["sectionLabel"],
                             "role": "Lab Engineer",
                             "hours": hrs,
+                            "isElectiveGroup": bool(hier.get("isElectiveGroup")),
+                            "electiveGroupId": hier.get("electiveGroupId"),
+                            "electiveGroupName": hier.get("electiveGroupName"),
+                            "enrolledCount": hier.get("enrolledCount"),
                         }
                     )
 
@@ -628,7 +712,7 @@ def validate_offering_assignment(
 
         # Weekly workload limit
         curr_w = float(w_info.get("currentWeeklyHours") or 0.0)
-        max_w = float(w_info.get("maxWeeklyHours") or staff.get("max_weekly_hours") or 30)
+        max_w = float(w_info.get("maxWeeklyHours") or staff.get("max_weekly_hours") or 50)
         if curr_w > max_w:
             payload = {
                 "code": "workload_exceeded",
@@ -1026,6 +1110,12 @@ def build_assignment_workspace_payload(
             "batchCode": batch["code"],
             "sectionCode": hier["sectionCode"],
             "sectionLabel": hier["sectionLabel"],
+            "isElectiveGroup": bool(hier.get("isElectiveGroup")),
+            "electiveGroupId": hier.get("electiveGroupId") or None,
+            "electiveGroupName": hier.get("electiveGroupName") or None,
+            "electiveGroupCode": hier.get("electiveGroupCode") or None,
+            "enrolledCount": hier.get("enrolledCount") if hier.get("isElectiveGroup") else None,
+            "sourceSectionsSummary": hier.get("sourceSectionsSummary") or "",
             "courseId": crs["id"],
             "courseCode": crs["code"],
             "courseTitle": crs["title"],

@@ -2035,7 +2035,7 @@ async def create_instructor(request: Request) -> Dict[str, Any]:
                 "sub_department": str(body.get("subDepartment") or "") or None,
                 "qualified_course_ids": qual_ids,
                 "specializations": specializations,
-                "max_weekly_hours": int(body.get("maxWeeklyHours") or 30),
+                "max_weekly_hours": max(1, min(50, int(body.get("maxWeeklyHours") or 50))),
                 "max_daily_classes": int(body.get("maxConsecutiveHours") or body.get("maxDailyClasses") or body.get("maxLecturesPerDay") or 3),
                 "created_at": now_iso(),
             },
@@ -2097,7 +2097,7 @@ async def update_instructor(instId: str, request: Request) -> Dict[str, Any]:
         if "title" in body or "designation" in body:
             patch["designation"] = str(body.get("title") or body.get("designation") or "Professor")
         if "maxWeeklyHours" in body:
-            patch["max_weekly_hours"] = max(1, int(body["maxWeeklyHours"]))
+            patch["max_weekly_hours"] = max(1, min(50, int(body["maxWeeklyHours"])))
         if "maxConsecutiveHours" in body or "maxDailyClasses" in body:
             patch["max_daily_classes"] = max(1, int(body.get("maxConsecutiveHours") or body.get("maxDailyClasses") or 3))
         if "qualifiedCourseIds" in body and isinstance(body["qualifiedCourseIds"], list):

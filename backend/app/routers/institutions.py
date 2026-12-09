@@ -49,6 +49,7 @@ from app.deps import (
     update_institution_meta,
     write_audit_log,
 )
+from app.services.elective_groups_service import _elective_course_profile
 from database import hash_password, now_iso
 from fastapi_compat import APIRouter, HTTPException, Request
 
@@ -159,7 +160,11 @@ def _format_entry_time_slot(start_hhmm: str, end_hhmm: str) -> str:
         return f"{start_hhmm} – {end_hhmm}"
 
 
-def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
+def _build_workspace_payload(
+    client: Any,
+    inst_id: str,
+    auth_user: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     wave1 = run_parallel(
         {
             "inst": lambda: client.select_one("institutions", filters={"id": f"eq.{inst_id}"}),
@@ -181,6 +186,8 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
             "all_users": lambda: safe_select_optional(client, "users", filters={"institution_id": f"eq.{inst_id}"}, select="id,batch_id,role,is_active"),
             "student_records": lambda: safe_select_optional(client, "students", filters={"institution_id": f"eq.{inst_id}"}, select="id,user_id,batch_id"),
             "enrollments": lambda: safe_select_optional(client, "course_enrollments", filters={"institution_id": f"eq.{inst_id}"}),
+            "elective_groups": lambda: safe_select_optional(client, "elective_groups", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc"),
+            "elective_group_members": lambda: safe_select_optional(client, "elective_group_members", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc"),
             "sessions": lambda: client.select("course_sessions", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc"),
             "constraints": lambda: client.select("scheduling_constraints", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc"),
             "versions": lambda: client.select("timetable_versions", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=25),
@@ -215,6 +222,8 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
     student_users = [u for u in all_users if normalize_system_role(u.get("role")) in ("student", "br")]
     student_records = wave1["student_records"]
     enrollments = wave1["enrollments"]
+    elective_groups_rows = wave1["elective_groups"]
+    elective_members_rows = wave1["elective_group_members"]
     sessions = wave1["sessions"]
     constraints = wave1["constraints"]
     versions = wave1["versions"]
@@ -416,7 +425,7 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
                 "name": ins["name"],
                 "email": ins.get("email") or "",
                 "title": ins.get("designation") or "Assistant Professor",
-                "maxWeeklyHours": int(pref.get("max_weekly_hours") or ins.get("max_weekly_hours") or 30),
+                "maxWeeklyHours": int(pref.get("max_weekly_hours") or ins.get("max_weekly_hours") or 50),
                 "maxConsecutiveHours": int(pref.get("avoid_back_to_back_more_than") or ins.get("max_daily_classes") or 3),
                 "maxDailyClasses": int(ins.get("max_daily_classes") or 3),
                 "preferredDays": pref.get("preferred_days") or ["Mon", "Tue", "Wed", "Thu", "Fri"],
@@ -595,6 +604,97 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
         key=lambda x: (str(x.get("batchCode") or ""), str(x.get("programId") or "")),
     )
 
+    # Index elective groups and memberships for sections, scenarios, and role-safe workspace payload
+    viewer_role = normalize_system_role((auth_user or {}).get("role")) if auth_user else ""
+    viewer_uid = str((auth_user or {}).get("userId") or "").strip()
+    is_student_viewer = viewer_role in ("student", "br")
+    is_admin_viewer = viewer_role in ("super_admin", "university_admin", "timetable_manager", "department_admin")
+
+    course_by_id_map = {str(c.get("id") or ""): c for c in courses if c.get("id")}
+    inst_by_id_map = {str(i.get("id") or ""): i for i in instructors if i.get("id")}
+    lab_by_id_map = {str(l.get("id") or ""): l for l in laboratories if l.get("id")}
+    batch_by_id_map = {str(b.get("id") or ""): b for b in batches if b.get("id")}
+    term_by_id_map = {str(t.get("id") or ""): t for t in semesters if t.get("id")}
+    eg_by_id = {str(g.get("id") or ""): g for g in elective_groups_rows if g.get("id")}
+    eg_member_ids_by_group: Dict[str, List[str]] = defaultdict(list)
+    eg_home_batch_ids_by_group: Dict[str, List[str]] = defaultdict(list)
+    eg_students_by_batch: Dict[str, Set[str]] = defaultdict(set)
+    eg_source_counts: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for m in elective_members_rows:
+        gid = str(m.get("elective_group_id") or "").strip()
+        sid = str(m.get("student_id") or "").strip()
+        hb = str(m.get("home_batch_id") or "").strip()
+        if not gid or not sid:
+            continue
+        if sid not in eg_member_ids_by_group[gid]:
+            eg_member_ids_by_group[gid].append(sid)
+        if hb:
+            if hb not in eg_home_batch_ids_by_group[gid]:
+                eg_home_batch_ids_by_group[gid].append(hb)
+            eg_students_by_batch[hb].add(sid)
+        hb_label = str((batch_by_id_map.get(hb) or {}).get("code") or "Other")
+        eg_source_counts[gid][hb_label] += 1
+
+    eg_source_summary_by_id: Dict[str, str] = {
+        gid: ", ".join(f"{lbl} ({cnt})" for lbl, cnt in sorted(counts.items(), key=lambda x: (-x[1], x[0])))
+        for gid, counts in eg_source_counts.items()
+    }
+    session_eg_by_id: Dict[str, str] = {
+        str(s.get("id") or ""): str(s.get("elective_group_id") or "").strip()
+        for s in sessions
+        if s.get("id") and s.get("elective_group_id")
+    }
+
+    mapped_elective_groups: List[Dict[str, Any]] = []
+    for g in elective_groups_rows:
+        gid = str(g.get("id") or "")
+        if not gid:
+            continue
+        m_ids = eg_member_ids_by_group.get(gid, [])
+        hb_ids = eg_home_batch_ids_by_group.get(gid, [])
+        if is_student_viewer and (not viewer_uid or viewer_uid not in m_ids):
+            continue
+        crs = course_by_id_map.get(str(g.get("course_id") or ""), {})
+        ct, _, _, _, _, req_lab = _elective_course_profile(crs)
+        is_ext_c = ct == "extended_lecture"
+        g_inst_id = str(g.get("instructor_id") or "").strip() or None
+        g_eng_id = None if not req_lab else (str(g.get("lab_engineer_id") or "").strip() or None)
+        g_lab_id = None if not req_lab else (str(g.get("assigned_lab_id") or "").strip() or None)
+        t_obj = term_by_id_map.get(str(g.get("term_id") or active_term_id), {})
+        d_id = str(g.get("department_id") or crs.get("department_id") or "")
+        d_obj = dept_by_id.get(d_id, {})
+        mapped_elective_groups.append(
+            {
+                "id": gid,
+                "universityId": inst_id,
+                "courseId": str(g.get("course_id") or ""),
+                "courseCode": str(crs.get("code") or ""),
+                "courseTitle": str(crs.get("title") or ""),
+                "courseType": ct,
+                "requiresLab": req_lab,
+                "isExtendedLecture": is_ext_c,
+                "termId": str(g.get("term_id") or active_term_id),
+                "termName": str(t_obj.get("name") or ""),
+                "departmentId": d_id,
+                "departmentCode": str(d_obj.get("code") or ""),
+                "departmentName": str(d_obj.get("name") or ""),
+                "name": str(g.get("name") or ""),
+                "groupCode": str(g.get("group_code") or ""),
+                "capacity": int(g.get("capacity") or 40),
+                "enrolledCount": len(m_ids),
+                "sourceSectionsSummary": eg_source_summary_by_id.get(gid, ""),
+                "instructorId": g_inst_id,
+                "instructorName": str(inst_by_id_map.get(g_inst_id or "", {}).get("name") or ""),
+                "labEngineerId": g_eng_id,
+                "labEngineerName": str(inst_by_id_map.get(g_eng_id or "", {}).get("name") or ""),
+                "assignedLabId": g_lab_id,
+                "assignedLabName": str(lab_by_id_map.get(g_lab_id or "", {}).get("name") or ""),
+                "isActive": bool(g.get("is_active", True)),
+                "enrolledStudentIds": m_ids if is_admin_viewer else ([viewer_uid] if (viewer_uid and viewer_uid in m_ids) else []),
+                "enrolledHomeBatchIds": hb_ids if is_admin_viewer else [],
+            }
+        )
+
     mapped_sections = []
     for s in sessions:
         slot_json = safe_json_loads(s.get("assigned_slot_json"), None)
@@ -608,31 +708,50 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
                 "sessionType": "Lab" if str(s.get("session_type", "")).lower() == "lab" else "Lecture",
                 "spanSlots": int(s.get("span_slots") or 1),
             }
-        s_is_lab = str(s.get("session_type") or "").lower() == "lab" or str(s.get("component_type") or "").lower() == "lab"
-        mapped_sections.append(
-            {
-                "id": s["id"],
-                "courseId": s["course_id"],
-                "termId": s.get("term_id") or active_term_id,
-                "programId": s.get("program_id") or "",
-                "sectionNumber": s.get("section_code") or "A",
-                "expectedEnrollment": int(s.get("expected_students") or 60),
-                "instructorId": s.get("instructor_id") or "",
-                "labEngineerId": s.get("lab_engineer_id") or "",
-                "assignedLabId": s.get("assigned_lab_id") or "",
-                "assignmentStatus": s.get("assignment_status") or "unassigned",
-                "validationErrors": safe_json_loads(s.get("validation_errors"), []),
-                "studentGroupId": s.get("batch_id") or "",
-                "sharedGroupIds": safe_json_loads(s.get("shared_group_ids"), []),
-                "sessionType": "Lab" if s_is_lab else "Lecture",
-                "componentType": s.get("component_type") or ("lab" if s_is_lab else "lecture"),
-                "isAtomicSession": bool(s.get("is_atomic_session", s_is_lab)),
-                "spanSlots": int(s.get("span_slots") or (3 if s_is_lab else 1)),
-                "sessionsPerWeek": int(s.get("sessions_per_week") or (1 if s_is_lab else 3)),
-                "assignedSlot": slot_json,
-                "isLocked": bool(s.get("is_locked", False)),
-            }
-        )
+        s_is_ext = str(s.get("component_type") or "").lower() == "extended_lecture" or "extended" in str(s.get("session_type") or "").lower()
+        s_is_lab = (not s_is_ext) and (str(s.get("session_type") or "").lower() == "lab" or str(s.get("component_type") or "").lower() == "lab")
+        s_eg_id = str(s.get("elective_group_id") or "").strip()
+        eg_obj = eg_by_id.get(s_eg_id) if s_eg_id else None
+        eg_m_ids = eg_member_ids_by_group.get(s_eg_id, []) if s_eg_id else []
+        eg_hb_ids = eg_home_batch_ids_by_group.get(s_eg_id, []) if s_eg_id else []
+        if is_student_viewer and s_eg_id and (not viewer_uid or viewer_uid not in eg_m_ids):
+            # Hide unenrolled elective group sections from student/BR payloads
+            continue
+        sec_payload = {
+            "id": s["id"],
+            "courseId": s["course_id"],
+            "termId": s.get("term_id") or active_term_id,
+            "programId": s.get("program_id") or "",
+            "sectionNumber": (eg_obj.get("group_code") if eg_obj else None) or s.get("section_code") or "A",
+            "expectedEnrollment": max(len(eg_m_ids), int(s.get("expected_students") or 1)) if eg_obj else int(s.get("expected_students") or 60),
+            "instructorId": s.get("instructor_id") or "",
+            "labEngineerId": "" if not s_is_lab else (s.get("lab_engineer_id") or ""),
+            "assignedLabId": "" if not s_is_lab else (s.get("assigned_lab_id") or ""),
+            "assignmentStatus": s.get("assignment_status") or "unassigned",
+            "validationErrors": safe_json_loads(s.get("validation_errors"), []),
+            "studentGroupId": f"eg::{s_eg_id}" if eg_obj else (s.get("batch_id") or ""),
+            "sharedGroupIds": [] if eg_obj else safe_json_loads(s.get("shared_group_ids"), []),
+            "sessionType": "Extended Lecture" if s_is_ext else ("Lab" if s_is_lab else "Lecture"),
+            "componentType": s.get("component_type") or ("extended_lecture" if s_is_ext else ("lab" if s_is_lab else "lecture")),
+            "isAtomicSession": bool(s.get("is_atomic_session", s_is_lab)),
+            "spanSlots": int(s.get("span_slots") or (3 if (s_is_lab or s_is_ext) else 1)),
+            "sessionsPerWeek": int(s.get("sessions_per_week") or (1 if (s_is_lab or s_is_ext) else 3)),
+            "assignedSlot": slot_json,
+            "isLocked": bool(s.get("is_locked", False)),
+        }
+        if eg_obj:
+            sec_payload["electiveGroupId"] = s_eg_id
+            sec_payload["electiveGroupName"] = str(eg_obj.get("name") or "")
+            sec_payload["electiveGroupCode"] = str(eg_obj.get("group_code") or "")
+            sec_payload["enrolledCount"] = len(eg_m_ids)
+            sec_payload["expectedStudents"] = max(1, len(eg_m_ids))
+            sec_payload["sourceSectionsSummary"] = eg_source_summary_by_id.get(s_eg_id, "")
+            sec_payload["enrolledStudentIds"] = eg_m_ids if is_admin_viewer else ([viewer_uid] if (viewer_uid and viewer_uid in eg_m_ids) else [])
+            sec_payload["enrolledHomeBatchIds"] = eg_hb_ids if is_admin_viewer else []
+        elif is_admin_viewer:
+            s_bid = str(s.get("batch_id") or "").strip()
+            sec_payload["electiveConflictStudentIds"] = sorted(eg_students_by_batch.get(s_bid, set()))
+        mapped_sections.append(sec_payload)
 
     mapped_constraints = [
         {
@@ -658,23 +777,48 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
     mapped_scenarios = []
     for v in versions:
         v_id = v["id"]
-        v_entries = entries_by_ver.get(v_id, [])
+        raw_v_entries = entries_by_ver.get(v_id, [])
+        v_entries: List[Dict[str, Any]] = []
         assignments: Dict[str, Any] = {}
-        for idx, e in enumerate(v_entries):
+        for idx, e in enumerate(raw_v_entries):
+            e_eg_id = str(e.get("elective_group_id") or session_eg_by_id.get(str(e.get("course_session_id") or "")) or "").strip()
+            e_m_ids = eg_member_ids_by_group.get(e_eg_id, []) if e_eg_id else []
+            if is_student_viewer and e_eg_id and (not viewer_uid or viewer_uid not in e_m_ids):
+                continue
+            eg_meta = eg_by_id.get(e_eg_id, {}) if e_eg_id else {}
+            enriched_e = {
+                **e,
+                **({
+                    "elective_group_id": e_eg_id,
+                    "electiveGroupId": e_eg_id,
+                    "electiveGroupName": str(e.get("elective_group_name") or eg_meta.get("name") or ""),
+                    "electiveGroupCode": str(eg_meta.get("group_code") or e.get("section_code") or ""),
+                    "enrolledCount": len(e_m_ids),
+                    "sourceSectionsSummary": eg_source_summary_by_id.get(e_eg_id, ""),
+                } if e_eg_id else {}),
+            }
+            v_entries.append(enriched_e)
             sec_id = str(e.get("course_session_id") or f"entry-{idx}")
-            is_lab = str(e.get("session_type", "")).lower() == "lab" or str(e.get("component_type", "")).lower() == "lab"
-            dur = int(e.get("duration_minutes") or (180 if is_lab else 50))
-            assignments[sec_id] = {
+            is_ext_e = str(e.get("component_type", "")).lower() == "extended_lecture" or "extended" in str(e.get("session_type", "")).lower()
+            is_lab = (not is_ext_e) and (str(e.get("session_type", "")).lower() == "lab" or str(e.get("component_type", "")).lower() == "lab")
+            dur = int(e.get("duration_minutes") or (180 if (is_lab or is_ext_e) else 50))
+            a_item: Dict[str, Any] = {
                 "day": e["day_of_week"],
                 "timeSlot": _format_entry_time_slot(e["start_time"], e["end_time"]),
                 "roomId": e.get("classroom_id") or e.get("laboratory_id") or e.get("room_id") or "",
                 "durationMinutes": dur,
-                "sessionType": "Lab" if is_lab else "Lecture",
-                "spanSlots": 3 if is_lab else 1,
+                "sessionType": "Extended Lecture" if is_ext_e else ("Lab" if is_lab else "Lecture"),
+                "spanSlots": 3 if (is_lab or is_ext_e) else 1,
                 "startTime24": e["start_time"],
                 "endTime24": e["end_time"],
                 "slotSource": e.get("slot_source") or "regular",
             }
+            if e_eg_id:
+                a_item["electiveGroupId"] = e_eg_id
+                a_item["electiveGroupName"] = enriched_e["electiveGroupName"]
+                a_item["electiveGroupCode"] = enriched_e["electiveGroupCode"]
+                a_item["enrolledCount"] = enriched_e["enrolledCount"]
+            assignments[sec_id] = a_item
         mapped_scenarios.append(
             {
                 "id": v_id,
@@ -782,6 +926,7 @@ def _build_workspace_payload(client: Any, inst_id: str) -> Dict[str, Any]:
         "courses": mapped_courses,
         "instructors": mapped_instructors,
         "studentGroups": mapped_groups,
+        "electiveGroups": mapped_elective_groups,
         "sections": mapped_sections,
         "constraints": mapped_constraints,
         "scenarios": mapped_scenarios,
@@ -1565,7 +1710,7 @@ async def save_onboarding_step(id: str, request: Request) -> Dict[str, Any]:
                     "department_id": d_id,
                     "designation": str(item.get("designation") or ("Lab Engineer" if role_str == "lab_engineer" else "Faculty Member")),
                     "staff_role": role_str if role_str in ("faculty", "lab_engineer") else "faculty",
-                    "max_weekly_hours": int(item.get("maxWeeklyHours") or 30),
+                    "max_weekly_hours": max(1, min(50, int(item.get("maxWeeklyHours") or 50))),
                     "max_daily_classes": int(item.get("maxDailyClasses") or 4),
                     "is_active": True,
                 }
@@ -1709,6 +1854,7 @@ async def complete_institution_onboarding(id: str, request: Request) -> Dict[str
 def get_institution_workspace(id: str, request: Request) -> Dict[str, Any]:
     auth_hdr = get_header(request, "Authorization").strip()
     client = require_supabase_client()
+    auth_user: Optional[Dict[str, Any]] = None
     if auth_hdr:
         auth_user = require_auth_user(request)
         user_inst_id = str(auth_user.get("institutionId") or "").strip()
@@ -1729,7 +1875,7 @@ def get_institution_workspace(id: str, request: Request) -> Dict[str, Any]:
             )
 
     try:
-        workspace = _build_workspace_payload(client, id)
+        workspace = _build_workspace_payload(client, id, auth_user=auth_user)
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -1740,6 +1886,7 @@ def get_institution_workspace(id: str, request: Request) -> Dict[str, Any]:
 def get_institution_data(id: str, request: Request) -> Dict[str, Any]:
     auth_hdr = get_header(request, "Authorization").strip()
     client = require_supabase_client()
+    auth_user: Optional[Dict[str, Any]] = None
     if auth_hdr:
         auth_user = require_auth_user(request)
         user_inst_id = str(auth_user.get("institutionId") or "").strip()
@@ -1760,7 +1907,7 @@ def get_institution_data(id: str, request: Request) -> Dict[str, Any]:
             )
 
     try:
-        workspace = _build_workspace_payload(client, id)
+        workspace = _build_workspace_payload(client, id, auth_user=auth_user)
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
     return {"data": workspace}

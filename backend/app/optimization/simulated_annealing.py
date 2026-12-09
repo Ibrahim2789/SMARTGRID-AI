@@ -59,6 +59,7 @@ def _generate_gap_aware_neighbor(
             unavail_room=u_room,
             comp_map=room_map,
             student_preferences=student_preferences,
+            constraints_config=c_cfg,
         )
         if swap_neighbor is not None:
             return swap_neighbor

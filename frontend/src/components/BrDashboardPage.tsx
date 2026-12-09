@@ -36,7 +36,12 @@ import {
   submitBrQuestion
 } from '../services/votingApi';
 import { DayOfWeek, computeAcademicScheduleConfig } from '../types/institutional';
-import { resolveBrBatchCohorts } from '../utils/userTimetableScope';
+import {
+  isElectiveSection,
+  isElectiveSectionEnrolledForUser,
+  resolveBrBatchCohorts,
+  resolveUserCohort
+} from '../utils/userTimetableScope';
 import { showAppPopup } from './ToastPopupHost';
 import { DashboardSkeleton, TableSkeleton } from './loading';
 import {
@@ -246,27 +251,60 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
   }, [loadBrData]);
 
   const assignedBatch = batches.find(b => b.id === syncedUser.batchId) || null;
+  const ownCohortObj = useMemo(
+    () => resolveUserCohort(syncedUser, brBatchCohorts) || brBatchCohorts[0] || null,
+    [syncedUser, brBatchCohorts]
+  );
   const activeCohortObj =
     brBatchCohorts.find(c => c.id === selectedCohortId) || brBatchCohorts[0] || null;
+  const isViewingOwnCohort = Boolean(
+    activeCohortObj && ownCohortObj && activeCohortObj.id === ownCohortObj.id
+  );
+
+  const myPersonalElectiveGroups = useMemo(
+    () =>
+      (store.electiveGroups || []).filter(
+        eg =>
+          eg.isActive !== false &&
+          isElectiveSectionEnrolledForUser(
+            { electiveGroupId: eg.id, enrolledStudentIds: eg.enrolledStudentIds },
+            syncedUser.id,
+            store.electiveGroups
+          )
+      ),
+    [store.electiveGroups, syncedUser.id]
+  );
 
   const activeCohortSections = useMemo(
     () =>
-      activeCohortObj
-        ? store.sections.filter(
-            s =>
-              s.studentGroupId === activeCohortObj.id ||
-              Boolean(s.sharedGroupIds?.includes(activeCohortObj.id))
-          )
-        : [],
-    [activeCohortObj, store.sections]
+      store.sections.filter(s => {
+        if (
+          activeCohortObj &&
+          (s.studentGroupId === activeCohortObj.id || Boolean(s.sharedGroupIds?.includes(activeCohortObj.id)))
+        ) {
+          return true;
+        }
+        return (
+          isViewingOwnCohort &&
+          isElectiveSection(s) &&
+          isElectiveSectionEnrolledForUser(s, syncedUser.id, store.electiveGroups)
+        );
+      }),
+    [activeCohortObj, isViewingOwnCohort, store.sections, store.electiveGroups, syncedUser.id]
   );
 
   const allBrSections = useMemo(() => {
     const ids = new Set(brBatchCohorts.map(c => c.id));
-    return store.sections.filter(
-      s => ids.has(s.studentGroupId) || Boolean(s.sharedGroupIds?.some(id => ids.has(id)))
-    );
-  }, [brBatchCohorts, store.sections]);
+    return store.sections.filter(s => {
+      if (ids.has(s.studentGroupId) || Boolean(s.sharedGroupIds?.some(id => ids.has(id)))) {
+        return true;
+      }
+      return (
+        isElectiveSection(s) &&
+        isElectiveSectionEnrolledForUser(s, syncedUser.id, store.electiveGroups)
+      );
+    });
+  }, [brBatchCohorts, store.sections, store.electiveGroups, syncedUser.id]);
 
   const scopedCourseCodes = useMemo(() => {
     const codes = new Set<string>();
@@ -718,6 +756,45 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
                 onOpenFullMatrix={handleOpenBatchMatrix}
                 fullMatrixLabel="Open Batch Matrix"
               />
+
+              {myPersonalElectiveGroups.length > 0 && (
+                <Card
+                  title="My Personal Enrolled Electives"
+                  subtitle="Read-only view of elective groups you are personally enrolled in."
+                  action={<Badge tone="violet">{myPersonalElectiveGroups.length} enrolled</Badge>}
+                >
+                  <div className="space-y-2.5">
+                    {myPersonalElectiveGroups.map(eg => (
+                      <div
+                        key={eg.id}
+                        className="rounded-2xl border border-[#5300ff]/22 bg-[#dddcff]/22 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono-tabular text-[12px] font-bold text-[#062b42]">
+                              {eg.courseCode}
+                            </span>
+                            <Badge tone="violet">{eg.name}</Badge>
+                          </div>
+                          <div className="text-[13.5px] font-semibold text-[#062b42] truncate">
+                            {eg.courseTitle}
+                          </div>
+                        </div>
+                        <div className="text-[12px] text-[#062b42]/75 sm:text-right shrink-0">
+                          <div className="font-semibold text-[#062b42]">
+                            {eg.instructorName || 'Instructor TBA'}
+                          </div>
+                          {eg.requiresLab && (eg.labEngineerName || eg.assignedLabName) && (
+                            <div className="text-[11px] font-mono-tabular">
+                              {[eg.labEngineerName, eg.assignedLabName].filter(Boolean).join(' · ')}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+              )}
             </div>
 
             <div className="lg:col-span-5 space-y-6">
