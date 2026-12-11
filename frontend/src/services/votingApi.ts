@@ -204,6 +204,7 @@ export interface VotingOverviewResponse {
 
 let activeSessionEpoch = 0;
 let isSessionSignedOut = false;
+let apiMutationSeq = 0;
 
 const WORKSPACE_CACHE_PREFIX = 'smartgrid_ws_v1::';
 const WORKSPACE_SNAPSHOT_MAX_AGE_MS = 10 * 60 * 1000;
@@ -245,6 +246,7 @@ function getGetCacheTtlMs(url: string): number {
 export function invalidateApiReadCache(prefixes?: string[]): void {
   if (!prefixes || prefixes.length === 0) {
     apiGetCache.clear();
+    inFlightGetRequests.clear();
     cachedInstitutionsList = null;
     return;
   }
@@ -253,6 +255,13 @@ export function invalidateApiReadCache(prefixes?: string[]): void {
     const url = sepIdx >= 0 ? key.slice(sepIdx + 2) : key;
     if (prefixes.some(prefix => url.startsWith(prefix))) {
       apiGetCache.delete(key);
+    }
+  }
+  for (const key of Array.from(inFlightGetRequests.keys())) {
+    const sepIdx = key.indexOf('::');
+    const url = sepIdx >= 0 ? key.slice(sepIdx + 2) : key;
+    if (prefixes.some(prefix => url.startsWith(prefix))) {
+      inFlightGetRequests.delete(key);
     }
   }
   if (prefixes.some(p => p.startsWith('/api/institutions') || p.startsWith('/api/super-admin'))) {
@@ -1335,6 +1344,7 @@ function invalidateCachesAfterMutation(url: string): void {
   ) {
     return;
   }
+  apiMutationSeq += 1;
   if (path.startsWith('/api/notifications/')) {
     invalidateApiReadCache(['/api/notifications']);
     return;
@@ -1359,6 +1369,7 @@ async function authorizedFetch<T>(
   init?: RequestInit & { timeoutMs?: number; skipCache?: boolean }
 ): Promise<T> {
   const epochAtStart = activeSessionEpoch;
+  const mutationSeqAtStart = apiMutationSeq;
   if (isSessionSignedOut) {
     throw new Error('Session signed out.');
   }
@@ -1463,7 +1474,7 @@ async function authorizedFetch<T>(
       throw new AssignmentApiError(message, res.status, rawDetail || {});
     }
 
-    if (method === 'GET' && cacheTtlMs > 0) {
+    if (method === 'GET' && cacheTtlMs > 0 && mutationSeqAtStart === apiMutationSeq) {
       apiGetCache.set(cacheKey, { expiresAt: Date.now() + cacheTtlMs, data });
     } else if (method !== 'GET') {
       invalidateCachesAfterMutation(url);
@@ -2451,6 +2462,7 @@ export async function fetchInstitutionWorkspace(
   institutionId: string,
   options?: { skipCache?: boolean }
 ): Promise<Record<string, unknown>> {
+  const mutationSeqAtStart = apiMutationSeq;
   const res = await authorizedFetch<{ workspace: Record<string, unknown> }>(
     `/api/institutions/${encodeURIComponent(institutionId)}/workspace`,
     currentUser,
@@ -2459,7 +2471,9 @@ export async function fetchInstitutionWorkspace(
   if (!res || typeof res.workspace !== 'object' || res.workspace === null) {
     throw new Error('Supabase workspace payload was empty.');
   }
-  setCachedWorkspaceSnapshot(currentUser.id || currentUser.email, institutionId, res.workspace);
+  if (mutationSeqAtStart === apiMutationSeq) {
+    setCachedWorkspaceSnapshot(currentUser.id || currentUser.email, institutionId, res.workspace);
+  }
   return res.workspace;
 }
 

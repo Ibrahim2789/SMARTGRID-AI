@@ -190,7 +190,8 @@ def _build_workspace_payload(
             "elective_group_members": lambda: safe_select_optional(client, "elective_group_members", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc"),
             "sessions": lambda: client.select("course_sessions", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc"),
             "constraints": lambda: client.select("scheduling_constraints", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.asc"),
-            "versions": lambda: client.select("timetable_versions", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=25),
+            "versions": lambda: client.select("timetable_versions", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc,id.desc", limit=20),
+            "published_versions": lambda: client.select("timetable_versions", filters={"institution_id": f"eq.{inst_id}", "status": "eq.published"}, order="created_at.desc,id.desc", limit=5),
             "opt_runs": lambda: client.select("optimization_runs", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=25),
             "proposals": lambda: client.select("rescheduling_proposals", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=25),
             "sched_proposals": lambda: safe_select_optional(client, "schedule_proposals", filters={"institution_id": f"eq.{inst_id}"}, order="created_at.desc", limit=50),
@@ -226,7 +227,12 @@ def _build_workspace_payload(
     elective_members_rows = wave1["elective_group_members"]
     sessions = wave1["sessions"]
     constraints = wave1["constraints"]
-    versions = wave1["versions"]
+    versions = list(wave1["versions"] or [])
+    seen_ver_ids = {v["id"] for v in versions if isinstance(v, dict) and v.get("id")}
+    for pv in wave1.get("published_versions") or []:
+        if isinstance(pv, dict) and pv.get("id") and pv["id"] not in seen_ver_ids:
+            versions.append(pv)
+            seen_ver_ids.add(pv["id"])
     opt_runs = wave1["opt_runs"]
     proposals = wave1["proposals"]
     sched_proposals = wave1["sched_proposals"]
@@ -234,9 +240,16 @@ def _build_workspace_payload(
     import_history = wave1["import_history"]
 
     wave2_tasks: Dict[str, Any] = {}
-    if versions:
-        v_filter = f"in.({','.join(v['id'] for v in versions)})"
-        wave2_tasks["entries"] = lambda: client.select("timetable_entries", filters={"timetable_version_id": v_filter})
+    for idx, v in enumerate(versions):
+        vid = v.get("id")
+        if vid:
+            wave2_tasks[f"entries_{idx}"] = (
+                lambda v_id=vid: client.select(
+                    "timetable_entries",
+                    filters={"timetable_version_id": f"eq.{v_id}"},
+                    order="meeting_index.asc,id.asc",
+                )
+            )
     if not sched_proposals:
         wave2_tasks["fb_rows"] = lambda: client.select(
             "feedback",
@@ -267,8 +280,9 @@ def _build_workspace_payload(
                 )
 
     entries_by_ver: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    for e in wave2.get("entries", []):
-        entries_by_ver[e["timetable_version_id"]].append(e)
+    for idx in range(len(versions)):
+        for e in wave2.get(f"entries_{idx}", []):
+            entries_by_ver[e["timetable_version_id"]].append(e)
 
     equip_by_room: Dict[str, List[str]] = defaultdict(list)
     for eq in room_equip:

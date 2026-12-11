@@ -940,7 +940,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
         `${res.conflictCount} conflicts · ${res.unplacedCount} unassigned`
       );
 
-      void fetchInstitutionWorkspace(currentUser, targetInstId)
+      void fetchInstitutionWorkspace(currentUser, targetInstId, { skipCache: true })
         .then(freshWorkspace => {
           institutionalStore.hydrateFromWorkspacePayload(targetInstId, freshWorkspace, currentUser.id);
         })

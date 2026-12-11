@@ -242,18 +242,72 @@ class SupabaseRestClient:
         order: Optional[str] = None,
         limit: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
+        POSTGREST_PAGE_SIZE = 1000
+        MAX_PAGES = 50
+
+        if limit is not None and limit <= 0:
+            return []
+
         for attempt in range(4):
-            query: Dict[str, str] = {"select": self._filter_select(table, select)}
-            if filters:
-                query.update(filters)
-            if order:
-                query["order"] = order
-            if limit is not None:
-                query["limit"] = str(limit)
+            effective_select = self._filter_select(table, select)
+            effective_order = order
+            if limit is None or limit > POSTGREST_PAGE_SIZE:
+                with _SCHEMA_LOCK:
+                    cached_entry = _SCHEMA_CACHE.get(self.rest_url)
+                    cached_cols = cached_entry[1].get(table) if cached_entry else None
+                if cached_cols and "id" in cached_cols:
+                    if not effective_order:
+                        effective_order = "id.asc"
+                    elif "id." not in effective_order:
+                        effective_order = f"{effective_order},id.asc"
 
             try:
-                _, _, data = self._request("GET", table, query=query)
-                return data if isinstance(data, list) else []
+                if limit is not None and limit <= POSTGREST_PAGE_SIZE:
+                    query: Dict[str, str] = {"select": effective_select, "limit": str(limit)}
+                    if filters:
+                        query.update(filters)
+                    if effective_order:
+                        query["order"] = effective_order
+                    _, _, data = self._request("GET", table, query=query)
+                    return data if isinstance(data, list) else []
+
+                results: List[Dict[str, Any]] = []
+                seen_ids: Set[str] = set()
+                offset = 0
+
+                for _ in range(MAX_PAGES):
+                    page_limit = POSTGREST_PAGE_SIZE if limit is None else min(POSTGREST_PAGE_SIZE, limit - len(results))
+                    if page_limit <= 0:
+                        break
+                    query = {"select": effective_select, "limit": str(page_limit)}
+                    if offset > 0:
+                        query["offset"] = str(offset)
+                    if filters:
+                        query.update(filters)
+                    if effective_order:
+                        query["order"] = effective_order
+
+                    _, _, data = self._request("GET", table, query=query)
+                    batch = data if isinstance(data, list) else []
+                    if not batch:
+                        break
+
+                    for row in batch:
+                        if isinstance(row, dict) and row.get("id") is not None:
+                            rid = str(row["id"])
+                            if rid in seen_ids:
+                                continue
+                            seen_ids.add(rid)
+                        results.append(row)
+
+                    if len(batch) < page_limit:
+                        break
+                    if limit is not None and len(results) >= limit:
+                        results = results[:limit]
+                        break
+                    offset += len(batch)
+
+                return results
             except SupabaseQueryError as err:
                 if err.status_code == 400 and attempt < 3:
                     m = _PG_MISSING_COL_RE.search(err.message or "") or _MISSING_COL_RE.search(err.message or "")

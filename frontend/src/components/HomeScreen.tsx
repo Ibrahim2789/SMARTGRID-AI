@@ -237,7 +237,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         });
       }
 
-      void fetchInstitutionWorkspace(currentUser, instId)
+      void fetchInstitutionWorkspace(currentUser, instId, { skipCache: true })
         .then(workspace => {
           institutionalStore.hydrateFromWorkspacePayload(instId, workspace, currentUser.id);
         })

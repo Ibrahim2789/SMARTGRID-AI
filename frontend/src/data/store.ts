@@ -47,6 +47,7 @@ import {
   getStoredUser,
   clearWorkspaceSnapshotCache
 } from '../services/votingApi';
+import { isManagerRole } from '../utils/userTimetableScope';
 
 export function collapseSplitSectionsForSolver(
   sections: Section[],
@@ -637,6 +638,11 @@ let workspaceLoadState: WorkspaceLoadState = {
   error: null,
   hydratedInstitutionId: null
 };
+let latestOptimizationGuard: {
+  institutionId: string;
+  versionId: string;
+  appliedAt: number;
+} | null = null;
 const listeners = new Set<() => void>();
 
 function notifyListeners() {
@@ -700,9 +706,16 @@ export const institutionalStore = {
     );
   },
 
+  clearOptimizationGuard(versionId?: string) {
+    if (!versionId || latestOptimizationGuard?.versionId === versionId) {
+      latestOptimizationGuard = null;
+    }
+  },
+
   switchInstitution(institutionId: string) {
     if (!institutionId || LEGACY_SAMPLE_INST_IDS.has(institutionId)) return;
     if (institutionId === currentInstitutionId) return;
+    latestOptimizationGuard = null;
     if (currentInstitutionId && !LEGACY_SAMPLE_INST_IDS.has(currentInstitutionId)) {
       institutionStoresMap.set(currentInstitutionId, currentStore);
     }
@@ -720,6 +733,7 @@ export const institutionalStore = {
   },
 
   resetWorkspaceSession() {
+    latestOptimizationGuard = null;
     clearWorkspaceSnapshotCache();
     institutionStoresMap.clear();
     registeredInstitutionsMap.clear();
@@ -941,6 +955,7 @@ export const institutionalStore = {
   },
 
   resetToDefaults() {
+    latestOptimizationGuard = null;
     const blank = getBlankInitialData();
     const currentProfile = currentStore.institutionProfile;
     currentStore = {
@@ -4226,11 +4241,26 @@ export const institutionalStore = {
       periods: rawTs.periods && rawTs.periods.length > 0 ? rawTs.periods : computedTs.periods
     };
 
+    const normalizeDay = (raw: unknown, fallback: DayOfWeek = 'Mon'): DayOfWeek => {
+      const s = String(raw || '').trim();
+      if (!s) return fallback;
+      const short = s.slice(0, 3);
+      return (short.charAt(0).toUpperCase() + short.slice(1).toLowerCase()) as DayOfWeek;
+    };
+
+    const normalizeTimeHHMM = (raw: unknown): string => {
+      const s = String(raw || '').trim();
+      const m = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+      if (!m) return s;
+      return `${m[1].padStart(2, '0')}:${m[2]}`;
+    };
+
     const mapPeriodFromStart = (day: DayOfWeek, rawStart: string): string => {
-      if (!/^\d{1,2}:\d{2}$/.test(rawStart.trim())) return rawStart;
+      const normalized = normalizeTimeHHMM(rawStart);
+      if (!/^\d{1,2}:\d{2}$/.test(normalized)) return normalized;
       const slots = computedTs.slots || [];
-      if (slots.length === 0) return rawStart;
-      const targetMins = parseTime24ToMinutes(rawStart, 540);
+      if (slots.length === 0) return normalized;
+      const targetMins = parseTime24ToMinutes(normalized, 540);
       let best = slots[0];
       let bestDiff = Math.abs((best.startMinutes ?? 540) - targetMins);
       for (const slot of slots) {
@@ -4242,6 +4272,24 @@ export const institutionalStore = {
       }
       return best.basePeriod || best.period;
     };
+
+    const rawScenariosPre = Array.isArray(workspace.scenarios) ? (workspace.scenarios as TimetableScenario[]) : [];
+    const canViewDrafts = isManagerRole(getStoredUser());
+    if (
+      latestOptimizationGuard &&
+      latestOptimizationGuard.institutionId === instId &&
+      Date.now() - latestOptimizationGuard.appliedAt < 120_000 &&
+      canViewDrafts
+    ) {
+      const hasGeneratedVersion = rawScenariosPre.some(
+        sc => sc?.id === latestOptimizationGuard?.versionId
+      );
+      if (!hasGeneratedVersion) {
+        // Drop stale workspace payload that predates the newly persisted optimization version
+        return;
+      }
+      latestOptimizationGuard = null;
+    }
 
     const wsTerms = Array.isArray(workspace.terms) ? (workspace.terms as AcademicTerm[]) : [];
     const wsCourses = Array.isArray(workspace.courses) ? (workspace.courses as Course[]) : [];
@@ -4282,9 +4330,9 @@ export const institutionalStore = {
         : sec;
 
       if (!enrichedSec.assignedSlot) return enrichedSec;
-      const day = (String(enrichedSec.assignedSlot.day || 'Mon').slice(0, 3) as DayOfWeek) || 'Mon';
-      const tsStr = String(enrichedSec.assignedSlot.timeSlot || enrichedSec.assignedSlot.startTime24 || '');
-      const normalizedPeriod = /^\d{1,2}:\d{2}$/.test(tsStr.trim()) ? mapPeriodFromStart(day, tsStr) : tsStr;
+      const day = normalizeDay(enrichedSec.assignedSlot.day, 'Mon');
+      const tsStr = normalizeTimeHHMM(enrichedSec.assignedSlot.timeSlot || enrichedSec.assignedSlot.startTime24 || '');
+      const normalizedPeriod = /^\d{1,2}:\d{2}$/.test(tsStr) ? mapPeriodFromStart(day, tsStr) : tsStr;
       return {
         ...enrichedSec,
         assignedSlot: {
@@ -4295,13 +4343,13 @@ export const institutionalStore = {
       };
     });
 
-    const rawScenarios = Array.isArray(workspace.scenarios) ? (workspace.scenarios as TimetableScenario[]) : [];
+    const rawScenarios = rawScenariosPre;
     const hydratedScenarios: TimetableScenario[] = rawScenarios.map(scen => {
       const normalizedAssigns: Record<string, SectionSlotAssignment> = {};
       Object.entries(scen.assignments || {}).forEach(([secId, assign]) => {
-        const day = (String(assign.day || 'Mon').slice(0, 3) as DayOfWeek) || 'Mon';
-        const rawTime = String(assign.startTime24 || assign.timeSlot || '');
-        const mappedPeriod = /^\d{1,2}:\d{2}$/.test(rawTime.trim())
+        const day = normalizeDay(assign.day, 'Mon');
+        const rawTime = normalizeTimeHHMM(assign.startTime24 || assign.timeSlot || '');
+        const mappedPeriod = /^\d{1,2}:\d{2}$/.test(rawTime)
           ? mapPeriodFromStart(day, rawTime)
           : assign.timeSlot;
         normalizedAssigns[secId] = {
@@ -4317,15 +4365,7 @@ export const institutionalStore = {
     });
 
     // Reconcile the active scenario's timetableEntries onto hydratedSections.
-    // Admins see their latest version (draft or published); non-admin roles only see published timetables.
-    const storedRole = String(getStoredUser()?.systemRole || getStoredUser()?.role || '').toLowerCase();
-    const canViewDrafts = [
-      'admin',
-      'university_admin',
-      'super_admin',
-      'timetable_manager',
-      'department_admin'
-    ].includes(storedRole);
+    // Managers see their latest version (draft or published); non-manager roles only see published timetables.
     const displayScenario = canViewDrafts
       ? hydratedScenarios[0]
       : hydratedScenarios.find(s => s.status === 'published');
@@ -4337,9 +4377,9 @@ export const institutionalStore = {
       entry: Record<string, unknown>,
       fallbackSlot?: SectionSlotAssignment
     ): SectionSlotAssignment => {
-      const day = (String(entry.day_of_week || entry.day || fallbackSlot?.day || 'Mon').slice(0, 3) as DayOfWeek) || 'Mon';
-      const rawStart = String(entry.start_time || entry.startTime24 || entry.startTime || fallbackSlot?.startTime24 || '09:00');
-      const period = /^\d{1,2}:\d{2}$/.test(rawStart.trim())
+      const day = normalizeDay(entry.day_of_week || entry.day || fallbackSlot?.day, 'Mon');
+      const rawStart = normalizeTimeHHMM(entry.start_time || entry.startTime24 || entry.startTime || fallbackSlot?.startTime24 || '09:00');
+      const period = /^\d{1,2}:\d{2}$/.test(rawStart)
         ? mapPeriodFromStart(day, rawStart)
         : String(fallbackSlot?.timeSlot || UNIVERSITY_PERIODS[0]);
       const isExt = isExtendedLectureSession({
@@ -4363,7 +4403,7 @@ export const institutionalStore = {
         ? computedTs.labDurationMinutes || 180
         : (getEffectiveSlotDisplayForDay(day, period, computedTs).durationMinutes || computedTs.periodLengthMinutes || 50);
       const durationMinutes = Number(entry.duration_minutes ?? fallbackSlot?.durationMinutes ?? defaultDur);
-      const endTime24 = String(entry.end_time || fallbackSlot?.endTime24 || minutesToTime24(startMinutes + durationMinutes));
+      const endTime24 = normalizeTimeHHMM(entry.end_time || fallbackSlot?.endTime24 || minutesToTime24(startMinutes + durationMinutes));
       const endMinutes = parseTime24ToMinutes(endTime24, startMinutes + durationMinutes);
       const roomId = String(entry.classroom_id || entry.laboratory_id || entry.room_id || fallbackSlot?.roomId || '');
       const slotSource = (String(entry.slot_source || fallbackSlot?.slotSource || (day === 'Fri' ? 'friday_compressed' : 'regular')) as SectionSlotAssignment['slotSource']);
@@ -5042,6 +5082,31 @@ export const institutionalStore = {
       currentStore.terms.find(t => t.status === 'active') ||
       currentStore.terms[0];
 
+    const courseCodeById = new Map(currentStore.courses.map(c => [c.id, c.code]));
+    const scenarioEntries: Array<Record<string, unknown>> = newSections
+      .filter(s => Boolean(s.assignedSlot))
+      .map(s => ({
+        course_session_id: s.parentSectionId || s.id,
+        sectionId: s.parentSectionId || s.id,
+        meeting_index: s.meetingIndex ?? 0,
+        course_code: courseCodeById.get(s.courseId) || '',
+        section_code: s.sectionNumber,
+        batch_id: s.electiveGroupId ? null : s.studentGroupId,
+        elective_group_id: s.electiveGroupId || null,
+        instructor_id: s.instructorId || null,
+        lab_engineer_id: s.labEngineerId || null,
+        classroom_id: isLabSession({ sessionType: s.sessionType, componentType: s.componentType }) ? null : s.assignedSlot!.roomId,
+        laboratory_id: isLabSession({ sessionType: s.sessionType, componentType: s.componentType }) ? s.assignedSlot!.roomId : null,
+        room_id: s.assignedSlot!.roomId,
+        day_of_week: s.assignedSlot!.day,
+        start_time: s.assignedSlot!.startTime24 || '',
+        end_time: s.assignedSlot!.endTime24 || '',
+        duration_minutes: s.assignedSlot!.durationMinutes || 50,
+        session_type: s.sessionType,
+        component_type: s.componentType,
+        slot_source: s.assignedSlot!.slotSource || 'regular'
+      }));
+
     const newScenario: TimetableScenario = {
       id: params.versionId || `scen-${Date.now()}`,
       termId: activeTerm?.id || '',
@@ -5058,8 +5123,17 @@ export const institutionalStore = {
         instructorSatisfaction: Number((params.fitness?.instructorSatisfaction ?? 95.8).toFixed(1)),
         studentTransitScore: Number((params.fitness?.compactnessScore ?? params.fitness?.fairnessScore ?? 94.2).toFixed(1))
       },
-      assignments: assignmentsMap
+      assignments: assignmentsMap,
+      timetableEntries: scenarioEntries
     };
+
+    if (params.versionId && currentInstitutionId) {
+      latestOptimizationGuard = {
+        institutionId: currentInstitutionId,
+        versionId: params.versionId,
+        appliedAt: Date.now()
+      };
+    }
 
     currentStore = {
       ...currentStore,

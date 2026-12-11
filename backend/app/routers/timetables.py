@@ -613,28 +613,54 @@ def list_timetable_versions(request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
 
     try:
-        versions = client.select(
-            "timetable_versions",
-            filters={"institution_id": f"eq.{uni_id}"},
-            order="created_at.desc",
-            limit=25,
+        initial = run_parallel(
+            {
+                "versions": lambda: client.select(
+                    "timetable_versions",
+                    filters={"institution_id": f"eq.{uni_id}"},
+                    order="created_at.desc,id.desc",
+                    limit=20,
+                ),
+                "published": lambda: client.select(
+                    "timetable_versions",
+                    filters={"institution_id": f"eq.{uni_id}", "status": "eq.published"},
+                    order="created_at.desc,id.desc",
+                    limit=5,
+                ),
+            }
         )
+        versions = list(initial.get("versions") or [])
+        seen_v_ids = {v["id"] for v in versions if isinstance(v, dict) and v.get("id")}
+        for pv in initial.get("published") or []:
+            if isinstance(pv, dict) and pv.get("id") and pv["id"] not in seen_v_ids:
+                versions.append(pv)
+                seen_v_ids.add(pv["id"])
         if not versions:
             return {"timetables": []}
 
         v_ids = f"in.({','.join(v['id'] for v in versions)})"
-        fetched = run_parallel(
-            {
-                "entries": lambda: client.select("timetable_entries", filters={"timetable_version_id": v_ids}),
-                "opt_runs": lambda: client.select(
-                    "optimization_runs",
-                    filters={"timetable_version_id": v_ids},
-                    select="timetable_version_id,assignments_snapshot,parameters",
-                ),
-                "ov_ctx": lambda: _load_elective_overlap_context(client, uni_id),
-            }
-        )
-        entries_rows = fetched["entries"]
+        fetch_tasks: Dict[str, Any] = {
+            "opt_runs": lambda: client.select(
+                "optimization_runs",
+                filters={"timetable_version_id": v_ids},
+                select="timetable_version_id,assignments_snapshot,parameters",
+            ),
+            "ov_ctx": lambda: _load_elective_overlap_context(client, uni_id),
+        }
+        for idx, v in enumerate(versions):
+            vid = v.get("id")
+            if vid:
+                fetch_tasks[f"entries_{idx}"] = (
+                    lambda v_id=vid: client.select(
+                        "timetable_entries",
+                        filters={"timetable_version_id": f"eq.{v_id}"},
+                        order="meeting_index.asc,id.asc",
+                    )
+                )
+        fetched = run_parallel(fetch_tasks)
+        entries_rows: List[Dict[str, Any]] = []
+        for idx in range(len(versions)):
+            entries_rows.extend(fetched.get(f"entries_{idx}", []))
         opt_runs = fetched["opt_runs"]
         ov_ctx = fetched["ov_ctx"]
     except SupabaseQueryError as err:

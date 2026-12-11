@@ -546,7 +546,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
             fresh.institutionProfile?.id ||
             user.institutionId ||
             institutionalStore.getCurrentInstitutionId();
-          void fetchInstitutionWorkspace(user, instId)
+          void fetchInstitutionWorkspace(user, instId, { skipCache: true })
             .then(workspace => {
               institutionalStore.hydrateFromWorkspacePayload(instId, workspace, user.id);
             })

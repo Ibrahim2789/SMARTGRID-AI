@@ -659,6 +659,20 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
             include_eg_name_col=has_te_eg_name_col,
             eg_name_by_id=eg_name_by_id,
         )
+        if not entries and (pipeline_result.get("assignments") or {}):
+            entries = _build_timetable_entries(
+                uni_id=uni_id,
+                version_id=version_id,
+                assignments=pipeline_result["assignments"],
+                sections=inputs.get("sections") or [],
+                courses=inputs.get("courses") or [],
+                valid_session_ids=set(existing_sessions_by_id.keys()),
+                valid_classroom_ids=valid_classroom_ids,
+                valid_lab_ids=valid_lab_ids,
+                valid_batch_ids=valid_batch_ids,
+                valid_instructor_ids=valid_instructor_ids,
+                valid_dept_ids=valid_dept_ids,
+            )
         if entries:
             client.insert("timetable_entries", entries)
 

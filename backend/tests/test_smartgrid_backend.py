@@ -3245,6 +3245,169 @@ class SmartGridBackendTests(unittest.TestCase):
         self.assertEqual(dup_rd["blockerCount"], 1)
         self.assertEqual(dup_rd["blockers"][0]["sectionLabel"], "2K24-EE-A")
 
+    def test_44_postgrest_pagination_and_timetable_persistence(self) -> None:
+        from unittest.mock import patch
+        from app.database.supabase import SupabaseRestClient
+        from app.deps import invalidate_institution_cache
+        from app.routers.institutions import get_institution_workspace
+        from app.routers.optimization import run_optimization
+        from app.routers.timetables import list_timetable_versions
+
+        # 1. Verify SupabaseRestClient.select paginates past PostgREST 1000-row limit
+        rest_client = SupabaseRestClient("https://demo.supabase.co", "sb_secret_test")
+        all_rows = [{"id": f"te-{i:04d}", "timetable_version_id": "v-1"} for i in range(2350)]
+        seen_calls: list[dict[str, str]] = []
+
+        def fake_rest_request(method, path, query=None, payload=None, prefer=None, timeout=15.0):
+            assert method == "GET"
+            q = dict(query or {})
+            seen_calls.append(q)
+            offset = int(q.get("offset") or 0)
+            req_limit = min(int(q.get("limit") or 1000), 1000)  # Enforce PostgREST 1000-row cap
+            return 200, {}, all_rows[offset : offset + req_limit]
+
+        with patch.object(rest_client, "_request", side_effect=fake_rest_request):
+            fetched_all = rest_client.select("timetable_entries", filters={"timetable_version_id": "eq.v-1"})
+            self.assertEqual(len(fetched_all), 2350)
+            self.assertEqual([int(c.get("offset") or 0) for c in seen_calls], [0, 1000, 2000])
+
+            seen_calls.clear()
+            fetched_25 = rest_client.select("timetable_versions", limit=25)
+            self.assertEqual(len(fetched_25), 25)
+            self.assertEqual(len(seen_calls), 1)
+
+        # 2. Verify workspace & /api/timetables do not lose newly generated draft entries when
+        #    historical published versions push total timetable_entries > 1000 rows.
+        invalidate_institution_cache("uni-1")
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+
+        class _MaxRowsFakeClient(FakeClient):
+            def select(self, table, filters=None, select="*", order=None, limit=None):
+                rows = [r for r in super().select(table, filters=filters, select=select, order=None, limit=None)]
+                if order:
+                    for part in reversed([p.strip() for p in order.split(",") if p.strip()]):
+                        bits = part.split(".")
+                        col = bits[0]
+                        desc = len(bits) > 1 and bits[1].lower() == "desc"
+                        rows.sort(key=lambda r: (r.get(col) is None, str(r.get(col) or "")), reverse=desc)
+                if limit is None:
+                    # Simulate a non-paginated single query returning at most 1000 rows
+                    return rows[:1000]
+                return rows[: min(limit, 1000)]
+
+        client = _MaxRowsFakeClient()
+        client.tables["institutions"][0]["onboarding_completed_at"] = "2026-01-01T00:00:00Z"
+        client.tables["semesters"][0]["code"] = "FALL2026"
+        for idx, crs in enumerate(client.tables["courses"]):
+            crs["assigned_instructor_id"] = "inst-fac1" if idx % 2 == 0 else "inst-fac2"
+            if int(crs.get("lab_credit_hours") or 0) > 0 or str(crs.get("course_type") or "") in ("lab", "lecture_lab"):
+                crs["assigned_lab_engineer_id"] = "inst-eng1"
+                crs["assigned_lab_id"] = "lab-1"
+        client.tables["users"] = [
+            {
+                "id": "u-admin",
+                "institution_id": "uni-1",
+                "role": "admin",
+                "system_role": "admin",
+                "is_active": True,
+                "email": "admin@uni-1.edu",
+            }
+        ]
+        # Seed an older published version with 1,050 entries (> PostgREST 1000-row single-query limit)
+        pub_vid = "tv-published-legacy"
+        client.tables["timetable_versions"] = [
+            {
+                "id": pub_vid,
+                "institution_id": "uni-1",
+                "semester_id": "term-f26",
+                "name": "Published Baseline",
+                "version_number": "v1.0",
+                "status": "published",
+                "overall_fitness_score": 92.0,
+                "hard_violations_count": 0,
+                "created_at": "2026-09-01T08:00:00.000Z",
+                "updated_at": "2026-09-01T08:00:00.000Z",
+            }
+        ]
+        client.tables["timetable_entries"] = [
+            {
+                "id": f"te-old-{i:04d}",
+                "institution_id": "uni-1",
+                "timetable_version_id": pub_vid,
+                "course_session_id": f"cs-old-{i:04d}",
+                "meeting_index": 0,
+                "course_code": "CS-101",
+                "course_title": "Intro CS",
+                "batch_id": "b-cs-1a",
+                "section_code": "A",
+                "day_of_week": "Mon",
+                "start_time": "09:00",
+                "end_time": "09:50",
+                "duration_minutes": 50,
+                "session_type": "Lecture",
+                "component_type": "lecture",
+            }
+            for i in range(1050)
+        ]
+
+        admin_auth = {"userId": "u-admin", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+        with (
+            patch("app.routers.optimization.require_auth_user", return_value=admin_auth),
+            patch("app.routers.optimization.require_supabase_client", return_value=client),
+            patch("app.routers.institutions.require_auth_user", return_value=admin_auth),
+            patch("app.routers.institutions.require_supabase_client", return_value=client),
+            patch("app.routers.timetables.require_auth_user", return_value=admin_auth),
+            patch("app.routers.timetables.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+            patch("app.optimization.preference_aggregator.require_supabase_client", return_value=client),
+        ):
+            opt_res = run_async(
+                run_optimization(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "scope": {"mode": "whole_university", "termIds": ["term-f26"]},
+                            "algorithm": "dsatur_only",
+                        },
+                    )
+                )
+            )
+            draft_vid = opt_res["timetableVersionId"]
+            expected_entries = len(opt_res["entries"])
+            self.assertGreater(expected_entries, 0)
+
+            # Persisted in DB as draft (never auto-published), legacy published version untouched
+            saved_ver = next(v for v in client.tables["timetable_versions"] if v["id"] == draft_vid)
+            self.assertEqual(saved_ver["status"], "draft")
+            pub_ver = next(v for v in client.tables["timetable_versions"] if v["id"] == pub_vid)
+            self.assertEqual(pub_ver["status"], "published")
+            persisted_draft_entries = [
+                e for e in client.tables["timetable_entries"] if e["timetable_version_id"] == draft_vid
+            ]
+            self.assertEqual(len(persisted_draft_entries), expected_entries)
+
+            # Workspace payload must return newest draft first WITH all its entries intact
+            ws_req = make_req("GET")
+            ws_req.headers["Authorization"] = "Bearer test-token"
+            ws_res = get_institution_workspace("uni-1", ws_req)
+            scenarios = ws_res["workspace"]["scenarios"]
+            self.assertEqual(scenarios[0]["id"], draft_vid)
+            self.assertEqual(scenarios[0]["status"], "draft")
+            self.assertEqual(len(scenarios[0]["timetableEntries"]), expected_entries)
+            self.assertTrue(any(s["id"] == pub_vid and s["status"] == "published" for s in scenarios))
+
+            # Repeat workspace call (page refresh simulation) returns identical draft entries
+            ws_refresh = get_institution_workspace("uni-1", ws_req)
+            self.assertEqual(ws_refresh["workspace"]["scenarios"][0]["id"], draft_vid)
+            self.assertEqual(len(ws_refresh["workspace"]["scenarios"][0]["timetableEntries"]), expected_entries)
+
+            # /api/timetables returns newest draft with all entries too
+            tt_res = list_timetable_versions(make_req("GET", query={"universityId": "uni-1"}))
+            tt_draft = next(t for t in tt_res["timetables"] if t["id"] == draft_vid)
+            self.assertEqual(tt_draft["status"], "draft")
+            self.assertEqual(len(tt_draft["timetableEntries"]), expected_entries)
+
 
 if __name__ == "__main__":
     unittest.main()
