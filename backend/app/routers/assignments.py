@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import threading
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import unquote
 
 from app.database.http_pool import run_parallel
@@ -35,6 +35,7 @@ from app.deps import (
 )
 from app.services.assignment_validation import (
     _build_offering_groups,
+    auto_materialize_resolved_catalog_courses,
     build_assignment_workspace_payload,
     compute_staff_workloads,
     ensure_section_offerings_for_course_batches,
@@ -42,6 +43,7 @@ from app.services.assignment_validation import (
     materialize_missing_offerings,
     validate_offering_assignment,
 )
+from app.services.elective_groups_service import delete_elective_group_safely
 from database import now_iso
 from fastapi_compat import APIRouter, HTTPException, Request
 
@@ -275,6 +277,7 @@ def get_assignment_workspace(request: Request) -> Dict[str, Any]:
     client = require_supabase_client()
     try:
         ctx = load_institution_assignment_context(client, uni_id)
+        auto_materialize_resolved_catalog_courses(client, uni_id, ctx, term_id=term_id or None)
         payload = build_assignment_workspace_payload(
             ctx,
             term_id=term_id,
@@ -1397,6 +1400,198 @@ async def clear_offering_assignments(request: Request) -> Dict[str, Any]:
         raise_supabase_http_error(err)
 
     return {"message": f"Cleared assignments on {cleared_count} course offering(s).", "clearedCount": cleared_count}
+
+
+def _delete_offering_assignments_impl(
+    client: Any,
+    uni_id: str,
+    auth_user: Dict[str, Any],
+    offering_ids: List[str],
+    confirm_impact: bool = False,
+) -> Dict[str, Any]:
+    ctx = load_institution_assignment_context(client, uni_id)
+    _, lookup = _build_offering_groups(ctx)
+    targets: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    for raw_oid in offering_ids:
+        oid = str(raw_oid or "").strip()
+        if not oid:
+            continue
+        grp = lookup.get(oid) or lookup.get(unquote(oid))
+        if grp and grp["offeringKey"] not in seen:
+            assert_department_access(auth_user, grp["hierarchy"].get("departmentId"), "course assignments")
+            seen.add(grp["offeringKey"])
+            targets.append(grp)
+
+    if not targets:
+        raise HTTPException(status_code=404, detail={"error": "No matching course offering assignments found."})
+
+    versions_by_id = {str(v["id"]): v for v in (ctx.get("timetable_versions") or []) if v.get("id")}
+    published_versions: List[str] = []
+    draft_versions: List[Dict[str, Any]] = []
+    seen_draft_vids: Set[str] = set()
+    draft_entry_ids: List[str] = []
+    locked_count = 0
+
+    all_target_session_ids: Set[str] = set()
+    regular_targets: List[Dict[str, Any]] = []
+    elective_group_ids: List[str] = []
+
+    for grp in targets:
+        hier = grp["hierarchy"]
+        eg_id = str(hier.get("electiveGroupId") or "").strip()
+        if hier.get("isElectiveGroup") and eg_id:
+            if eg_id not in elective_group_ids:
+                elective_group_ids.append(eg_id)
+        else:
+            regular_targets.append(grp)
+
+        for r in grp["allRows"]:
+            if r.get("id"):
+                all_target_session_ids.add(str(r["id"]))
+            if r.get("is_locked"):
+                locked_count += 1
+
+    for ent in ctx.get("timetable_entries") or []:
+        cs_id = str(ent.get("course_session_id") or "").strip()
+        if cs_id not in all_target_session_ids:
+            continue
+        vid = str(ent.get("timetable_version_id") or "")
+        v_obj = versions_by_id.get(vid, {})
+        v_st = str(v_obj.get("status") or "").lower()
+        v_name = str(v_obj.get("name") or vid or "Timetable")
+        if v_st in ("published", "approved"):
+            if v_name not in published_versions:
+                published_versions.append(v_name)
+        else:
+            if ent.get("id"):
+                draft_entry_ids.append(str(ent["id"]))
+            if v_st in ("draft", "under_review") and vid and vid not in seen_draft_vids:
+                seen_draft_vids.add(vid)
+                draft_versions.append({"versionId": vid, "name": v_name, "status": v_st})
+
+    if published_versions:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": (
+                    "Cannot delete course assignment(s) scheduled in active published timetable(s): "
+                    f"{', '.join(published_versions)}. Use Clear Assignment to unassign staff or archive those timetable versions first."
+                ),
+                "requiresConfirmation": False,
+                "publishedVersions": published_versions,
+            },
+        )
+
+    if (draft_versions or locked_count > 0) and not confirm_impact:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": (
+                    f"Selected offering assignment(s) appear in {max(1, len(draft_versions))} draft/locked timetable(s). "
+                    "Confirm deletion to remove their draft timetable slots and offering assignment records."
+                ),
+                "requiresConfirmation": True,
+                "publishedImpactCount": len(draft_versions) + locked_count,
+                "timetableImpact": {
+                    "hasPublishedImpact": False,
+                    "hasDraftImpact": len(draft_versions) > 0,
+                    "hasLockedSlot": locked_count > 0,
+                    "affectedEntriesCount": len(draft_entry_ids),
+                    "affectedVersions": draft_versions,
+                },
+            },
+        )
+
+    deleted_eg_ids: List[str] = []
+    for eg_id in elective_group_ids:
+        delete_elective_group_safely(client, uni_id, eg_id, auth_user)
+        deleted_eg_ids.append(eg_id)
+
+    regular_session_ids = [
+        str(r["id"])
+        for grp in regular_targets
+        for r in grp["allRows"]
+        if r.get("id")
+    ]
+    regular_session_id_set = set(regular_session_ids)
+    regular_draft_entry_ids = [
+        str(ent["id"])
+        for ent in (ctx.get("timetable_entries") or [])
+        if ent.get("id") and str(ent.get("course_session_id") or "").strip() in regular_session_id_set
+    ]
+
+    if regular_draft_entry_ids:
+        for i in range(0, len(regular_draft_entry_ids), 80):
+            chunk = regular_draft_entry_ids[i : i + 80]
+            client.delete("timetable_entries", {"id": f"in.({','.join(chunk)})", "institution_id": f"eq.{uni_id}"})
+
+    if regular_session_ids:
+        for i in range(0, len(regular_session_ids), 80):
+            chunk = regular_session_ids[i : i + 80]
+            client.delete("course_sessions", {"id": f"in.({','.join(chunk)})", "institution_id": f"eq.{uni_id}"})
+
+    if regular_targets:
+        labels = [
+            f"{g['course'].get('code')} ({g['hierarchy'].get('sectionLabel')})"
+            for g in regular_targets[:5]
+        ]
+        suffix = f" +{len(regular_targets) - 5} more" if len(regular_targets) > 5 else ""
+        write_audit_log(
+            client,
+            uni_id,
+            auth_user,
+            "delete",
+            "assignment",
+            ",".join(g["offeringKey"] for g in regular_targets[:3]),
+            f"Deleted {len(regular_targets)} course offering assignment(s): {', '.join(labels)}{suffix}",
+        )
+
+    deleted_count = len(targets)
+    return {
+        "message": f"Deleted {deleted_count} course offering assignment(s).",
+        "deletedCount": deleted_count,
+        "deletedSessionIds": regular_session_ids,
+        "deletedElectiveGroupIds": deleted_eg_ids,
+    }
+
+
+@router.post("/api/assignments/delete")
+async def delete_offering_assignments(request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
+    body = await parse_json_body(request)
+    uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
+    offering_ids = [
+        str(x).strip()
+        for x in (body.get("offeringIds") or ([body.get("offeringId")] if body.get("offeringId") else []))
+        if str(x or "").strip()
+    ]
+    confirm_impact = bool(body.get("confirmTimetableImpact", False))
+    if not offering_ids:
+        raise HTTPException(status_code=400, detail={"error": "offeringId or offeringIds is required."})
+
+    client = require_supabase_client()
+    try:
+        return _delete_offering_assignments_impl(client, uni_id, auth_user, offering_ids, confirm_impact=confirm_impact)
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+
+@router.delete("/api/assignments/offerings/{offeringId}")
+async def delete_single_offering_assignment(offeringId: str, request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
+    body = await parse_json_body(request)
+    uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or get_query_param(request, "universityId", "")))
+    confirm_raw = body.get("confirmTimetableImpact")
+    if confirm_raw is None:
+        confirm_raw = get_query_param(request, "confirmTimetableImpact", "").lower() in ("1", "true", "yes")
+    confirm_impact = bool(confirm_raw)
+
+    client = require_supabase_client()
+    try:
+        return _delete_offering_assignments_impl(client, uni_id, auth_user, [offeringId], confirm_impact=confirm_impact)
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
 
 
 @router.get("/api/assignments/workload")

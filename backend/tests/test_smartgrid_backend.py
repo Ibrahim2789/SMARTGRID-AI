@@ -2727,6 +2727,156 @@ class SmartGridBackendTests(unittest.TestCase):
             self.assertIn("workspace", reset_ok)
             self.assertEqual(client.tables["courses"], [])
 
+    def test_42_course_creation_auto_links_batch_sections_and_skips_electives(self) -> None:
+        from unittest.mock import patch
+        from app.routers.assignments import (
+            delete_offering_assignments,
+            get_assignment_workspace,
+            sync_course_offerings,
+            update_single_offering_assignment,
+        )
+        from app.routers.catalog import create_course, update_course
+
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        admin_auth = {"userId": "u-admin", "name": "Registrar", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+
+        # Multi-program setup with 2K26 (Sem 1: sections A, B, C) for BSCS and 2K26-AI (Sem 1: A) for BSAI
+        client.tables["academic_programs"].append(
+            {"id": "prog-bsai", "institution_id": "uni-1", "department_id": "dept-cs", "code": "BSAI", "name": "BS Artificial Intelligence"}
+        )
+        client.tables["academic_batches"] = [
+            {"id": "ab-bscs-1", "institution_id": "uni-1", "department_id": "dept-cs", "program_id": "prog-bscs", "term_id": "term-f26", "batch_code": "2K26", "semester": 1},
+            {"id": "ab-bsai-1", "institution_id": "uni-1", "department_id": "dept-cs", "program_id": "prog-bsai", "term_id": "term-f26", "batch_code": "2K26-AI", "semester": 1},
+        ]
+        client.tables["batches"] = [
+            {"id": "sec-2k26-a", "institution_id": "uni-1", "department_id": "dept-cs", "program_id": "prog-bscs", "academic_batch_id": "ab-bscs-1", "term_id": "term-f26", "code": "2K26-BSCS-A", "name": "2K26 BSCS A", "batch_code": "2K26", "section": "A", "student_count": 45, "semester": 1},
+            {"id": "sec-2k26-b", "institution_id": "uni-1", "department_id": "dept-cs", "program_id": "prog-bscs", "academic_batch_id": "ab-bscs-1", "term_id": "term-f26", "code": "2K26-BSCS-B", "name": "2K26 BSCS B", "batch_code": "2K26", "section": "B", "student_count": 45, "semester": 1},
+            {"id": "sec-2k26-c", "institution_id": "uni-1", "department_id": "dept-cs", "program_id": "prog-bscs", "academic_batch_id": "ab-bscs-1", "term_id": "term-f26", "code": "2K26-BSCS-C", "name": "2K26 BSCS C", "batch_code": "2K26", "section": "C", "student_count": 45, "semester": 1},
+            {"id": "sec-ai-a", "institution_id": "uni-1", "department_id": "dept-cs", "program_id": "prog-bsai", "academic_batch_id": "ab-bsai-1", "term_id": "term-f26", "code": "2K26-BSAI-A", "name": "2K26 BSAI A", "batch_code": "2K26-AI", "section": "A", "student_count": 40, "semester": 1},
+        ]
+        client.tables["instructors"].append(
+            {"id": "inst-fac3", "institution_id": "uni-1", "user_id": "u-fac-3", "department_id": "dept-cs", "staff_code": "FAC-103", "name": "Dr. Donald Knuth", "email": "knuth@nu.edu", "designation": "Professor", "staff_role": "faculty", "is_active": True, "max_weekly_hours": 16, "max_consecutive_hours": 3, "qualified_course_ids": []}
+        )
+        client.tables["elective_groups"] = []
+        client.tables["elective_group_members"] = []
+
+        with (
+            patch("app.routers.catalog.require_auth_user", return_value=admin_auth),
+            patch("app.routers.catalog.require_supabase_client", return_value=client),
+            patch("app.routers.assignments.require_auth_user", return_value=admin_auth),
+            patch("app.routers.assignments.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+        ):
+            # 1. Create non-elective Programming Fundamentals with programId + semester (NO assignedBatchId)
+            pf_res = run_async(
+                create_course(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "termId": "term-f26",
+                            "code": "CS-101",
+                            "title": "Programming Fundamentals",
+                            "departmentId": "dept-cs",
+                            "programId": "prog-bscs",
+                            "semester": 1,
+                            "courseType": "lecture_lab",
+                            "lectureCredits": 3,
+                            "labCredits": 1,
+                        },
+                    )
+                )
+            )
+            pf_id = pf_res["course"]["id"]
+            self.assertEqual(pf_res["offeringResolution"]["status"], "resolved")
+            self.assertEqual(pf_res["createdOfferingsCount"], 6)  # 3 sections * (lecture + lab)
+            pf_sessions = [s for s in client.tables["course_sessions"] if s["course_id"] == pf_id]
+            self.assertEqual({s["batch_id"] for s in pf_sessions}, {"sec-2k26-a", "sec-2k26-b", "sec-2k26-c"})
+
+            # 2. Assign different instructors to Sections A and B independently
+            run_async(
+                update_single_offering_assignment(
+                    f"term-f26::{pf_id}::sec-2k26-a::A",
+                    make_req("PUT", body={"universityId": "uni-1", "instructorId": "inst-fac2", "labEngineerId": "inst-eng1"}),
+                )
+            )
+            run_async(
+                update_single_offering_assignment(
+                    f"term-f26::{pf_id}::sec-2k26-b::B",
+                    make_req("PUT", body={"universityId": "uni-1", "instructorId": "inst-fac3"}),
+                )
+            )
+
+            # 3. Updating course title or calling sync-offerings creates zero duplicates and keeps staff
+            run_async(update_course(pf_id, make_req("PATCH", body={"title": "Programming Fundamentals I"})))
+            sync_again = run_async(sync_course_offerings(make_req("POST", body={"universityId": "uni-1", "courseIds": [pf_id]})))
+            self.assertEqual(sync_again["createdCount"], 0)
+            sec_a_lec = next(s for s in client.tables["course_sessions"] if s["course_id"] == pf_id and s["batch_id"] == "sec-2k26-a" and s["component_type"] == "lecture")
+            self.assertEqual(sec_a_lec["instructor_id"], "inst-fac2")
+
+            # 4. Multi-program course missing programId reports missing_metadata and does NOT guess; completing programId links it
+            amb_res = run_async(
+                create_course(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "code": "AI-101",
+                            "title": "Intro to AI",
+                            "departmentId": "dept-cs",
+                            "semester": 1,
+                            "courseType": "lecture",
+                            "lectureCredits": 3,
+                        },
+                    )
+                )
+            )
+            ai_id = amb_res["course"]["id"]
+            self.assertEqual(amb_res["createdOfferingsCount"], 0)
+            self.assertEqual(amb_res["offeringResolution"]["status"], "missing_metadata")
+            self.assertIn("programId", amb_res["offeringResolution"]["missingFields"])
+            self.assertEqual([s for s in client.tables["course_sessions"] if s["course_id"] == ai_id], [])
+
+            upd_ai = run_async(update_course(ai_id, make_req("PATCH", body={"programId": "prog-bsai", "termId": "term-f26"})))
+            self.assertEqual(upd_ai["createdOfferingsCount"], 1)
+            self.assertEqual([s["batch_id"] for s in client.tables["course_sessions"] if s["course_id"] == ai_id], ["sec-ai-a"])
+
+            # 5. Elective course NEVER auto-creates ordinary batch section offerings
+            el_res = run_async(
+                create_course(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "code": "CS-499",
+                            "title": "Deep Learning Elective",
+                            "departmentId": "dept-cs",
+                            "programId": "prog-bscs",
+                            "semester": 1,
+                            "isElective": True,
+                            "courseType": "lecture",
+                            "lectureCredits": 3,
+                        },
+                    )
+                )
+            )
+            el_id = el_res["course"]["id"]
+            self.assertEqual(el_res["createdOfferingsCount"], 0)
+            self.assertEqual(el_res["offeringResolution"]["status"], "elective")
+            self.assertEqual([s for s in client.tables["course_sessions"] if s["course_id"] == el_id], [])
+
+            # 6. Deleting all offerings for ai_id records audit log so workspace reload does NOT recreate them
+            run_async(
+                delete_offering_assignments(
+                    make_req("POST", body={"universityId": "uni-1", "offeringIds": [f"term-f26::{ai_id}::sec-ai-a::A"], "confirmTimetableImpact": True})
+                )
+            )
+            self.assertEqual([s for s in client.tables["course_sessions"] if s["course_id"] == ai_id], [])
+            ws_after_del = get_assignment_workspace(make_req("GET", query={"universityId": "uni-1"}))
+            self.assertFalse(any(o["courseId"] == ai_id for o in ws_after_del["offerings"]))
+            self.assertTrue(any(o["courseId"] == pf_id and o.get("semester") == 1 for o in ws_after_del["offerings"]))
+
 
 if __name__ == "__main__":
     unittest.main()

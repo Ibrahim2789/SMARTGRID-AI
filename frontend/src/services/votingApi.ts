@@ -2836,10 +2836,12 @@ export async function createCourseBackend(
   payload: {
     id?: string;
     universityId?: string;
+    termId?: string;
     code: string;
     title: string;
     departmentId?: string;
     departmentCode?: string;
+    programId?: string;
     subDepartment?: string;
     batchId?: string;
     assignedBatchId?: string;
@@ -2864,7 +2866,12 @@ export async function createCourseBackend(
     electivePoolName?: string;
     autoCreateSessions?: boolean;
   }
-): Promise<{ message: string; course: Record<string, unknown> | null }> {
+): Promise<{
+  message: string;
+  course: Record<string, unknown> | null;
+  createdOfferingsCount?: number;
+  offeringResolution?: Record<string, unknown> | null;
+}> {
   return authorizedFetch('/api/courses', currentUser, {
     method: 'POST',
     body: JSON.stringify(payload)
@@ -2875,7 +2882,12 @@ export async function updateCourseBackend(
   currentUser: AuthenticatedVotingUser,
   courseId: string,
   payload: Record<string, unknown>
-): Promise<{ message: string; course: Record<string, unknown> }> {
+): Promise<{
+  message: string;
+  course: Record<string, unknown>;
+  createdOfferingsCount?: number;
+  offeringResolution?: Record<string, unknown> | null;
+}> {
   return authorizedFetch(`/api/courses/${encodeURIComponent(courseId)}`, currentUser, {
     method: 'PATCH',
     body: JSON.stringify(payload)
@@ -3831,6 +3843,33 @@ export async function clearOfferingAssignmentApi(
         universityId: payload.universityId || user.institutionId,
         offeringIds: payload.offeringIds,
         fields: payload.fields,
+        confirmTimetableImpact: Boolean(payload.confirmTimetableImpact)
+      })
+    }
+  );
+}
+
+export async function deleteOfferingAssignmentsApi(
+  user: AuthenticatedVotingUser,
+  payload: {
+    universityId?: string;
+    offeringIds: string[];
+    confirmTimetableImpact?: boolean;
+  }
+): Promise<{
+  message: string;
+  deletedCount: number;
+  deletedSessionIds?: string[];
+  deletedElectiveGroupIds?: string[];
+}> {
+  return authorizedFetch(
+    '/api/assignments/delete',
+    user,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        universityId: payload.universityId || user.institutionId,
+        offeringIds: payload.offeringIds,
         confirmTimetableImpact: Boolean(payload.confirmTimetableImpact)
       })
     }

@@ -47,12 +47,14 @@ import {
   AuthenticatedVotingUser,
   clearOfferingAssignmentApi,
   copySectionAssignmentsApi,
+  deleteOfferingAssignmentsApi,
   fetchAssignmentHistoryApi,
   fetchAssignmentWorkspaceApi,
   fetchInstitutionWorkspace,
   previewBulkAssignmentApi,
   saveOfferingAssignmentApi,
   syncAssignmentOfferingsApi,
+  updateCourseBackend,
   validateOfferingAssignmentApi
 } from '../services/votingApi';
 import type {
@@ -75,7 +77,7 @@ type WorkspaceTab = 'offerings' | 'elective_groups' | 'workload' | 'history';
 type SortField = 'course' | 'section' | 'hours' | 'status';
 
 interface PendingImpactConfirm {
-  mode: 'single' | 'clear_single' | 'bulk' | 'copy' | 'clear_bulk' | 'section_assign';
+  mode: 'single' | 'clear_single' | 'bulk' | 'copy' | 'clear_bulk' | 'section_assign' | 'delete';
   title: string;
   description: string;
   affectedVersions?: Array<{ versionId: string; name: string; status: string }>;
@@ -152,13 +154,10 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
   // Multi-select checkboxes
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
-  // Section-Based Assignment Builder state (1. Term -> 2. Dept/Program -> 3. Batch -> 4. Course -> 5. Sections -> 6/7. Instructor / Lab Engineer)
+  // Multi-section assignment modal state for unassigned catalog courses
   const [builderOfferingsPool, setBuilderOfferingsPool] = useState<AssignmentOfferingDTO[]>([]);
+  const [showSectionAssignModal, setShowSectionAssignModal] = useState(false);
   const [builderTermId, setBuilderTermId] = useState('');
-  const [builderDeptId, setBuilderDeptId] = useState(() =>
-    isDeptAdmin && authorizedDeptId ? authorizedDeptId : ''
-  );
-  const [builderProgramId, setBuilderProgramId] = useState('');
   const [builderBatchId, setBuilderBatchId] = useState('');
   const [builderCourseId, setBuilderCourseId] = useState('');
   const [builderSelectedSectionIds, setBuilderSelectedSectionIds] = useState<string[]>([]);
@@ -170,6 +169,15 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
   const [pendingSectionPayload, setPendingSectionPayload] = useState<
     Parameters<typeof assignSectionsToCourseApi>[1] | null
   >(null);
+
+  // Focused completion modal for catalog courses missing program/semester metadata
+  const [missingMetaCourse, setMissingMetaCourse] = useState<
+    NonNullable<NonNullable<AssignmentWorkspaceResponseDTO['hierarchy']>['courses']>[number] | null
+  >(null);
+  const [missingMetaProgramId, setMissingMetaProgramId] = useState('');
+  const [missingMetaSemester, setMissingMetaSemester] = useState<number>(1);
+  const [isSavingMissingMeta, setIsSavingMissingMeta] = useState(false);
+  const [restoringCourseId, setRestoringCourseId] = useState<string | null>(null);
 
   // Detail Drawer State (preserving edits on failed save)
   const [activeOfferingId, setActiveOfferingId] = useState<string | null>(null);
@@ -215,6 +223,15 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
 
   // Timetable Impact Confirmation Modal (HTTP 409)
   const [impactConfirm, setImpactConfirm] = useState<PendingImpactConfirm | null>(null);
+
+  // Delete Confirmation Modal
+  const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<{
+    offeringIds: string[];
+    label: string;
+    isElectiveGroup?: boolean;
+  } | null>(null);
+  const [pendingDeleteIds, setPendingDeleteIds] = useState<string[]>([]);
+  const [isDeletingAssignments, setIsDeletingAssignments] = useState(false);
 
   // Staff Workload Overview tab filters & detail
   const [workloadDeptFilter, setWorkloadDeptFilter] = useState(() =>
@@ -317,9 +334,8 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
     if (isDeptAdmin && authorizedDeptId) {
       if (deptFilter !== authorizedDeptId) setDeptFilter(authorizedDeptId);
       if (workloadDeptFilter !== authorizedDeptId) setWorkloadDeptFilter(authorizedDeptId);
-      if (builderDeptId !== authorizedDeptId) setBuilderDeptId(authorizedDeptId);
     }
-  }, [isDeptAdmin, authorizedDeptId, deptFilter, workloadDeptFilter, builderDeptId]);
+  }, [isDeptAdmin, authorizedDeptId, deptFilter, workloadDeptFilter]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -385,45 +401,34 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
     });
   }, [hierarchy, deptFilter, cohortFilter, programFilter]);
 
-  // Section-Based Assignment Builder cascading data
+  // Modal batch & section cascading data scoped to the selected course
   useEffect(() => {
     if (!hierarchy) return;
     if (!builderTermId && hierarchy.terms.length > 0) {
       setBuilderTermId(hierarchy.terms[0].id);
     }
-    if (!builderDeptId && !isDeptAdmin && hierarchy.departments.length > 0) {
-      setBuilderDeptId(hierarchy.departments[0].id);
-    }
-  }, [hierarchy, builderTermId, builderDeptId, isDeptAdmin]);
-
-  const builderPrograms = useMemo(() => {
-    if (!hierarchy) return [];
-    return hierarchy.programs.filter(p => !builderDeptId || p.departmentId === builderDeptId);
-  }, [hierarchy, builderDeptId]);
-
-  const builderBatches = useMemo(() => {
-    if (!hierarchy) return [];
-    const rawBatches = hierarchy.academicBatches || [];
-    return rawBatches.filter(b => {
-      if (builderDeptId && b.departmentId && b.departmentId !== builderDeptId) return false;
-      if (builderProgramId && b.programId && b.programId !== builderProgramId) return false;
-      return true;
-    });
-  }, [hierarchy, builderDeptId, builderProgramId]);
-
-  const builderCourses = useMemo(() => {
-    if (!hierarchy) return [];
-    return (hierarchy.courses || []).filter(c => {
-      if (builderDeptId && c.departmentId && c.departmentId !== builderDeptId) return false;
-      if (builderProgramId && c.programId && c.programId !== builderProgramId) return false;
-      return true;
-    });
-  }, [hierarchy, builderDeptId, builderProgramId]);
+  }, [hierarchy, builderTermId]);
 
   const selectedBuilderCourse = useMemo(
     () => (hierarchy?.courses || []).find(c => c.id === builderCourseId) || null,
     [hierarchy, builderCourseId]
   );
+
+  const builderBatches = useMemo(() => {
+    if (!hierarchy) return [];
+    const rawBatches = hierarchy.academicBatches || [];
+    if (!selectedBuilderCourse) return rawBatches;
+    const matched = rawBatches.filter(b => {
+      if (selectedBuilderCourse.departmentId && b.departmentId && b.departmentId !== selectedBuilderCourse.departmentId) {
+        return false;
+      }
+      if (selectedBuilderCourse.programId && b.programId && b.programId !== selectedBuilderCourse.programId) {
+        return false;
+      }
+      return true;
+    });
+    return matched.length > 0 ? matched : rawBatches;
+  }, [hierarchy, selectedBuilderCourse]);
 
   const builderBatchSections = useMemo(() => {
     if (!hierarchy || !builderBatchId) return [];
@@ -456,6 +461,116 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
       .filter(o => o.courseId === builderCourseId && (!builderTermId || !o.termId || o.termId === builderTermId))
       .sort((a, b) => a.sectionLabel.localeCompare(b.sectionLabel, undefined, { numeric: true }));
   }, [builderOfferingsPool, builderCourseId, builderTermId]);
+
+  const unassignedCatalogCourses = useMemo(() => {
+    if (!hierarchy?.courses) return [];
+    const allowedStatuses = ['all', 'unassigned', 'missing_instructor', 'missing_lab_engineer', 'missing_lab'];
+    if (!allowedStatuses.includes(statusFilter)) return [];
+    const activeCourseIds = new Set(
+      builderOfferingsPool
+        .filter(o => termFilter === 'all' || !o.termId || o.termId === termFilter)
+        .map(o => o.courseId)
+    );
+    const deptById = new Map(hierarchy.departments.map(d => [d.id, d]));
+    const programById = new Map(hierarchy.programs.map(p => [p.id, p]));
+    const sectionById = new Map(hierarchy.sections.map(s => [s.id, s]));
+    const selectedProgDeptId = programFilter !== 'all' ? programById.get(programFilter)?.departmentId : '';
+    const q = searchQuery.trim().toLowerCase();
+
+    return hierarchy.courses
+      .filter(c => {
+        if (activeCourseIds.has(c.id)) return false;
+        if (statusFilter === 'missing_instructor' && !c.requiresLecture) return false;
+        if ((statusFilter === 'missing_lab_engineer' || statusFilter === 'missing_lab') && (!c.requiresLab || c.isExtendedLecture)) {
+          return false;
+        }
+        if (deptFilter !== 'all' && c.departmentId && c.departmentId !== deptFilter) return false;
+        if (programFilter !== 'all') {
+          if (c.programId) {
+            if (c.programId !== programFilter) return false;
+          } else if (selectedProgDeptId && c.departmentId && c.departmentId !== selectedProgDeptId) {
+            return false;
+          }
+        }
+        if (c.assignedBatchId) {
+          const pinnedSec = sectionById.get(c.assignedBatchId);
+          if (cohortFilter !== 'all' && pinnedSec && pinnedSec.cohortCode !== cohortFilter) return false;
+          if (sectionFilter !== 'all' && c.assignedBatchId !== sectionFilter) return false;
+        }
+        if (componentFilter === 'lab' && (!c.requiresLab || c.isExtendedLecture)) return false;
+        if (componentFilter === 'lecture' && !c.requiresLecture) return false;
+        if (componentFilter === 'lecture_lab' && c.courseType !== 'lecture_lab') return false;
+        if (componentFilter === 'extended_lecture' && !c.isExtendedLecture) return false;
+        if (q) {
+          const dept = deptById.get(c.departmentId);
+          const hay = `${c.code} ${c.title} ${dept?.code || ''} ${dept?.name || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .map(c => ({
+        ...c,
+        departmentCode: deptById.get(c.departmentId)?.code || 'GEN'
+      }));
+  }, [
+    hierarchy,
+    builderOfferingsPool,
+    termFilter,
+    deptFilter,
+    cohortFilter,
+    programFilter,
+    sectionFilter,
+    statusFilter,
+    componentFilter,
+    searchQuery
+  ]);
+
+  const handleSelectCatalogCourseForAssignment = (
+    course: NonNullable<NonNullable<AssignmentWorkspaceResponseDTO['hierarchy']>['courses']>[number]
+  ) => {
+    setBuilderTermId(
+      termFilter !== 'all' ? termFilter : hierarchy?.terms?.[0]?.id || ''
+    );
+    setBuilderCourseId(course.id);
+    setBuilderInstructorId('');
+    setBuilderLabEngineerId('');
+    setBuilderAssignedLabId('');
+
+    const filteredSec =
+      sectionFilter !== 'all'
+        ? (hierarchy?.sections || []).find(s => s.id === sectionFilter)
+        : undefined;
+    const assignedSec = course.assignedBatchId
+      ? (hierarchy?.sections || []).find(s => s.id === course.assignedBatchId)
+      : undefined;
+
+    if (filteredSec?.academicBatchId) {
+      setBuilderBatchId(filteredSec.academicBatchId);
+      setBuilderSelectedSectionIds([filteredSec.id]);
+    } else if (assignedSec?.academicBatchId) {
+      setBuilderBatchId(assignedSec.academicBatchId);
+      setBuilderSelectedSectionIds([assignedSec.id]);
+    } else {
+      const matchingBatches = (hierarchy?.academicBatches || []).filter(b => {
+        if (course.departmentId && b.departmentId && b.departmentId !== course.departmentId) return false;
+        if (course.programId && b.programId && b.programId !== course.programId) return false;
+        if (cohortFilter !== 'all' && b.batchCode.toUpperCase() !== cohortFilter.toUpperCase()) return false;
+        return true;
+      });
+      const fallbackBatches =
+        matchingBatches.length > 0
+          ? matchingBatches
+          : (hierarchy?.academicBatches || []).filter(b => {
+              if (course.departmentId && b.departmentId && b.departmentId !== course.departmentId) return false;
+              if (course.programId && b.programId && b.programId !== course.programId) return false;
+              return true;
+            });
+      setBuilderBatchId(fallbackBatches[0]?.id || hierarchy?.academicBatches?.[0]?.id || '');
+      setBuilderSelectedSectionIds([]);
+    }
+
+    setShowSectionAssignModal(true);
+  };
 
   const executeSectionAssignment = async (
     payload: Parameters<typeof assignSectionsToCourseApi>[1],
@@ -538,6 +653,81 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
     );
   };
 
+  const openMissingMetaModal = (
+    course: NonNullable<NonNullable<AssignmentWorkspaceResponseDTO['hierarchy']>['courses']>[number]
+  ) => {
+    const deptProgs = (hierarchy?.programs || []).filter(
+      p => !course.departmentId || p.departmentId === course.departmentId
+    );
+    setMissingMetaCourse(course);
+    setMissingMetaProgramId(course.programId || (deptProgs.length === 1 ? deptProgs[0].id : ''));
+    setMissingMetaSemester(course.semester && course.semester > 0 ? course.semester : 1);
+  };
+
+  const handleSaveMissingMeta = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!missingMetaCourse) return;
+    setIsSavingMissingMeta(true);
+    try {
+      const res = await updateCourseBackend(currentUser, missingMetaCourse.id, {
+        programId: missingMetaProgramId || undefined,
+        semester: Number(missingMetaSemester) || 1,
+        termId: termFilter !== 'all' ? termFilter : undefined,
+        autoCreateSessions: true
+      });
+      const createdCount = Number(res.createdOfferingsCount || 0);
+      showAppPopup({
+        title: createdCount > 0 ? 'Section Offerings Linked' : 'Course Metadata Saved',
+        message:
+          createdCount > 0
+            ? `${missingMetaCourse.code} linked to ${createdCount} section offering(s).`
+            : `${missingMetaCourse.code} academic details updated.`,
+        variant: 'success'
+      });
+      setMissingMetaCourse(null);
+      await loadWorkspace(true);
+      void syncStoreWithInstitution().catch(() => {});
+    } catch (err) {
+      showAppPopup({
+        title: 'Failed to Update Course Metadata',
+        message: err instanceof Error ? err.message : 'Unable to save missing academic metadata.',
+        variant: 'error'
+      });
+    } finally {
+      setIsSavingMissingMeta(false);
+    }
+  };
+
+  const handleRestoreCourseOfferings = async (
+    course: NonNullable<NonNullable<AssignmentWorkspaceResponseDTO['hierarchy']>['courses']>[number]
+  ) => {
+    setRestoringCourseId(course.id);
+    try {
+      const res = await syncAssignmentOfferingsApi(currentUser, {
+        universityId: institutionId,
+        termId: termFilter !== 'all' ? termFilter : undefined,
+        courseIds: [course.id]
+      });
+      showAppPopup({
+        title: res.createdCount > 0 ? 'Section Offerings Restored' : 'No New Offerings Created',
+        message:
+          res.createdCount > 0
+            ? `Created ${res.createdCount} section offering(s) for ${course.code}.`
+            : course.offeringResolution?.reason || `No eligible sections found for ${course.code}.`,
+        variant: res.createdCount > 0 ? 'success' : 'info'
+      });
+      await loadWorkspace(true);
+    } catch (err) {
+      showAppPopup({
+        title: 'Restore Failed',
+        message: err instanceof Error ? err.message : 'Unable to restore section offerings.',
+        variant: 'error'
+      });
+    } finally {
+      setRestoringCourseId(null);
+    }
+  };
+
   // Reset downstream filters smoothly when upstream changes
   const handleDepartmentChange = (val: string) => {
     if (isDeptAdmin && authorizedDeptId) return;
@@ -590,6 +780,17 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
     () => workspace?.offerings.find(o => o.id === activeOfferingId) || null,
     [workspace?.offerings, activeOfferingId]
   );
+
+  const drawerCourseSections = useMemo(() => {
+    if (!activeOffering) return [];
+    return builderOfferingsPool
+      .filter(
+        o =>
+          o.courseId === activeOffering.courseId &&
+          (!activeOffering.termId || !o.termId || o.termId === activeOffering.termId)
+      )
+      .sort((a, b) => a.sectionLabel.localeCompare(b.sectionLabel, undefined, { numeric: true }));
+  }, [builderOfferingsPool, activeOffering]);
 
   // Open Detail Drawer for an offering
   const openOfferingDrawer = (offering: AssignmentOfferingDTO) => {
@@ -927,6 +1128,55 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
     }
   };
 
+  const executeDeleteOfferings = async (offeringIds: string[], confirmImpact = false) => {
+    if (offeringIds.length === 0 || isDeletingAssignments) return;
+    setIsDeletingAssignments(true);
+    try {
+      const res = await deleteOfferingAssignmentsApi(currentUser, {
+        universityId: institutionId,
+        offeringIds,
+        confirmTimetableImpact: confirmImpact
+      });
+      setDeleteConfirmTarget(null);
+      setImpactConfirm(null);
+      setPendingDeleteIds([]);
+      const deletedSet = new Set(offeringIds);
+      setSelectedIds(prev => prev.filter(id => !deletedSet.has(id)));
+      if (activeOfferingId && deletedSet.has(activeOfferingId)) {
+        setActiveOfferingId(null);
+      }
+      showAppPopup({
+        title: 'Course Assignment Deleted',
+        message: res.message,
+        variant: 'success'
+      });
+      await loadWorkspace(true);
+      void syncStoreWithInstitution().catch(() => {});
+    } catch (err) {
+      if (err instanceof AssignmentApiError && err.status === 409 && err.data?.requiresConfirmation) {
+        const impact = err.data.timetableImpact as AssignmentTimetableImpactDTO | undefined;
+        setDeleteConfirmTarget(null);
+        setPendingDeleteIds(offeringIds);
+        setImpactConfirm({
+          mode: 'delete',
+          title: 'Confirm Deletion Over Draft/Locked Timetable',
+          description: err.message,
+          affectedVersions: impact?.affectedVersions,
+          affectedCount: Number(err.data.publishedImpactCount || offeringIds.length)
+        });
+      } else {
+        setDeleteConfirmTarget(null);
+        showAppPopup({
+          title: 'Delete Blocked',
+          message: err instanceof Error ? err.message : 'Unable to delete course assignment(s).',
+          variant: 'error'
+        });
+      }
+    } finally {
+      setIsDeletingAssignments(false);
+    }
+  };
+
   // Copy Section workflow
   const openCopyModal = () => {
     const secs = hierarchy?.sections || [];
@@ -1075,6 +1325,8 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
               ? 'lab'
               : 'instructor';
       void executeSectionAssignment({ ...pendingSectionPayload, confirmTimetableImpact: true }, actionKind);
+    } else if (impactConfirm.mode === 'delete' && pendingDeleteIds.length > 0) {
+      void executeDeleteOfferings(pendingDeleteIds, true);
     }
   };
 
@@ -1302,481 +1554,6 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
       {/* TAB 1: COURSE OFFERINGS WORKSPACE */}
       {activeTab === 'offerings' && (
         <div className="space-y-4">
-          {/* Dedicated Section-Based Staff Assignment Planner */}
-          <Card
-            title="Section-Based Staff Assignment"
-            subtitle="Select Term, Department, Program, Batch, and Course, then assign Instructors and Lab Engineers independently per section."
-            padding="md"
-            className="space-y-4 border-[#062b42]/12"
-          >
-            {/* Steps 1–4: Academic Term -> Department -> Program -> Batch -> Course */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-              <div>
-                <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase tracking-wider mb-1">
-                  1. Academic Term
-                </label>
-                <Select
-                  size="sm"
-                  value={builderTermId}
-                  onChange={e => setBuilderTermId(e.target.value)}
-                >
-                  {(hierarchy?.terms || []).length === 0 && <option value="">Current Term</option>}
-                  {(hierarchy?.terms || []).map(t => (
-                    <option key={t.id} value={t.id}>
-                      {t.name} ({t.code})
-                    </option>
-                  ))}
-                </Select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase tracking-wider mb-1">
-                  2. Department
-                </label>
-                <Select
-                  size="sm"
-                  value={builderDeptId}
-                  disabled={isDeptAdmin && Boolean(authorizedDeptId)}
-                  onChange={e => {
-                    if (isDeptAdmin && authorizedDeptId) return;
-                    setBuilderDeptId(e.target.value);
-                    setBuilderProgramId('');
-                    setBuilderBatchId('');
-                    setBuilderCourseId('');
-                    setBuilderSelectedSectionIds([]);
-                  }}
-                >
-                  {!(isDeptAdmin && authorizedDeptId) && <option value="">All Departments</option>}
-                  {(hierarchy?.departments || [])
-                    .filter(d => !isDeptAdmin || !authorizedDeptId || d.id === authorizedDeptId)
-                    .map(d => (
-                      <option key={d.id} value={d.id}>
-                        {d.code} — {d.name}
-                      </option>
-                    ))}
-                </Select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase tracking-wider mb-1">
-                  3. Program
-                </label>
-                <Select
-                  size="sm"
-                  value={builderProgramId}
-                  onChange={e => {
-                    setBuilderProgramId(e.target.value);
-                    setBuilderBatchId('');
-                    setBuilderSelectedSectionIds([]);
-                  }}
-                >
-                  <option value="">All Programs</option>
-                  {builderPrograms.map(p => (
-                    <option key={p.id} value={p.id}>
-                      {p.code} — {p.name}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase tracking-wider mb-1">
-                  4. Batch
-                </label>
-                <Select
-                  size="sm"
-                  value={builderBatchId}
-                  onChange={e => {
-                    setBuilderBatchId(e.target.value);
-                    setBuilderSelectedSectionIds([]);
-                  }}
-                >
-                  <option value="">Select Batch...</option>
-                  {builderBatches.map(b => (
-                    <option key={b.id} value={b.id}>
-                      {b.batchCode} · Sem {b.semester}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase tracking-wider mb-1">
-                  5. Course
-                </label>
-                <Select
-                  size="sm"
-                  value={builderCourseId}
-                  onChange={e => {
-                    setBuilderCourseId(e.target.value);
-                    setBuilderInstructorId('');
-                    setBuilderLabEngineerId('');
-                    setBuilderAssignedLabId('');
-                  }}
-                >
-                  <option value="">Select Course...</option>
-                  {builderCourses.map(c => (
-                    <option key={c.id} value={c.id}>
-                      {c.code} — {c.title} (
-                      {c.isExtendedLecture
-                        ? `Ext ${c.lectureCredits} Cr`
-                        : c.requiresLecture && c.requiresLab
-                          ? `${c.lectureCredits}+${c.labCredits} Cr`
-                          : c.requiresLab
-                            ? `Lab ${c.labCredits} Cr`
-                            : `${c.lectureCredits} Cr`}
-                      )
-                    </option>
-                  ))}
-                </Select>
-              </div>
-            </div>
-
-            {/* Steps 6–8: Section Multi-Select + Independent Instructor & Lab Engineer Assignment */}
-            {builderBatchId && builderCourseId && selectedBuilderCourse ? (
-              <div className="space-y-4 pt-3 border-t border-[#062b42]/10">
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-                  {/* Batch Sections List */}
-                  <div className="lg:col-span-7 border border-[#062b42]/12 rounded-xl overflow-hidden bg-white">
-                    <div className="px-3.5 py-2.5 bg-[#f9f0e5] border-b border-[#062b42]/10 flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="text-xs font-semibold text-[#062b42]">
-                          6. Batch Sections ({builderBatchSections.length})
-                        </div>
-                        <div className="text-[11px] text-[#6c7c89]">
-                          Select one or more sections of this batch to assign staff for{' '}
-                          <span className="font-mono-tabular font-semibold text-[#062b42]">
-                            {selectedBuilderCourse.code}
-                          </span>
-                          .
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => setBuilderSelectedSectionIds(builderBatchSections.map(s => s.id))}
-                          className="font-semibold text-[#062b42] hover:text-[#ff4a22] cursor-pointer"
-                        >
-                          Select All
-                        </button>
-                        <span className="text-[#062b42]/25">|</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const missingIds = builderBatchSections
-                              .filter(sec => {
-                                const off = builderOfferingBySectionId.get(sec.id);
-                                if (!off) return true;
-                                if (selectedBuilderCourse.requiresLecture && !off.instructorId) return true;
-                                if (selectedBuilderCourse.requiresLab && !off.labEngineerId) return true;
-                                return false;
-                              })
-                              .map(s => s.id);
-                            setBuilderSelectedSectionIds(missingIds);
-                          }}
-                          className="font-semibold text-[#d97706] hover:underline cursor-pointer"
-                        >
-                          Select Missing
-                        </button>
-                        {builderSelectedSectionIds.length > 0 && (
-                          <>
-                            <span className="text-[#062b42]/25">|</span>
-                            <button
-                              type="button"
-                              onClick={() => setBuilderSelectedSectionIds([])}
-                              className="text-[#6c7c89] hover:text-[#062b42] cursor-pointer"
-                            >
-                              Clear ({builderSelectedSectionIds.length})
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    {builderBatchSections.length === 0 ? (
-                      <div className="p-5 text-xs text-[#6c7c89] text-center">
-                        No sections found for the selected batch. Add sections in Academic Setup first.
-                      </div>
-                    ) : (
-                      <div className="divide-y divide-[#062b42]/8 max-h-80 overflow-y-auto">
-                        {builderBatchSections.map(sec => {
-                          const checked = builderSelectedSectionIds.includes(sec.id);
-                          const off = builderOfferingBySectionId.get(sec.id);
-                          const hasInst = Boolean(off?.instructorId);
-                          const hasEng = Boolean(off?.labEngineerId);
-                          const isBusy = isAssigningSections !== null;
-                          return (
-                            <div
-                              key={sec.id}
-                              className={`px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs transition-colors ${
-                                checked ? 'bg-[#fcf7f1]' : 'bg-white hover:bg-[#fcf7f1]/60'
-                              }`}
-                            >
-                              <label className="flex items-center gap-2.5 min-w-[160px] cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() =>
-                                    setBuilderSelectedSectionIds(prev =>
-                                      prev.includes(sec.id) ? prev.filter(x => x !== sec.id) : [...prev, sec.id]
-                                    )
-                                  }
-                                  className="rounded border-[#062b42]/30 accent-[#ff4a22]"
-                                />
-                                <div>
-                                  <div className="font-mono-tabular font-semibold text-[#062b42]">
-                                    Section {sec.sectionCode} · {sec.code}
-                                  </div>
-                                  <div className="font-mono-tabular text-[11px] text-[#6c7c89]">
-                                    {sec.studentCount} students
-                                  </div>
-                                </div>
-                              </label>
-
-                              <div className="flex flex-wrap items-center gap-3">
-                                {selectedBuilderCourse.requiresLecture && (
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="text-[11px] text-[#6c7c89]">Instructor:</span>
-                                    {hasInst ? (
-                                      <span className="inline-flex items-center gap-1 font-semibold text-[#062b42]">
-                                        <span>{off?.instructorName}</span>
-                                        <button
-                                          type="button"
-                                          disabled={isBusy}
-                                          title="Remove instructor from this section"
-                                          onClick={() => handleRemoveSectionStaffRole(sec.id, 'instructorId')}
-                                          className="text-[#dc2626]/80 hover:text-[#dc2626] p-0.5 cursor-pointer disabled:opacity-40"
-                                        >
-                                          <X className="w-3 h-3" />
-                                        </button>
-                                      </span>
-                                    ) : (
-                                      <span className="font-semibold text-[#d97706]">Missing</span>
-                                    )}
-                                  </div>
-                                )}
-
-                                {selectedBuilderCourse.requiresLab ? (
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="text-[11px] text-[#6c7c89]">Lab Eng:</span>
-                                    {hasEng ? (
-                                      <span className="inline-flex items-center gap-1 font-semibold text-[#062b42]">
-                                        <span>{off?.labEngineerName}</span>
-                                        <button
-                                          type="button"
-                                          disabled={isBusy}
-                                          title="Remove lab engineer from this section"
-                                          onClick={() => handleRemoveSectionStaffRole(sec.id, 'labEngineerId')}
-                                          className="text-[#dc2626]/80 hover:text-[#dc2626] p-0.5 cursor-pointer disabled:opacity-40"
-                                        >
-                                          <X className="w-3 h-3" />
-                                        </button>
-                                      </span>
-                                    ) : (
-                                      <span className="font-semibold text-[#d97706]">Missing</span>
-                                    )}
-                                  </div>
-                                ) : (
-                                  <span className="text-[11px] text-[#6c7c89]">
-                                    Lab Eng: Not required
-                                  </span>
-                                )}
-
-                                {off && (
-                                  <button
-                                    type="button"
-                                    onClick={() => openOfferingDrawer(off)}
-                                    className="text-[11px] font-semibold text-[#062b42]/75 hover:text-[#ff4a22] underline-offset-2 hover:underline cursor-pointer"
-                                  >
-                                    Details
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Independent Instructor & Lab Engineer Assignment Controls */}
-                  <div className="lg:col-span-5 space-y-3">
-                    {selectedBuilderCourse.requiresLecture && (
-                      <div className="border border-[#062b42]/12 rounded-xl p-3.5 bg-[#fcf7f1] space-y-2.5">
-                        <div className="flex items-center justify-between">
-                          <div className="text-xs font-semibold text-[#062b42]">
-                            7. Assign Faculty Instructor
-                          </div>
-                          <span className="font-mono-tabular text-[11px] text-[#6c7c89]">
-                            {selectedBuilderCourse.isExtendedLecture
-                              ? `${selectedBuilderCourse.lectureHours}h/wk Ext Lecture`
-                              : `${selectedBuilderCourse.lectureHours}h/wk Lecture`}
-                          </span>
-                        </div>
-                        <Select
-                          size="sm"
-                          value={builderInstructorId}
-                          onChange={e => setBuilderInstructorId(e.target.value)}
-                        >
-                          <option value="">Choose Faculty Instructor...</option>
-                          {staffDirectory
-                            .filter(s => s.staffRole === 'faculty' && s.isActive)
-                            .map(s => (
-                              <option key={s.id} value={s.id}>
-                                {s.name} ({s.departmentCode || 'GEN'} · {s.currentWeeklyHours}/{s.maxWeeklyHours}h)
-                              </option>
-                            ))}
-                        </Select>
-                        <Button
-                          type="button"
-                          variant="primary"
-                          size="sm"
-                          fullWidth
-                          loading={isAssigningSections === 'instructor'}
-                          loadingText="Assigning..."
-                          disabled={
-                            builderSelectedSectionIds.length === 0 ||
-                            !builderInstructorId ||
-                            isAssigningSections !== null
-                          }
-                          onClick={handleAssignBuilderInstructor}
-                          leftIcon={<UserCheck className="w-3.5 h-3.5" />}
-                        >
-                          Assign Instructor ({builderSelectedSectionIds.length} sec)
-                        </Button>
-                      </div>
-                    )}
-
-                    {selectedBuilderCourse.requiresLab ? (
-                      <div className="border border-[#062b42]/12 rounded-xl p-3.5 bg-[#fcf7f1] space-y-2.5">
-                        <div className="flex items-center justify-between">
-                          <div className="text-xs font-semibold text-[#062b42]">
-                            8. Assign Lab Engineer
-                          </div>
-                          <span className="font-mono-tabular text-[11px] text-[#6c7c89]">
-                            {selectedBuilderCourse.labHours}h/wk Lab
-                          </span>
-                        </div>
-                        <Select
-                          size="sm"
-                          value={builderLabEngineerId}
-                          onChange={e => setBuilderLabEngineerId(e.target.value)}
-                        >
-                          <option value="">Choose Lab Engineer...</option>
-                          {staffDirectory
-                            .filter(s => s.staffRole === 'lab_engineer' && s.isActive)
-                            .map(s => (
-                              <option key={s.id} value={s.id}>
-                                {s.name} ({s.departmentCode || 'GEN'} · {s.currentWeeklyHours}/{s.maxWeeklyHours}h)
-                              </option>
-                            ))}
-                        </Select>
-                        <Select
-                          size="sm"
-                          value={builderAssignedLabId}
-                          onChange={e => setBuilderAssignedLabId(e.target.value)}
-                        >
-                          <option value="">Optional: Pin specific lab room (auto-select)</option>
-                          {laboratories
-                            .filter(l => l.isAvailable)
-                            .map(l => (
-                              <option key={l.id} value={l.id}>
-                                {l.code} — {l.name} ({l.capacity} cap)
-                              </option>
-                            ))}
-                        </Select>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          fullWidth
-                          loading={isAssigningSections === 'lab'}
-                          loadingText="Assigning..."
-                          disabled={
-                            builderSelectedSectionIds.length === 0 ||
-                            (!builderLabEngineerId && !builderAssignedLabId) ||
-                            isAssigningSections !== null
-                          }
-                          onClick={handleAssignBuilderLabEngineer}
-                          leftIcon={<FlaskConical className="w-3.5 h-3.5" />}
-                        >
-                          Assign Lab Engineer ({builderSelectedSectionIds.length} sec)
-                        </Button>
-                      </div>
-                    ) : (
-                      <div className="border border-[#062b42]/10 rounded-xl px-3.5 py-2.5 text-[11px] text-[#6c7c89] bg-[#fcf7f1]/60">
-                        {selectedBuilderCourse.isExtendedLecture
-                          ? 'Extended Lecture courses require a Faculty Instructor and Classroom only; no Lab Engineer is required.'
-                          : 'Lecture-only courses do not require a Lab Engineer.'}
-                      </div>
-                    )}
-
-                    <label className="inline-flex items-center gap-2 text-[11px] text-[#4a6274] cursor-pointer px-1">
-                      <input
-                        type="checkbox"
-                        checked={builderAllowOverride}
-                        onChange={e => setBuilderAllowOverride(e.target.checked)}
-                        className="rounded border-[#062b42]/30 accent-[#ff4a22]"
-                      />
-                      <span>Allow weekly workload cap override if needed</span>
-                    </label>
-                  </div>
-                </div>
-
-                {/* Course-Wide Existing Assignments Summary */}
-                {selectedCourseAllOfferings.length > 0 && (
-                  <div className="border border-[#062b42]/10 rounded-xl bg-[#f9f0e5]/55 px-3.5 py-2.5 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <span className="font-semibold text-[#062b42]">
-                        Existing Assignments for {selectedBuilderCourse.code} ({selectedCourseAllOfferings.length} section{selectedCourseAllOfferings.length === 1 ? '' : 's'})
-                      </span>
-                      <span className="font-mono-tabular text-[#6c7c89]">
-                        {selectedCourseAllOfferings.filter(o => o.staffReady).length}/{selectedCourseAllOfferings.length} ready
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {selectedCourseAllOfferings.map(o => {
-                        const missingInst = o.requiresLecture && !o.instructorId;
-                        const missingEng = o.requiresLab && !o.labEngineerId;
-                        const hasGap = missingInst || missingEng;
-                        return (
-                          <button
-                            key={o.id}
-                            type="button"
-                            onClick={() => openOfferingDrawer(o)}
-                            className={`text-left px-2.5 py-1.5 rounded-lg border text-[11px] transition-colors cursor-pointer ${
-                              hasGap
-                                ? 'bg-white border-[#d97706]/45 text-[#062b42] hover:border-[#d97706]'
-                                : 'bg-white border-[#062b42]/12 text-[#062b42] hover:border-[#062b42]/35'
-                            }`}
-                          >
-                            <span className="font-mono-tabular font-semibold">{o.sectionLabel}</span>
-                            {o.requiresLecture && (
-                              <span className={missingInst ? 'text-[#d97706] font-semibold' : 'text-[#4a6274]'}>
-                                {' · '}
-                                {o.instructorName || 'Missing Instructor'}
-                              </span>
-                            )}
-                            {o.requiresLab && (
-                              <span className={missingEng ? 'text-[#d97706] font-semibold' : 'text-[#4a6274]'}>
-                                {' · Lab: '}
-                                {o.labEngineerName || 'Missing Lab Eng.'}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="pt-2 border-t border-[#062b42]/10 text-xs text-[#6c7c89]">
-                Pick a Batch and Course above to view its sections and assign Instructors or Lab Engineers per section.
-              </div>
-            )}
-          </Card>
-
           {/* Cascading Hierarchy Filter Bar */}
           <Card padding="md" className="space-y-3 border-[#062b42]/10">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
@@ -1935,6 +1712,121 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
             </div>
           </Card>
 
+          {/* Catalog Courses Pending Section / Elective Resolution */}
+          {unassignedCatalogCourses.length > 0 && (
+            <Card
+              title={`Courses Pending Section Resolution (${unassignedCatalogCourses.length})`}
+              subtitle="Non-elective courses with valid Program & Semester automatically appear in the table below. Only electives, removed offerings, or courses with incomplete academic links remain here."
+              padding="md"
+              className="border-[#d97706]/25 bg-[#fcf7f1]/70"
+            >
+              <div className="divide-y divide-[#062b42]/8 border border-[#062b42]/10 rounded-xl bg-white overflow-hidden">
+                {unassignedCatalogCourses.map(c => {
+                  const resStatus = c.offeringResolution?.status || (c.isElective ? 'elective' : 'missing_metadata');
+                  const progName = c.programId
+                    ? hierarchy?.programs?.find(p => p.id === c.programId)?.code || ''
+                    : '';
+                  return (
+                    <div
+                      key={c.id}
+                      className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-[#fcf7f1]/60"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono-tabular font-bold text-[#062b42]">{c.code}</span>
+                          <span className="font-medium text-[#062b42] truncate">{c.title}</span>
+                          <Badge tone="neutral">{c.departmentCode}</Badge>
+                          {progName && <Badge tone="neutral">{progName}</Badge>}
+                          {c.semester && c.semester > 0 && (
+                            <Badge tone="neutral">Sem {c.semester}</Badge>
+                          )}
+                          {c.isElective ? (
+                            <Badge tone="violet">Elective</Badge>
+                          ) : resStatus === 'missing_metadata' ? (
+                            <Badge tone="warning">Missing Program / Semester</Badge>
+                          ) : resStatus === 'no_sections' ? (
+                            <Badge tone="warning">Batch Has No Sections</Badge>
+                          ) : resStatus === 'no_matching_batch' ? (
+                            <Badge tone="warning">No Matching Batch</Badge>
+                          ) : (
+                            <Badge tone="neutral">Offerings Removed</Badge>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-[#6c7c89] mt-0.5 font-mono-tabular">
+                          {c.isExtendedLecture
+                            ? `Extended Lecture (${c.lectureCredits} Cr · ${c.lectureHours}h/wk)`
+                            : c.requiresLecture && c.requiresLab
+                              ? `Lecture (${c.lectureCredits} Cr) + Lab (${c.labCredits} Cr)`
+                              : c.requiresLab
+                                ? `Lab Only (${c.labCredits} Cr · ${c.labHours}h/wk)`
+                                : `Lecture Only (${c.lectureCredits} Cr · ${c.lectureHours}h/wk)`}
+                        </div>
+                        {c.offeringResolution?.reason && (
+                          <div className="text-[11px] text-[#4a6274] mt-1">
+                            {c.offeringResolution.reason}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {c.isElective ? (
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="xs"
+                            onClick={() => setActiveTab('elective_groups')}
+                          >
+                            Manage Elective Group
+                          </Button>
+                        ) : resStatus === 'missing_metadata' ? (
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="xs"
+                            onClick={() => openMissingMetaModal(c)}
+                            leftIcon={<Sparkles className="w-3.5 h-3.5" />}
+                          >
+                            Complete Missing Info
+                          </Button>
+                        ) : resStatus === 'resolved' ? (
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="xs"
+                            loading={restoringCourseId === c.id}
+                            loadingText="Restoring..."
+                            onClick={() => void handleRestoreCourseOfferings(c)}
+                            leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+                          >
+                            Restore Section Offerings
+                          </Button>
+                        ) : (
+                          <>
+                            <Button
+                              type="button"
+                              variant="primary"
+                              size="xs"
+                              onClick={() => onNavigate('setup')}
+                            >
+                              Open Academic Setup
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="xs"
+                              onClick={() => handleSelectCatalogCourseForAssignment(c)}
+                            >
+                              Manual Batch Override
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </Card>
+          )}
+
           {/* Bulk Selection Action Bar */}
           {selectedIds.length > 0 && (
             <div className="bg-[#062b42] text-white rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 border border-[#062b42]">
@@ -1960,10 +1852,26 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                   loading={isClearingBulk}
                   loadingText="Clearing..."
                   onClick={() => handleClearBulk(false)}
-                  leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+                  leftIcon={<X className="w-3.5 h-3.5" />}
                   className="text-white border border-white/25 hover:bg-white/10"
                 >
                   Clear Selected
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="xs"
+                  loading={isDeletingAssignments}
+                  loadingText="Deleting..."
+                  onClick={() =>
+                    setDeleteConfirmTarget({
+                      offeringIds: selectedIds,
+                      label: `${selectedIds.length} selected course offering assignment(s)`
+                    })
+                  }
+                  leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+                >
+                  Delete Selected
                 </Button>
                 <button
                   type="button"
@@ -1983,8 +1891,16 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
             ) : sortedOfferings.length === 0 ? (
               <EmptyState
                 icon={<Layers className="w-5 h-5" />}
-                title="No course offerings match the active filters"
-                description="Sync missing offerings from the curriculum catalog or relax your current hierarchy filters."
+                title={
+                  unassignedCatalogCourses.length > 0
+                    ? 'Pending courses need academic resolution above'
+                    : 'No course offerings match the active filters'
+                }
+                description={
+                  unassignedCatalogCourses.length > 0
+                    ? 'Complete any missing Program / Semester info or configure Elective Groups above to link courses into scheduleable offerings.'
+                    : 'Sync missing offerings from the curriculum catalog or relax your current hierarchy filters.'
+                }
                 action={
                   <Button
                     type="button"
@@ -2085,12 +2001,18 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                             />
                           </td>
                           <td className="py-3 px-3 align-top">
-                            <div className="font-mono-tabular font-bold text-[#062b42]">
-                              {off.courseCode}
-                            </div>
-                            <div className="text-[#4a6274] truncate max-w-[230px]">
-                              {off.courseTitle}
-                            </div>
+                            <button
+                              type="button"
+                              onClick={() => openOfferingDrawer(off)}
+                              className="text-left group cursor-pointer"
+                            >
+                              <div className="font-mono-tabular font-bold text-[#062b42] group-hover:text-[#ff4a22] transition-colors">
+                                {off.courseCode}
+                              </div>
+                              <div className="text-[#4a6274] truncate max-w-[230px]">
+                                {off.courseTitle}
+                              </div>
+                            </button>
                             <div className="text-[11px] text-[#6c7c89] mt-0.5">
                               {off.isExtendedLecture || off.courseType === 'extended_lecture'
                                 ? `Extended Lecture (${off.lectureHours || off.totalWeeklyHours}h · Classroom)`
@@ -2111,8 +2033,10 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                               )}
                             </div>
                             <div className="text-[11px] text-[#6c7c89]">
-                              {off.departmentCode || 'GEN'} · {off.cohortCode}
+                              {off.departmentCode || 'GEN'}
                               {off.programCode ? ` · ${off.programCode}` : ''}
+                              {off.semester ? ` · Sem ${off.semester}` : ''}
+                              {` · ${off.cohortCode}`}
                             </div>
                             <div className="font-mono-tabular text-[11px] text-[#6c7c89]">
                               {off.isElectiveGroup
@@ -2193,14 +2117,31 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
                             )}
                           </td>
                           <td className="py-3 pl-3 pr-4 align-top text-right">
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="xs"
-                              onClick={() => openOfferingDrawer(off)}
-                            >
-                              Assign
-                            </Button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="xs"
+                                onClick={() => openOfferingDrawer(off)}
+                              >
+                                Assign
+                              </Button>
+                              <button
+                                type="button"
+                                title="Delete course assignment"
+                                aria-label={`Delete ${off.courseCode} ${off.isElectiveGroup ? (off.electiveGroupName || off.sectionLabel) : off.sectionLabel}`}
+                                onClick={() =>
+                                  setDeleteConfirmTarget({
+                                    offeringIds: [off.id],
+                                    label: `${off.courseCode} — ${off.isElectiveGroup ? (off.electiveGroupName || off.sectionLabel) : off.sectionLabel}`,
+                                    isElectiveGroup: Boolean(off.isElectiveGroup)
+                                  })
+                                }
+                                className="p-1.5 rounded-lg text-[#dc2626] hover:bg-[#dc2626]/10 border border-[#dc2626]/20 transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -2434,13 +2375,16 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
             <div className="px-6 py-5 border-b border-[#062b42]/10 flex items-start justify-between gap-4 bg-[#fcf7f1]">
               <div>
                 <div className="font-mono-tabular text-xs font-semibold text-[#ff4a22]">
-                  {activeOffering.courseCode} · {activeOffering.sectionLabel}
+                  {activeOffering.courseCode} · {activeOffering.isElectiveGroup ? (activeOffering.electiveGroupName || activeOffering.sectionLabel) : activeOffering.sectionLabel}
                 </div>
                 <h2 className="font-serif-editorial text-2xl text-[#062b42] mt-0.5">
                   {activeOffering.courseTitle}
                 </h2>
                 <div className="text-xs text-[#4a6274] mt-1 font-mono-tabular">
-                  {activeOffering.departmentCode} · {activeOffering.cohortCode} · {activeOffering.expectedStudents} students · {activeOffering.totalWeeklyHours} h/wk total
+                  {activeOffering.departmentCode}
+                  {activeOffering.programCode ? ` · ${activeOffering.programCode}` : ''}
+                  {activeOffering.semester ? ` · Sem ${activeOffering.semester}` : ''}
+                  {` · ${activeOffering.cohortCode} · ${activeOffering.expectedStudents} students · ${activeOffering.totalWeeklyHours} h/wk total`}
                 </div>
               </div>
               <button
@@ -2455,6 +2399,55 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
 
             {/* Drawer Body */}
             <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5 bg-white">
+              {/* All Sections Switcher for this Course */}
+              {drawerCourseSections.length > 1 && (
+                <div className="border border-[#062b42]/12 rounded-2xl p-3.5 bg-[#fcf7f1] space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-[#062b42]">
+                      Course Sections ({drawerCourseSections.length})
+                    </span>
+                    <span className="text-[11px] text-[#6c7c89]">
+                      Switch sections to assign different staff per section
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {drawerCourseSections.map(secOff => {
+                      const isCurrent = secOff.id === activeOffering.id;
+                      const secTitle = secOff.isElectiveGroup
+                        ? (secOff.electiveGroupName || secOff.sectionLabel)
+                        : secOff.sectionLabel;
+                      return (
+                        <button
+                          key={secOff.id}
+                          type="button"
+                          onClick={() => openOfferingDrawer(secOff)}
+                          className={`text-left px-3 py-2 rounded-xl border text-xs transition-colors cursor-pointer ${
+                            isCurrent
+                              ? 'border-[#ff4a22] bg-white ring-1 ring-[#ff4a22]/30'
+                              : 'border-[#062b42]/12 bg-white/80 hover:bg-white'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono-tabular font-bold text-[#062b42]">{secTitle}</span>
+                            <Badge tone={STATUS_META[secOff.assignmentStatus].badgeVariant}>
+                              {STATUS_META[secOff.assignmentStatus].label}
+                            </Badge>
+                          </div>
+                          <div className="text-[11px] text-[#4a6274] truncate mt-0.5">
+                            {secOff.requiresLecture && (
+                              <span>Inst: {secOff.instructorName || 'Unassigned'}</span>
+                            )}
+                            {secOff.requiresLecture && secOff.requiresLab && ' · '}
+                            {secOff.requiresLab && (
+                              <span>Lab: {secOff.labEngineerName || 'Unassigned'}</span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               {/* Lecture Instructor Assignment Block */}
               <div className="border border-[#062b42]/12 rounded-2xl p-4 space-y-3 bg-white">
                 <div className="flex items-center justify-between">
@@ -2803,16 +2796,34 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
 
             {/* Drawer Footer */}
             <div className="px-6 py-4 border-t border-[#062b42]/10 bg-[#fcf7f1] flex items-center justify-between gap-3">
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                loading={isSavingSingle}
-                loadingText="Working..."
-                onClick={() => handleClearSingle(false)}
-              >
-                Clear Assignment
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  loading={isSavingSingle}
+                  loadingText="Working..."
+                  onClick={() => handleClearSingle(false)}
+                >
+                  Clear Assignment
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  disabled={isSavingSingle || isDeletingAssignments}
+                  leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+                  onClick={() =>
+                    setDeleteConfirmTarget({
+                      offeringIds: [activeOffering.id],
+                      label: `${activeOffering.courseCode} — ${activeOffering.isElectiveGroup ? (activeOffering.electiveGroupName || activeOffering.sectionLabel) : activeOffering.sectionLabel}`,
+                      isElectiveGroup: Boolean(activeOffering.isElectiveGroup)
+                    })
+                  }
+                >
+                  Delete
+                </Button>
+              </div>
               <div className="flex items-center gap-2">
                 <Button
                   type="button"
@@ -3252,10 +3263,62 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
         </div>
       </Modal>
 
+      {/* DELETE ASSIGNMENT CONFIRMATION MODAL */}
+      <Modal
+        open={Boolean(deleteConfirmTarget)}
+        onClose={() => {
+          if (!isDeletingAssignments) setDeleteConfirmTarget(null);
+        }}
+        size="md"
+        title="Delete Course Assignment"
+        subtitle={deleteConfirmTarget?.label}
+        footer={
+          <div className="w-full flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={isDeletingAssignments}
+              onClick={() => setDeleteConfirmTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              loading={isDeletingAssignments}
+              loadingText="Deleting..."
+              leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+              onClick={() => {
+                if (deleteConfirmTarget) {
+                  void executeDeleteOfferings(deleteConfirmTarget.offeringIds, false);
+                }
+              }}
+            >
+              Delete Assignment
+            </Button>
+          </div>
+        }
+      >
+        {deleteConfirmTarget && (
+          <div className="space-y-3 text-xs text-[#062b42]">
+            <Alert variant="warning" title="Permanent Deletion">
+              {deleteConfirmTarget.isElectiveGroup
+                ? 'This will remove the elective group assignment, its student enrollments, and any unscheduled offering records. Offerings scheduled in active published timetables cannot be deleted.'
+                : 'This will permanently remove the selected course offering assignment(s) from this workspace. Offerings scheduled in active published timetables cannot be deleted (use Clear Assignment instead).'}
+            </Alert>
+          </div>
+        )}
+      </Modal>
+
       {/* TIMETABLE IMPACT CONFIRMATION MODAL (HTTP 409) */}
       <Modal
         open={Boolean(impactConfirm)}
-        onClose={() => setImpactConfirm(null)}
+        onClose={() => {
+          setImpactConfirm(null);
+          setPendingDeleteIds([]);
+        }}
         size="md"
         title={impactConfirm?.title || 'Confirm Timetable Impact'}
         footer={
@@ -3264,30 +3327,31 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
               type="button"
               variant="secondary"
               size="sm"
-              disabled={isSavingSingle || isApplyingBulk || isApplyingCopy || isClearingBulk || isAssigningSections !== null}
+              disabled={isSavingSingle || isApplyingBulk || isApplyingCopy || isClearingBulk || isDeletingAssignments || isAssigningSections !== null}
               onClick={() => {
                 setImpactConfirm(null);
                 setPendingSectionPayload(null);
+                setPendingDeleteIds([]);
               }}
             >
               Cancel
             </Button>
             <Button
               type="button"
-              variant="primary"
+              variant={impactConfirm?.mode === 'delete' ? 'destructive' : 'primary'}
               size="sm"
-              loading={isSavingSingle || isApplyingBulk || isApplyingCopy || isClearingBulk || isAssigningSections !== null}
-              loadingText="Saving..."
+              loading={isSavingSingle || isApplyingBulk || isApplyingCopy || isClearingBulk || isDeletingAssignments || isAssigningSections !== null}
+              loadingText={impactConfirm?.mode === 'delete' ? 'Deleting...' : 'Saving...'}
               onClick={confirmModalProceed}
             >
-              Confirm &amp; Save Change
+              {impactConfirm?.mode === 'delete' ? 'Confirm & Delete' : 'Confirm & Save Change'}
             </Button>
           </div>
         }
       >
         {impactConfirm && (
           <div className="space-y-3">
-            <Alert variant="warning" title="Published Schedule Impact">
+            <Alert variant="warning" title={impactConfirm.mode === 'delete' ? 'Draft/Locked Timetable Impact' : 'Published Schedule Impact'}>
               {impactConfirm.description}
             </Alert>
             {impactConfirm.affectedVersions && impactConfirm.affectedVersions.length > 0 && (
@@ -3299,6 +3363,481 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
               </div>
             )}
           </div>
+        )}
+      </Modal>
+      {/* ASSIGN SECTIONS & STAFF MODAL (for unassigned catalog courses) */}
+      <Modal
+        open={showSectionAssignModal && Boolean(selectedBuilderCourse)}
+        onClose={() => {
+          if (isAssigningSections === null) setShowSectionAssignModal(false);
+        }}
+        size="xl"
+        title={
+          selectedBuilderCourse
+            ? `Assign Sections & Staff — ${selectedBuilderCourse.code}`
+            : 'Assign Sections & Staff'
+        }
+        subtitle={
+          selectedBuilderCourse
+            ? `${selectedBuilderCourse.title} · Select term, batch, and sections, then assign Faculty Instructor and Lab Engineer.`
+            : undefined
+        }
+        footer={
+          <div className="w-full flex justify-end">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={isAssigningSections !== null}
+              onClick={() => setShowSectionAssignModal(false)}
+            >
+              Done
+            </Button>
+          </div>
+        }
+      >
+        {selectedBuilderCourse && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase tracking-wider mb-1">
+                  Academic Term
+                </label>
+                <Select
+                  size="sm"
+                  value={builderTermId}
+                  onChange={e => setBuilderTermId(e.target.value)}
+                >
+                  {(hierarchy?.terms || []).length === 0 && <option value="">Current Term</option>}
+                  {(hierarchy?.terms || []).map(t => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.code})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#6c7c89] uppercase tracking-wider mb-1">
+                  Target Batch
+                </label>
+                <Select
+                  size="sm"
+                  value={builderBatchId}
+                  onChange={e => {
+                    setBuilderBatchId(e.target.value);
+                    setBuilderSelectedSectionIds([]);
+                  }}
+                >
+                  <option value="">Select Batch...</option>
+                  {builderBatches.map(b => (
+                    <option key={b.id} value={b.id}>
+                      {b.batchCode} · Sem {b.semester}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+
+            {builderBatchId ? (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                {/* Batch Sections List */}
+                <div className="lg:col-span-7 border border-[#062b42]/12 rounded-xl overflow-hidden bg-white">
+                  <div className="px-3.5 py-2.5 bg-[#f9f0e5] border-b border-[#062b42]/10 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-[#062b42]">
+                        Batch Sections ({builderBatchSections.length})
+                      </div>
+                      <div className="text-[11px] text-[#6c7c89]">
+                        Select sections to assign staff for{' '}
+                        <span className="font-mono-tabular font-semibold text-[#062b42]">
+                          {selectedBuilderCourse.code}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setBuilderSelectedSectionIds(builderBatchSections.map(s => s.id))}
+                        className="font-semibold text-[#062b42] hover:text-[#ff4a22] cursor-pointer"
+                      >
+                        Select All
+                      </button>
+                      <span className="text-[#062b42]/25">|</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const missingIds = builderBatchSections
+                            .filter(sec => {
+                              const off = builderOfferingBySectionId.get(sec.id);
+                              if (!off) return true;
+                              if (selectedBuilderCourse.requiresLecture && !off.instructorId) return true;
+                              if (selectedBuilderCourse.requiresLab && !off.labEngineerId) return true;
+                              return false;
+                            })
+                            .map(s => s.id);
+                          setBuilderSelectedSectionIds(missingIds);
+                        }}
+                        className="font-semibold text-[#d97706] hover:underline cursor-pointer"
+                      >
+                        Select Missing
+                      </button>
+                      {builderSelectedSectionIds.length > 0 && (
+                        <>
+                          <span className="text-[#062b42]/25">|</span>
+                          <button
+                            type="button"
+                            onClick={() => setBuilderSelectedSectionIds([])}
+                            className="text-[#6c7c89] hover:text-[#062b42] cursor-pointer"
+                          >
+                            Clear ({builderSelectedSectionIds.length})
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {builderBatchSections.length === 0 ? (
+                    <div className="p-5 text-xs text-[#6c7c89] text-center">
+                      No sections found for the selected batch. Add sections in Academic Setup first.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[#062b42]/8 max-h-80 overflow-y-auto">
+                      {builderBatchSections.map(sec => {
+                        const checked = builderSelectedSectionIds.includes(sec.id);
+                        const off = builderOfferingBySectionId.get(sec.id);
+                        const hasInst = Boolean(off?.instructorId);
+                        const hasEng = Boolean(off?.labEngineerId);
+                        const isBusy = isAssigningSections !== null;
+                        return (
+                          <div
+                            key={sec.id}
+                            className={`px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs transition-colors ${
+                              checked ? 'bg-[#fcf7f1]' : 'bg-white hover:bg-[#fcf7f1]/60'
+                            }`}
+                          >
+                            <label className="flex items-center gap-2.5 min-w-[150px] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setBuilderSelectedSectionIds(prev =>
+                                    prev.includes(sec.id) ? prev.filter(x => x !== sec.id) : [...prev, sec.id]
+                                  )
+                                }
+                                className="rounded border-[#062b42]/30 accent-[#ff4a22]"
+                              />
+                              <div>
+                                <div className="font-mono-tabular font-semibold text-[#062b42]">
+                                  Section {sec.sectionCode} · {sec.code}
+                                </div>
+                                <div className="font-mono-tabular text-[11px] text-[#6c7c89]">
+                                  {sec.studentCount} students
+                                </div>
+                              </div>
+                            </label>
+
+                            <div className="flex flex-wrap items-center gap-3">
+                              {selectedBuilderCourse.requiresLecture && (
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[11px] text-[#6c7c89]">Instructor:</span>
+                                  {hasInst ? (
+                                    <span className="inline-flex items-center gap-1 font-semibold text-[#062b42]">
+                                      <span>{off?.instructorName}</span>
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        title="Remove instructor from this section"
+                                        onClick={() => handleRemoveSectionStaffRole(sec.id, 'instructorId')}
+                                        className="text-[#dc2626]/80 hover:text-[#dc2626] p-0.5 cursor-pointer disabled:opacity-40"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    </span>
+                                  ) : (
+                                    <span className="font-semibold text-[#d97706]">Missing</span>
+                                  )}
+                                </div>
+                              )}
+
+                              {selectedBuilderCourse.requiresLab ? (
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[11px] text-[#6c7c89]">Lab Eng:</span>
+                                  {hasEng ? (
+                                    <span className="inline-flex items-center gap-1 font-semibold text-[#062b42]">
+                                      <span>{off?.labEngineerName}</span>
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        title="Remove lab engineer from this section"
+                                        onClick={() => handleRemoveSectionStaffRole(sec.id, 'labEngineerId')}
+                                        className="text-[#dc2626]/80 hover:text-[#dc2626] p-0.5 cursor-pointer disabled:opacity-40"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    </span>
+                                  ) : (
+                                    <span className="font-semibold text-[#d97706]">Missing</span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-[#6c7c89]">Lab Eng: Not required</span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Staff Assignment Controls */}
+                <div className="lg:col-span-5 space-y-3">
+                  {selectedBuilderCourse.requiresLecture && (
+                    <div className="border border-[#062b42]/12 rounded-xl p-3.5 bg-[#fcf7f1] space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <div className="text-xs font-semibold text-[#062b42]">
+                          Assign Faculty Instructor
+                        </div>
+                        <span className="font-mono-tabular text-[11px] text-[#6c7c89]">
+                          {selectedBuilderCourse.isExtendedLecture
+                            ? `${selectedBuilderCourse.lectureHours}h/wk Ext Lecture`
+                            : `${selectedBuilderCourse.lectureHours}h/wk Lecture`}
+                        </span>
+                      </div>
+                      <Select
+                        size="sm"
+                        value={builderInstructorId}
+                        onChange={e => setBuilderInstructorId(e.target.value)}
+                      >
+                        <option value="">Choose Faculty Instructor...</option>
+                        {staffDirectory
+                          .filter(s => s.staffRole === 'faculty' && s.isActive)
+                          .map(s => (
+                            <option key={s.id} value={s.id}>
+                              {s.name} ({s.departmentCode || 'GEN'} · {s.currentWeeklyHours}/{s.maxWeeklyHours}h)
+                            </option>
+                          ))}
+                      </Select>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        fullWidth
+                        loading={isAssigningSections === 'instructor'}
+                        loadingText="Assigning..."
+                        disabled={
+                          builderSelectedSectionIds.length === 0 ||
+                          !builderInstructorId ||
+                          isAssigningSections !== null
+                        }
+                        onClick={handleAssignBuilderInstructor}
+                        leftIcon={<UserCheck className="w-3.5 h-3.5" />}
+                      >
+                        Assign Instructor ({builderSelectedSectionIds.length} sec)
+                      </Button>
+                    </div>
+                  )}
+
+                  {selectedBuilderCourse.requiresLab ? (
+                    <div className="border border-[#062b42]/12 rounded-xl p-3.5 bg-[#fcf7f1] space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <div className="text-xs font-semibold text-[#062b42]">
+                          Assign Lab Engineer
+                        </div>
+                        <span className="font-mono-tabular text-[11px] text-[#6c7c89]">
+                          {selectedBuilderCourse.labHours}h/wk Lab
+                        </span>
+                      </div>
+                      <Select
+                        size="sm"
+                        value={builderLabEngineerId}
+                        onChange={e => setBuilderLabEngineerId(e.target.value)}
+                      >
+                        <option value="">Choose Lab Engineer...</option>
+                        {staffDirectory
+                          .filter(s => s.staffRole === 'lab_engineer' && s.isActive)
+                          .map(s => (
+                            <option key={s.id} value={s.id}>
+                              {s.name} ({s.departmentCode || 'GEN'} · {s.currentWeeklyHours}/{s.maxWeeklyHours}h)
+                            </option>
+                          ))}
+                      </Select>
+                      <Select
+                        size="sm"
+                        value={builderAssignedLabId}
+                        onChange={e => setBuilderAssignedLabId(e.target.value)}
+                      >
+                        <option value="">Optional: Pin specific lab room (auto-select)</option>
+                        {laboratories
+                          .filter(l => l.isAvailable)
+                          .map(l => (
+                            <option key={l.id} value={l.id}>
+                              {l.code} — {l.name} ({l.capacity} cap)
+                            </option>
+                          ))}
+                      </Select>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        fullWidth
+                        loading={isAssigningSections === 'lab'}
+                        loadingText="Assigning..."
+                        disabled={
+                          builderSelectedSectionIds.length === 0 ||
+                          (!builderLabEngineerId && !builderAssignedLabId) ||
+                          isAssigningSections !== null
+                        }
+                        onClick={handleAssignBuilderLabEngineer}
+                        leftIcon={<FlaskConical className="w-3.5 h-3.5" />}
+                      >
+                        Assign Lab Engineer ({builderSelectedSectionIds.length} sec)
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="border border-[#062b42]/10 rounded-xl px-3.5 py-2.5 text-[11px] text-[#6c7c89] bg-[#fcf7f1]/60">
+                      {selectedBuilderCourse.isExtendedLecture
+                        ? 'Extended Lecture courses require a Faculty Instructor and Classroom only; no Lab Engineer is required.'
+                        : 'Lecture-only courses do not require a Lab Engineer.'}
+                    </div>
+                  )}
+
+                  <label className="inline-flex items-center gap-2 text-[11px] text-[#4a6274] cursor-pointer px-1">
+                    <input
+                      type="checkbox"
+                      checked={builderAllowOverride}
+                      onChange={e => setBuilderAllowOverride(e.target.checked)}
+                      className="rounded border-[#062b42]/30 accent-[#ff4a22]"
+                    />
+                    <span>Allow weekly workload cap override if needed</span>
+                  </label>
+                </div>
+              </div>
+            ) : (
+              <div className="p-4 border border-[#062b42]/10 rounded-xl bg-[#fcf7f1]/70 text-xs text-[#4a6274]">
+                Select a Target Batch above to view and assign its sections.
+              </div>
+            )}
+
+            {selectedCourseAllOfferings.length > 0 && (
+              <div className="border border-[#062b42]/10 rounded-xl bg-[#f9f0e5]/55 px-3.5 py-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="font-semibold text-[#062b42]">
+                    Created Offerings for {selectedBuilderCourse.code} ({selectedCourseAllOfferings.length})
+                  </span>
+                  <span className="font-mono-tabular text-[#6c7c89]">
+                    {selectedCourseAllOfferings.filter(o => o.staffReady).length}/{selectedCourseAllOfferings.length} ready
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {selectedCourseAllOfferings.map(o => (
+                    <span
+                      key={o.id}
+                      className="px-2.5 py-1 rounded-lg border border-[#062b42]/12 bg-white text-[11px] text-[#062b42]"
+                    >
+                      <span className="font-mono-tabular font-semibold">{o.sectionLabel}</span>
+                      {o.requiresLecture && ` · ${o.instructorName || 'Missing Instructor'}`}
+                      {o.requiresLab && ` · Lab: ${o.labEngineerName || 'Missing Lab Eng.'}`}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      {/* COMPLETE MISSING ACADEMIC INFO MODAL */}
+      <Modal
+        open={Boolean(missingMetaCourse)}
+        onClose={() => {
+          if (!isSavingMissingMeta) setMissingMetaCourse(null);
+        }}
+        size="md"
+        title={
+          missingMetaCourse
+            ? `Complete Academic Info — ${missingMetaCourse.code}`
+            : 'Complete Academic Info'
+        }
+        subtitle={
+          missingMetaCourse
+            ? `${missingMetaCourse.title} · Provide only the missing program/semester metadata so SmartGrid can link its batch sections.`
+            : undefined
+        }
+        footer={
+          <div className="w-full flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={isSavingMissingMeta}
+              onClick={() => setMissingMetaCourse(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="missingMetaCourseForm"
+              variant="primary"
+              size="sm"
+              loading={isSavingMissingMeta}
+              loadingText="Linking..."
+              disabled={
+                !missingMetaCourse ||
+                ((missingMetaCourse.offeringResolution?.missingFields || []).includes('programId') &&
+                  !missingMetaProgramId)
+              }
+            >
+              Save &amp; Link Sections
+            </Button>
+          </div>
+        }
+      >
+        {missingMetaCourse && (
+          <form id="missingMetaCourseForm" onSubmit={handleSaveMissingMeta} className="space-y-4">
+            {missingMetaCourse.offeringResolution?.reason && (
+              <div className="rounded-xl border border-[#d97706]/30 bg-[#fcf7f1] px-3.5 py-2.5 text-xs text-[#4a6274]">
+                {missingMetaCourse.offeringResolution.reason}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                Academic Program / Field
+              </label>
+              <Select
+                size="md"
+                value={missingMetaProgramId}
+                onChange={e => setMissingMetaProgramId(e.target.value)}
+              >
+                <option value="">Select Program / Field...</option>
+                {(hierarchy?.programs || [])
+                  .filter(
+                    p => !missingMetaCourse.departmentId || p.departmentId === missingMetaCourse.departmentId
+                  )
+                  .map(p => (
+                    <option key={p.id} value={p.id}>
+                      {p.code} — {p.name}
+                    </option>
+                  ))}
+              </Select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
+                Semester
+              </label>
+              <input
+                type="number"
+                min="1"
+                max="12"
+                required
+                value={missingMetaSemester}
+                onChange={e => setMissingMetaSemester(Math.max(1, Number(e.target.value) || 1))}
+                className="input-field font-mono-tabular"
+              />
+            </div>
+          </form>
         )}
       </Modal>
     </div>

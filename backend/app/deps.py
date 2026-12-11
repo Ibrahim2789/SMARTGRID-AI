@@ -1655,14 +1655,102 @@ def resolve_matching_batches_for_course(
     departments: List[Dict[str, Any]],
     programs: Optional[List[Dict[str, Any]]] = None,
     enrolled_batch_ids: Optional[Set[str] | List[str]] = None,
+    academic_batches: Optional[List[Dict[str, Any]]] = None,
+    term_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     if not batches:
         return []
-    explicit_batch_id = course.get("assigned_batch_id") or course.get("assignedBatchId")
+
+    ab_list = academic_batches or []
+    ab_by_id: Dict[str, Dict[str, Any]] = {
+        str(a.get("id") or ""): a for a in ab_list if a.get("id")
+    }
+    ab_by_prog_code: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    ab_by_code_unique: Dict[str, Optional[Dict[str, Any]]] = {}
+    for a in ab_list:
+        b_code_a = str(a.get("batch_code") or a.get("batchCode") or "").strip().upper()
+        p_id_a = str(a.get("program_id") or a.get("programId") or "").strip()
+        if b_code_a:
+            ab_by_prog_code[(p_id_a, b_code_a)] = a
+            if b_code_a in ab_by_code_unique:
+                ab_by_code_unique[b_code_a] = None
+            else:
+                ab_by_code_unique[b_code_a] = a
+
+    def _section_batch_code(b: Dict[str, Any]) -> str:
+        raw_bc = str(b.get("batch_code") or b.get("batchCode") or "").strip().upper()
+        if raw_bc:
+            return raw_bc
+        code_str = str(b.get("code") or "").strip().upper()
+        return code_str.split("-")[0].strip() if "-" in code_str else code_str
+
+    def _parent_ab(b: Dict[str, Any], eff_prog_hint: str = "") -> Optional[Dict[str, Any]]:
+        ab_id = str(b.get("academic_batch_id") or b.get("academicBatchId") or "").strip()
+        if ab_id and ab_id in ab_by_id:
+            return ab_by_id[ab_id]
+        bc = _section_batch_code(b)
+        if not bc:
+            return None
+        pid = eff_prog_hint or str(b.get("program_id") or b.get("programId") or "").strip()
+        if (pid, bc) in ab_by_prog_code:
+            return ab_by_prog_code[(pid, bc)]
+        if not pid and bc in ab_by_code_unique and ab_by_code_unique[bc] is not None:
+            return ab_by_code_unique[bc]
+        return None
+
+    def _effective_section_meta(b: Dict[str, Any]) -> Tuple[str, str, int, str]:
+        base_dept = resolve_batch_department_id(b, departments, programs)
+        raw_prog = str(b.get("program_id") or b.get("programId") or "").strip()
+        if not raw_prog and programs:
+            inferred_p = resolve_program_for_batch(b, programs, base_dept)
+            raw_prog = str((inferred_p or {}).get("id") or "")
+        parent = _parent_ab(b, raw_prog)
+        eff_prog = raw_prog or (str(parent.get("program_id") or parent.get("programId") or "").strip() if parent else "")
+        eff_dept = (
+            (str(parent.get("department_id") or parent.get("departmentId") or "").strip() if parent else "")
+            or base_dept
+        )
+        if not eff_dept and eff_prog and programs:
+            p_obj = next((p for p in programs if str(p.get("id") or "") == eff_prog), None)
+            if p_obj and p_obj.get("department_id"):
+                eff_dept = str(p_obj["department_id"])
+
+        raw_ab_sem = (parent.get("semester") if parent else None)
+        raw_b_sem = b.get("semester")
+        sem_val = 0
+        for cand_sem in (raw_ab_sem, raw_b_sem):
+            if cand_sem not in (None, "", 0, "0") and str(cand_sem).strip().isdigit():
+                sem_val = int(cand_sem)
+                break
+
+        eff_term = str(
+            (parent.get("term_id") or parent.get("termId") if parent else "")
+            or b.get("term_id")
+            or b.get("termId")
+            or ""
+        ).strip()
+        return eff_dept, eff_prog, sem_val, eff_term
+
+    explicit_batch_id = str(course.get("assigned_batch_id") or course.get("assignedBatchId") or "").strip()
     if explicit_batch_id:
-        explicit_batch = next((b for b in batches if b.get("id") == explicit_batch_id), None)
+        explicit_batch = next((b for b in batches if str(b.get("id") or "") == explicit_batch_id), None)
         if explicit_batch:
             return [explicit_batch]
+        if explicit_batch_id in ab_by_id:
+            ab_row = ab_by_id[explicit_batch_id]
+            ab_code = str(ab_row.get("batch_code") or ab_row.get("batchCode") or "").strip().upper()
+            ab_prog = str(ab_row.get("program_id") or ab_row.get("programId") or "").strip()
+            linked_sections = [
+                b for b in batches
+                if str(b.get("academic_batch_id") or b.get("academicBatchId") or "").strip() == explicit_batch_id
+                or (
+                    ab_code
+                    and _section_batch_code(b) == ab_code
+                    and (not ab_prog or _effective_section_meta(b)[1] == ab_prog)
+                )
+            ]
+            if linked_sections:
+                return linked_sections
 
     candidate_batches = list(batches)
     if enrolled_batch_ids:
@@ -1672,42 +1760,48 @@ def resolve_matching_batches_for_course(
             if enr_matched:
                 return enr_matched
 
+    meta_cache: Dict[str, Tuple[str, str, int, str]] = {
+        str(b.get("id") or idx): _effective_section_meta(b)
+        for idx, b in enumerate(candidate_batches)
+    }
+
+    def _meta(b: Dict[str, Any], idx: int) -> Tuple[str, str, int, str]:
+        return meta_cache[str(b.get("id") or idx)]
+
     course_dept_id = str(course.get("department_id") or course.get("departmentId") or "").strip()
-    if not course_dept_id:
-        matched = list(candidate_batches)
-    else:
-        matched = [
-            b for b in candidate_batches
-            if resolve_batch_department_id(b, departments, programs) == course_dept_id
-        ]
-        if not matched:
-            if len(departments) <= 1:
-                matched = list(candidate_batches)
-            else:
-                any_dept_matched = any(resolve_batch_department_id(b, departments, programs) for b in candidate_batches)
-                matched = list(candidate_batches) if not any_dept_matched else []
-
-    if not matched:
-        return []
-
     course_prog_id = str(course.get("program_id") or course.get("programId") or "").strip()
-    if course_prog_id:
-        prog_matched: List[Dict[str, Any]] = []
-        batches_with_prog = [
-            b for b in matched
-            if str(b.get("program_id") or b.get("programId") or "").strip()
+
+    if not course_dept_id and not course_prog_id:
+        indexed_matched = list(enumerate(candidate_batches))
+    elif course_prog_id:
+        # Strict program resolution first, respecting department only when compatible
+        indexed_matched = [
+            (idx, b) for idx, b in enumerate(candidate_batches)
+            if _meta(b, idx)[1] == course_prog_id
         ]
-        for b in matched:
-            b_prog_id = str(b.get("program_id") or b.get("programId") or "").strip()
-            if not b_prog_id and programs:
-                inferred = resolve_program_for_batch(b, programs, course_dept_id)
-                b_prog_id = str((inferred or {}).get("id") or "")
-            if b_prog_id == course_prog_id:
-                prog_matched.append(b)
-        if prog_matched or batches_with_prog:
-            matched = prog_matched
-        if not matched:
-            return []
+        if not indexed_matched:
+            any_prog_annotated = any(_meta(b, idx)[1] for idx, b in enumerate(candidate_batches))
+            if any_prog_annotated or (programs and len(programs) > 1):
+                return []
+            if course_dept_id:
+                indexed_matched = [
+                    (idx, b) for idx, b in enumerate(candidate_batches)
+                    if _meta(b, idx)[0] == course_dept_id
+                ]
+    else:
+        indexed_matched = [
+            (idx, b) for idx, b in enumerate(candidate_batches)
+            if _meta(b, idx)[0] == course_dept_id
+        ]
+        if not indexed_matched:
+            if len(departments) <= 1:
+                indexed_matched = list(enumerate(candidate_batches))
+            else:
+                any_dept_matched = any(_meta(b, idx)[0] for idx, b in enumerate(candidate_batches))
+                indexed_matched = list(enumerate(candidate_batches)) if not any_dept_matched else []
+
+    if not indexed_matched:
+        return []
 
     raw_course_sem = course.get("semester_number") if course.get("semester_number") is not None else course.get("semester")
     if raw_course_sem not in (None, "", 0, "0"):
@@ -1716,18 +1810,21 @@ def resolve_matching_batches_for_course(
         except (TypeError, ValueError):
             course_sem = 0
         if course_sem > 0:
-            batches_with_sem = [
-                b for b in matched
-                if b.get("semester") not in (None, "", 0, "0")
-            ]
-            if batches_with_sem:
-                sem_matched = [
-                    b for b in batches_with_sem
-                    if str(b.get("semester")).strip().isdigit() and int(b["semester"]) == course_sem
-                ]
-                return sem_matched
+            with_sem = [(idx, b) for idx, b in indexed_matched if _meta(b, idx)[2] > 0]
+            if with_sem:
+                sem_matched = [(idx, b) for idx, b in with_sem if _meta(b, idx)[2] == course_sem]
+                if not sem_matched:
+                    return []
+                indexed_matched = sem_matched
 
-    return matched
+    req_term_id = str(term_id or course.get("term_id") or course.get("termId") or "").strip()
+    if req_term_id and indexed_matched:
+        exact_term = [(idx, b) for idx, b in indexed_matched if _meta(b, idx)[3] == req_term_id]
+        if exact_term:
+            unpinned = [(idx, b) for idx, b in indexed_matched if not _meta(b, idx)[3]]
+            indexed_matched = exact_term + unpinned
+
+    return [b for _, b in indexed_matched]
 
 
 def normalize_generation_scope(

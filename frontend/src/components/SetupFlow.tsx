@@ -897,6 +897,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
 
     const payload = {
       universityId: uniId,
+      termId: activeTerm?.id || undefined,
       code: cleanCode,
       title: cleanTitle,
       departmentId: courseForm.departmentId,
@@ -922,7 +923,7 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
     setIsMutating(true);
     try {
       if (editingItem) {
-        await updateCourseBackend(authUser, editingItem.id, payload);
+        const res = await updateCourseBackend(authUser, editingItem.id, payload);
         institutionalStore.updateCourse(editingItem.id, {
           code: cleanCode,
           title: cleanTitle,
@@ -943,7 +944,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           electivePoolName: cleanPool
         });
         triggerBackgroundWorkspaceSync(authUser, uniId);
-        showToast(`Updated course ${cleanCode} (${lecCr}+${labCr} Cr · ${weeklyContactHours}h/wk) in Supabase.`);
+        const linkedMsg =
+          !courseForm.isElective && Number(res.createdOfferingsCount || 0) > 0
+            ? ` · Auto-linked ${res.createdOfferingsCount} section offering(s).`
+            : '';
+        showToast(
+          `Updated course ${cleanCode} (${lecCr}+${labCr} Cr · ${weeklyContactHours}h/wk) in Supabase${linkedMsg}`
+        );
       } else {
         const res = await createCourseBackend(authUser, payload);
         const created = (res.course || {}) as Record<string, unknown>;
@@ -968,7 +975,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
           electivePoolName: cleanPool
         });
         triggerBackgroundWorkspaceSync(authUser, uniId);
-        showToast(`Added course ${cleanCode} — ${cleanTitle} (${weeklyContactHours}h/wk) to Supabase.`);
+        const linkedMsg =
+          !courseForm.isElective && Number(res.createdOfferingsCount || 0) > 0
+            ? ` Auto-linked ${res.createdOfferingsCount} section offering(s) for staff assignment.`
+            : '';
+        showToast(
+          `Added course ${cleanCode} — ${cleanTitle} (${weeklyContactHours}h/wk) to Supabase.${linkedMsg}`
+        );
       }
       setSideDrawerOpen(false);
     } catch (err) {
@@ -5068,18 +5081,18 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                     </div>
                   </div>
 
-                  {/* Optional Program Metadata */}
+                  {/* Academic Program / Field */}
                   {store.programs.some(p => !courseForm.departmentId || p.departmentId === courseForm.departmentId) && (
                     <div>
                       <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
-                        Academic Program (Optional)
+                        Academic Program / Field
                       </label>
                       <Select
                         size="md"
                         value={courseForm.programId}
                         onChange={e => setCourseForm({ ...courseForm, programId: e.target.value })}
                       >
-                        <option value="">Shared across department / unassigned</option>
+                        <option value="">Select Program / Field...</option>
                         {store.programs
                           .filter(p => !courseForm.departmentId || p.departmentId === courseForm.departmentId)
                           .map(p => (
@@ -5202,19 +5215,21 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                       <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
-                        Target Batch (Optional)
+                        Section Override (Optional)
                       </label>
                       <Select
                         size="md"
                         value={courseForm.assignedBatchId}
                         onChange={e => setCourseForm({ ...courseForm, assignedBatchId: e.target.value })}
                       >
-                        <option value="">All Batches</option>
-                        {store.studentGroups.map(g => (
-                          <option key={g.id} value={g.id}>
-                            {g.code}
-                          </option>
-                        ))}
+                        <option value="">Auto-resolve from Program &amp; Semester</option>
+                        {store.studentGroups
+                          .filter(g => !courseForm.programId || !g.programId || g.programId === courseForm.programId)
+                          .map(g => (
+                            <option key={g.id} value={g.id}>
+                              {g.code}{g.semester ? ` · Sem ${g.semester}` : ''}
+                            </option>
+                          ))}
                       </Select>
                     </div>
                     <div>
@@ -5248,6 +5263,92 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                       </Select>
                     </div>
                   </div>
+
+                  {/* Live Batch & Section Auto-Link Preview */}
+                  {(() => {
+                    if (courseForm.isElective) {
+                      return (
+                        <div className="rounded-xl border border-[#5300ff]/20 bg-[#dddcff]/25 px-3 py-2 text-[11px] text-[#062b42]/80">
+                          Elective subjects are organized in{' '}
+                          <span className="font-semibold text-[#062b42]">Course Assignments → Elective Groups</span>{' '}
+                          without auto-creating fixed section offerings.
+                        </div>
+                      );
+                    }
+                    const deptProgs = store.programs.filter(
+                      p => !courseForm.departmentId || p.departmentId === courseForm.departmentId
+                    );
+                    const effProgId =
+                      courseForm.programId || (deptProgs.length === 1 ? deptProgs[0].id : '');
+                    const pinnedGroup = courseForm.assignedBatchId
+                      ? store.studentGroups.find(g => g.id === courseForm.assignedBatchId)
+                      : undefined;
+                    if (pinnedGroup) {
+                      return (
+                        <div className="rounded-xl border border-[#16a34a]/25 bg-[#16a34a]/5 px-3 py-2 text-[11px] text-[#062b42]">
+                          Pinned to section <strong className="font-mono-tabular">{pinnedGroup.code}</strong> for staff assignment.
+                        </div>
+                      );
+                    }
+                    if (!effProgId && deptProgs.length > 1) {
+                      return (
+                        <div className="rounded-xl border border-[#d97706]/30 bg-[#d97706]/5 px-3 py-2 text-[11px] text-[#92400e]">
+                          Select an Academic Program / Field above to automatically link this course to its batch and sections.
+                        </div>
+                      );
+                    }
+                    const semNum = Number(courseForm.semester) || 0;
+                    const allBatches = store.academicBatches || [];
+                    const matchedBatches = allBatches.filter(
+                      b =>
+                        (!effProgId || b.programId === effProgId) &&
+                        (semNum <= 0 || Number(b.semester) === semNum) &&
+                        (!activeTerm?.id || !b.termId || b.termId === activeTerm.id)
+                    );
+                    const matchedAbIds = new Set(matchedBatches.map(b => b.id));
+                    const matchedAbCodes = new Set(matchedBatches.map(b => b.batchCode.toUpperCase()));
+                    const matchedSections = store.studentGroups.filter(g => {
+                      if (g.academicBatchId && matchedAbIds.size > 0) {
+                        return matchedAbIds.has(g.academicBatchId);
+                      }
+                      const gProg = g.programId || '';
+                      if (effProgId && gProg && gProg !== effProgId) return false;
+                      const gSem = Number(g.semester || 0);
+                      if (semNum > 0 && gSem > 0 && gSem !== semNum) return false;
+                      if (matchedAbCodes.size > 0) {
+                        const gBatchCode = (g.batchCode || g.code.split('-')[0] || '').toUpperCase();
+                        return matchedAbCodes.has(gBatchCode);
+                      }
+                      return Boolean(effProgId) && semNum > 0 && gSem === semNum;
+                    });
+                    if (matchedSections.length > 0) {
+                      const batchLabel =
+                        matchedBatches.map(b => b.batchCode).filter(Boolean).join(', ') || 'Matched Batch';
+                      const secNames = matchedSections
+                        .map(s => s.section || s.code)
+                        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+                        .join(', ');
+                      return (
+                        <div className="rounded-xl border border-[#16a34a]/25 bg-[#16a34a]/5 px-3 py-2 text-[11px] text-[#062b42]">
+                          Auto-links to Batch <strong className="font-mono-tabular">{batchLabel}</strong> ·{' '}
+                          <strong className="font-mono-tabular">{matchedSections.length}</strong> section
+                          {matchedSections.length !== 1 ? 's' : ''} ({secNames}) in Course Assignments.
+                        </div>
+                      );
+                    }
+                    if (matchedBatches.length > 0) {
+                      return (
+                        <div className="rounded-xl border border-[#d97706]/30 bg-[#d97706]/5 px-3 py-2 text-[11px] text-[#92400e]">
+                          Batch <strong className="font-mono-tabular">{matchedBatches[0].batchCode}</strong> exists for Semester {semNum}, but no sections have been created yet.
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="rounded-xl border border-[#062b42]/15 bg-[#fcf7f1] px-3 py-2 text-[11px] text-[#4a6274]">
+                        No batch/sections configured yet for Semester {semNum}. Create the batch &amp; sections in Academic Structure to link automatically.
+                      </div>
+                    );
+                  })()}
 
                   {courseForm.courseType !== 'lecture' &&
                     courseForm.courseType !== 'extended_lecture' && (

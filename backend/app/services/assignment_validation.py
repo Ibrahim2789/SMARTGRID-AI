@@ -960,7 +960,7 @@ def build_assignment_workspace_payload(
         for p in ctx["programs"]
         if p.get("id")
     }
-    default_term_id = str(ctx["semesters"][0]["id"]) if ctx["semesters"] else ""
+    default_term_id = _resolve_default_term_id(ctx)
     ab_by_id: Dict[str, Dict[str, Any]] = {}
     ab_key_to_id: Dict[Tuple[str, str], str] = {}
 
@@ -1016,8 +1016,8 @@ def build_assignment_workspace_payload(
         section_opts.append(
             {
                 "id": b["id"],
-                "code": b["code"],
-                "name": b["name"],
+                "code": b.get("code") or b.get("name") or "",
+                "name": b.get("name") or b.get("code") or "",
                 "sectionCode": h["sectionCode"],
                 "departmentId": h["departmentId"],
                 "cohortCode": h["cohortCode"],
@@ -1029,10 +1029,24 @@ def build_assignment_workspace_payload(
             }
         )
 
+    enrolled_by_course_all: Dict[str, Set[str]] = defaultdict(set)
+    for enr in ctx.get("enrollments") or []:
+        if enr.get("course_id") and enr.get("batch_id"):
+            enrolled_by_course_all[str(enr["course_id"])].add(str(enr["batch_id"]))
+
     course_opts: List[Dict[str, Any]] = []
+    resolution_by_course_id: Dict[str, Dict[str, Any]] = {}
     for c in ctx["courses"]:
         ctype, lec_cr, lab_cr, lec_hrs, lab_hrs = _course_credit_profile(c)
         is_ext_c = ctype == "extended_lecture"
+        is_elec_c = _is_elective_course(c)
+        res_info = diagnose_course_offering_resolution(
+            c,
+            ctx,
+            enrolled_batch_ids=enrolled_by_course_all.get(c["id"]),
+            term_id=term_id if term_id and term_id != "all" else None,
+        )
+        resolution_by_course_id[c["id"]] = res_info
         course_opts.append(
             {
                 "id": c["id"],
@@ -1051,7 +1065,8 @@ def build_assignment_workspace_payload(
                 "requiresLecture": is_ext_c or lec_cr > 0,
                 "requiresLab": (not is_ext_c) and lab_cr > 0,
                 "isExtendedLecture": is_ext_c,
-                "isElective": bool(c.get("is_elective", not c.get("is_compulsory", True))),
+                "isElective": is_elec_c,
+                "offeringResolution": res_info,
             }
         )
 
@@ -1110,6 +1125,11 @@ def build_assignment_workspace_payload(
             "batchCode": batch["code"],
             "sectionCode": hier["sectionCode"],
             "sectionLabel": hier["sectionLabel"],
+            "semester": (
+                int(crs.get("semester_number"))
+                if crs.get("semester_number") not in (None, "", 0, "0") and str(crs.get("semester_number")).strip().isdigit()
+                else (int(batch.get("semester") or 1) if not hier.get("isElectiveGroup") else None)
+            ),
             "isElectiveGroup": bool(hier.get("isElectiveGroup")),
             "electiveGroupId": hier.get("electiveGroupId") or None,
             "electiveGroupName": hier.get("electiveGroupName") or None,
@@ -1230,25 +1250,17 @@ def build_assignment_workspace_payload(
     else:
         filtered_offerings = scoped_offerings
 
-    # Calculate expected unsynced offerings count (courses x matching batches without course_sessions yet)
-    existing_pairs = {(s.get("course_id"), s.get("batch_id")) for s in ctx["course_sessions"]}
-    enrolled_by_course: Dict[str, Set[str]] = defaultdict(set)
-    for enr in ctx["enrollments"]:
-        if enr.get("course_id") and enr.get("batch_id"):
-            enrolled_by_course[str(enr["course_id"])].add(str(enr["batch_id"]))
+    # Calculate expected unsynced offerings count (only unambiguously resolved non-elective courses missing course_sessions)
+    existing_pairs = {(s.get("course_id"), s.get("batch_id")) for s in ctx["course_sessions"] if not s.get("elective_group_id")}
     unsynced_count = 0
     for c in ctx["courses"]:
-        if bool(c.get("is_elective", not c.get("is_compulsory", True))):
+        if _is_elective_course(c):
             continue
-        matched_batches = resolve_matching_batches_for_course(
-            c,
-            ctx["batches"],
-            ctx["departments"],
-            ctx["programs"],
-            enrolled_batch_ids=enrolled_by_course.get(c["id"]),
-        )
-        for b in matched_batches:
-            if (c["id"], b["id"]) not in existing_pairs:
+        res_info = resolution_by_course_id.get(c["id"], {})
+        if res_info.get("status") != "resolved":
+            continue
+        for bid in res_info.get("matchedBatchIds") or []:
+            if (c["id"], bid) not in existing_pairs:
                 unsynced_count += 1
 
     # Laboratories formatted cleanly
@@ -1293,35 +1305,196 @@ def build_assignment_workspace_payload(
     }
 
 
+def _resolve_default_term_id(ctx: Dict[str, Any]) -> str:
+    semesters = ctx.get("semesters") or []
+    if not semesters:
+        return ""
+    inst = ctx.get("institution") or {}
+    active_ids = safe_json_loads(inst.get("active_term_ids"), [])
+    valid_ids = {str(s["id"]) for s in semesters if s.get("id")}
+    if isinstance(active_ids, list):
+        for tid in active_ids:
+            if str(tid) in valid_ids:
+                return str(tid)
+    for s in semesters:
+        if bool(s.get("is_active")) or str(s.get("status") or "").lower() == "active":
+            return str(s["id"])
+    return str(semesters[0]["id"])
+
+
+def _is_elective_course(course: Dict[str, Any]) -> bool:
+    if "is_elective" in course and course["is_elective"] is not None:
+        return bool(course["is_elective"])
+    return not bool(course.get("is_compulsory", True))
+
+
+def diagnose_course_offering_resolution(
+    course: Dict[str, Any],
+    ctx: Dict[str, Any],
+    enrolled_batch_ids: Optional[Set[str] | List[str]] = None,
+    term_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Inspect course academic metadata (program, semester, department, assigned_batch_id) against
+    existing academic_batches and section batches without mutating records or guessing across programs.
+    """
+    if _is_elective_course(course):
+        return {
+            "status": "elective",
+            "matchedBatchIds": [],
+            "matchedSectionsCount": 0,
+            "resolvedBatchCode": "",
+            "missingFields": [],
+            "reason": "Elective course — assign and schedule student groups under Elective Groups.",
+        }
+
+    departments = ctx.get("departments") or []
+    programs = ctx.get("programs") or []
+    batches = ctx.get("batches") or []
+    academic_batches = ctx.get("academic_batches") or []
+
+    dept_id = str(course.get("department_id") or "").strip()
+    prog_id = str(course.get("program_id") or "").strip()
+    explicit_batch_id = str(course.get("assigned_batch_id") or "").strip()
+
+    raw_sem = course.get("semester_number") if course.get("semester_number") is not None else course.get("semester")
+    sem_int = 0
+    if raw_sem not in (None, "", 0, "0") and str(raw_sem).strip().isdigit():
+        sem_int = int(raw_sem)
+
+    dept_progs = [
+        p for p in programs
+        if not dept_id or str(p.get("department_id") or "").strip() == dept_id
+    ]
+
+    effective_course = dict(course)
+    missing_fields: List[str] = []
+
+    if not explicit_batch_id and not (enrolled_batch_ids and len(enrolled_batch_ids) > 0):
+        if not prog_id:
+            if len(dept_progs) == 1:
+                effective_course["program_id"] = str(dept_progs[0]["id"])
+                prog_id = str(dept_progs[0]["id"])
+            elif len(dept_progs) > 1 or len(programs) > 1:
+                missing_fields.append("programId")
+        if sem_int <= 0:
+            missing_fields.append("semester")
+
+    if missing_fields:
+        if "programId" in missing_fields and "semester" in missing_fields:
+            reason = (
+                "Academic Program / Field and Semester are not set on this course. "
+                "Select the missing academic information so SmartGrid can resolve its batch and sections."
+            )
+        elif "programId" in missing_fields:
+            prog_names = ", ".join(str(p.get("code") or p.get("name") or "") for p in dept_progs[:4] if p.get("code") or p.get("name"))
+            suffix = f" ({prog_names})" if prog_names else ""
+            reason = (
+                f"Program / Field is not selected on this course{suffix}. "
+                "Choose which program owns this course so SmartGrid can match the right batch without guessing."
+            )
+        else:
+            reason = (
+                "Semester number is missing on this course. "
+                "Set the Semester so SmartGrid can resolve its batch and existing sections."
+            )
+        return {
+            "status": "missing_metadata",
+            "matchedBatchIds": [],
+            "matchedSectionsCount": 0,
+            "resolvedBatchCode": "",
+            "missingFields": missing_fields,
+            "reason": reason,
+        }
+
+    matched_batches = resolve_matching_batches_for_course(
+        effective_course,
+        batches,
+        departments,
+        programs,
+        enrolled_batch_ids=enrolled_batch_ids,
+        academic_batches=academic_batches,
+        term_id=term_id,
+    )
+
+    if matched_batches:
+        ab_by_id = {str(a.get("id") or ""): a for a in academic_batches if a.get("id")}
+        batch_codes: List[str] = []
+        for b in matched_batches:
+            ab = ab_by_id.get(str(b.get("academic_batch_id") or ""))
+            bc = str((ab.get("batch_code") if ab else None) or b.get("batch_code") or (str(b.get("code") or "").split("-")[0]) or "").strip().upper()
+            if bc and bc not in batch_codes:
+                batch_codes.append(bc)
+        resolved_code = ", ".join(batch_codes)
+        return {
+            "status": "resolved",
+            "matchedBatchIds": [str(b["id"]) for b in matched_batches if b.get("id")],
+            "matchedSectionsCount": len(matched_batches),
+            "resolvedBatchCode": resolved_code,
+            "missingFields": [],
+            "reason": f"Resolved to batch {resolved_code or 'sections'} ({len(matched_batches)} section{'s' if len(matched_batches) != 1 else ''}).",
+        }
+
+    # No matching sections found: distinguish between empty batch vs no batch configured for program + semester
+    prog_obj = next((p for p in programs if str(p.get("id") or "") == prog_id), None)
+    prog_label = str((prog_obj or {}).get("code") or (prog_obj or {}).get("name") or "this program")
+    matching_ab = [
+        a for a in academic_batches
+        if (not prog_id or str(a.get("program_id") or "") == prog_id)
+        and (sem_int <= 0 or int(a.get("semester") or 0) == sem_int)
+    ]
+    if matching_ab:
+        ab_code = str(matching_ab[0].get("batch_code") or matching_ab[0].get("name") or "Batch").strip().upper()
+        return {
+            "status": "no_sections",
+            "matchedBatchIds": [],
+            "matchedSectionsCount": 0,
+            "resolvedBatchCode": ab_code,
+            "missingFields": [],
+            "reason": f"Batch {ab_code} exists for {prog_label} · Semester {sem_int}, but has no sections created yet. Add sections in Academic Setup.",
+        }
+
+    sem_label = f"Semester {sem_int}" if sem_int > 0 else "this semester"
+    return {
+        "status": "no_matching_batch",
+        "matchedBatchIds": [],
+        "matchedSectionsCount": 0,
+        "resolvedBatchCode": "",
+        "missingFields": [],
+        "reason": f"No batch or sections exist yet for {prog_label} · {sem_label}. Create the batch and its sections in Academic Setup.",
+    }
+
+
 def materialize_missing_offerings(
     client: Any,
     uni_id: str,
     term_id: Optional[str] = None,
     department_id: Optional[str] = None,
     course_ids: Optional[List[str]] = None,
+    ctx: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
-    Create missing section-specific course_sessions rows for active courses and matching batches
-    WITHOUT fabricating default instructors or lab engineers.
+    Create missing section-specific course_sessions rows for active non-elective courses and
+    unambiguously resolved batches/sections WITHOUT overwriting existing rows or fabricating staff.
     """
-    ctx = load_institution_assignment_context(client, uni_id)
-    semesters = ctx["semesters"]
+    working_ctx = ctx or load_institution_assignment_context(client, uni_id)
+    semesters = working_ctx["semesters"]
     valid_term_ids = {s["id"] for s in semesters if s.get("id")}
-    eff_term = sanitize_term_id(term_id, valid_term_ids) or (semesters[0]["id"] if semesters else None)
-    courses = ctx["courses"]
-    batches = ctx["batches"]
-    departments = ctx["departments"]
-    programs = ctx["programs"]
+    default_term_id = _resolve_default_term_id(working_ctx)
+    eff_term = sanitize_term_id(term_id, valid_term_ids) or (default_term_id or None)
+    courses = working_ctx["courses"]
+    batches = working_ctx["batches"]
+    departments = working_ctx["departments"]
+    programs = working_ctx["programs"]
 
     if not courses or not batches:
         return {"createdCount": 0, "sections": []}
 
     enrolled_by_course: Dict[str, Set[str]] = defaultdict(set)
-    for enr in ctx["enrollments"]:
+    for enr in working_ctx["enrollments"]:
         if enr.get("course_id") and enr.get("batch_id"):
             enrolled_by_course[str(enr["course_id"])].add(str(enr["batch_id"]))
 
-    default_term_id = semesters[0]["id"] if semesters else ""
     existing_keys = {
         (
             str(s.get("term_id") or default_term_id or ""),
@@ -1329,21 +1502,25 @@ def materialize_missing_offerings(
             str(s.get("batch_id") or ""),
             str(s.get("component_type") or "lecture").lower(),
         )
-        for s in ctx["course_sessions"]
+        for s in working_ctx["course_sessions"]
+        if not s.get("elective_group_id")
     }
     if eff_term and eff_term != default_term_id:
-        for s in ctx["course_sessions"]:
-            existing_keys.add(
-                (
-                    str(s.get("term_id") or eff_term or ""),
-                    str(s.get("course_id") or ""),
-                    str(s.get("batch_id") or ""),
-                    str(s.get("component_type") or "lecture").lower(),
+        for s in working_ctx["course_sessions"]:
+            if not s.get("elective_group_id"):
+                existing_keys.add(
+                    (
+                        str(s.get("term_id") or eff_term or ""),
+                        str(s.get("course_id") or ""),
+                        str(s.get("batch_id") or ""),
+                        str(s.get("component_type") or "lecture").lower(),
+                    )
                 )
-            )
 
+    batch_by_id = {str(b["id"]): b for b in batches if b.get("id")}
     has_prog_col = client.has_column("course_sessions", "program_id")
     has_status_col = client.has_column("course_sessions", "assignment_status")
+    has_eq_col = client.has_column("course_sessions", "required_equipment")
     now = now_iso()
     to_insert: List[Dict[str, Any]] = []
 
@@ -1352,13 +1529,23 @@ def materialize_missing_offerings(
             continue
         if department_id and str(c.get("department_id") or "") != department_id:
             continue
-        target_batches = resolve_matching_batches_for_course(
+        if _is_elective_course(c):
+            continue
+
+        res_info = diagnose_course_offering_resolution(
             c,
-            batches,
-            departments,
-            programs,
+            working_ctx,
             enrolled_batch_ids=enrolled_by_course.get(c["id"]),
+            term_id=eff_term,
         )
+        if res_info.get("status") != "resolved":
+            continue
+
+        target_batches = [
+            batch_by_id[bid]
+            for bid in (res_info.get("matchedBatchIds") or [])
+            if bid in batch_by_id
+        ]
         if not target_batches:
             continue
 
@@ -1398,6 +1585,8 @@ def materialize_missing_offerings(
                     row_ext["program_id"] = hier["programId"] or None
                 if has_status_col:
                     row_ext["assignment_status"] = "assigned" if explicit_inst else "unassigned"
+                if has_eq_col:
+                    row_ext["required_equipment"] = c.get("required_equipment") or []
                 to_insert.append(row_ext)
                 existing_keys.add((t_key, c["id"], b["id"], "extended_lecture"))
 
@@ -1425,6 +1614,8 @@ def materialize_missing_offerings(
                     row["program_id"] = hier["programId"] or None
                 if has_status_col:
                     row["assignment_status"] = "assigned" if explicit_inst else "unassigned"
+                if has_eq_col:
+                    row["required_equipment"] = c.get("required_equipment") or []
                 to_insert.append(row)
                 existing_keys.add((t_key, c["id"], b["id"], "lecture"))
 
@@ -1452,6 +1643,8 @@ def materialize_missing_offerings(
                     row_lab["program_id"] = hier["programId"] or None
                 if has_status_col:
                     row_lab["assignment_status"] = "assigned" if explicit_eng else "unassigned"
+                if has_eq_col:
+                    row_lab["required_equipment"] = c.get("required_equipment") or []
                 to_insert.append(row_lab)
                 existing_keys.add((t_key, c["id"], b["id"], "lab"))
 
@@ -1459,6 +1652,57 @@ def materialize_missing_offerings(
         client.insert("course_sessions", to_insert)
 
     return {"createdCount": len(to_insert), "sections": to_insert}
+
+
+def auto_materialize_resolved_catalog_courses(
+    client: Any,
+    uni_id: str,
+    ctx: Dict[str, Any],
+    term_id: Optional[str] = None,
+) -> int:
+    """
+    Safely materialize section offerings for existing non-elective catalog courses that have
+    zero course_sessions yet, valid unambiguous metadata, and were not intentionally deleted.
+    """
+    existing_course_ids = {
+        str(s.get("course_id") or "")
+        for s in (ctx.get("course_sessions") or [])
+        if s.get("course_id")
+    }
+    deleted_course_ids: Set[str] = set()
+    for log in ctx.get("audit_logs") or []:
+        if log.get("action") == "delete" and log.get("entity_type") == "assignment":
+            ent = str(log.get("entity_id") or "")
+            for part in ent.split(","):
+                segs = part.strip().split("::")
+                if len(segs) >= 2 and segs[1]:
+                    deleted_course_ids.add(segs[1])
+
+    eligible_ids: List[str] = []
+    for c in ctx.get("courses") or []:
+        cid = str(c.get("id") or "")
+        if not cid or cid in existing_course_ids or cid in deleted_course_ids:
+            continue
+        if _is_elective_course(c):
+            continue
+        diag = diagnose_course_offering_resolution(c, ctx, term_id=term_id)
+        if diag.get("status") == "resolved":
+            eligible_ids.append(cid)
+
+    if not eligible_ids:
+        return 0
+
+    res = materialize_missing_offerings(
+        client,
+        uni_id,
+        term_id=term_id,
+        course_ids=eligible_ids,
+        ctx=ctx,
+    )
+    created_rows = res.get("sections") or []
+    if created_rows:
+        ctx["course_sessions"] = list(ctx.get("course_sessions") or []) + created_rows
+    return len(created_rows)
 
 
 def ensure_section_offerings_for_course_batches(
@@ -1477,7 +1721,7 @@ def ensure_section_offerings_for_course_batches(
     working_ctx = ctx or load_institution_assignment_context(client, uni_id)
     semesters = working_ctx["semesters"]
     valid_term_ids = {s["id"] for s in semesters if s.get("id")}
-    default_term_id = semesters[0]["id"] if semesters else ""
+    default_term_id = _resolve_default_term_id(working_ctx)
     eff_term = sanitize_term_id(term_id, valid_term_ids) or (default_term_id or None)
     t_key = str(eff_term or "")
 

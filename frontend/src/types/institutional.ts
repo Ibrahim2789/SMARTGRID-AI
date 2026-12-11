@@ -1884,6 +1884,7 @@ export interface AssignmentOfferingDTO {
   batchCode: string;
   sectionCode: string;
   sectionLabel: string;
+  semester?: number | null;
   courseId: string;
   courseCode: string;
   courseTitle: string;
@@ -2037,6 +2038,14 @@ export interface AssignmentWorkspaceResponseDTO {
       requiresLab: boolean;
       isExtendedLecture: boolean;
       isElective: boolean;
+      offeringResolution?: {
+        status: 'resolved' | 'elective' | 'missing_metadata' | 'no_sections' | 'no_matching_batch';
+        matchedBatchIds: string[];
+        matchedSectionsCount: number;
+        resolvedBatchCode: string;
+        missingFields: string[];
+        reason: string;
+      };
     }>;
     sections: Array<{
       id: string;

@@ -24,7 +24,6 @@ from app.deps import (
     raise_supabase_http_error,
     require_auth_user,
     resolve_batch_department_id,
-    resolve_matching_batches_for_course,
     resolve_program_for_batch,
     safe_delete_optional,
     safe_json_loads,
@@ -35,6 +34,11 @@ from app.deps import (
     strip_synthetic_session_suffix,
     update_institution_meta,
     write_audit_log,
+)
+from app.services.assignment_validation import (
+    diagnose_course_offering_resolution,
+    load_institution_assignment_context,
+    materialize_missing_offerings,
 )
 from database import now_iso
 from fastapi_compat import APIRouter, HTTPException, Request
@@ -1729,88 +1733,41 @@ async def create_course(request: Request) -> Dict[str, Any]:
         created = inserted_courses[0] if inserted_courses else None
         actual_course_id = created["id"] if created else course_id
 
-        # Auto-create course_sessions only when a valid batch_id is explicitly provided
-        if batch_id and bool(body.get("autoCreateSessions", True)):
-            batch_exists = client.select_one("batches", filters={"id": f"eq.{batch_id}", "institution_id": f"eq.{uni_id}"}, select="id,student_count")
-            if batch_exists:
-                eff_students = max(1, int(body.get("studentCount") or batch_exists.get("student_count") or student_count))
-                sessions_to_save: List[Dict[str, Any]] = []
-                if course_type == "extended_lecture":
-                    sessions_to_save.append(
-                        {
-                            "id": f"sec-{actual_course_id}-a-ext",
-                            "institution_id": uni_id,
-                            "course_id": actual_course_id,
-                            "instructor_id": instructor_id,
-                            "lab_engineer_id": None,
-                            "batch_id": batch_id,
-                            "section_code": str(body.get("sectionCode") or "A"),
-                            "session_type": "Extended Lecture",
-                            "component_type": "extended_lecture",
-                            "sessions_per_week": max(1, min(12, lec_cr)),
-                            "duration_minutes": 180,
-                            "expected_students": eff_students,
-                            "required_room_type": "seminar" if req_room_type == "seminar" else "lecture",
-                            "is_atomic_session": False,
-                            "span_slots": 3,
-                            "required_equipment": req_eq,
-                            "created_at": current_iso,
-                        }
-                    )
-                else:
-                    if lec_cr > 0:
-                        sessions_to_save.append(
-                            {
-                                "id": f"sec-{actual_course_id}-a-lec",
-                                "institution_id": uni_id,
-                                "course_id": actual_course_id,
-                                "instructor_id": instructor_id,
-                                "lab_engineer_id": None,
-                                "batch_id": batch_id,
-                                "section_code": str(body.get("sectionCode") or "A"),
-                                "session_type": "Theory",
-                                "component_type": "lecture",
-                                "sessions_per_week": max(1, min(6, lec_cr)),
-                                "duration_minutes": 50,
-                                "expected_students": eff_students,
-                                "required_room_type": "seminar" if req_room_type == "seminar" else "lecture",
-                                "is_atomic_session": False,
-                                "span_slots": 1,
-                                "required_equipment": req_eq,
-                                "created_at": current_iso,
-                            }
-                        )
-                    if lab_cr > 0:
-                        sessions_to_save.append(
-                            {
-                                "id": f"sec-{actual_course_id}-a-lab",
-                                "institution_id": uni_id,
-                                "course_id": actual_course_id,
-                                "instructor_id": None,
-                                "lab_engineer_id": lab_engineer_id or None,
-                                "batch_id": batch_id,
-                                "section_code": str(body.get("sectionCode") or "A"),
-                                "session_type": "Lab",
-                                "component_type": "lab",
-                                "sessions_per_week": max(1, min(6, lab_cr)),
-                                "duration_minutes": 180,
-                                "expected_students": eff_students,
-                                "required_room_type": "lab",
-                                "is_atomic_session": True,
-                                "span_slots": 3,
-                                "required_equipment": req_eq,
-                                "created_at": current_iso,
-                            }
-                        )
-                if sessions_to_save:
-                    client.insert("course_sessions", sessions_to_save, upsert=True, on_conflict="id")
+        req_term_id = sanitize_term_id(body.get("termId"))
+        created_offerings_count = 0
+        offering_resolution: Optional[Dict[str, Any]] = None
+        if bool(body.get("autoCreateSessions", True)):
+            assign_ctx = load_institution_assignment_context(client, uni_id)
+            target_course = next(
+                (c for c in assign_ctx["courses"] if c.get("id") == actual_course_id),
+                created or course_row,
+            )
+            offering_resolution = diagnose_course_offering_resolution(
+                target_course,
+                assign_ctx,
+                term_id=req_term_id,
+            )
+            if not is_elective and offering_resolution.get("status") == "resolved":
+                mat_res = materialize_missing_offerings(
+                    client,
+                    uni_id,
+                    term_id=req_term_id,
+                    course_ids=[actual_course_id],
+                    ctx=assign_ctx,
+                )
+                created_offerings_count = int(mat_res.get("createdCount") or 0)
 
         invalidate_onboarding_cache(uni_id)
         write_audit_log(client, uni_id, auth_user, "create", "course", actual_course_id, f"Saved course {code} ({title})")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
-    return {"message": "Course saved.", "course": created}
+    return {
+        "message": "Course saved.",
+        "course": created,
+        "createdOfferingsCount": created_offerings_count,
+        "offeringResolution": offering_resolution,
+    }
 
 
 @router.patch("/api/courses/{courseId}")
@@ -1872,10 +1829,42 @@ async def update_course(courseId: str, request: Request) -> Dict[str, Any]:
             patch["elective_pool_name"] = str(body["electivePoolName"] or "") or None
 
         updated = client.update("courses", {"id": f"eq.{courseId}"}, patch) if patch else [existing]
+        eff_course = updated[0] if updated else existing
+        eff_is_elective = (
+            bool(eff_course.get("is_elective"))
+            if eff_course.get("is_elective") is not None
+            else not bool(eff_course.get("is_compulsory", True))
+        )
+        created_offerings_count = 0
+        offering_resolution: Optional[Dict[str, Any]] = None
+        metadata_changed = any(k in body for k in ("programId", "semester", "departmentId", "assignedBatchId", "isElective"))
+        if metadata_changed and not eff_is_elective and bool(body.get("autoCreateSessions", True)):
+            req_term_id = sanitize_term_id(body.get("termId"))
+            assign_ctx = load_institution_assignment_context(client, existing["institution_id"])
+            offering_resolution = diagnose_course_offering_resolution(
+                eff_course,
+                assign_ctx,
+                term_id=req_term_id,
+            )
+            if offering_resolution.get("status") == "resolved":
+                mat_res = materialize_missing_offerings(
+                    client,
+                    existing["institution_id"],
+                    term_id=req_term_id,
+                    course_ids=[courseId],
+                    ctx=assign_ctx,
+                )
+                created_offerings_count = int(mat_res.get("createdCount") or 0)
+        invalidate_onboarding_cache(existing["institution_id"])
         write_audit_log(client, existing["institution_id"], auth_user, "update", "course", courseId, f"Updated course {existing.get('code')}")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
-    return {"message": "Course updated.", "course": updated[0] if updated else existing}
+    return {
+        "message": "Course updated.",
+        "course": eff_course,
+        "createdOfferingsCount": created_offerings_count,
+        "offeringResolution": offering_resolution,
+    }
 
 
 @router.delete("/api/courses/{courseId}")
@@ -2623,168 +2612,43 @@ async def auto_generate_sections(request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
     body = await parse_json_body(request)
     uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
-    raw_term_id = body.get("termId")
+    raw_term_id = sanitize_term_id(body.get("termId"))
     client = require_supabase_client()
-    now = now_iso()
 
     try:
-        fetched = run_parallel(
-            {
-                "sems": lambda: client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id"),
-                "courses": lambda: client.select("courses", filters={"institution_id": f"eq.{uni_id}"}),
-                "batches": lambda: client.select("batches", filters={"institution_id": f"eq.{uni_id}"}),
-                "departments": lambda: client.select("departments", filters={"institution_id": f"eq.{uni_id}"}),
-                "programs": lambda: client.select("academic_programs", filters={"institution_id": f"eq.{uni_id}"}),
-                "existing_sessions": lambda: client.select("course_sessions", filters={"institution_id": f"eq.{uni_id}"}),
-                "enrollments": lambda: client.select("course_enrollments", filters={"institution_id": f"eq.{uni_id}"}),
-            }
-        )
-        sems = fetched["sems"]
-        term_id = sanitize_term_id(raw_term_id, {s["id"] for s in sems if s.get("id")})
-        courses = fetched["courses"]
-        batches = fetched["batches"]
-        departments = fetched["departments"]
-        programs = fetched["programs"]
-        existing_sessions = fetched["existing_sessions"]
-        enrollments = fetched["enrollments"]
+        assign_ctx = load_institution_assignment_context(client, uni_id)
+        if not assign_ctx["courses"] or not assign_ctx["batches"]:
+            return {"message": "Need at least one course and one batch to generate sections.", "createdCount": 0, "sections": []}
 
+        allowed_course_ids: Optional[List[str]] = None
         if is_department_admin(auth_user):
             auth_dept_ids = set(get_authorized_department_ids(auth_user))
             if not auth_dept_ids:
                 raise HTTPException(status_code=403, detail={"error": "No authorized department assigned."})
-            courses = [c for c in courses if str(c.get("department_id") or "") in auth_dept_ids]
-            batches = [b for b in batches if resolve_batch_department_id(b, departments, programs) in auth_dept_ids]
+            allowed_course_ids = [
+                str(c["id"]) for c in assign_ctx["courses"] if str(c.get("department_id") or "") in auth_dept_ids and c.get("id")
+            ]
+            if not allowed_course_ids:
+                return {"message": "No department courses eligible for section generation.", "createdCount": 0, "sections": []}
 
-        if term_id:
-            batches = [b for b in batches if not b.get("term_id") or str(b.get("term_id")) == term_id]
-
-        if not courses or not batches:
-            return {"message": "Need at least one course and one batch to generate sections.", "createdCount": 0}
-
-        enrolled_by_course: Dict[str, List[str]] = {}
-        for enr in enrollments:
-            cid = str(enr.get("course_id") or "")
-            bid = str(enr.get("batch_id") or "")
-            if cid and bid:
-                enrolled_by_course.setdefault(cid, []).append(bid)
-
-        existing_keys = {
-            (s.get("course_id"), s.get("batch_id"), str(s.get("component_type") or "lecture"))
-            for s in existing_sessions
-        }
-
-        to_insert: List[Dict[str, Any]] = []
-        for c in courses:
-            target_batches = resolve_matching_batches_for_course(
-                c,
-                batches,
-                departments,
-                programs,
-                enrolled_batch_ids=enrolled_by_course.get(c["id"]),
-            )
-            if not target_batches:
-                continue
-            ct_norm = str(c.get("course_type") or "").strip().lower()
-            is_ext_c = ct_norm in ("extended_lecture", "extended lecture", "extended", "ext_lecture")
-            lec_cr = int(c.get("lecture_credit_hours") or 0)
-            lab_cr = 0 if is_ext_c else int(c.get("lab_credit_hours") or 0)
-            if is_ext_c:
-                lec_cr = max(1, lec_cr or int(c.get("credit_hours") or 1))
-            elif lec_cr == 0 and lab_cr == 0:
-                lec_cr = max(1, int(c.get("credit_hours") or 3))
-
-            explicit_inst = c.get("assigned_instructor_id") or None
-            explicit_eng = None if is_ext_c else (c.get("assigned_lab_engineer_id") or None)
-
-            for batch_obj in target_batches:
-                target_batch_id = batch_obj["id"]
-                exp_students = max(1, int(batch_obj.get("student_count") or 45))
-                sec_code = str(batch_obj.get("section") or "A")
-
-                if is_ext_c and (c["id"], target_batch_id, "extended_lecture") not in existing_keys:
-                    req_rt = str(c.get("required_room_type") or "lecture").lower()
-                    to_insert.append(
-                        {
-                            "id": f"sec-{uuid.uuid4().hex[:8]}",
-                            "institution_id": uni_id,
-                            "term_id": term_id,
-                            "program_id": batch_obj.get("program_id") or None,
-                            "course_id": c["id"],
-                            "instructor_id": explicit_inst,
-                            "lab_engineer_id": None,
-                            "batch_id": target_batch_id,
-                            "section_code": sec_code,
-                            "session_type": "Extended Lecture",
-                            "component_type": "extended_lecture",
-                            "sessions_per_week": max(1, min(12, lec_cr)),
-                            "duration_minutes": 180,
-                            "expected_students": exp_students,
-                            "required_room_type": "seminar" if req_rt == "seminar" else "lecture",
-                            "is_atomic_session": False,
-                            "span_slots": 3,
-                            "assignment_status": "assigned" if explicit_inst else "unassigned",
-                            "created_at": now,
-                        }
-                    )
-                    existing_keys.add((c["id"], target_batch_id, "extended_lecture"))
-                elif (not is_ext_c) and lec_cr > 0 and (c["id"], target_batch_id, "lecture") not in existing_keys:
-                    to_insert.append(
-                        {
-                            "id": f"sec-{uuid.uuid4().hex[:8]}",
-                            "institution_id": uni_id,
-                            "term_id": term_id,
-                            "program_id": batch_obj.get("program_id") or None,
-                            "course_id": c["id"],
-                            "instructor_id": explicit_inst,
-                            "lab_engineer_id": None,
-                            "batch_id": target_batch_id,
-                            "section_code": sec_code,
-                            "session_type": "Theory",
-                            "component_type": "lecture",
-                            "sessions_per_week": max(1, min(6, lec_cr)),
-                            "duration_minutes": 50,
-                            "expected_students": exp_students,
-                            "required_room_type": c.get("required_room_type") or "lecture",
-                            "is_atomic_session": False,
-                            "span_slots": 1,
-                            "assignment_status": "assigned" if explicit_inst else "unassigned",
-                            "created_at": now,
-                        }
-                    )
-                    existing_keys.add((c["id"], target_batch_id, "lecture"))
-                if (not is_ext_c) and lab_cr > 0 and (c["id"], target_batch_id, "lab") not in existing_keys:
-                    to_insert.append(
-                        {
-                            "id": f"sec-{uuid.uuid4().hex[:8]}",
-                            "institution_id": uni_id,
-                            "term_id": term_id,
-                            "program_id": batch_obj.get("program_id") or None,
-                            "course_id": c["id"],
-                            "instructor_id": explicit_inst,
-                            "lab_engineer_id": explicit_eng,
-                            "batch_id": target_batch_id,
-                            "section_code": sec_code,
-                            "session_type": "Lab",
-                            "component_type": "lab",
-                            "sessions_per_week": max(1, min(6, lab_cr)),
-                            "duration_minutes": 180,
-                            "expected_students": exp_students,
-                            "required_room_type": "lab",
-                            "is_atomic_session": True,
-                            "span_slots": 3,
-                            "assignment_status": "partial" if explicit_eng else "unassigned",
-                            "created_at": now,
-                        }
-                    )
-                    existing_keys.add((c["id"], target_batch_id, "lab"))
-
-        if to_insert:
-            client.insert("course_sessions", to_insert)
-            write_audit_log(client, uni_id, auth_user, "create", "section", "auto-gen", f"Auto-generated {len(to_insert)} course sections")
+        mat_res = materialize_missing_offerings(
+            client,
+            uni_id,
+            term_id=raw_term_id,
+            course_ids=allowed_course_ids,
+            ctx=assign_ctx,
+        )
+        created_sections = mat_res.get("sections") or []
+        if created_sections:
+            write_audit_log(client, uni_id, auth_user, "create", "section", "auto-gen", f"Auto-generated {len(created_sections)} course sections")
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
-    return {"message": f"Auto-generated {len(to_insert)} section(s).", "createdCount": len(to_insert), "sections": to_insert}
+    return {
+        "message": f"Auto-generated {len(created_sections)} section(s).",
+        "createdCount": len(created_sections),
+        "sections": created_sections,
+    }
 
 
 @router.delete("/api/sections/{sectionId}")
