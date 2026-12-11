@@ -231,7 +231,10 @@ def _build_offering_groups(
             members_by_eg[gid].append(m)
 
     sem_by_id = {s["id"]: s for s in semesters if s.get("id")}
-    default_term = semesters[0] if semesters else {"id": "", "name": "Current Term"}
+    default_term_id = _resolve_default_term_id(ctx)
+    default_term = sem_by_id.get(default_term_id) or (
+        semesters[0] if semesters else {"id": "", "name": "Current Term"}
+    )
     version_by_id = {v["id"]: v for v in versions if v.get("id")}
 
     # Index scheduled timetable_entries by course_session_id for active/published impact visibility
@@ -1872,30 +1875,97 @@ def validate_sections_for_optimization(
     courses: List[Dict[str, Any]],
     rooms_raw: List[Dict[str, Any]],
     instructors: List[Dict[str, Any]],
+    student_groups: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
-    Strict pre-optimization guard executed in /api/optimization/run before calling solvers.
+    Strict pre-optimization guard executed in /api/optimization/readiness and /api/optimization/run.
     Rejects runs if any required Lecture Instructor or Lab Engineer is missing, inactive, or ineligible,
     or if an admin-assigned specific laboratory (assignedLabId) is unavailable, too small, or lacks equipment.
+    Deduplicates repeated session/meeting rows into consolidated offering-level blockers so UI counts
+    and blocker lists remain strictly consistent.
     """
     course_by_id = {c["id"]: c for c in courses if c.get("id")}
     inst_by_id = {i["id"]: i for i in instructors if i.get("id")}
     room_by_id = {r["id"]: r for r in rooms_raw if r.get("id")}
+    group_by_id = {str(g.get("id") or ""): g for g in (student_groups or []) if g.get("id")}
     avail_rooms = [r for r in rooms_raw if bool(r.get("is_available", r.get("isAvailable", True)))]
     avail_lab_rooms = [r for r in avail_rooms if "lab" in str(r.get("type") or r.get("room_type") or "").lower()]
     avail_lec_rooms = [r for r in avail_rooms if "lab" not in str(r.get("type") or r.get("room_type") or "").lower()]
+
     blockers: List[Dict[str, Any]] = []
+    seen_blocker_keys: Set[Tuple[str, str, str]] = set()
+    all_offering_keys: Set[str] = set()
+    blocked_offering_keys: Set[str] = set()
 
     for sec in sections:
         c_id = str(sec.get("courseId") or sec.get("course_id") or "")
         crs = course_by_id.get(c_id, {})
         c_code = str(sec.get("courseCode") or crs.get("code") or c_id or "COURSE")
-        sec_code = str(sec.get("sectionCode") or sec.get("sectionNumber") or "A")
+        c_title = str(sec.get("courseTitle") or crs.get("title") or "")
+        eg_id = str(sec.get("electiveGroupId") or sec.get("elective_group_id") or "").strip()
         batch_id = str(sec.get("studentGroupId") or sec.get("batchId") or "")
-        s_type = str(sec.get("sessionType") or sec.get("componentType") or "Theory").lower()
+        group_obj = group_by_id.get(batch_id, {})
+
+        raw_sec_code = str(
+            sec.get("sectionCode")
+            or sec.get("sectionNumber")
+            or group_obj.get("section")
+            or "A"
+        ).strip()
+        clean_sec_code = re.sub(r"-m\d+$", "", raw_sec_code, flags=re.IGNORECASE)
+        base_sec_code = (
+            str(sec.get("electiveGroupCode") or group_obj.get("groupCode") or clean_sec_code or "G1")
+            if eg_id
+            else strip_lab_suffix(clean_sec_code)
+        )
+        term_id = str(
+            sec.get("termId")
+            or sec.get("term_id")
+            or group_obj.get("termId")
+            or group_obj.get("term_id")
+            or ""
+        ).strip()
+        offering_key = f"{term_id}::{c_id}::{batch_id}::{base_sec_code}"
+        all_offering_keys.add(offering_key)
+
+        batch_code = str(
+            sec.get("batchCode")
+            or group_obj.get("batchCode")
+            or group_obj.get("code")
+            or ""
+        ).strip()
+        cohort_code = str(
+            sec.get("cohortCode")
+            or group_obj.get("cohortCode")
+            or batch_code
+            or ""
+        ).strip()
+        program_code = str(
+            sec.get("programCode")
+            or group_obj.get("programCode")
+            or ""
+        ).strip()
+        eg_name = str(sec.get("electiveGroupName") or "").strip()
+        if eg_id:
+            section_label = eg_name or base_sec_code
+        elif batch_code:
+            section_label = (
+                batch_code
+                if base_sec_code.upper() in batch_code.upper().split("-")
+                else f"{batch_code} · Sec {base_sec_code}"
+            )
+        else:
+            section_label = base_sec_code
+
+        s_type = str(sec.get("sessionType") or sec.get("session_type") or "").lower()
+        comp_type = str(sec.get("componentType") or sec.get("component_type") or "").lower()
         ctype = str(crs.get("courseType") or crs.get("course_type") or "").lower()
-        is_ext = "extended" in s_type or ctype == "extended_lecture"
-        is_lab = (not is_ext) and ("lab" in s_type)
+        is_ext = (
+            comp_type == "extended_lecture"
+            or "extended" in s_type
+            or ctype == "extended_lecture"
+        )
+        is_lab = (not is_ext) and (comp_type == "lab" or "lab" in s_type)
 
         inst_id = str(sec.get("instructorId") or sec.get("instructor_id") or "").strip()
         eng_id = str(sec.get("labEngineerId") or sec.get("lab_engineer_id") or "").strip()
@@ -1909,179 +1979,145 @@ def validate_sections_for_optimization(
         )
         req_eq = {str(e).strip().lower() for e in raw_eq if str(e).strip()}
 
+        def _record_blocker(
+            component_type: str,
+            code: str,
+            reason: str,
+            missing_assignment: str,
+        ) -> None:
+            blocked_offering_keys.add(offering_key)
+            dedup_key = (offering_key, component_type, code)
+            if dedup_key in seen_blocker_keys:
+                return
+            seen_blocker_keys.add(dedup_key)
+            blockers.append(
+                {
+                    "sectionId": sec.get("id"),
+                    "offeringKey": offering_key,
+                    "courseId": c_id,
+                    "courseCode": c_code,
+                    "courseTitle": c_title,
+                    "batchId": batch_id,
+                    "batchCode": batch_code,
+                    "cohortCode": cohort_code,
+                    "programCode": program_code,
+                    "sectionCode": base_sec_code,
+                    "sectionLabel": section_label,
+                    "componentType": component_type,
+                    "missingAssignment": missing_assignment,
+                    "reason": reason,
+                    "code": code,
+                }
+            )
+
         if is_lab:
             staff_id = eng_id or inst_id
             if not staff_id:
-                blockers.append(
-                    {
-                        "sectionId": sec.get("id"),
-                        "courseId": c_id,
-                        "courseCode": c_code,
-                        "batchId": batch_id,
-                        "sectionCode": sec_code,
-                        "componentType": "lab",
-                        "reason": "Missing assigned Lab Engineer for laboratory session.",
-                        "code": "missing_lab_engineer",
-                    }
+                _record_blocker(
+                    "lab",
+                    "missing_lab_engineer",
+                    "Missing assigned Lab Engineer for laboratory session.",
+                    "Lab Engineer",
                 )
             else:
                 st = inst_by_id.get(staff_id)
                 if not st:
-                    blockers.append(
-                        {
-                            "sectionId": sec.get("id"),
-                            "courseId": c_id,
-                            "courseCode": c_code,
-                            "batchId": batch_id,
-                            "sectionCode": sec_code,
-                            "componentType": "lab",
-                            "reason": f"Assigned Lab Engineer ({staff_id}) not found in university {uni_id}.",
-                            "code": "invalid_staff",
-                        }
+                    _record_blocker(
+                        "lab",
+                        "invalid_staff",
+                        f"Assigned Lab Engineer ({staff_id}) not found in university {uni_id}.",
+                        "Lab Engineer",
                     )
                 elif not bool(st.get("is_active", st.get("isActive", True))):
-                    blockers.append(
-                        {
-                            "sectionId": sec.get("id"),
-                            "courseId": c_id,
-                            "courseCode": c_code,
-                            "batchId": batch_id,
-                            "sectionCode": sec_code,
-                            "componentType": "lab",
-                            "reason": f"Assigned Lab Engineer {st.get('name', staff_id)} is inactive.",
-                            "code": "inactive_staff",
-                        }
+                    _record_blocker(
+                        "lab",
+                        "inactive_staff",
+                        f"Assigned Lab Engineer {st.get('name', staff_id)} is inactive.",
+                        "Lab Engineer",
                     )
 
             if assigned_lab_id:
                 lab_r = room_by_id.get(assigned_lab_id)
                 if not lab_r or "lab" not in str(lab_r.get("type") or lab_r.get("room_type") or "").lower():
-                    blockers.append(
-                        {
-                            "sectionId": sec.get("id"),
-                            "courseId": c_id,
-                            "courseCode": c_code,
-                            "batchId": batch_id,
-                            "sectionCode": sec_code,
-                            "componentType": "lab",
-                            "reason": f"Assigned laboratory ({assigned_lab_id}) does not exist.",
-                            "code": "invalid_laboratory",
-                        }
+                    _record_blocker(
+                        "lab",
+                        "invalid_laboratory",
+                        f"Assigned laboratory ({assigned_lab_id}) does not exist.",
+                        "Assigned Laboratory",
                     )
                 elif not bool(lab_r.get("is_available", lab_r.get("isAvailable", True))):
-                    blockers.append(
-                        {
-                            "sectionId": sec.get("id"),
-                            "courseId": c_id,
-                            "courseCode": c_code,
-                            "batchId": batch_id,
-                            "sectionCode": sec_code,
-                            "componentType": "lab",
-                            "reason": f"Assigned laboratory {lab_r.get('code', assigned_lab_id)} is unavailable.",
-                            "code": "laboratory_unavailable",
-                        }
+                    _record_blocker(
+                        "lab",
+                        "laboratory_unavailable",
+                        f"Assigned laboratory {lab_r.get('code', assigned_lab_id)} is unavailable.",
+                        "Assigned Laboratory",
                     )
                 elif int(lab_r.get("capacity") or 0) < exp_students:
-                    blockers.append(
-                        {
-                            "sectionId": sec.get("id"),
-                            "courseId": c_id,
-                            "courseCode": c_code,
-                            "batchId": batch_id,
-                            "sectionCode": sec_code,
-                            "componentType": "lab",
-                            "reason": f"Assigned laboratory {lab_r.get('code', assigned_lab_id)} capacity ({lab_r.get('capacity')}) < enrollment ({exp_students}).",
-                            "code": "insufficient_lab_capacity",
-                        }
+                    _record_blocker(
+                        "lab",
+                        "insufficient_lab_capacity",
+                        f"Assigned laboratory {lab_r.get('code', assigned_lab_id)} capacity ({lab_r.get('capacity')}) < enrollment ({exp_students}).",
+                        "Assigned Laboratory",
                     )
                 elif req_eq and not req_eq.issubset({str(eq).strip().lower() for eq in (lab_r.get("equipment") or []) if str(eq).strip()}):
-                    blockers.append(
-                        {
-                            "sectionId": sec.get("id"),
-                            "courseId": c_id,
-                            "courseCode": c_code,
-                            "batchId": batch_id,
-                            "sectionCode": sec_code,
-                            "componentType": "lab",
-                            "reason": f"Assigned laboratory {lab_r.get('code', assigned_lab_id)} is missing required equipment ({', '.join(sorted(req_eq))}).",
-                            "code": "incompatible_lab_equipment",
-                        }
+                    _record_blocker(
+                        "lab",
+                        "incompatible_lab_equipment",
+                        f"Assigned laboratory {lab_r.get('code', assigned_lab_id)} is missing required equipment ({', '.join(sorted(req_eq))}).",
+                        "Assigned Laboratory",
                     )
         else:
+            comp_label = "extended_lecture" if is_ext else "lecture"
+            missing_label = "Faculty Instructor" if is_ext else "Lecture Instructor"
             if not inst_id:
-                blockers.append(
-                    {
-                        "sectionId": sec.get("id"),
-                        "courseId": c_id,
-                        "courseCode": c_code,
-                        "batchId": batch_id,
-                        "sectionCode": sec_code,
-                        "componentType": "lecture",
-                        "reason": "Missing assigned Lecture Instructor.",
-                        "code": "missing_instructor",
-                    }
+                _record_blocker(
+                    comp_label,
+                    "missing_instructor",
+                    (
+                        "Missing assigned Faculty Instructor for Extended Lecture."
+                        if is_ext
+                        else "Missing assigned Lecture Instructor."
+                    ),
+                    missing_label,
                 )
             else:
                 st = inst_by_id.get(inst_id)
                 if not st:
-                    blockers.append(
-                        {
-                            "sectionId": sec.get("id"),
-                            "courseId": c_id,
-                            "courseCode": c_code,
-                            "batchId": batch_id,
-                            "sectionCode": sec_code,
-                            "componentType": "lecture",
-                            "reason": f"Assigned Instructor ({inst_id}) not found in university {uni_id}.",
-                            "code": "invalid_staff",
-                        }
+                    _record_blocker(
+                        comp_label,
+                        "invalid_staff",
+                        f"Assigned Instructor ({inst_id}) not found in university {uni_id}.",
+                        missing_label,
                     )
                 elif not bool(st.get("is_active", st.get("isActive", True))):
-                    blockers.append(
-                        {
-                            "sectionId": sec.get("id"),
-                            "courseId": c_id,
-                            "courseCode": c_code,
-                            "batchId": batch_id,
-                            "sectionCode": sec_code,
-                            "componentType": "lecture",
-                            "reason": f"Assigned Instructor {st.get('name', inst_id)} is inactive.",
-                            "code": "inactive_staff",
-                        }
+                    _record_blocker(
+                        comp_label,
+                        "inactive_staff",
+                        f"Assigned Instructor {st.get('name', inst_id)} is inactive.",
+                        missing_label,
                     )
 
         # Room capacity & equipment pool feasibility check (when not already checked via pinned assigned_lab_id)
         if not (is_lab and assigned_lab_id):
             pool = avail_lab_rooms if is_lab else avail_lec_rooms
-            comp_label = "lab" if is_lab else "lecture"
+            comp_label = "lab" if is_lab else ("extended_lecture" if is_ext else "lecture")
+            room_kind_label = "Laboratory" if is_lab else "Classroom"
             if not pool:
-                blockers.append(
-                    {
-                        "sectionId": sec.get("id"),
-                        "courseId": c_id,
-                        "courseCode": c_code,
-                        "batchId": batch_id,
-                        "sectionCode": sec_code,
-                        "componentType": comp_label,
-                        "reason": f"No available {'laboratories' if is_lab else 'lecture classrooms'} exist for {c_code}.",
-                        "code": "no_matching_room",
-                    }
+                _record_blocker(
+                    comp_label,
+                    "no_matching_room",
+                    f"No available {'laboratories' if is_lab else 'lecture classrooms'} exist for {c_code}.",
+                    room_kind_label,
                 )
             else:
                 cap_ok = [r for r in pool if int(r.get("capacity") or 50) >= exp_students]
                 if not cap_ok:
                     max_cap = max(int(r.get("capacity") or 0) for r in pool)
-                    blockers.append(
-                        {
-                            "sectionId": sec.get("id"),
-                            "courseId": c_id,
-                            "courseCode": c_code,
-                            "batchId": batch_id,
-                            "sectionCode": sec_code,
-                            "componentType": comp_label,
-                            "reason": f"Section {c_code} ({sec_code}) requires capacity {exp_students}, exceeding max available room capacity ({max_cap}).",
-                            "code": "insufficient_room_capacity",
-                        }
+                    _record_blocker(
+                        comp_label,
+                        "insufficient_room_capacity",
+                        f"Section {c_code} ({section_label}) requires capacity {exp_students}, exceeding max available room capacity ({max_cap}).",
+                        room_kind_label,
                     )
                 elif req_eq:
                     eq_ok = [
@@ -2089,21 +2125,22 @@ def validate_sections_for_optimization(
                         if req_eq.issubset({str(eq).strip().lower() for eq in (r.get("equipment") or []) if str(eq).strip()})
                     ]
                     if not eq_ok:
-                        blockers.append(
-                            {
-                                "sectionId": sec.get("id"),
-                                "courseId": c_id,
-                                "courseCode": c_code,
-                                "batchId": batch_id,
-                                "sectionCode": sec_code,
-                                "componentType": comp_label,
-                                "reason": f"No capacity-compatible room satisfies required equipment [{', '.join(sorted(req_eq))}] for {c_code}.",
-                                "code": "missing_required_equipment",
-                            }
+                        _record_blocker(
+                            comp_label,
+                            "missing_required_equipment",
+                            f"No capacity-compatible room satisfies required equipment [{', '.join(sorted(req_eq))}] for {c_code}.",
+                            room_kind_label,
                         )
+
+    total_offerings = len(all_offering_keys)
+    not_ready_count = len(blocked_offering_keys)
+    ready_count = max(0, total_offerings - not_ready_count)
 
     return {
         "ready": len(blockers) == 0,
+        "totalOfferings": total_offerings,
+        "readyCount": ready_count,
+        "notReadyCount": not_ready_count,
         "blockerCount": len(blockers),
         "missingInstructorCount": sum(1 for b in blockers if b["code"] == "missing_instructor"),
         "missingLabEngineerCount": sum(1 for b in blockers if b["code"] == "missing_lab_engineer"),

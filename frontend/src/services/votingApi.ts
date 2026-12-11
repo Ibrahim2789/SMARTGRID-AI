@@ -6,6 +6,7 @@ import type {
   ElectiveEligibleStudentsResponseDTO,
   ElectiveGroupDTO,
   ElectiveGroupsListResponseDTO,
+  OptimizationReadinessResponseDTO,
   StaffWorkloadDTO
 } from '../types/institutional';
 import {
@@ -3600,6 +3601,32 @@ export async function fetchAssignmentWorkspaceApi(
   return authorizedFetch<AssignmentWorkspaceResponseDTO>(
     `/api/assignments/workspace?${params.toString()}`,
     user
+  );
+}
+
+export async function fetchOptimizationReadinessApi(
+  user: AuthenticatedVotingUser,
+  payload: {
+    universityId?: string;
+    scope?: {
+      mode?: 'whole_university' | 'department_wise' | 'custom_cohorts';
+      termIds?: string[];
+      primaryTermId?: string;
+      departmentId?: string;
+      batchIds?: string[];
+    };
+  }
+): Promise<OptimizationReadinessResponseDTO> {
+  return authorizedFetch<OptimizationReadinessResponseDTO>(
+    '/api/optimization/readiness',
+    user,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        universityId: payload.universityId || user.institutionId,
+        scope: payload.scope || {}
+      })
+    }
   );
 }
 

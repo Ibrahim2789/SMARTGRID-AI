@@ -4453,6 +4453,33 @@ export const institutionalStore = {
       const consumedEntryIndices = new Set<number>();
       const reconciled: Section[] = [];
 
+      const baseSectionLookup = new Map<string, Section>();
+      baseSections.forEach(sec => {
+        const compKey = isExtendedLectureSession({
+          sessionType: sec.sessionType,
+          componentType: sec.componentType
+        })
+          ? 'extended_lecture'
+          : isLabSession({
+              sessionType: sec.sessionType,
+              componentType: sec.componentType,
+              spanSlots: sec.spanSlots,
+              sectionNumber: sec.sectionNumber
+            })
+          ? 'lab'
+          : 'lecture';
+        const egId = sec.electiveGroupId || (sec.studentGroupId?.startsWith('eg::') ? sec.studentGroupId.slice(4) : '');
+        const cleanSec = String(sec.sectionNumber || 'A').replace(/-lab$/i, '').trim().toUpperCase();
+        if (egId) {
+          baseSectionLookup.set(`${sec.courseId}::eg::${egId}::${compKey}`, sec);
+        } else {
+          baseSectionLookup.set(`${sec.courseId}::${sec.studentGroupId}::${cleanSec}::${compKey}`, sec);
+          if (!baseSectionLookup.has(`${sec.courseId}::${sec.studentGroupId}::${compKey}`)) {
+            baseSectionLookup.set(`${sec.courseId}::${sec.studentGroupId}::${compKey}`, sec);
+          }
+        }
+      });
+
       baseSections.forEach(sec => {
         const matched = entriesBySessionId.get(sec.id);
         if (!matched || matched.length === 0) {
@@ -4473,8 +4500,8 @@ export const institutionalStore = {
             timetableEntryId: String(entry.id || '') || undefined,
             meetingIndex: meetingIdx,
             sectionNumber: matched.length > 1 ? `${sec.sectionNumber}-M${meetingIdx + 1}` : sec.sectionNumber,
-            instructorId: String(entry.instructor_id || sec.instructorId || ''),
-            labEngineerId: isLab ? (String(entry.lab_engineer_id || sec.labEngineerId || '') || undefined) : undefined,
+            instructorId: String(sec.instructorId || entry.instructor_id || ''),
+            labEngineerId: isLab ? (String(sec.labEngineerId || entry.lab_engineer_id || '') || undefined) : undefined,
             assignedLabId: isLab ? (sec.assignedLabId || (resolvedRoomId ? resolvedRoomId : undefined)) : undefined,
             sessionType: isExt ? 'Extended Lecture' : isLab ? 'Lab' : 'Lecture',
             componentType: isExt ? 'extended_lecture' : isLab ? 'lab' : 'lecture',
@@ -4500,33 +4527,57 @@ export const institutionalStore = {
         const slot = buildAssignedSlotFromDbEntry(entry);
         const isExt = slot.sessionType === 'Extended Lecture' || matchedCourse.courseType === 'extended_lecture';
         const isLab = !isExt && slot.sessionType === 'Lab';
+        const compKey = isExt ? 'extended_lecture' : isLab ? 'lab' : 'lecture';
         const resolvedRoomId = String(entry.laboratory_id || entry.classroom_id || entry.room_id || '');
         const csId = String(entry.course_session_id || '');
         const meetingIdx = Number(entry.meeting_index ?? entry.meetingIndex ?? 0);
+        const rawEntrySec = String(
+          (entryEgId ? (entry.electiveGroupCode || egMeta?.groupCode) : undefined) ||
+            entry.section_code ||
+            matchedGroup?.section ||
+            'A'
+        );
+        const cleanEntrySec = rawEntrySec.replace(/-lab$/i, '').replace(/-m\d+$/i, '').trim().toUpperCase();
+        const matchedBaseSec = entryEgId
+          ? baseSectionLookup.get(`${matchedCourse.id}::eg::${entryEgId}::${compKey}`)
+          : (baseSectionLookup.get(`${matchedCourse.id}::${matchedGroup?.id || ''}::${cleanEntrySec}::${compKey}`) ||
+              baseSectionLookup.get(`${matchedCourse.id}::${matchedGroup?.id || ''}::${compKey}`));
+
         reconciled.push({
           id: csId ? `${csId}__syn_${idx}` : `sec-syn-${idx}`,
-          parentSectionId: csId || undefined,
+          parentSectionId: matchedBaseSec?.id || csId || undefined,
           timetableEntryId: String(entry.id || '') || undefined,
           meetingIndex: meetingIdx,
           courseId: matchedCourse.id,
-          termId: defaultTermId,
-          sectionNumber: String(
-            (entryEgId ? (entry.electiveGroupCode || egMeta?.groupCode) : undefined) ||
-              entry.section_code ||
-              matchedGroup?.section ||
-              'A'
-          ),
+          termId: matchedBaseSec?.termId || defaultTermId,
+          sectionNumber: rawEntrySec,
           expectedEnrollment: entryEgId
             ? Math.max(Number(entry.enrolledCount ?? egMeta?.enrolledCount ?? 1), 1)
             : Math.min(matchedGroup?.size || 45, 60),
-          instructorId: String(entry.instructor_id || matchedCourse.assignedInstructorId || ''),
-          labEngineerId: isLab ? (String(entry.lab_engineer_id || matchedCourse.assignedLabEngineerId || '') || undefined) : undefined,
-          assignedLabId: isLab && resolvedRoomId ? resolvedRoomId : undefined,
+          instructorId: String(
+            matchedBaseSec?.instructorId ||
+              egMeta?.instructorId ||
+              entry.instructor_id ||
+              matchedCourse.assignedInstructorId ||
+              ''
+          ),
+          labEngineerId: isLab
+            ? String(
+                matchedBaseSec?.labEngineerId ||
+                  egMeta?.labEngineerId ||
+                  entry.lab_engineer_id ||
+                  matchedCourse.assignedLabEngineerId ||
+                  ''
+              ) || undefined
+            : undefined,
+          assignedLabId: isLab
+            ? (matchedBaseSec?.assignedLabId || egMeta?.assignedLabId || (resolvedRoomId ? resolvedRoomId : undefined))
+            : undefined,
           programId: matchedGroup?.programId || matchedCourse.programId || '',
           studentGroupId: entryEgId ? `eg::${entryEgId}` : (matchedGroup?.id || ''),
           sharedGroupIds: [],
           sessionType: isExt ? 'Extended Lecture' : isLab ? 'Lab' : 'Lecture',
-          componentType: isExt ? 'extended_lecture' : isLab ? 'lab' : 'lecture',
+          componentType: compKey,
           isAtomicSession: true,
           sessionsPerWeek: 1,
           spanSlots: slot.spanSlots || (isExt || isLab ? 3 : 1),

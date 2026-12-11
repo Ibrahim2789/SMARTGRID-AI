@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime, timedelta
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from app.database.supabase import SupabaseQueryError, require_supabase_client
 from app.deps import (
@@ -325,6 +325,79 @@ def _build_timetable_entries_from_canonical(
     return rows
 
 
+def _evaluate_scoped_optimization_readiness(
+    client: Any,
+    uni_id: str,
+    auth_user: Dict[str, Any],
+    body: Dict[str, Any],
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    scoped_body = enforce_department_scope_on_generation(
+        auth_user, dict(body or {}), client=client, uni_id=uni_id
+    )
+    inputs = load_university_optimization_inputs(
+        uni_id, scoped_body, client=client, allow_payload_overrides=False
+    )
+    scope = dict(inputs.get("scope") or {})
+    sections = inputs.get("sections") or []
+    if not sections:
+        readiness = {
+            "ready": False,
+            "totalOfferings": 0,
+            "readyCount": 0,
+            "notReadyCount": 0,
+            "blockerCount": 1,
+            "missingInstructorCount": 0,
+            "missingLabEngineerCount": 0,
+            "invalidCount": 1,
+            "blockers": [
+                {
+                    "sectionId": "",
+                    "offeringKey": "scope::empty",
+                    "courseId": "",
+                    "courseCode": "SCOPE",
+                    "courseTitle": "Generation Scope",
+                    "batchId": "",
+                    "batchCode": "",
+                    "cohortCode": "",
+                    "programCode": "",
+                    "sectionCode": str(scope.get("mode") or "Scope"),
+                    "sectionLabel": "Selected Scope & Terms",
+                    "componentType": "scope",
+                    "missingAssignment": "Course Offerings",
+                    "reason": "No schedulable course offerings were found for the selected generation scope and academic term.",
+                    "code": "no_offerings_in_scope",
+                }
+            ],
+        }
+        return inputs, readiness
+
+    readiness = validate_sections_for_optimization(
+        uni_id=uni_id,
+        sections=sections,
+        courses=inputs["courses"],
+        rooms_raw=inputs["rooms_raw"],
+        instructors=inputs["instructors"],
+        student_groups=inputs.get("student_groups"),
+    )
+    return inputs, readiness
+
+
+@router.post("/api/optimization/readiness")
+async def get_optimization_readiness(request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
+    body = await parse_json_body(request)
+    uni_id = scoped_uni_id(auth_user, str(body.get("universityId") or ""))
+    client = require_supabase_client()
+    inputs, readiness = _evaluate_scoped_optimization_readiness(
+        client, uni_id, auth_user, body
+    )
+    return {
+        "universityId": uni_id,
+        "scope": dict(inputs.get("scope") or {}),
+        **readiness,
+    }
+
+
 @router.post("/api/optimization/run")
 async def run_optimization(request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request, allowed_roles=DEPARTMENT_SCOPED_MANAGER_ROLES)
@@ -335,7 +408,9 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
     require_scheduling_ready_institution(client, uni_id)
     body = enforce_department_scope_on_generation(auth_user, body, client=client, uni_id=uni_id)
 
-    inputs = load_university_optimization_inputs(uni_id, body, client=client, allow_payload_overrides=False)
+    inputs, readiness = _evaluate_scoped_optimization_readiness(
+        client, uni_id, auth_user, body
+    )
     scope = dict(inputs.get("scope") or {})
     cross_locks = dict(inputs.get("cross_scope_locks") or {})
 
@@ -344,23 +419,17 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
             status_code=422,
             detail={
                 "error": "No schedulable course offerings were found for the selected generation scope and academic term.",
+                "readiness": readiness,
                 "scope": scope,
             },
         )
 
-    readiness = validate_sections_for_optimization(
-        uni_id=uni_id,
-        sections=inputs["sections"],
-        courses=inputs["courses"],
-        rooms_raw=inputs["rooms_raw"],
-        instructors=inputs["instructors"],
-    )
     if not readiness["ready"]:
         raise HTTPException(
             status_code=422,
             detail={
                 "error": (
-                    f"Cannot generate timetable: {readiness['blockerCount']} course offering(s) "
+                    f"Cannot generate timetable: {readiness['blockerCount']} offering blocker(s) "
                     "have missing or invalid instructor, lab engineer, or laboratory assignments."
                 ),
                 "readiness": readiness,

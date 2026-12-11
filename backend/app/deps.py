@@ -2201,7 +2201,7 @@ def load_university_optimization_inputs(
                 {
                     "inst_row": lambda: get_institution_row_cached(client, university_id),
                     "courses": lambda: client.select("courses", filters={"institution_id": f"eq.{university_id}"}, order="code.asc"),
-                    "sessions": lambda: client.select("course_sessions", filters={"institution_id": f"eq.{university_id}"}),
+                    "sessions": lambda: client.select("course_sessions", filters={"institution_id": f"eq.{university_id}"}, order="created_at.asc"),
                     "classrooms": lambda: client.select("classrooms", filters={"institution_id": f"eq.{university_id}"}, order="name.asc"),
                     "labs": lambda: client.select("laboratories", filters={"institution_id": f"eq.{university_id}"}, order="name.asc"),
                     "equip": lambda: client.select("room_equipment_capacities", filters={"institution_id": f"eq.{university_id}"}),
@@ -2217,6 +2217,13 @@ def load_university_optimization_inputs(
                     "constraints": lambda: client.select("scheduling_constraints", filters={"institution_id": f"eq.{university_id}"}),
                     "elective_groups": lambda: safe_select_optional(client, "elective_groups", filters={"institution_id": f"eq.{university_id}"}),
                     "elective_group_members": lambda: safe_select_optional(client, "elective_group_members", filters={"institution_id": f"eq.{university_id}"}),
+                    "audit_logs": lambda: safe_select_optional(
+                        client,
+                        "audit_logs",
+                        filters={"institution_id": f"eq.{university_id}"},
+                        order="created_at.desc",
+                        limit=100,
+                    ),
                     "student_users": lambda: safe_select_optional(
                         client,
                         "users",
@@ -2243,13 +2250,14 @@ def load_university_optimization_inputs(
             db_constraints = fetched["constraints"]
             db_elective_groups = fetched["elective_groups"]
             db_elective_members = fetched["elective_group_members"]
+            db_audit_logs = fetched["audit_logs"]
             db_student_users = fetched["student_users"]
         else:
             inst_row = {}
             db_courses = db_sessions = db_classrooms = db_labs = db_equip = []
             db_batches = db_instructors = db_departments = db_programs = db_semesters = []
             db_enrollments = raw_student_prefs = db_inst_prefs = db_inst_avails = db_constraints = []
-            db_elective_groups = db_elective_members = db_student_users = []
+            db_elective_groups = db_elective_members = db_audit_logs = db_student_users = []
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -2793,6 +2801,14 @@ def load_university_optimization_inputs(
     normalized_courses: List[Dict[str, Any]] = []
     default_sections: List[Dict[str, Any]] = []
     referenced_instructor_ids: Set[str] = set()
+    deleted_course_ids: Set[str] = set()
+    for log in db_audit_logs:
+        if log.get("action") == "delete" and log.get("entity_type") == "assignment":
+            ent = str(log.get("entity_id") or "")
+            for part in ent.split(","):
+                segs = part.strip().split("::")
+                if len(segs) >= 2 and segs[1]:
+                    deleted_course_ids.add(segs[1])
 
     for c in db_courses:
         c_sessions = sessions_by_course.get(c["id"], [])
@@ -2942,18 +2958,26 @@ def load_university_optimization_inputs(
                     pinned_slot = slot_json
 
             if not s_eg_id:
-                existing_batch_secs.setdefault(
-                    (s_batch_id, base_sec),
-                    {
+                sec_meta = existing_batch_secs.get((s_batch_id, base_sec))
+                if sec_meta is None:
+                    existing_batch_secs[(s_batch_id, base_sec)] = {
                         "sectionCode": base_sec,
                         "enrollment": exp_students,
                         "termId": s.get("term_id") or "",
                         "programId": s.get("program_id") or "",
-                        "instructorId": eff_inst_id,
-                        "labEngineerId": eff_eng_id,
-                        "assignedLabId": eff_lab_id,
-                    },
-                )
+                        "instructorId": eff_inst_id if not s_is_lab else "",
+                        "labEngineerId": eff_eng_id if s_is_lab else "",
+                        "assignedLabId": eff_lab_id if s_is_lab else None,
+                    }
+                else:
+                    if not s_is_lab and eff_inst_id and not sec_meta.get("instructorId"):
+                        sec_meta["instructorId"] = eff_inst_id
+                    if s_is_lab and eff_eng_id and not sec_meta.get("labEngineerId"):
+                        sec_meta["labEngineerId"] = eff_eng_id
+                    if s_is_lab and eff_lab_id and not sec_meta.get("assignedLabId"):
+                        sec_meta["assignedLabId"] = eff_lab_id
+                    if s.get("term_id") and not sec_meta.get("termId"):
+                        sec_meta["termId"] = s.get("term_id")
             sec_payload: Dict[str, Any] = {
                 "id": s["id"],
                 "courseId": c["id"],
@@ -3167,7 +3191,7 @@ def load_university_optimization_inputs(
                                 "enrollment": b_size,
                             }
                         )
-            else:
+            elif c["id"] not in deleted_course_ids:
                 for b_obj in target_batches:
                     b_id = b_obj["id"]
                     b_sec = normalize_base_section_code(str(b_obj.get("section") or "A"))

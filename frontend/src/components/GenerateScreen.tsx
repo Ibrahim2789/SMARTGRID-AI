@@ -11,6 +11,8 @@ import {
 import { buildMatrixSchedule } from '../data/solverAdapter';
 import {
   computeAcademicScheduleConfig,
+  OptimizationReadinessBlockerDTO,
+  OptimizationReadinessResponseDTO,
   TimetableManagementPolicy,
   validateAcademicTimingConfig,
   isExtendedLectureSession,
@@ -26,7 +28,7 @@ import { exportTimetableToGoogleSheetsWorkbook } from '../utils/googleSheetsExpo
 import {
   AuthenticatedVotingUser,
   AssignmentApiError,
-  fetchAssignmentWorkspaceApi,
+  fetchOptimizationReadinessApi,
   solveOptimizationApi,
   fetchInstitutionWorkspace,
   updateConstraintBackend
@@ -211,15 +213,10 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
   const generationAbortRef = useRef<AbortController | null>(null);
   const elapsedTimerRef = useRef<number | null>(null);
   const [backendReadinessBlockers, setBackendReadinessBlockers] = useState<
-    Array<{ courseCode?: string; sectionCode?: string; reason?: string }>
+    OptimizationReadinessBlockerDTO[]
   >([]);
-  const [assignmentSummary, setAssignmentSummary] = useState<{
-    totalOfferings: number;
-    generationReadyCount: number;
-    missingInstructorCount: number;
-    missingLabEngineerCount: number;
-    invalidCount: number;
-  } | null>(null);
+  const [serverReadiness, setServerReadiness] = useState<OptimizationReadinessResponseDTO | null>(null);
+  const [readinessFetchFailed, setReadinessFetchFailed] = useState(false);
   const [lastSolverStats, setLastSolverStats] = useState<{
     runId?: string;
     timetableVersionId?: string;
@@ -350,32 +347,54 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     };
   }, []);
 
-  // Fetch live server-side readiness stats for current scope
+  const scopedGroupsKey = useMemo(
+    () => (scopeMode === 'custom_cohorts' ? [...selectedGroupIds].sort().join(',') : ''),
+    [scopeMode, selectedGroupIds]
+  );
+
+  const selectedTermsKey = useMemo(
+    () => [...selectedTermIds].sort().join(','),
+    [selectedTermIds]
+  );
+
+  // Fetch authoritative server-side readiness stats + blockers for exact active scope
   useEffect(() => {
     if (!currentUser?.token) return;
     let cancelled = false;
     setLoadingReadiness(true);
+    setReadinessFetchFailed(false);
     const targetInstId =
       store.institutionProfile?.id ||
       currentUser.institutionId ||
       institutionalStore.getCurrentInstitutionId();
-    fetchAssignmentWorkspaceApi(currentUser, {
+
+    const resolvedDeptId =
+      scopeMode === 'department_wise'
+        ? selectedDeptId !== 'all'
+          ? selectedDeptId
+          : store.departments[0]?.id
+        : undefined;
+
+    fetchOptimizationReadinessApi(currentUser, {
       universityId: targetInstId,
-      termId: selectedTermIds.length === 1 ? selectedTermIds[0] : undefined,
-      departmentId: scopeMode === 'department_wise' && selectedDeptId !== 'all' ? selectedDeptId : undefined
+      scope: {
+        mode: scopeMode,
+        termIds: selectedTermIds,
+        primaryTermId: selectedTermIds[0] || undefined,
+        ...(resolvedDeptId ? { departmentId: resolvedDeptId } : {}),
+        ...(scopeMode === 'custom_cohorts' ? { batchIds: selectedGroupIds } : {})
+      }
     })
       .then(res => {
         if (cancelled) return;
-        setAssignmentSummary({
-          totalOfferings: res.summary.totalOfferings,
-          generationReadyCount: res.summary.generationReadyCount,
-          missingInstructorCount: res.summary.missingInstructorCount,
-          missingLabEngineerCount: res.summary.missingLabEngineerCount,
-          invalidCount: res.summary.invalidCount
-        });
+        setServerReadiness(res);
+        setBackendReadinessBlockers([]);
+        setReadinessFetchFailed(false);
       })
       .catch(() => {
-        // Non-fatal; local client blockers still protect generation
+        if (cancelled) return;
+        setServerReadiness(null);
+        setReadinessFetchFailed(true);
       })
       .finally(() => {
         if (!cancelled) setLoadingReadiness(false);
@@ -388,25 +407,55 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     store.institutionProfile?.id,
     scopeMode,
     selectedDeptId,
-    selectedTermIds,
+    selectedTermsKey,
+    scopedGroupsKey,
     store.sections.length
   ]);
 
   const localReadinessBlockers = useMemo(() => {
-    const blockers: Array<{ courseCode: string; sectionCode: string; reason: string }> = [];
+    const blockers: OptimizationReadinessBlockerDTO[] = [];
+    const seenKeys = new Set<string>();
     const courseById = new Map(store.courses.map(c => [c.id, c]));
     const instById = new Map(store.instructors.map(i => [i.id, i]));
     const roomById = new Map(store.rooms.map(r => [r.id, r]));
     const egById = new Map((store.electiveGroups || []).map(eg => [eg.id, eg]));
+    const groupById = new Map(store.studentGroups.map(g => [g.id, g]));
+
+    const hasAuthoritativeSections = scopedSections.some(
+      s => !s.id.includes('__syn_') && !s.id.startsWith('sec-syn-')
+    );
+
+    const recordBlocker = (
+      offeringKey: string,
+      compType: string,
+      codeKey: string,
+      item: OptimizationReadinessBlockerDTO
+    ) => {
+      const dedupKey = `${offeringKey}::${compType}::${codeKey}`;
+      if (seenKeys.has(dedupKey)) return;
+      seenKeys.add(dedupKey);
+      blockers.push(item);
+    };
 
     scopedSections.forEach(s => {
+      if (hasAuthoritativeSections && (s.id.includes('__syn_') || s.id.startsWith('sec-syn-'))) {
+        return;
+      }
       const crs = courseById.get(s.courseId);
       const code = crs?.code || s.courseId;
       const egId = extractElectiveGroupId(s);
       const matchedEg = egId ? egById.get(egId) : undefined;
-      const secCode = egId
-        ? s.electiveGroupName || matchedEg?.name || s.sectionNumber || 'Elective Group'
-        : s.sectionNumber || 'A';
+      const grp = !egId ? groupById.get(s.studentGroupId) : undefined;
+      const rawSec = String(s.sectionNumber || grp?.section || 'A')
+        .replace(/-m\d+$/i, '')
+        .replace(/-lab$/i, '')
+        .trim() || 'A';
+      const secLabel = egId
+        ? s.electiveGroupName || matchedEg?.name || rawSec
+        : grp?.code
+        ? grp.code
+        : rawSec;
+      const offeringKey = `${s.termId || ''}::${s.courseId}::${s.studentGroupId || ''}::${rawSec}`;
       const isExt = isExtendedLectureSession({
         sessionType: s.sessionType,
         componentType: s.componentType,
@@ -417,70 +466,115 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
         componentType: s.componentType,
         courseType: crs?.courseType,
         spanSlots: s.spanSlots,
-        sectionNumber: s.sectionNumber
+        sectionNumber: rawSec
       });
+      const compType = isExt ? 'extended_lecture' : isLab ? 'lab' : 'lecture';
 
       if (isLab) {
         const staffId = s.labEngineerId || s.instructorId;
         if (!staffId) {
-          blockers.push({
+          recordBlocker(offeringKey, compType, 'missing_lab_engineer', {
+            courseId: s.courseId,
             courseCode: code,
-            sectionCode: secCode,
-            reason: 'Missing assigned Lab Engineer for laboratory session'
+            sectionCode: rawSec,
+            sectionLabel: secLabel,
+            componentType: compType,
+            code: 'missing_lab_engineer',
+            reason: 'Missing assigned Lab Engineer for laboratory session.'
           });
         } else {
           const st = instById.get(staffId);
           if (st && st.isActive === false) {
-            blockers.push({
+            recordBlocker(offeringKey, compType, 'inactive_staff', {
+              courseId: s.courseId,
               courseCode: code,
-              sectionCode: secCode,
-              reason: `Assigned Lab Engineer (${st.name}) is inactive`
+              sectionCode: rawSec,
+              sectionLabel: secLabel,
+              componentType: compType,
+              code: 'inactive_staff',
+              reason: `Assigned Lab Engineer (${st.name}) is inactive.`
             });
           }
         }
         if (s.assignedLabId) {
           const lab = roomById.get(s.assignedLabId);
           if (lab && !lab.isAvailable) {
-            blockers.push({
+            recordBlocker(offeringKey, compType, 'laboratory_unavailable', {
+              courseId: s.courseId,
               courseCode: code,
-              sectionCode: secCode,
-              reason: `Assigned laboratory ${lab.code} is unavailable`
+              sectionCode: rawSec,
+              sectionLabel: secLabel,
+              componentType: compType,
+              code: 'laboratory_unavailable',
+              reason: `Assigned laboratory ${lab.code} is unavailable.`
             });
           }
         }
       } else {
         if (!s.instructorId) {
-          blockers.push({
+          recordBlocker(offeringKey, compType, 'missing_instructor', {
+            courseId: s.courseId,
             courseCode: code,
-            sectionCode: secCode,
+            sectionCode: rawSec,
+            sectionLabel: secLabel,
+            componentType: compType,
+            code: 'missing_instructor',
             reason: isExt
-              ? 'Missing assigned Faculty Instructor for Extended Lecture'
-              : 'Missing assigned Lecture Instructor'
+              ? 'Missing assigned Faculty Instructor for Extended Lecture.'
+              : 'Missing assigned Lecture Instructor.'
           });
         } else {
           const st = instById.get(s.instructorId);
           if (st && st.isActive === false) {
-            blockers.push({
+            recordBlocker(offeringKey, compType, 'inactive_staff', {
+              courseId: s.courseId,
               courseCode: code,
-              sectionCode: secCode,
-              reason: `Assigned instructor (${st.name}) is inactive`
+              sectionCode: rawSec,
+              sectionLabel: secLabel,
+              componentType: compType,
+              code: 'inactive_staff',
+              reason: `Assigned instructor (${st.name}) is inactive.`
             });
           }
         }
       }
       if (s.assignmentStatus === 'invalid' && s.validationErrors?.length) {
-        blockers.push({
+        recordBlocker(offeringKey, compType, 'invalid', {
+          courseId: s.courseId,
           courseCode: code,
-          sectionCode: secCode,
+          sectionCode: rawSec,
+          sectionLabel: secLabel,
+          componentType: compType,
+          code: 'invalid',
           reason: s.validationErrors[0].message
         });
       }
     });
     return blockers;
-  }, [scopedSections, store.courses, store.instructors, store.rooms]);
+  }, [scopedSections, store.courses, store.instructors, store.rooms, store.electiveGroups, store.studentGroups]);
 
-  const effectiveBlockers =
-    backendReadinessBlockers.length > 0 ? backendReadinessBlockers : localReadinessBlockers;
+  const useOfflineFallbackReadiness = !currentUser?.token || readinessFetchFailed;
+
+  const effectiveBlockers = useMemo(() => {
+    if (backendReadinessBlockers.length > 0) return backendReadinessBlockers;
+    if (serverReadiness) return serverReadiness.blockers || [];
+    if (useOfflineFallbackReadiness) return localReadinessBlockers;
+    return [];
+  }, [backendReadinessBlockers, serverReadiness, useOfflineFallbackReadiness, localReadinessBlockers]);
+
+  const readinessCounts = useMemo(() => {
+    if (serverReadiness) {
+      const total = Number(serverReadiness.totalOfferings || 0);
+      const readyCount = Number(serverReadiness.readyCount ?? total);
+      const blockerCount = effectiveBlockers.length;
+      return {
+        totalOfferings: total,
+        readyCount: blockerCount === 0 ? total : Math.min(readyCount, Math.max(0, total - 1)),
+        blockerCount
+      };
+    }
+    return null;
+  }, [serverReadiness, effectiveBlockers.length]);
 
   // Extract distinct academic semester numbers (1st, 2nd, 3rd...) and batch cohorts (2K22, 2K23...) from scoped groups
   const distinctAcademicSemesters = useMemo(() => {
@@ -652,8 +746,10 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     generationAbortRef.current = controller;
 
     try {
-      // Stage 1: Preparing academic data
-      institutionalStore.autoGenerateMissingSections();
+      // Stage 1: Preparing academic data (do not fabricate client-only sections when backed by Supabase)
+      if (!currentUser?.token) {
+        institutionalStore.autoGenerateMissingSections();
+      }
       const freshStore = institutionalStore.get();
       const freshTiming = computeAcademicScheduleConfig(freshStore.timeStructure);
 
@@ -747,14 +843,14 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
         throw new Error('Academic timing configuration contains errors.');
       }
 
-      if (localReadinessBlockers.length > 0) {
+      if (effectiveBlockers.length > 0) {
         setGenerationBlockers(
-          localReadinessBlockers
+          effectiveBlockers
             .slice(0, 8)
-            .map(b => `${b.courseCode} (${b.sectionCode}): ${b.reason}`)
+            .map(b => `${b.courseCode} (${b.sectionLabel || b.sectionCode}): ${b.reason}`)
         );
         throw new Error(
-          `${localReadinessBlockers.length} assignment blocker(s) must be resolved before generating.`
+          `${effectiveBlockers.length} assignment blocker(s) must be resolved before generating.`
         );
       }
 
@@ -951,14 +1047,13 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
 
       if (err instanceof AssignmentApiError && err.status === 422) {
         if (err.data?.readiness) {
-          const readiness = err.data.readiness as {
-            blockers?: Array<{ courseCode?: string; sectionCode?: string; reason?: string }>;
-          };
+          const readiness = err.data.readiness as OptimizationReadinessResponseDTO;
+          setServerReadiness(readiness);
           if (Array.isArray(readiness.blockers)) {
             setBackendReadinessBlockers(readiness.blockers);
             setGenerationBlockers(
               readiness.blockers.map(
-                b => `${b.courseCode || 'Course'} (${b.sectionCode || 'A'}): ${b.reason || 'Incomplete assignment'}`
+                b => `${b.courseCode || 'Course'} (${b.sectionLabel || b.sectionCode || 'A'}): ${b.reason || 'Incomplete assignment'}`
               )
             );
           }
@@ -1824,19 +1919,19 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                     <AlertTriangle className="w-4 h-4 text-[#d97706] shrink-0" />
                     <span>Staff &amp; Lab Assignment Readiness</span>
                   </span>
-                  {assignmentSummary && (
+                  {readinessCounts && (
                     <Badge tone="warning" className="font-mono-tabular">
-                      {assignmentSummary.generationReadyCount}/{assignmentSummary.totalOfferings} Ready
+                      {readinessCounts.readyCount}/{readinessCounts.totalOfferings} Ready
                     </Badge>
                   )}
                 </div>
                 <p className="text-[12px] leading-snug">
-                  <strong>{effectiveBlockers.length}</strong> session blocker(s) must be resolved before generating:
+                  <strong>{effectiveBlockers.length}</strong> offering blocker(s) must be resolved before generating:
                 </p>
                 <ul className="space-y-1 max-h-28 overflow-y-auto text-[11px] font-mono-tabular text-[#062b42]">
                   {effectiveBlockers.slice(0, 6).map((b, i) => (
-                    <li key={i} className="truncate">
-                      • {b.courseCode} ({b.sectionCode}):{' '}
+                    <li key={`${b.offeringKey || b.courseCode}-${b.componentType || i}-${i}`} className="truncate">
+                      • {b.courseCode} ({b.sectionLabel || b.sectionCode}):{' '}
                       <span className="font-sans text-[#92400e]">{b.reason}</span>
                     </li>
                   ))}
@@ -1863,8 +1958,8 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                 description={
                   loadingReadiness
                     ? 'Verifying offering assignments...'
-                    : assignmentSummary
-                    ? `${assignmentSummary.generationReadyCount}/${assignmentSummary.totalOfferings} offerings ready for solver`
+                    : readinessCounts
+                    ? `${readinessCounts.readyCount}/${readinessCounts.totalOfferings} offerings ready for solver`
                     : 'All scoped offerings have valid instructors & labs'
                 }
                 action={
@@ -1881,7 +1976,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
               fullWidth
               loading={isGenerating}
               loadingText="Generating timetable..."
-              disabled={isGenerating || effectiveBlockers.length > 0}
+              disabled={isGenerating || loadingReadiness || effectiveBlockers.length > 0}
               leftIcon={<Play className="w-4 h-4 fill-current" />}
               onClick={() => void handleStartGeneration()}
             >

@@ -717,6 +717,7 @@ export const CourseAssignmentsWorkspace: React.FC<CourseAssignmentsWorkspaceProp
         variant: res.createdCount > 0 ? 'success' : 'info'
       });
       await loadWorkspace(true);
+      void syncStoreWithInstitution().catch(() => {});
     } catch (err) {
       showAppPopup({
         title: 'Restore Failed',

@@ -2259,4 +2259,42 @@ export interface ElectiveEligibleStudentsResponseDTO {
   };
 }
 
+export interface OptimizationReadinessBlockerDTO {
+  sectionId?: string;
+  offeringKey?: string;
+  courseId?: string;
+  courseCode: string;
+  courseTitle?: string;
+  batchId?: string;
+  batchCode?: string;
+  cohortCode?: string;
+  programCode?: string;
+  sectionCode: string;
+  sectionLabel?: string;
+  componentType?: string;
+  missingAssignment?: string;
+  reason: string;
+  code: string;
+}
+
+export interface OptimizationReadinessResponseDTO {
+  universityId: string;
+  scope?: {
+    mode?: string;
+    termIds?: string[];
+    primaryTermId?: string;
+    departmentId?: string;
+    batchIds?: string[];
+  };
+  ready: boolean;
+  totalOfferings: number;
+  readyCount: number;
+  notReadyCount: number;
+  blockerCount: number;
+  missingInstructorCount: number;
+  missingLabEngineerCount: number;
+  invalidCount: number;
+  blockers: OptimizationReadinessBlockerDTO[];
+}
+
 

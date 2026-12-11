@@ -2877,6 +2877,374 @@ class SmartGridBackendTests(unittest.TestCase):
             self.assertFalse(any(o["courseId"] == ai_id for o in ws_after_del["offerings"]))
             self.assertTrue(any(o["courseId"] == pf_id and o.get("semester") == 1 for o in ws_after_del["offerings"]))
 
+    def test_43_unified_optimization_readiness_and_section_assignments(self) -> None:
+        from unittest.mock import patch
+        from app.deps import invalidate_institution_cache
+        from app.routers.assignments import assign_sections_for_course, get_assignment_workspace
+        from app.routers.optimization import get_optimization_readiness, run_optimization
+        from app.services.assignment_validation import validate_sections_for_optimization
+        from fastapi_compat import HTTPException
+
+        invalidate_institution_cache("uni-1")
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        for inst in client.tables["instructors"]:
+            inst["qualified_course_ids"] = []
+        # Ensure onboarding gate is satisfied in FakeClient (active admin user + onboarding_completed_at)
+        client.tables["institutions"][0]["onboarding_completed_at"] = "2026-01-01T00:00:00Z"
+        client.tables["users"] = [
+            {
+                "id": "u-admin",
+                "institution_id": "uni-1",
+                "role": "admin",
+                "system_role": "admin",
+                "is_active": True,
+                "email": "admin@uni-1.edu",
+            }
+        ]
+        # Replace seeded courses/batches/sessions with exact section-assigned scenario:
+        # EE-215 (Sec A & Sec B lecture_lab), MATH-161 (Sec A lecture), HUM-301 (Sec A extended_lecture)
+        client.tables["batches"] = [
+            {
+                "id": "b-ee-a",
+                "institution_id": "uni-1",
+                "department_id": "dept-cs",
+                "program_id": "prog-bscs",
+                "term_id": "term-f26",
+                "code": "2K24-EE-A",
+                "name": "2K24 EE Sec A",
+                "section": "A",
+                "semester": 1,
+                "student_count": 40,
+            },
+            {
+                "id": "b-ee-b",
+                "institution_id": "uni-1",
+                "department_id": "dept-cs",
+                "program_id": "prog-bscs",
+                "term_id": "term-f26",
+                "code": "2K24-EE-B",
+                "name": "2K24 EE Sec B",
+                "section": "B",
+                "semester": 1,
+                "student_count": 40,
+            },
+        ]
+        client.tables["courses"] = [
+            {
+                "id": "crs-ee215",
+                "institution_id": "uni-1",
+                "department_id": "dept-cs",
+                "program_id": "prog-bscs",
+                "code": "EE-215",
+                "title": "Signals & Systems",
+                "course_type": "lecture_lab",
+                "credit_hours": 4,
+                "lecture_credit_hours": 3,
+                "lab_credit_hours": 1,
+                "lecture_hours_per_week": 3,
+                "lab_hours_per_week": 3,
+                "assigned_instructor_id": None,
+                "assigned_lab_engineer_id": None,
+                "is_elective": False,
+                "is_compulsory": True,
+                "semester": 1,
+            },
+            {
+                "id": "crs-math161",
+                "institution_id": "uni-1",
+                "department_id": "dept-cs",
+                "program_id": "prog-bscs",
+                "code": "MATH-161",
+                "title": "Calculus II",
+                "course_type": "lecture",
+                "credit_hours": 3,
+                "lecture_credit_hours": 3,
+                "lab_credit_hours": 0,
+                "lecture_hours_per_week": 3,
+                "lab_hours_per_week": 0,
+                "assigned_instructor_id": None,
+                "assigned_lab_engineer_id": None,
+                "is_elective": False,
+                "is_compulsory": True,
+                "semester": 1,
+            },
+            {
+                "id": "crs-ext",
+                "institution_id": "uni-1",
+                "department_id": "dept-cs",
+                "program_id": "prog-bscs",
+                "code": "HUM-301",
+                "title": "Engineering Ethics Seminar",
+                "course_type": "extended_lecture",
+                "credit_hours": 3,
+                "lecture_credit_hours": 3,
+                "lab_credit_hours": 0,
+                "lecture_hours_per_week": 3,
+                "lab_hours_per_week": 0,
+                "assigned_instructor_id": None,
+                "assigned_lab_engineer_id": None,
+                "is_elective": False,
+                "is_compulsory": True,
+                "semester": 1,
+            },
+        ]
+        # Intentionally place lab row BEFORE lecture row for EE-215 Sec A to verify ordering invariance
+        client.tables["course_sessions"] = [
+            {
+                "id": "cs-ee215-a-lab",
+                "institution_id": "uni-1",
+                "course_id": "crs-ee215",
+                "batch_id": "b-ee-a",
+                "term_id": "term-f26",
+                "section_code": "A-LAB",
+                "session_type": "Lab",
+                "component_type": "lab",
+                "sessions_per_week": 1,
+                "duration_minutes": 180,
+                "expected_students": 40,
+                "instructor_id": None,
+                "lab_engineer_id": None,
+                "assignment_status": "unassigned",
+            },
+            {
+                "id": "cs-ee215-a-lec",
+                "institution_id": "uni-1",
+                "course_id": "crs-ee215",
+                "batch_id": "b-ee-a",
+                "term_id": "term-f26",
+                "section_code": "A",
+                "session_type": "Theory",
+                "component_type": "lecture",
+                "sessions_per_week": 3,
+                "duration_minutes": 50,
+                "expected_students": 40,
+                "instructor_id": None,
+                "lab_engineer_id": None,
+                "assignment_status": "unassigned",
+            },
+            {
+                "id": "cs-ee215-b-lec",
+                "institution_id": "uni-1",
+                "course_id": "crs-ee215",
+                "batch_id": "b-ee-b",
+                "term_id": "term-f26",
+                "section_code": "B",
+                "session_type": "Theory",
+                "component_type": "lecture",
+                "sessions_per_week": 3,
+                "duration_minutes": 50,
+                "expected_students": 40,
+                "instructor_id": None,
+                "lab_engineer_id": None,
+                "assignment_status": "unassigned",
+            },
+            {
+                "id": "cs-ee215-b-lab",
+                "institution_id": "uni-1",
+                "course_id": "crs-ee215",
+                "batch_id": "b-ee-b",
+                "term_id": "term-f26",
+                "section_code": "B-LAB",
+                "session_type": "Lab",
+                "component_type": "lab",
+                "sessions_per_week": 1,
+                "duration_minutes": 180,
+                "expected_students": 40,
+                "instructor_id": None,
+                "lab_engineer_id": None,
+                "assignment_status": "unassigned",
+            },
+            {
+                "id": "cs-math161-a-lec",
+                "institution_id": "uni-1",
+                "course_id": "crs-math161",
+                "batch_id": "b-ee-a",
+                "term_id": "term-f26",
+                "section_code": "A",
+                "session_type": "Theory",
+                "component_type": "lecture",
+                "sessions_per_week": 3,
+                "duration_minutes": 50,
+                "expected_students": 40,
+                "instructor_id": None,
+                "lab_engineer_id": None,
+                "assignment_status": "unassigned",
+            },
+            {
+                "id": "cs-ext-a",
+                "institution_id": "uni-1",
+                "course_id": "crs-ext",
+                "batch_id": "b-ee-a",
+                "term_id": "term-f26",
+                "section_code": "A",
+                "session_type": "Theory",  # intentional legacy session_type with component_type=extended_lecture
+                "component_type": "extended_lecture",
+                "sessions_per_week": 1,
+                "duration_minutes": 180,
+                "expected_students": 40,
+                "instructor_id": None,
+                "lab_engineer_id": None,
+                "assignment_status": "unassigned",
+            },
+        ]
+        admin_auth = {"userId": "u-admin", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+
+        with (
+            patch("app.routers.assignments.require_auth_user", return_value=admin_auth),
+            patch("app.routers.assignments.require_supabase_client", return_value=client),
+            patch("app.routers.optimization.require_auth_user", return_value=admin_auth),
+            patch("app.routers.optimization.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+            patch("app.optimization.preference_aggregator.require_supabase_client", return_value=client),
+        ):
+            # 1. Assign section-specific staff cleanly via Course Assignments APIs
+            run_async(
+                assign_sections_for_course(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "courseId": "crs-ee215",
+                            "batchIds": ["b-ee-a"],
+                            "instructorId": "inst-fac1",
+                            "labEngineerId": "inst-eng1",
+                        },
+                    )
+                )
+            )
+            run_async(
+                assign_sections_for_course(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "courseId": "crs-ee215",
+                            "batchIds": ["b-ee-b"],
+                            "instructorId": "inst-fac2",
+                            "labEngineerId": "inst-eng1",
+                        },
+                    )
+                )
+            )
+            run_async(
+                assign_sections_for_course(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "courseId": "crs-math161",
+                            "batchIds": ["b-ee-a"],
+                            "instructorId": "inst-fac2",
+                        },
+                    )
+                )
+            )
+            run_async(
+                assign_sections_for_course(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "courseId": "crs-ext",
+                            "batchIds": ["b-ee-a"],
+                            "instructorId": "inst-fac1",
+                        },
+                    )
+                )
+            )
+
+            # 2. Both /api/assignments/workspace AND /api/optimization/readiness report 100% ready (4/4, 0 blockers)
+            ws = get_assignment_workspace(make_req("GET", query={"universityId": "uni-1"}))
+            self.assertEqual(ws["summary"]["totalOfferings"], 4)
+            self.assertEqual(ws["summary"]["generationReadyCount"], 4)
+
+            rd = run_async(get_optimization_readiness(make_req("POST", body={"universityId": "uni-1", "scope": {"mode": "whole_university", "termIds": ["term-f26"]}})))
+            self.assertTrue(rd["ready"])
+            self.assertEqual(rd["totalOfferings"], 4)
+            self.assertEqual(rd["readyCount"], 4)
+            self.assertEqual(rd["notReadyCount"], 0)
+            self.assertEqual(rd["blockerCount"], 0)
+            self.assertEqual(rd["blockers"], [])
+
+            # 3. /api/optimization/run succeeds and respects independent section instructors
+            opt = run_async(
+                run_optimization(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "scope": {"mode": "whole_university", "termIds": ["term-f26"]},
+                            "algorithm": "dsatur_only",
+                        },
+                    )
+                )
+            )
+            self.assertIn("entries", opt)
+            ee_a_entries = [e for e in opt["entries"] if e["courseCode"] == "EE-215" and e["batchId"] == "b-ee-a" and not e["isLab"]]
+            ee_b_entries = [e for e in opt["entries"] if e["courseCode"] == "EE-215" and e["batchId"] == "b-ee-b" and not e["isLab"]]
+            self.assertTrue(all(e["instructorId"] == "inst-fac1" for e in ee_a_entries))
+            self.assertTrue(all(e["instructorId"] == "inst-fac2" for e in ee_b_entries))
+
+            # 4. Clearing ONLY EE-215 Sec A lecture instructor blocks ONLY that offering cleanly
+            run_async(
+                assign_sections_for_course(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "courseId": "crs-ee215",
+                            "batchIds": ["b-ee-a"],
+                            "instructorId": None,
+                        },
+                    )
+                )
+            )
+            rd_blocked = run_async(get_optimization_readiness(make_req("POST", body={"universityId": "uni-1", "scope": {"mode": "whole_university", "termIds": ["term-f26"]}})))
+            self.assertFalse(rd_blocked["ready"])
+            self.assertEqual(rd_blocked["totalOfferings"], 4)
+            self.assertEqual(rd_blocked["readyCount"], 3)
+            self.assertEqual(rd_blocked["notReadyCount"], 1)
+            self.assertEqual(rd_blocked["blockerCount"], 1)
+            self.assertEqual(rd_blocked["blockers"][0]["courseCode"], "EE-215")
+            self.assertEqual(rd_blocked["blockers"][0]["sectionCode"], "A")
+            self.assertEqual(rd_blocked["blockers"][0]["missingAssignment"], "Lecture Instructor")
+
+            with self.assertRaises(HTTPException) as ctx422:
+                run_async(
+                    run_optimization(
+                        make_req(
+                            "POST",
+                            body={
+                                "universityId": "uni-1",
+                                "scope": {"mode": "whole_university", "termIds": ["term-f26"]},
+                            },
+                        )
+                    )
+                )
+            self.assertEqual(ctx422.exception.status_code, 422)
+            self.assertEqual(ctx422.exception.detail["readiness"]["blockerCount"], 1)
+
+        # 5. Deduplication check: repeated split-meeting rows for same offering collapse into 1 distinct blocker
+        dup_rd = validate_sections_for_optimization(
+            uni_id="uni-1",
+            sections=[
+                {"id": "s1", "courseId": "crs-math161", "courseCode": "MATH-161", "studentGroupId": "b-ee-a", "sectionCode": "A-M1", "sessionType": "Theory", "instructorId": ""},
+                {"id": "s2", "courseId": "crs-math161", "courseCode": "MATH-161", "studentGroupId": "b-ee-a", "sectionCode": "A-M2", "sessionType": "Theory", "instructorId": ""},
+                {"id": "s3", "courseId": "crs-math161", "courseCode": "MATH-161", "studentGroupId": "b-ee-a", "sectionCode": "A-M3", "sessionType": "Theory", "instructorId": ""},
+            ],
+            courses=client.tables["courses"],
+            rooms_raw=[{"id": "r1", "code": "LH-1", "type": "lecture", "capacity": 100, "isAvailable": True}],
+            instructors=client.tables["instructors"],
+            student_groups=[{"id": "b-ee-a", "code": "2K24-EE-A", "section": "A"}],
+        )
+        self.assertFalse(dup_rd["ready"])
+        self.assertEqual(dup_rd["totalOfferings"], 1)
+        self.assertEqual(dup_rd["readyCount"], 0)
+        self.assertEqual(dup_rd["notReadyCount"], 1)
+        self.assertEqual(dup_rd["blockerCount"], 1)
+        self.assertEqual(dup_rd["blockers"][0]["sectionLabel"], "2K24-EE-A")
+
 
 if __name__ == "__main__":
     unittest.main()
