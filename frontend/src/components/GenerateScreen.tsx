@@ -361,16 +361,45 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     });
   }, [store.sections, scopedGroups, scopedElectiveGroups, selectedTermIds]);
 
+  const currentUserRef = useRef(currentUser);
+  currentUserRef.current = currentUser;
+
+  const scopedGroupsKey = useMemo(
+    () => (scopeMode === 'custom_cohorts' ? [...selectedGroupIds].sort().join(',') : ''),
+    [scopeMode, selectedGroupIds]
+  );
+
+  const selectedTermsKey = useMemo(
+    () => [...selectedTermIds].sort().join(','),
+    [selectedTermIds]
+  );
+
+  const scopedCohortIdsKey = useMemo(
+    () =>
+      scopeMode === 'whole_university'
+        ? ''
+        : scopedGroups
+            .map(g => g.id)
+            .filter(Boolean)
+            .sort()
+            .join(','),
+    [scopeMode, scopedGroups]
+  );
+
   useEffect(() => {
-    if (!currentUser?.token) return;
+    const activeUser = currentUserRef.current;
+    if (!activeUser?.token) return;
     let cancelled = false;
     const scopeBatchIds =
       scopeMode === 'whole_university'
         ? undefined
-        : scopedGroups.map(g => g.id).filter(Boolean);
+        : scopedCohortIdsKey
+        ? scopedCohortIdsKey.split(',').filter(Boolean)
+        : [];
+    const termIdsArg = selectedTermsKey ? selectedTermsKey.split(',').filter(Boolean) : [];
 
     setActiveVotingPreview(prev => ({ ...prev, loading: true, error: null }));
-    fetchActiveVotingPreferencesAdmin(currentUser, selectedTermIds, scopeBatchIds)
+    fetchActiveVotingPreferencesAdmin(activeUser, termIdsArg, scopeBatchIds)
       .then(res => {
         if (cancelled) return;
         const rows = Array.isArray(res.traceability) ? res.traceability : [];
@@ -408,7 +437,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [currentUser, selectedTermIds, scopeMode, scopedGroups]);
+  }, [currentUser?.token, currentUser?.id, selectedTermsKey, scopeMode, scopedCohortIdsKey]);
 
   useEffect(() => {
     return () => {
@@ -422,16 +451,6 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
       }
     };
   }, []);
-
-  const scopedGroupsKey = useMemo(
-    () => (scopeMode === 'custom_cohorts' ? [...selectedGroupIds].sort().join(',') : ''),
-    [scopeMode, selectedGroupIds]
-  );
-
-  const selectedTermsKey = useMemo(
-    () => [...selectedTermIds].sort().join(','),
-    [selectedTermIds]
-  );
 
   // Fetch authoritative server-side readiness stats + blockers for exact active scope
   useEffect(() => {
@@ -1740,7 +1759,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                   <Vote className="w-4 h-4 text-[#ff4a22] shrink-0" />
                   <span>Include Approved Student Voting Preferences</span>
                 </label>
-                <Badge tone={useVotingPreferences ? 'info' : 'neutral'} className="font-mono-tabular">
+                <Badge tone={useVotingPreferences ? 'cyan' : 'neutral'} className="font-mono-tabular">
                   {activeVotingPreview.loading
                     ? 'Loading polls...'
                     : useVotingPreferences

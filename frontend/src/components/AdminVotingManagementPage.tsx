@@ -56,6 +56,7 @@ import {
   fetchActiveVotingPreferencesAdmin,
   deletePollAdmin
 } from '../services/votingApi';
+import type { PollTraceabilityDTO } from '../types/institutional';
 import { showAppPopup } from './ToastPopupHost';
 import { DashboardSkeleton, TableSkeleton } from './loading';
 import {
@@ -168,7 +169,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
   });
   const [activePrefsReport, setActivePrefsReport] = useState<{
     batchPreferences: Record<string, Record<string, unknown>>;
-    traceability: Array<Record<string, unknown>>;
+    traceability: PollTraceabilityDTO[];
     excluded: Array<Record<string, unknown>>;
     conflicts: Array<Record<string, unknown>>;
     lowParticipationAlerts: Array<Record<string, unknown>>;
@@ -948,12 +949,12 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                                   {String(item.batchCode || '')} · {String(item.pollTitle || '')}
                                 </span>
                                 <Badge tone="success" className="font-mono-tabular">
-                                  {String(item.participationRate ?? 0)}% turnout
+                                  {String(item.participationPercentage ?? 0)}% turnout
                                 </Badge>
                               </div>
                               <div className="text-[#062b42]/72">
                                 Winner: <strong className="text-[#062b42]">{String(item.winningOption || '')}</strong> · Weight{' '}
-                                <span className="font-mono-tabular">{String(item.effectiveWeight ?? '')}</span>
+                                <span className="font-mono-tabular">{String(item.effectiveWeight ?? item.preferenceStrength ?? '')}</span>
                               </div>
                             </div>
                           ))}

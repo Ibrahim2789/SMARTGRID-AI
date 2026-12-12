@@ -4982,7 +4982,8 @@ export const institutionalStore = {
     const entriesBySectionId = new Map<string, BackendOptimizationEntry[]>();
     if (Array.isArray(params.entries)) {
       params.entries.forEach(entry => {
-        const sid = String(entry.sectionId || entry.sessionId || '');
+        const rawSid = String(entry.sectionId || entry.sessionId || '').trim();
+        const sid = entry.sectionId ? rawSid : rawSid.replace(/_m\d+$/, '');
         if (sid) {
           const list = entriesBySectionId.get(sid) || [];
           list.push(entry);
@@ -5159,12 +5160,59 @@ export const institutionalStore = {
       };
     };
 
+    const egHomeBatchesById = new Map(
+      (currentStore.electiveGroups || []).map(eg => [eg.id, eg.enrolledHomeBatchIds || []])
+    );
+    const isSyntheticSplitRow = (s: Section): boolean =>
+      s.id.includes('__m') ||
+      s.id.includes('__syn_') ||
+      s.id.startsWith('sec-syn-') ||
+      Boolean(s.parentSectionId && s.parentSectionId !== s.id);
+    const getCanonicalParentId = (s: Section): string =>
+      s.parentSectionId || s.id.replace(/(?:__(?:m\d+|syn_\d+)|_m\d+)$/, '');
+
+    const baseSectionIdsInStore = new Set(
+      currentStore.sections.filter(s => !isSyntheticSplitRow(s)).map(s => s.id)
+    );
+
+    const isSectionInTargetScope = (s: Section): boolean => {
+      if (!targetGroupSet) return true;
+      const egId =
+        s.electiveGroupId || (s.studentGroupId?.startsWith('eg::') ? s.studentGroupId.slice(4) : '');
+      if (egId) {
+        const homeBatches =
+          (s.enrolledHomeBatchIds && s.enrolledHomeBatchIds.length > 0
+            ? s.enrolledHomeBatchIds
+            : egHomeBatchesById.get(egId)) || [];
+        return homeBatches.some(bid => targetGroupSet.has(bid));
+      }
+      return (
+        targetGroupSet.has(s.studentGroupId) ||
+        (s.sharedGroupIds || []).some(gid => targetGroupSet.has(gid))
+      );
+    };
+
     const newSections: Section[] = [];
     currentStore.sections.forEach(sec => {
+      const canonicalParentId = getCanonicalParentId(sec);
+      if (isSyntheticSplitRow(sec)) {
+        // Drop previously split meetings / synthetic rows if their parent section exists,
+        // if backend returned new entries for the parent, or if this row falls in scope.
+        if (
+          baseSectionIdsInStore.has(canonicalParentId) ||
+          entriesBySectionId.has(canonicalParentId) ||
+          Boolean(params.assignments?.[canonicalParentId]) ||
+          isSectionInTargetScope(sec)
+        ) {
+          return;
+        }
+      }
+
       const matchedEntries = entriesBySectionId.get(sec.id);
       const assign = params.assignments?.[sec.id];
       const hasBackendPlacement = Boolean((matchedEntries && matchedEntries.length > 0) || assign);
-      if (targetGroupSet && !hasBackendPlacement && !targetGroupSet.has(sec.studentGroupId)) {
+      const inTargetScope = isSectionInTargetScope(sec);
+      if (targetGroupSet && !hasBackendPlacement && !inTargetScope) {
         newSections.push(sec);
         return;
       }
@@ -5210,6 +5258,16 @@ export const institutionalStore = {
           assignedSlot: singleMapped.assignedSlot
         });
         return;
+      }
+
+      // If this section was explicitly inside the optimization scope and wasn't locked or returned,
+      // clear any stale assignedSlot from a prior run instead of keeping phantom collisions.
+      if (targetGroupSet && inTargetScope && !sec.isLocked && sec.assignedSlot) {
+        if (!params.termId || !sec.termId || sec.termId === params.termId) {
+          unplacedCount++;
+          newSections.push({ ...sec, assignedSlot: undefined });
+          return;
+        }
       }
 
       if (sec.assignedSlot) {

@@ -10,7 +10,12 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .chromosome import SessionGene, TimetableChromosome
 from .constraints import ScheduleSession, TimeSlotConfig
-from .fitness import evaluate_timetable_fitness, is_slot_blocked, normalize_unavailable_slots_map
+from .fitness import (
+    _coerce_slot_dict,
+    evaluate_timetable_fitness,
+    is_slot_blocked,
+    normalize_unavailable_slots_map,
+)
 from .genetic_algorithm import (
     _build_compatible_rooms_map,
     _slot_pref_penalty,
@@ -42,6 +47,7 @@ def _generate_gap_aware_neighbor(
     enforce_friday_policy = bool(c_cfg.get("enforce_friday_policy", True))
     u_inst = (unavail_inst or {}) if enforce_unavail else {}
     u_room = unavail_room or {}
+    u_cohort = _coerce_slot_dict(c_cfg.get("unavailable_cohort_slots"))
     room_map = comp_map or _build_compatible_rooms_map(sessions, rooms)
 
     w = weights or {}
@@ -147,6 +153,8 @@ def _generate_gap_aware_neighbor(
             for gk in sess.student_group_keys
             for sid, ex_s, ex_e in group_day_windows[(gk, target_day)]
         ):
+            continue
+        if u_cohort and any(is_slot_blocked(u_cohort.get(gk, []), target_day, st_m, en_m, cov) for gk in sess.student_group_keys):
             continue
 
         for room in comp_rooms[:6]:

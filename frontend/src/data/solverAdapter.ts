@@ -80,6 +80,7 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
   const instIntervals = new Map<string, IntervalRecord[]>();
   const engIntervals = new Map<string, IntervalRecord[]>();
   const groupIntervals = new Map<string, IntervalRecord[]>();
+  const rawGroupIntervals = new Map<string, IntervalRecord[]>();
   const studentIntervals = new Map<string, IntervalRecord[]>();
   const electiveBatchIntervals = new Map<string, IntervalRecord[]>();
   const electiveGroupsById = new Map((store.electiveGroups || []).map(g => [g.id, g]));
@@ -113,6 +114,38 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
 
   const normalizeBaseSection = (raw?: string): string =>
     String(raw || 'A').replace(/-lab$/i, '').replace(/-m\d+$/i, '').trim().toUpperCase() || 'A';
+
+  const distinctSectionsByGroup = new Map<string, Set<string>>();
+  store.sections.forEach(s => {
+    const egId = s.electiveGroupId || (s.studentGroupId?.startsWith('eg::') ? s.studentGroupId.slice(4) : '');
+    if (egId || !s.studentGroupId) return;
+    const upperSec = String(s.sectionNumber || 'A').trim().toUpperCase();
+    if (upperSec === 'ALL' || upperSec.includes('+') || upperSec.includes('/')) return;
+    const baseSec = normalizeBaseSection(upperSec);
+    const set = distinctSectionsByGroup.get(s.studentGroupId) || new Set<string>();
+    set.add(baseSec);
+    distinctSectionsByGroup.set(s.studentGroupId, set);
+  });
+
+  const getSectionCohortKeys = (gid: string, rawSec?: string): string[] => {
+    const distinct = distinctSectionsByGroup.get(gid);
+    if (!distinct || distinct.size <= 1) return [gid];
+    const upperSec = String(rawSec || 'A').trim().toUpperCase();
+    if (upperSec === 'ALL') {
+      return Array.from(distinct)
+        .sort()
+        .map(tok => `${gid}::sec::${tok}`);
+    }
+    if (upperSec.includes('+') || upperSec.includes('/')) {
+      const parts = upperSec
+        .replace(/\//g, '+')
+        .split('+')
+        .map(p => normalizeBaseSection(p))
+        .filter(Boolean);
+      return parts.length > 0 ? parts.map(p => `${gid}::sec::${p}`) : [gid];
+    }
+    return [`${gid}::sec::${normalizeBaseSection(upperSec)}`];
+  };
 
   const siblingLecExact = new Map<string, string>();
   const siblingLecUntyped = new Map<string, string>();
@@ -430,7 +463,7 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
           : electiveGroup?.enrolledHomeBatchIds) || [];
       hbIds.forEach(hbId => {
         const hbGrp = store.studentGroups.find(g => g.id === hbId);
-        const regularAtTime = (groupIntervals.get(`${day}__${hbId}`) || []).find(
+        const regularAtTime = (rawGroupIntervals.get(`${day}__${hbId}`) || []).find(
           other => other.secId !== sec.id && intervalsOverlap(startMinutes, endMinutes, other.startMinutes, other.endMinutes)
         );
         if (regularAtTime) {
@@ -450,19 +483,30 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
       const allGroupIds = Array.from(new Set([sec.studentGroupId, ...(sec.sharedGroupIds || [])].filter(Boolean)));
       allGroupIds.forEach(gid => {
         const grp = store.studentGroups.find(g => g.id === gid);
-        if (
-          checkAndRecord(
-            groupIntervals,
-            `${day}__${gid}`,
-            { secId: sec.id, code, startMinutes, endMinutes, label: grp?.code || gid },
-            other => `Cohort ${grp?.code || gid} has overlapping classes on ${day} (${startTime24}–${endTime24}): ${code} and ${other.code}`,
-            'cohort',
-            day,
-            effectiveDisplayTime
-          )
-        ) {
-          hasConflict = true;
-        }
+        const cohortKeys = getSectionCohortKeys(gid, sec.sectionNumber);
+        const secLabelSuffix =
+          cohortKeys.length === 1 && cohortKeys[0].includes('::sec::')
+            ? ` (${cohortKeys[0].split('::sec::')[1]})`
+            : '';
+        cohortKeys.forEach(ck => {
+          if (
+            checkAndRecord(
+              groupIntervals,
+              `${day}__${ck}`,
+              { secId: sec.id, code, startMinutes, endMinutes, label: `${grp?.code || gid}${secLabelSuffix}` },
+              other => `Cohort ${grp?.code || gid}${secLabelSuffix} has overlapping classes on ${day} (${startTime24}–${endTime24}): ${code} and ${other.code}`,
+              'cohort',
+              day,
+              effectiveDisplayTime
+            )
+          ) {
+            hasConflict = true;
+          }
+        });
+        const rawList = rawGroupIntervals.get(`${day}__${gid}`) || [];
+        rawList.push({ secId: sec.id, code, startMinutes, endMinutes, label: grp?.code || gid });
+        rawGroupIntervals.set(`${day}__${gid}`, rawList);
+
         const elecOverlap = (electiveBatchIntervals.get(`${day}__${gid}`) || []).find(
           other => other.secId !== sec.id && intervalsOverlap(startMinutes, endMinutes, other.startMinutes, other.endMinutes)
         );

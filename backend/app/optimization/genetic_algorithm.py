@@ -52,7 +52,7 @@ def _repair_conflicts(
     enforce_friday_policy = bool(c_cfg.get("enforce_friday_policy", True))
     u_inst = (unavail_inst or {}) if enforce_unavail else {}
     u_room = unavail_room or {}
-    u_cohort = c_cfg.get("unavailable_cohort_slots") or {}
+    u_cohort = _coerce_slot_dict(c_cfg.get("unavailable_cohort_slots"))
     comp_map = compatible_rooms_by_session or _build_compatible_rooms_map(sessions, rooms)
     room_by_id = {r["id"]: r for r in rooms if r.get("id")}
 
@@ -72,10 +72,12 @@ def _repair_conflicts(
             continue
         if gene.day not in time_config.working_days or (enforce_friday_policy and gene.day == "Fri" and not sess.friday_eligible):
             if not sess.is_locked:
+                repaired.genes.pop(sess.session_id, None)
                 needs_relocation.append(sess)
                 continue
         win = time_config.compute_session_window(gene.day, gene.slot_index, sess.duration_minutes, sess.is_lab)
         if win is None and not sess.is_locked:
+            repaired.genes.pop(sess.session_id, None)
             needs_relocation.append(sess)
             continue
         gene.sync_timing(sess, time_config)
@@ -108,6 +110,7 @@ def _repair_conflicts(
             or any(st_m < e and s < en_m for gk in sess.student_group_keys for s, e in group_busy[(gk, gene.day)])
         )
         if has_conflict and not sess.is_locked:
+            repaired.genes.pop(sess.session_id, None)
             needs_relocation.append(sess)
             continue
 
@@ -415,7 +418,7 @@ def propose_fairness_swap_or_relocation(
             return None
         st_m, en_m, cov = win
 
-        eligible_days = [d for d in time_config.working_days if not (d == "Fri" and not sess_obj.friday_eligible)]
+        eligible_days = [d for d in time_config.working_days if not (enforce_friday_policy and d == "Fri" and not sess_obj.friday_eligible)]
         if enforce_same_day_dup and not sess_obj.is_lab and (sess_obj.duration_minutes < 95 or getattr(sess_obj, "is_extended_lecture", False)) and sess_obj.meetings_total <= max(1, len(eligible_days)):
             sec_key = f"{sess_obj.batch_id}::{sess_obj.course_id}::{sess_obj.base_section_code}"
             if lecture_days[(sec_key, day)] - exclude_ids:
@@ -544,7 +547,16 @@ def propose_fairness_swap_or_relocation(
                 )
                 if res_good is None:
                     continue
-                if g_good.day == g_bad.day and res_bad[0] == res_good[0] and res_bad[1] < res_good[2] and res_good[1] < res_bad[2]:
+                if (
+                    g_good.day == g_bad.day
+                    and res_bad[1] < res_good[2]
+                    and res_good[1] < res_bad[2]
+                    and (
+                        res_bad[0] == res_good[0]
+                        or bool(set(s_bad.staff_ids) & set(s_good.staff_ids))
+                        or bool(set(s_bad.student_group_keys) & set(s_good.student_group_keys))
+                    )
+                ):
                     continue
 
                 new_bad_p = _slot_pref_penalty(s_bad, g_good.day, res_bad[1], res_bad[2], prefs_by_batch)
@@ -689,13 +701,19 @@ def mutate_chromosome(
     if not unlocked:
         return mutated
 
+    u_cohort = _coerce_slot_dict(c_cfg.get("unavailable_cohort_slots"))
     group_day_genes: Dict[tuple, List[SessionGene]] = defaultdict(list)
+    staff_day_genes: Dict[tuple, List[SessionGene]] = defaultdict(list)
+    room_day_genes: Dict[tuple, List[SessionGene]] = defaultdict(list)
     lecture_section_days: Dict[Tuple[str, str], Set[str]] = defaultdict(set)
     for s in sessions:
         g = mutated.genes.get(s.session_id)
         if g:
             for gk in s.student_group_keys:
                 group_day_genes[(gk, g.day)].append(g)
+            for st_id in s.staff_ids:
+                staff_day_genes[(st_id, g.day)].append(g)
+            room_day_genes[(g.room_id, g.day)].append(g)
             if not s.is_lab and (s.duration_minutes < 95 or getattr(s, "is_extended_lecture", False)):
                 sec_key = f"{s.batch_id}::{s.course_id}::{s.base_section_code}"
                 lecture_section_days[(sec_key, g.day)].add(s.session_id)
@@ -731,13 +749,31 @@ def mutate_chromosome(
         if not valid_slots:
             continue
 
-        # Filter out slots blocked by staff unavailability
-        unblocked_slots: List[int] = []
+        # Filter to slots free of instructor/cohort unavailability and live staff/group collisions
+        candidate_windows: List[Tuple[int, int, int, List[int]]] = []
         for sl_idx in valid_slots:
             win = time_config.compute_session_window(target_day, sl_idx, sess.duration_minutes, sess.is_lab)
-            if win and not any(is_slot_blocked(u_inst.get(st_id, []), target_day, win[0], win[1], win[2]) for st_id in sess.staff_ids):
-                unblocked_slots.append(sl_idx)
-        if not unblocked_slots:
+            if not win:
+                continue
+            w_st, w_en, w_cov = win
+            if any(is_slot_blocked(u_inst.get(st_id, []), target_day, w_st, w_en, w_cov) for st_id in sess.staff_ids):
+                continue
+            if u_cohort and any(is_slot_blocked(u_cohort.get(gk, []), target_day, w_st, w_en, w_cov) for gk in sess.student_group_keys):
+                continue
+            if any(
+                g.session_id != sess.session_id and w_st < g.end_min and g.start_min < w_en
+                for st_id in sess.staff_ids
+                for g in staff_day_genes.get((st_id, target_day), [])
+            ):
+                continue
+            if any(
+                g.session_id != sess.session_id and w_st < g.end_min and g.start_min < w_en
+                for gk in sess.student_group_keys
+                for g in group_day_genes.get((gk, target_day), [])
+            ):
+                continue
+            candidate_windows.append((sl_idx, w_st, w_en, w_cov))
+        if not candidate_windows:
             continue
 
         existing_on_day = [
@@ -746,41 +782,46 @@ def mutate_chromosome(
             for g in group_day_genes.get((gk, target_day), [])
             if g.session_id != sess.session_id
         ]
-        best_slot = None
+        # Order windows by gap compactness when existing classes exist, else shuffle
         if existing_on_day and rng.random() < 0.75:
-            best_dist = 10**9
-            for sl_idx in unblocked_slots:
-                win = time_config.compute_session_window(target_day, sl_idx, sess.duration_minutes, sess.is_lab)
-                if not win:
-                    continue
-                st_m, en_m, _ = win
-                if any(st_m < g.end_min and g.start_min < en_m for g in existing_on_day):
-                    continue
-                dist = min(min(abs(st_m - g.end_min), abs(g.start_min - en_m)) for g in existing_on_day)
-                if dist < best_dist:
-                    best_dist = dist
-                    best_slot = sl_idx
-        if best_slot is None:
-            best_slot = rng.choice(unblocked_slots)
+            candidate_windows.sort(
+                key=lambda item: min(min(abs(item[1] - g.end_min), abs(g.start_min - item[2])) for g in existing_on_day)
+            )
+        else:
+            rng.shuffle(candidate_windows)
 
-        win = time_config.compute_session_window(target_day, best_slot, sess.duration_minutes, sess.is_lab)
-        if not win:
+        chosen_move: Optional[Tuple[int, int, int, List[int], str]] = None
+        for cand_slot, st_m, en_m, cov in candidate_windows:
+            free_rooms = [
+                r
+                for r in comp_rooms
+                if not is_slot_blocked(u_room.get(r["id"], []), target_day, st_m, en_m, cov)
+                and not any(
+                    g.session_id != sess.session_id and st_m < g.end_min and g.start_min < en_m
+                    for g in room_day_genes.get((r["id"], target_day), [])
+                )
+            ]
+            if free_rooms:
+                chosen_room = rng.choice(free_rooms[: max(1, min(3, len(free_rooms)))])["id"]
+                chosen_move = (cand_slot, st_m, en_m, cov, chosen_room)
+                break
+        if chosen_move is None:
             continue
-        st_m, en_m, cov = win
 
-        unblocked_rooms = [
-            r for r in comp_rooms if not is_slot_blocked(u_room.get(r["id"], []), target_day, st_m, en_m, cov)
-        ]
-        if not unblocked_rooms:
-            continue
-        chosen_room = rng.choice(unblocked_rooms[: max(1, min(3, len(unblocked_rooms)))])["id"]
-
+        best_slot, st_m, en_m, cov, chosen_room = chosen_move
         old_day = cur_gene.day
+        old_room = cur_gene.room_id
+        for gk in sess.student_group_keys:
+            group_day_genes[(gk, old_day)] = [g for g in group_day_genes[(gk, old_day)] if g.session_id != sess.session_id]
+        for st_id in sess.staff_ids:
+            staff_day_genes[(st_id, old_day)] = [g for g in staff_day_genes[(st_id, old_day)] if g.session_id != sess.session_id]
+        room_day_genes[(old_room, old_day)] = [g for g in room_day_genes[(old_room, old_day)] if g.session_id != sess.session_id]
+
         if not sess.is_lab and (sess.duration_minutes < 95 or getattr(sess, "is_extended_lecture", False)):
             lecture_section_days[(sec_key, old_day)].discard(sess.session_id)
             lecture_section_days[(sec_key, target_day)].add(sess.session_id)
 
-        mutated.genes[sess.session_id] = SessionGene(
+        new_gene = SessionGene(
             session_id=sess.session_id,
             day=target_day,
             slot_index=best_slot,
@@ -792,6 +833,12 @@ def mutate_chromosome(
             end_min=en_m,
             covered_slots=cov,
         )
+        mutated.genes[sess.session_id] = new_gene
+        for gk in sess.student_group_keys:
+            group_day_genes[(gk, target_day)].append(new_gene)
+        for st_id in sess.staff_ids:
+            staff_day_genes[(st_id, target_day)].append(new_gene)
+        room_day_genes[(chosen_room, target_day)].append(new_gene)
 
     return _repair_conflicts(
         mutated,
