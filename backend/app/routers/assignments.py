@@ -180,20 +180,27 @@ def _persist_offering_change(
 
         write_tasks.append(_do_insert_lec)
 
-    # Lab rows update or materialize if course requires lab (never copy lecture instructor onto lab rows)
-    if lab_rows and (set_lab_engineer or set_assigned_lab or set_instructor):
+    # Lab rows update or materialize if course requires lab
+    # Sync instructor_id onto lab rows when no separate lab-specific instructor is assigned
+    # (never overwrite an explicit separate lab instructor, and never conflate with lab_engineer_id).
+    cur_lec_inst = (lec_rows[0].get("instructor_id") if lec_rows else None) or None
+    cur_lab_inst = (lab_rows[0].get("instructor_id") if lab_rows else None) or None
+    should_sync_lab_inst = set_instructor and (not cur_lab_inst or cur_lab_inst == cur_lec_inst)
+    if lab_rows and (set_lab_engineer or set_assigned_lab or should_sync_lab_inst):
         lab_patch: Dict[str, Any] = {
             "assignment_status": validation["status"],
             "validation_errors": validation["errors"],
             "assigned_by": user_ref,
             "assigned_at": now,
         }
+        if should_sync_lab_inst:
+            lab_patch["instructor_id"] = next_inst_id or None
         if set_lab_engineer:
             lab_patch["lab_engineer_id"] = next_eng_id or None
         if set_assigned_lab:
             lab_patch["assigned_lab_id"] = next_lab_id or None
         _queue_patch(lab_rows, lab_patch)
-    elif not lab_rows and offering["labCredits"] > 0 and offering["courseType"] != "extended_lecture" and (set_lab_engineer or set_assigned_lab):
+    elif not lab_rows and offering["labCredits"] > 0 and offering["courseType"] != "extended_lecture" and (set_lab_engineer or set_assigned_lab or (set_instructor and offering["lectureCredits"] > 0)):
         new_lab_id = f"sec-{uuid.uuid4().hex[:8]}"
         new_lab_row = {
             "id": new_lab_id,
@@ -201,7 +208,7 @@ def _persist_offering_change(
             "term_id": sanitize_term_id(offering.get("termId")),
             "program_id": hier["programId"] or None,
             "course_id": crs["id"],
-            "instructor_id": None,
+            "instructor_id": (next_inst_id or None) if set_instructor else (cur_lec_inst or None),
             "lab_engineer_id": next_eng_id or None,
             "assigned_lab_id": next_lab_id or None,
             "batch_id": None if hier.get("isElectiveGroup") else batch["id"],

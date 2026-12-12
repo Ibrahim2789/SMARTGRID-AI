@@ -972,7 +972,7 @@ export const TimetableMatrix: React.FC<TimetableMatrixProps> = ({
       escapeCsv(e.courseTitle),
       e.credits,
       escapeCsv(e.instructorName),
-      escapeCsv(e.sessionType === 'Lab' ? e.labEngineerName || e.instructorName : '—'),
+      escapeCsv(e.sessionType === 'Lab' ? e.labEngineerName || '—' : '—'),
       escapeCsv(e.roomCode),
       escapeCsv(e.cohortCode),
       escapeCsv(e.hasConflict ? 'Conflict' : 'Valid')

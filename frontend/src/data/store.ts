@@ -4306,8 +4306,17 @@ export const institutionalStore = {
       if (eg?.id) egMap.set(eg.id, eg);
     });
 
+    const courseByIdMap = new Map<string, Course>();
+    wsCourses.forEach(c => {
+      if (c?.id) courseByIdMap.set(c.id, c);
+    });
+
     const rawSections = Array.isArray(workspace.sections) ? (workspace.sections as Section[]) : [];
-    const baseSections: Section[] = rawSections.map(sec => {
+    const rawExplicitInstBySecId = new Map<string, string>();
+    const preBaseSections: Section[] = rawSections.map(sec => {
+      if (sec.id && sec.instructorId) {
+        rawExplicitInstBySecId.set(sec.id, String(sec.instructorId));
+      }
       const egId =
         sec.electiveGroupId ||
         (sec.studentGroupId?.startsWith('eg::') ? sec.studentGroupId.slice(4) : undefined);
@@ -4341,6 +4350,102 @@ export const institutionalStore = {
           timeSlot: normalizedPeriod
         }
       };
+    });
+
+    const normalizeBaseSecCode = (raw?: string): string =>
+      String(raw || 'A').replace(/-lab$/i, '').replace(/-m\d+$/i, '').trim().toUpperCase() || 'A';
+
+    const isNonLabComponent = (
+      s: Pick<Section, 'sessionType' | 'componentType' | 'spanSlots' | 'sectionNumber'>
+    ): boolean => {
+      if (isExtendedLectureSession({ sessionType: s.sessionType, componentType: s.componentType })) {
+        return true;
+      }
+      return !isLabSession({
+        sessionType: s.sessionType,
+        componentType: s.componentType,
+        spanSlots: s.spanSlots,
+        sectionNumber: s.sectionNumber
+      });
+    };
+
+    const siblingLecByExact = new Map<string, string>();
+    const siblingLecByUntyped = new Map<string, string>();
+    const siblingLecByGroupTermCandidates = new Map<string, Set<string>>();
+    const siblingLecByGroupCandidates = new Map<string, Set<string>>();
+
+    preBaseSections.forEach(s => {
+      if (!s.instructorId || !isNonLabComponent(s)) return;
+      const egId = s.electiveGroupId || (s.studentGroupId?.startsWith('eg::') ? s.studentGroupId.slice(4) : '');
+      const tId = String(s.termId || '').trim();
+      const baseSec = normalizeBaseSecCode(s.sectionNumber);
+      if (egId) {
+        if (tId) siblingLecByExact.set(`${s.courseId}::eg::${egId}::${tId}`, s.instructorId);
+        if (!siblingLecByUntyped.has(`${s.courseId}::eg::${egId}`)) {
+          siblingLecByUntyped.set(`${s.courseId}::eg::${egId}`, s.instructorId);
+        }
+      } else {
+        if (tId) {
+          siblingLecByExact.set(`${s.courseId}::${s.studentGroupId}::${baseSec}::${tId}`, s.instructorId);
+          const gtKey = `${s.courseId}::${s.studentGroupId}::${tId}`;
+          const gtSet = siblingLecByGroupTermCandidates.get(gtKey) || new Set<string>();
+          gtSet.add(s.instructorId);
+          siblingLecByGroupTermCandidates.set(gtKey, gtSet);
+        }
+        if (!siblingLecByUntyped.has(`${s.courseId}::${s.studentGroupId}::${baseSec}`)) {
+          siblingLecByUntyped.set(`${s.courseId}::${s.studentGroupId}::${baseSec}`, s.instructorId);
+        }
+        const gKey = `${s.courseId}::${s.studentGroupId}`;
+        const gSet = siblingLecByGroupCandidates.get(gKey) || new Set<string>();
+        gSet.add(s.instructorId);
+        siblingLecByGroupCandidates.set(gKey, gSet);
+      }
+    });
+
+    const resolveSiblingLecInstructor = (
+      courseId: string,
+      termId: string,
+      egId: string | undefined,
+      studentGroupId: string,
+      rawSectionNumber?: string
+    ): string => {
+      const tId = String(termId || '').trim();
+      const baseSec = normalizeBaseSecCode(rawSectionNumber);
+      if (egId) {
+        if (tId && siblingLecByExact.has(`${courseId}::eg::${egId}::${tId}`)) {
+          return siblingLecByExact.get(`${courseId}::eg::${egId}::${tId}`) || '';
+        }
+        return siblingLecByUntyped.get(`${courseId}::eg::${egId}`) || '';
+      }
+      if (tId && siblingLecByExact.has(`${courseId}::${studentGroupId}::${baseSec}::${tId}`)) {
+        return siblingLecByExact.get(`${courseId}::${studentGroupId}::${baseSec}::${tId}`) || '';
+      }
+      if (siblingLecByUntyped.has(`${courseId}::${studentGroupId}::${baseSec}`)) {
+        return siblingLecByUntyped.get(`${courseId}::${studentGroupId}::${baseSec}`) || '';
+      }
+      if (tId) {
+        const gtSet = siblingLecByGroupTermCandidates.get(`${courseId}::${studentGroupId}::${tId}`);
+        if (gtSet && gtSet.size === 1) return Array.from(gtSet)[0] || '';
+      }
+      const gSet = siblingLecByGroupCandidates.get(`${courseId}::${studentGroupId}`);
+      if (gSet && gSet.size === 1) return Array.from(gSet)[0] || '';
+      return '';
+    };
+
+    const baseSections: Section[] = preBaseSections.map(sec => {
+      if (sec.instructorId) return sec;
+      const egId = sec.electiveGroupId || (sec.studentGroupId?.startsWith('eg::') ? sec.studentGroupId.slice(4) : undefined);
+      const egMeta = egId ? egMap.get(egId) : undefined;
+      const courseMeta = courseByIdMap.get(sec.courseId);
+      const isLabSec = !isNonLabComponent(sec);
+      const resolvedInst =
+        (isLabSec
+          ? resolveSiblingLecInstructor(sec.courseId, sec.termId, egId, sec.studentGroupId, sec.sectionNumber)
+          : '') ||
+        egMeta?.instructorId ||
+        courseMeta?.assignedInstructorId ||
+        '';
+      return resolvedInst ? { ...sec, instructorId: resolvedInst } : sec;
     });
 
     const rawScenarios = rawScenariosPre;
@@ -4533,6 +4638,19 @@ export const institutionalStore = {
           const isLab = !isExt && slot.sessionType === 'Lab';
           const resolvedRoomId = String(entry.laboratory_id || entry.classroom_id || entry.room_id || '');
           const meetingIdx = Number(entry.meeting_index ?? entry.meetingIndex ?? mIdx);
+          const explicitSecInst = rawExplicitInstBySecId.get(sec.id) || '';
+          const secEgId = sec.electiveGroupId || (sec.studentGroupId?.startsWith('eg::') ? sec.studentGroupId.slice(4) : undefined);
+          const resolvedEntryInst = String(
+            explicitSecInst ||
+              entry.instructor_id ||
+              sec.instructorId ||
+              (isLab
+                ? resolveSiblingLecInstructor(sec.courseId, sec.termId, secEgId, sec.studentGroupId, sec.sectionNumber)
+                : '') ||
+              (secEgId ? egMap.get(secEgId)?.instructorId : '') ||
+              courseByIdMap.get(sec.courseId)?.assignedInstructorId ||
+              ''
+          );
           reconciled.push({
             ...sec,
             id: mIdx === 0 ? sec.id : `${sec.id}__m${meetingIdx}`,
@@ -4540,7 +4658,7 @@ export const institutionalStore = {
             timetableEntryId: String(entry.id || '') || undefined,
             meetingIndex: meetingIdx,
             sectionNumber: matched.length > 1 ? `${sec.sectionNumber}-M${meetingIdx + 1}` : sec.sectionNumber,
-            instructorId: String(sec.instructorId || entry.instructor_id || ''),
+            instructorId: resolvedEntryInst,
             labEngineerId: isLab ? (String(sec.labEngineerId || entry.lab_engineer_id || '') || undefined) : undefined,
             assignedLabId: isLab ? (sec.assignedLabId || (resolvedRoomId ? resolvedRoomId : undefined)) : undefined,
             sessionType: isExt ? 'Extended Lecture' : isLab ? 'Lab' : 'Lecture',
@@ -4595,9 +4713,19 @@ export const institutionalStore = {
             ? Math.max(Number(entry.enrolledCount ?? egMeta?.enrolledCount ?? 1), 1)
             : Math.min(matchedGroup?.size || 45, 60),
           instructorId: String(
-            matchedBaseSec?.instructorId ||
-              egMeta?.instructorId ||
+            (matchedBaseSec?.id ? rawExplicitInstBySecId.get(matchedBaseSec.id) : '') ||
               entry.instructor_id ||
+              matchedBaseSec?.instructorId ||
+              (isLab
+                ? resolveSiblingLecInstructor(
+                    matchedCourse.id,
+                    matchedBaseSec?.termId || defaultTermId,
+                    entryEgId || undefined,
+                    matchedGroup?.id || '',
+                    rawEntrySec
+                  )
+                : '') ||
+              egMeta?.instructorId ||
               matchedCourse.assignedInstructorId ||
               ''
           ),
@@ -4920,7 +5048,32 @@ export const institutionalStore = {
       const startTime24 = String(entry?.startTime || assign?.startTime || minutesToTime24(startMins));
       const endTime24 = String(entry?.endTime || assign?.endTime || minutesToTime24(endMins));
       const slotSource = (entry?.slotSource as SectionSlotAssignment['slotSource']) || (day === 'Fri' ? 'friday_compressed' : 'regular');
-      const instructorId = entry?.instructorId || assign?.instructorId || sec.instructorId;
+      let resolvedSiblingLecId = '';
+      if (isLab && !entry?.instructorId && !assign?.instructorId && !sec.instructorId) {
+        const cleanSec = String(sec.sectionNumber || 'A').replace(/-lab$/i, '').replace(/-m\d+$/i, '').trim().toUpperCase() || 'A';
+        const secEg = sec.electiveGroupId || (sec.studentGroupId?.startsWith('eg::') ? sec.studentGroupId.slice(4) : '');
+        const sibling = currentStore.sections.find(other => {
+          if (other.id === sec.id || other.courseId !== sec.courseId || !other.instructorId) return false;
+          const otherIsLab =
+            !isExtendedLectureSession({ sessionType: other.sessionType, componentType: other.componentType }) &&
+            isLabSession({
+              sessionType: other.sessionType,
+              componentType: other.componentType,
+              spanSlots: other.spanSlots,
+              sectionNumber: other.sectionNumber
+            });
+          if (otherIsLab) return false;
+          if (sec.termId && other.termId && sec.termId !== other.termId) return false;
+          const otherEg = other.electiveGroupId || (other.studentGroupId?.startsWith('eg::') ? other.studentGroupId.slice(4) : '');
+          if (secEg) return otherEg === secEg;
+          if (other.studentGroupId !== sec.studentGroupId) return false;
+          const otherClean = String(other.sectionNumber || 'A').replace(/-lab$/i, '').replace(/-m\d+$/i, '').trim().toUpperCase() || 'A';
+          return otherClean === cleanSec;
+        });
+        const egFallback = secEg ? (currentStore.electiveGroups || []).find(g => g.id === secEg)?.instructorId : undefined;
+        resolvedSiblingLecId = sibling?.instructorId || egFallback || secCourse?.assignedInstructorId || '';
+      }
+      const instructorId = entry?.instructorId || assign?.instructorId || sec.instructorId || resolvedSiblingLecId || '';
       const labEngineerId = isLab ? (entry?.labEngineerId || assign?.labEngineerId || sec.labEngineerId) : undefined;
 
       if (isExt) {

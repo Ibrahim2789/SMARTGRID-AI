@@ -647,6 +647,15 @@ def sync_elective_group_course_sessions(
                 )
             )
         if requires_lab and lab_cr > 0:
+            existing_lab_row = existing_by_comp.get("lab") or {}
+            existing_lec_row = existing_by_comp.get("lecture") or {}
+            existing_lab_inst = str(existing_lab_row.get("instructor_id") or "").strip() or None
+            existing_lec_inst = str(existing_lec_row.get("instructor_id") or "").strip() or None
+            eff_lab_inst = (
+                existing_lab_inst
+                if (existing_lab_inst and existing_lec_inst and existing_lab_inst != existing_lec_inst)
+                else inst_id
+            )
             desired_specs.append(
                 (
                     "lab",
@@ -658,7 +667,7 @@ def sync_elective_group_course_sessions(
                         "required_room_type": "lab",
                         "is_atomic_session": True,
                         "span_slots": 3,
-                        "instructor_id": None,
+                        "instructor_id": eff_lab_inst,
                         "lab_engineer_id": eng_id,
                         "assigned_lab_id": lab_id,
                         "assignment_status": "assigned" if (eng_id and lab_id) else ("partial" if (eng_id or lab_id) else "unassigned"),

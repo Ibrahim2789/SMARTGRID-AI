@@ -22,6 +22,7 @@ from app.deps import (
     DEPARTMENT_SCOPED_MANAGER_ROLES,
     ONBOARDING_STAGES,
     SYSTEM_META_KEYS,
+    build_component_instructor_resolver,
     compute_onboarding_status,
     get_bearer_token,
     get_header,
@@ -41,6 +42,7 @@ from app.deps import (
     require_verified_supabase_user,
     resolve_batch_department_id,
     resolve_program_for_batch,
+    resolve_session_or_entry_instructor_id,
     safe_delete_optional,
     safe_insert_optional,
     safe_json_loads,
@@ -709,6 +711,7 @@ def _build_workspace_payload(
             }
         )
 
+    inst_resolver = build_component_instructor_resolver(courses, sessions, elective_groups_rows)
     mapped_sections = []
     for s in sessions:
         slot_json = safe_json_loads(s.get("assigned_slot_json"), None)
@@ -731,6 +734,7 @@ def _build_workspace_payload(
         if is_student_viewer and s_eg_id and (not viewer_uid or viewer_uid not in eg_m_ids):
             # Hide unenrolled elective group sections from student/BR payloads
             continue
+        resolved_s_inst = resolve_session_or_entry_instructor_id(s, inst_resolver, term_id=active_term_id)
         sec_payload = {
             "id": s["id"],
             "courseId": s["course_id"],
@@ -738,7 +742,7 @@ def _build_workspace_payload(
             "programId": s.get("program_id") or "",
             "sectionNumber": (eg_obj.get("group_code") if eg_obj else None) or s.get("section_code") or "A",
             "expectedEnrollment": max(len(eg_m_ids), int(s.get("expected_students") or 1)) if eg_obj else int(s.get("expected_students") or 60),
-            "instructorId": s.get("instructor_id") or "",
+            "instructorId": resolved_s_inst,
             "labEngineerId": "" if not s_is_lab else (s.get("lab_engineer_id") or ""),
             "assignedLabId": "" if not s_is_lab else (s.get("assigned_lab_id") or ""),
             "assignmentStatus": s.get("assignment_status") or "unassigned",
@@ -791,6 +795,7 @@ def _build_workspace_payload(
     mapped_scenarios = []
     for v in versions:
         v_id = v["id"]
+        v_term_id = str(v.get("semester_id") or active_term_id or "")
         raw_v_entries = entries_by_ver.get(v_id, [])
         v_entries: List[Dict[str, Any]] = []
         assignments: Dict[str, Any] = {}
@@ -800,8 +805,10 @@ def _build_workspace_payload(
             if is_student_viewer and e_eg_id and (not viewer_uid or viewer_uid not in e_m_ids):
                 continue
             eg_meta = eg_by_id.get(e_eg_id, {}) if e_eg_id else {}
+            resolved_e_inst = resolve_session_or_entry_instructor_id(e, inst_resolver, term_id=v_term_id)
             enriched_e = {
                 **e,
+                **({"instructor_id": resolved_e_inst} if resolved_e_inst and not e.get("instructor_id") else {}),
                 **({
                     "elective_group_id": e_eg_id,
                     "electiveGroupId": e_eg_id,
@@ -826,6 +833,7 @@ def _build_workspace_payload(
                 "startTime24": e["start_time"],
                 "endTime24": e["end_time"],
                 "slotSource": e.get("slot_source") or "regular",
+                **({"instructorId": resolved_e_inst} if resolved_e_inst else {}),
             }
             if e_eg_id:
                 a_item["electiveGroupId"] = e_eg_id

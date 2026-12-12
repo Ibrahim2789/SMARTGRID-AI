@@ -17,6 +17,7 @@ from app.deps import (
     DEPARTMENT_SCOPED_MANAGER_ROLES,
     assert_department_access,
     assert_institution_access,
+    build_component_instructor_resolver,
     get_authorized_department_ids,
     get_query_param,
     is_department_admin,
@@ -28,6 +29,7 @@ from app.deps import (
     require_auth_user,
     require_scheduling_ready_institution,
     resolve_batch_department_id,
+    resolve_session_or_entry_instructor_id,
     safe_select_optional,
     scoped_uni_id,
     strip_synthetic_session_suffix,
@@ -339,7 +341,18 @@ def _load_elective_overlap_context(client: Any, uni_id: str) -> Dict[str, Any]:
         {
             "elective_groups": lambda: safe_select_optional(client, "elective_groups", filters={"institution_id": f"eq.{uni_id}"}),
             "elective_members": lambda: safe_select_optional(client, "elective_group_members", filters={"institution_id": f"eq.{uni_id}"}),
-            "sessions": lambda: safe_select_optional(client, "course_sessions", filters={"institution_id": f"eq.{uni_id}"}, select="id,elective_group_id"),
+            "sessions": lambda: safe_select_optional(
+                client,
+                "course_sessions",
+                filters={"institution_id": f"eq.{uni_id}"},
+                select="id,course_id,term_id,batch_id,section_code,session_type,component_type,instructor_id,elective_group_id",
+            ),
+            "courses": lambda: safe_select_optional(
+                client,
+                "courses",
+                filters={"institution_id": f"eq.{uni_id}"},
+                select="id,code,assigned_instructor_id",
+            ),
             "batches": lambda: safe_select_optional(client, "batches", filters={"institution_id": f"eq.{uni_id}"}, select="id,code,name"),
             "student_users": lambda: safe_select_optional(client, "users", filters={"institution_id": f"eq.{uni_id}", "role": "in.(student,br)"}, select="id,batch_id,is_active"),
         }
@@ -379,12 +392,18 @@ def _load_elective_overlap_context(client: Any, uni_id: str) -> Dict[str, Any]:
         gid: ", ".join(f"{lbl} ({cnt})" for lbl, cnt in sorted(counts.items(), key=lambda x: (-x[1], x[0])))
         for gid, counts in eg_source_counts.items()
     }
+    inst_resolver = build_component_instructor_resolver(
+        fetched["courses"],
+        fetched["sessions"],
+        fetched["elective_groups"],
+    )
     return {
         "eg_by_id": eg_by_id,
         "session_eg_by_id": session_eg_by_id,
         "eg_members": eg_members,
         "batch_elective_students": batch_elective_students,
         "eg_source_summary": eg_source_summary,
+        "inst_resolver": inst_resolver,
     }
 
 
@@ -417,16 +436,34 @@ def _enrich_and_filter_entry(
     *,
     is_student_viewer: bool,
     viewer_uid: str,
+    version_term_id: str = "",
 ) -> Optional[Dict[str, Any]]:
     eg_id = _resolve_entry_eg_id(entry, ov_ctx)
+    if eg_id:
+        members = ov_ctx["eg_members"].get(eg_id, set())
+        if is_student_viewer and (not viewer_uid or viewer_uid not in members):
+            return None
+
+    inst_patch: Dict[str, Any] = {}
+    resolver = ov_ctx.get("inst_resolver")
+    if resolver and not (entry.get("instructor_id") or entry.get("instructorId")):
+        resolved_inst = resolve_session_or_entry_instructor_id(entry, resolver, term_id=version_term_id)
+        if resolved_inst:
+            if "instructorId" in entry and "instructor_id" not in entry:
+                inst_patch["instructorId"] = resolved_inst
+            else:
+                inst_patch["instructor_id"] = resolved_inst
+                if "instructorId" in entry:
+                    inst_patch["instructorId"] = resolved_inst
+
     if not eg_id:
-        return entry
+        return {**entry, **inst_patch} if inst_patch else entry
+
     members = ov_ctx["eg_members"].get(eg_id, set())
-    if is_student_viewer and (not viewer_uid or viewer_uid not in members):
-        return None
     eg_meta = ov_ctx["eg_by_id"].get(eg_id, {})
     return {
         **entry,
+        **inst_patch,
         "elective_group_id": eg_id,
         "electiveGroupId": eg_id,
         "electiveGroupName": str(entry.get("elective_group_name") or entry.get("electiveGroupName") or eg_meta.get("name") or ""),
@@ -670,9 +707,21 @@ def list_timetable_versions(request: Request) -> Dict[str, Any]:
     viewer_uid = str(auth_user.get("userId") or "").strip()
     is_student_viewer = role in ("student", "br")
 
+    version_term_by_id = {
+        str(v["id"]): str(v.get("semester_id") or "").strip()
+        for v in versions
+        if v.get("id")
+    }
     entries_by_ver: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for e in entries_rows:
-        enriched_e = _enrich_and_filter_entry(e, ov_ctx, is_student_viewer=is_student_viewer, viewer_uid=viewer_uid)
+        e_vid = str(e.get("timetable_version_id") or "")
+        enriched_e = _enrich_and_filter_entry(
+            e,
+            ov_ctx,
+            is_student_viewer=is_student_viewer,
+            viewer_uid=viewer_uid,
+            version_term_id=version_term_by_id.get(e_vid, ""),
+        )
         if enriched_e is not None:
             entries_by_ver[e["timetable_version_id"]].append(enriched_e)
 
@@ -682,11 +731,18 @@ def list_timetable_versions(request: Request) -> Dict[str, Any]:
         vid = run.get("timetable_version_id")
         snap = run.get("assignments_snapshot")
         if vid and snap:
+            v_term = version_term_by_id.get(str(vid), "")
             if isinstance(snap, list):
                 filtered_snap = [
                     item
                     for item in (
-                        _enrich_and_filter_entry(x, ov_ctx, is_student_viewer=is_student_viewer, viewer_uid=viewer_uid)
+                        _enrich_and_filter_entry(
+                            x,
+                            ov_ctx,
+                            is_student_viewer=is_student_viewer,
+                            viewer_uid=viewer_uid,
+                            version_term_id=v_term,
+                        )
                         if isinstance(x, dict)
                         else x
                         for x in snap
@@ -694,17 +750,25 @@ def list_timetable_versions(request: Request) -> Dict[str, Any]:
                     if item is not None
                 ]
                 snapshot_by_ver[vid] = filtered_snap
-            elif isinstance(snap, dict) and is_student_viewer:
-                filtered_dict: Dict[str, Any] = {}
+            elif isinstance(snap, dict):
+                inst_resolver = ov_ctx.get("inst_resolver")
+                processed_dict: Dict[str, Any] = {}
                 for k, val in snap.items():
                     if isinstance(val, dict):
-                        eg_id = _resolve_entry_eg_id({"course_session_id": k, **val}, ov_ctx)
-                        if eg_id and (not viewer_uid or viewer_uid not in ov_ctx["eg_members"].get(eg_id, set())):
-                            continue
-                    filtered_dict[k] = val
-                snapshot_by_ver[vid] = filtered_dict
-            else:
-                snapshot_by_ver[vid] = snap
+                        if is_student_viewer:
+                            eg_id = _resolve_entry_eg_id({"course_session_id": k, **val}, ov_ctx)
+                            if eg_id and (not viewer_uid or viewer_uid not in ov_ctx["eg_members"].get(eg_id, set())):
+                                continue
+                        if inst_resolver and not (val.get("instructorId") or val.get("instructor_id")):
+                            resolved_inst = resolve_session_or_entry_instructor_id(
+                                {"course_session_id": k, **val},
+                                inst_resolver,
+                                term_id=v_term,
+                            )
+                            if resolved_inst:
+                                val = {**val, "instructorId": resolved_inst}
+                    processed_dict[k] = val
+                snapshot_by_ver[vid] = processed_dict
         if vid and isinstance(run.get("parameters"), dict) and isinstance(run["parameters"].get("scope"), dict):
             scope_by_ver[vid] = run["parameters"]["scope"]
 

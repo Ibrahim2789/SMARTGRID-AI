@@ -514,12 +514,12 @@ def compute_staff_workloads(
                         }
                     )
 
-        # Lab engineer & hours
+        # Lab engineer & hours (strictly use lab_engineer_id; never substitute instructor_id)
         if lab_rows:
             eff_eng_id = (
                 (override_lab_eng_id or None)
                 if is_target
-                else (lab_rows[0].get("lab_engineer_id") or lab_rows[0].get("instructor_id") or None)
+                else (lab_rows[0].get("lab_engineer_id") or None)
             )
             if eff_eng_id and eff_eng_id in staff_state:
                 shared = sorted({str(x) for x in safe_json_loads(lab_rows[0].get("shared_group_ids"), []) if x})
@@ -1081,7 +1081,7 @@ def build_assignment_workspace_payload(
         lab_rows = grp["labRows"]
 
         is_ext_course = grp["courseType"] == "extended_lecture"
-        inst_id = (lec_rows[0].get("instructor_id") if lec_rows else None) or None
+        inst_id = (lec_rows[0].get("instructor_id") if lec_rows else None) or (lab_rows[0].get("instructor_id") if lab_rows else None) or None
         eng_id = None if is_ext_course else ((lab_rows[0].get("lab_engineer_id") if lab_rows else None) or None)
         lab_id = None if is_ext_course else ((lab_rows[0].get("assigned_lab_id") if lab_rows else None) or None)
 

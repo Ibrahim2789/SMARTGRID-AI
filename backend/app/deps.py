@@ -255,7 +255,9 @@ def safe_select_optional(
     limit: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     try:
-        return client.select(table, filters=filters, select=select, order=order, limit=limit)
+        if limit is not None:
+            return client.select(table, filters=filters, select=select, order=order, limit=limit)
+        return client.select(table, filters=filters, select=select, order=order)
     except SupabaseQueryError as err:
         if is_missing_table_error(err):
             return []
@@ -2164,6 +2166,171 @@ def collect_cross_scope_published_locks(
     }
 
 
+def build_component_instructor_resolver(
+    courses: List[Dict[str, Any]],
+    sessions: List[Dict[str, Any]],
+    elective_groups: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Build a read-only resolver for faculty instructors across lecture and lab components.
+
+    Resolution precedence (never substituting lab_engineer_id for instructor_id):
+      1. Explicit instructor_id already on the session or timetable entry.
+      2. Sibling lecture / extended_lecture course_session instructor_id for the same offering
+         (course_id, term_id, batch_id or eg::<id>, normalized base section code).
+      3. Elective group's instructor_id (when part of an elective group).
+      4. Course's assigned_instructor_id (when explicitly configured on the course).
+    """
+    from app.optimization.constraints import normalize_base_section_code
+
+    course_by_id: Dict[str, Dict[str, Any]] = {}
+    course_by_code: Dict[str, Dict[str, Any]] = {}
+    for c in courses or []:
+        cid = str(c.get("id") or "").strip()
+        if cid:
+            course_by_id[cid] = c
+        ccode = str(c.get("code") or "").strip().upper()
+        if ccode:
+            course_by_code[ccode] = c
+
+    eg_by_id: Dict[str, Dict[str, Any]] = {
+        str(g.get("id") or "").strip(): g
+        for g in (elective_groups or [])
+        if g.get("id")
+    }
+    session_by_id: Dict[str, Dict[str, Any]] = {
+        str(s.get("id") or "").strip(): s
+        for s in (sessions or [])
+        if s.get("id")
+    }
+
+    lec_by_term_offering: Dict[Tuple[str, str, str, str], str] = {}
+    lec_by_offering_candidates: Dict[Tuple[str, str, str], Set[str]] = defaultdict(set)
+    lec_by_course_group_candidates: Dict[Tuple[str, str], Set[str]] = defaultdict(set)
+
+    for s in sessions or []:
+        s_inst = str(s.get("instructor_id") or "").strip()
+        if not s_inst:
+            continue
+        cid = str(s.get("course_id") or "").strip()
+        if not cid:
+            continue
+        raw_st = str(s.get("session_type") or "").strip().lower()
+        raw_ct = str(s.get("component_type") or "").strip().lower()
+        is_ext = raw_ct == "extended_lecture" or "extended" in raw_st
+        is_lab = (not is_ext) and (raw_ct == "lab" or raw_st == "lab")
+        if is_lab:
+            continue
+        eg_id = str(s.get("elective_group_id") or "").strip()
+        eg_obj = eg_by_id.get(eg_id) if eg_id else None
+        group_key = f"eg::{eg_id}" if eg_id else str(s.get("batch_id") or "").strip()
+        sec_code = str((eg_obj or {}).get("group_code") or s.get("section_code") or "A")
+        base_sec = normalize_base_section_code(sec_code)
+        term_id = str(s.get("term_id") or (eg_obj or {}).get("term_id") or "").strip()
+        if term_id and (cid, term_id, group_key, base_sec) not in lec_by_term_offering:
+            lec_by_term_offering[(cid, term_id, group_key, base_sec)] = s_inst
+        lec_by_offering_candidates[(cid, group_key, base_sec)].add(s_inst)
+        if group_key:
+            lec_by_course_group_candidates[(cid, group_key)].add(s_inst)
+
+    lec_by_offering = {
+        k: next(iter(v))
+        for k, v in lec_by_offering_candidates.items()
+        if len(v) == 1
+    }
+    lec_by_course_group = {
+        k: next(iter(v))
+        for k, v in lec_by_course_group_candidates.items()
+        if len(v) == 1
+    }
+
+    return {
+        "course_by_id": course_by_id,
+        "course_by_code": course_by_code,
+        "eg_by_id": eg_by_id,
+        "session_by_id": session_by_id,
+        "lec_by_term_offering": lec_by_term_offering,
+        "lec_by_offering": lec_by_offering,
+        "lec_by_course_group": lec_by_course_group,
+    }
+
+
+def resolve_session_or_entry_instructor_id(
+    item: Dict[str, Any],
+    resolver: Dict[str, Any],
+    *,
+    term_id: str = "",
+) -> str:
+    """Resolve faculty instructor_id non-destructively without ever substituting lab_engineer_id."""
+    from app.optimization.constraints import normalize_base_section_code
+
+    explicit = str(item.get("instructor_id") or item.get("instructorId") or "").strip()
+    if explicit:
+        return explicit
+
+    cs_raw = str(item.get("course_session_id") or item.get("sectionId") or "").strip()
+    cs_id = strip_synthetic_session_suffix(cs_raw) if cs_raw else ""
+    sess = resolver["session_by_id"].get(cs_raw) or resolver["session_by_id"].get(cs_id) or {}
+    sess_explicit = str(sess.get("instructor_id") or "").strip()
+    if sess_explicit:
+        return sess_explicit
+
+    eg_id = str(
+        item.get("elective_group_id")
+        or item.get("electiveGroupId")
+        or sess.get("elective_group_id")
+        or ""
+    ).strip()
+    raw_batch = str(item.get("batch_id") or item.get("batchId") or sess.get("batch_id") or "").strip()
+    if not eg_id and raw_batch.startswith("eg::"):
+        eg_id = raw_batch[4:].strip()
+    eg_obj = resolver["eg_by_id"].get(eg_id) if eg_id else None
+
+    c_id = str(item.get("course_id") or item.get("courseId") or sess.get("course_id") or "").strip()
+    c_code = str(item.get("course_code") or item.get("courseCode") or "").strip().upper()
+    course = resolver["course_by_id"].get(c_id) or resolver["course_by_code"].get(c_code) or {}
+    if not c_id and course.get("id"):
+        c_id = str(course["id"]).strip()
+
+    group_key = f"eg::{eg_id}" if eg_id else raw_batch
+    raw_sec = str(
+        (eg_obj or {}).get("group_code")
+        or item.get("section_code")
+        or item.get("sectionCode")
+        or sess.get("section_code")
+        or "A"
+    )
+    base_sec = normalize_base_section_code(raw_sec)
+    eff_term = str(
+        item.get("term_id")
+        or item.get("termId")
+        or sess.get("term_id")
+        or (eg_obj or {}).get("term_id")
+        or term_id
+        or ""
+    ).strip()
+
+    if c_id:
+        if eff_term:
+            hit = resolver["lec_by_term_offering"].get((c_id, eff_term, group_key, base_sec))
+            if hit:
+                return hit
+        hit = resolver["lec_by_offering"].get((c_id, group_key, base_sec))
+        if hit:
+            return hit
+        if group_key:
+            hit = resolver["lec_by_course_group"].get((c_id, group_key))
+            if hit:
+                return hit
+
+    if eg_obj:
+        eg_inst = str(eg_obj.get("instructor_id") or "").strip()
+        if eg_inst:
+            return eg_inst
+
+    return str(course.get("assigned_instructor_id") or "").strip()
+
+
 def load_university_optimization_inputs(
     university_id: str,
     override_body: Optional[Dict[str, Any]] = None,
@@ -2880,6 +3047,37 @@ def load_university_optimization_inputs(
 
         covered_pairs: set[tuple[str, str, str]] = set()
         existing_batch_secs: Dict[tuple[str, str], Dict[str, Any]] = {}
+        sibling_lec_by_term_offering: Dict[tuple[str, str, str], str] = {}
+        sibling_lec_candidates: Dict[tuple[str, str], Set[str]] = defaultdict(set)
+        for s in c_sessions:
+            raw_s_type = str(s.get("session_type") or legacy_ctype)
+            raw_comp_type = str(s.get("component_type") or "").lower()
+            s_is_ext = (
+                raw_comp_type == "extended_lecture"
+                or "extended" in raw_s_type.lower()
+                or is_ext_course
+            )
+            s_is_lab = (not s_is_ext) and (raw_s_type.lower() == "lab" or raw_comp_type == "lab")
+            if s_is_lab:
+                continue
+            s_inst_val = str(s.get("instructor_id") or "").strip()
+            if not s_inst_val:
+                continue
+            s_eg_id = str(s.get("elective_group_id") or "").strip() or None
+            eg_obj = elective_groups_by_id.get(s_eg_id) if s_eg_id else None
+            s_batch_id = f"eg::{s_eg_id}" if s_eg_id else str(s.get("batch_id") or default_batch_id)
+            s_sec_code = str((eg_obj or {}).get("group_code") or s.get("section_code") or "A")
+            base_sec = normalize_base_section_code(s_sec_code)
+            s_term_id = str(s.get("term_id") or (eg_obj or {}).get("term_id") or "").strip()
+            if s_term_id and (s_term_id, s_batch_id, base_sec) not in sibling_lec_by_term_offering:
+                sibling_lec_by_term_offering[(s_term_id, s_batch_id, base_sec)] = s_inst_val
+            sibling_lec_candidates[(s_batch_id, base_sec)].add(s_inst_val)
+        sibling_lec_by_offering = {
+            k: next(iter(v))
+            for k, v in sibling_lec_candidates.items()
+            if len(v) == 1
+        }
+
         for s in c_sessions:
             raw_s_type = str(s.get("session_type") or legacy_ctype)
             raw_comp_type = str(s.get("component_type") or "").lower()
@@ -2921,9 +3119,21 @@ def load_university_optimization_inputs(
             s_sec_code = str((eg_obj or {}).get("group_code") or s.get("section_code") or "A")
             base_sec = normalize_base_section_code(s_sec_code)
             covered_pairs.add((s_batch_id, base_sec, comp_key))
+            s_term_id = str(s.get("term_id") or (eg_obj or {}).get("term_id") or "").strip()
+            sibling_lec_inst = (
+                (sibling_lec_by_term_offering.get((s_term_id, s_batch_id, base_sec)) if s_term_id else None)
+                or sibling_lec_by_offering.get((s_batch_id, base_sec))
+                or ""
+            )
 
             if eg_obj:
-                eff_inst_id = s.get("instructor_id") or eg_obj.get("instructor_id") or ("" if s_is_lab else assigned_inst_id) or ""
+                eff_inst_id = (
+                    s.get("instructor_id")
+                    or (sibling_lec_inst if s_is_lab else "")
+                    or eg_obj.get("instructor_id")
+                    or assigned_inst_id
+                    or ""
+                )
                 eff_eng_id = "" if s_is_ext else (s.get("lab_engineer_id") or eg_obj.get("lab_engineer_id") or assigned_lab_eng_id or "")
                 eff_lab_id = None if s_is_ext else (s.get("assigned_lab_id") or eg_obj.get("assigned_lab_id") or None)
                 enrolled_ids = list(members_by_group.get(s_eg_id, []))
@@ -2931,7 +3141,12 @@ def load_university_optimization_inputs(
                 exp_students = max(1, enrolled_cnt) if enrolled_cnt > 0 else max(1, int(s.get("expected_students") or 1))
                 home_batches = sorted(home_batches_by_group.get(s_eg_id, set()) | {str(x) for x in (s.get("shared_group_ids") or []) if x})
             else:
-                eff_inst_id = s.get("instructor_id") or ("" if s_is_lab else assigned_inst_id) or ""
+                eff_inst_id = (
+                    s.get("instructor_id")
+                    or (sibling_lec_inst if s_is_lab else "")
+                    or assigned_inst_id
+                    or ""
+                )
                 eff_eng_id = "" if s_is_ext else (s.get("lab_engineer_id") or assigned_lab_eng_id or "")
                 eff_lab_id = None if s_is_ext else (s.get("assigned_lab_id") or None)
                 enrolled_ids = []

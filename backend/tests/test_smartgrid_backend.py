@@ -3408,6 +3408,469 @@ class SmartGridBackendTests(unittest.TestCase):
             self.assertEqual(tt_draft["status"], "draft")
             self.assertEqual(len(tt_draft["timetableEntries"]), expected_entries)
 
+    def test_45_mixed_course_lab_instructor_resolution_and_role_separation(self) -> None:
+        from unittest.mock import patch
+        from app.deps import invalidate_institution_cache, load_university_optimization_inputs
+        from app.routers.assignments import update_single_offering_assignment
+        from app.routers.institutions import get_institution_workspace
+        from app.routers.optimization import run_optimization
+        from app.routers.timetables import list_timetable_versions
+        from app.services.assignment_validation import compute_staff_workloads, load_institution_assignment_context
+
+        invalidate_institution_cache("uni-1")
+        FakeClient, make_req, run_async = self._make_fake_supabase_and_req()
+        client = FakeClient()
+        client.tables["institutions"][0]["onboarding_completed_at"] = "2026-01-01T00:00:00Z"
+        client.tables["semesters"][0]["code"] = "FALL2026"
+
+        # Ensure Mehdi Hussain exists alongside existing inst-fac1, inst-fac2, and inst-eng1
+        client.tables["instructors"].append(
+            {
+                "id": "inst-mehdi",
+                "institution_id": "uni-1",
+                "department_id": "dept-cs",
+                "name": "Mehdi Hussain",
+                "email": "mehdi.hussain@uni-1.edu",
+                "designation": "Associate Professor",
+                "staff_role": "faculty",
+                "max_weekly_hours": 18,
+                "is_active": True,
+            }
+        )
+
+        # Configure mixed & pure-lab courses without course-level fallback on mixed courses
+        # so tests prove component-sibling resolution works reliably.
+        client.tables["courses"] = [
+            {
+                "id": "crs-infosec",
+                "institution_id": "uni-1",
+                "department_id": "dept-cs",
+                "program_id": "prog-bscs",
+                "code": "CS-410",
+                "title": "Information Security",
+                "credit_hours": 4,
+                "lecture_credit_hours": 3,
+                "lab_credit_hours": 1,
+                "course_type": "lecture_lab",
+                "is_elective": False,
+                "assigned_instructor_id": None,
+                "assigned_lab_engineer_id": "inst-eng1",
+                "assigned_lab_id": "lab-1",
+            },
+            {
+                "id": "crs-cn",
+                "institution_id": "uni-1",
+                "department_id": "dept-cs",
+                "program_id": "prog-bscs",
+                "code": "CS-420",
+                "title": "Computer Networks",
+                "credit_hours": 4,
+                "lecture_credit_hours": 3,
+                "lab_credit_hours": 1,
+                "course_type": "lecture_lab",
+                "is_elective": False,
+                "assigned_instructor_id": None,
+                "assigned_lab_engineer_id": "inst-eng1",
+                "assigned_lab_id": "lab-1",
+            },
+            {
+                "id": "crs-db",
+                "institution_id": "uni-1",
+                "department_id": "dept-cs",
+                "program_id": "prog-bscs",
+                "code": "CS-430",
+                "title": "Database Systems",
+                "credit_hours": 4,
+                "lecture_credit_hours": 3,
+                "lab_credit_hours": 1,
+                "course_type": "lecture_lab",
+                "is_elective": False,
+                "assigned_instructor_id": None,
+                "assigned_lab_engineer_id": None,
+                "assigned_lab_id": "lab-1",
+            },
+            {
+                "id": "crs-workshop",
+                "institution_id": "uni-1",
+                "department_id": "dept-cs",
+                "program_id": "prog-bscs",
+                "code": "ME-109",
+                "title": "Engineering Workshop",
+                "credit_hours": 1,
+                "lecture_credit_hours": 0,
+                "lab_credit_hours": 1,
+                "course_type": "lab",
+                "is_elective": False,
+                "assigned_instructor_id": None,
+                "assigned_lab_engineer_id": "inst-eng1",
+                "assigned_lab_id": "lab-1",
+            },
+        ]
+
+        # Seed existing legacy course_sessions where lab rows have instructor_id=None on shared-instructor courses,
+        # and Computer Networks has a distinct explicit lab instructor ("inst-fac2").
+        client.tables["course_sessions"] = [
+            {
+                "id": "cs-is-lec",
+                "institution_id": "uni-1",
+                "course_id": "crs-infosec",
+                "batch_id": "b-cs-a",
+                "term_id": "term-f26",
+                "section_code": "A",
+                "session_type": "Lecture",
+                "component_type": "lecture",
+                "sessions_per_week": 3,
+                "duration_minutes": 50,
+                "expected_students": 40,
+                "instructor_id": "inst-mehdi",
+                "lab_engineer_id": None,
+            },
+            {
+                "id": "cs-is-lab",
+                "institution_id": "uni-1",
+                "course_id": "crs-infosec",
+                "batch_id": "b-cs-a",
+                "term_id": "term-f26",
+                "section_code": "A-Lab",
+                "session_type": "Lab",
+                "component_type": "lab",
+                "sessions_per_week": 1,
+                "duration_minutes": 180,
+                "expected_students": 40,
+                "instructor_id": None,
+                "lab_engineer_id": "inst-eng1",
+                "assigned_lab_id": "lab-1",
+            },
+            {
+                "id": "cs-cn-lec",
+                "institution_id": "uni-1",
+                "course_id": "crs-cn",
+                "batch_id": "b-cs-a",
+                "term_id": "term-f26",
+                "section_code": "A",
+                "session_type": "Lecture",
+                "component_type": "lecture",
+                "sessions_per_week": 3,
+                "duration_minutes": 50,
+                "expected_students": 40,
+                "instructor_id": "inst-fac1",
+                "lab_engineer_id": None,
+            },
+            {
+                "id": "cs-cn-lab",
+                "institution_id": "uni-1",
+                "course_id": "crs-cn",
+                "batch_id": "b-cs-a",
+                "term_id": "term-f26",
+                "section_code": "A-Lab",
+                "session_type": "Lab",
+                "component_type": "lab",
+                "sessions_per_week": 1,
+                "duration_minutes": 180,
+                "expected_students": 40,
+                "instructor_id": "inst-fac2",
+                "lab_engineer_id": "inst-eng1",
+                "assigned_lab_id": "lab-1",
+            },
+            {
+                "id": "cs-db-lec",
+                "institution_id": "uni-1",
+                "course_id": "crs-db",
+                "batch_id": "b-cs-a",
+                "term_id": "term-f26",
+                "section_code": "A",
+                "session_type": "Lecture",
+                "component_type": "lecture",
+                "sessions_per_week": 3,
+                "duration_minutes": 50,
+                "expected_students": 40,
+                "instructor_id": "inst-fac2",
+                "lab_engineer_id": None,
+            },
+            {
+                "id": "cs-db-lab",
+                "institution_id": "uni-1",
+                "course_id": "crs-db",
+                "batch_id": "b-cs-a",
+                "term_id": "term-f26",
+                "section_code": "A-Lab",
+                "session_type": "Lab",
+                "component_type": "lab",
+                "sessions_per_week": 1,
+                "duration_minutes": 180,
+                "expected_students": 40,
+                "instructor_id": None,
+                "lab_engineer_id": None,
+                "assigned_lab_id": "lab-1",
+            },
+            {
+                "id": "cs-ws-lab",
+                "institution_id": "uni-1",
+                "course_id": "crs-workshop",
+                "batch_id": "b-cs-a",
+                "term_id": "term-f26",
+                "section_code": "A-Lab",
+                "session_type": "Lab",
+                "component_type": "lab",
+                "sessions_per_week": 1,
+                "duration_minutes": 180,
+                "expected_students": 40,
+                "instructor_id": None,
+                "lab_engineer_id": "inst-eng1",
+                "assigned_lab_id": "lab-1",
+            },
+        ]
+
+        tv_id = "tv-existing-mixed"
+        client.tables["timetable_versions"] = [
+            {
+                "id": tv_id,
+                "institution_id": "uni-1",
+                "semester_id": "term-f26",
+                "name": "Existing Fall 2026 Draft",
+                "version_number": "v1.0",
+                "status": "draft",
+                "overall_fitness_score": 90.0,
+                "hard_violations_count": 0,
+                "created_at": "2026-09-10T09:00:00.000Z",
+                "updated_at": "2026-09-10T09:00:00.000Z",
+            }
+        ]
+        client.tables["timetable_entries"] = [
+            {
+                "id": "te-is-lec",
+                "institution_id": "uni-1",
+                "timetable_version_id": tv_id,
+                "course_session_id": "cs-is-lec",
+                "meeting_index": 0,
+                "course_code": "CS-410",
+                "course_title": "Information Security",
+                "batch_id": "b-cs-a",
+                "section_code": "A",
+                "day_of_week": "Mon",
+                "start_time": "09:00",
+                "end_time": "09:50",
+                "duration_minutes": 50,
+                "session_type": "Lecture",
+                "component_type": "lecture",
+                "classroom_id": "rm-lh1",
+                "instructor_id": "inst-mehdi",
+                "lab_engineer_id": None,
+            },
+            {
+                "id": "te-is-lab",
+                "institution_id": "uni-1",
+                "timetable_version_id": tv_id,
+                "course_session_id": "cs-is-lab",
+                "meeting_index": 0,
+                "course_code": "CS-410",
+                "course_title": "Information Security",
+                "batch_id": "b-cs-a",
+                "section_code": "A-Lab",
+                "day_of_week": "Tue",
+                "start_time": "09:00",
+                "end_time": "12:00",
+                "duration_minutes": 180,
+                "session_type": "Lab",
+                "component_type": "lab",
+                "laboratory_id": "lab-1",
+                "instructor_id": None,
+                "lab_engineer_id": "inst-eng1",
+            },
+            {
+                "id": "te-cn-lab",
+                "institution_id": "uni-1",
+                "timetable_version_id": tv_id,
+                "course_session_id": "cs-cn-lab",
+                "meeting_index": 0,
+                "course_code": "CS-420",
+                "course_title": "Computer Networks",
+                "batch_id": "b-cs-a",
+                "section_code": "A-Lab",
+                "day_of_week": "Wed",
+                "start_time": "09:00",
+                "end_time": "12:00",
+                "duration_minutes": 180,
+                "session_type": "Lab",
+                "component_type": "lab",
+                "laboratory_id": "lab-1",
+                "instructor_id": "inst-fac2",
+                "lab_engineer_id": "inst-eng1",
+            },
+            {
+                "id": "te-db-lab",
+                "institution_id": "uni-1",
+                "timetable_version_id": tv_id,
+                "course_session_id": "cs-db-lab",
+                "meeting_index": 0,
+                "course_code": "CS-430",
+                "course_title": "Database Systems",
+                "batch_id": "b-cs-a",
+                "section_code": "A-Lab",
+                "day_of_week": "Thu",
+                "start_time": "09:00",
+                "end_time": "12:00",
+                "duration_minutes": 180,
+                "session_type": "Lab",
+                "component_type": "lab",
+                "laboratory_id": "lab-1",
+                "instructor_id": None,
+                "lab_engineer_id": None,
+            },
+            {
+                "id": "te-ws-lab",
+                "institution_id": "uni-1",
+                "timetable_version_id": tv_id,
+                "course_session_id": "cs-ws-lab",
+                "meeting_index": 0,
+                "course_code": "ME-109",
+                "course_title": "Engineering Workshop",
+                "batch_id": "b-cs-a",
+                "section_code": "A-Lab",
+                "day_of_week": "Fri",
+                "start_time": "09:00",
+                "end_time": "12:00",
+                "duration_minutes": 180,
+                "session_type": "Lab",
+                "component_type": "lab",
+                "laboratory_id": "lab-1",
+                "instructor_id": None,
+                "lab_engineer_id": "inst-eng1",
+            },
+        ]
+
+        client.tables["users"] = [
+            {
+                "id": "u-admin",
+                "institution_id": "uni-1",
+                "role": "admin",
+                "system_role": "admin",
+                "is_active": True,
+                "email": "admin@uni-1.edu",
+            }
+        ]
+        admin_auth = {"userId": "u-admin", "role": "admin", "systemRole": "admin", "institutionId": "uni-1"}
+
+        with (
+            patch("app.routers.institutions.require_auth_user", return_value=admin_auth),
+            patch("app.routers.institutions.require_supabase_client", return_value=client),
+            patch("app.routers.timetables.require_auth_user", return_value=admin_auth),
+            patch("app.routers.timetables.require_supabase_client", return_value=client),
+            patch("app.routers.assignments.require_auth_user", return_value=admin_auth),
+            patch("app.routers.assignments.require_supabase_client", return_value=client),
+            patch("app.routers.optimization.require_auth_user", return_value=admin_auth),
+            patch("app.routers.optimization.require_supabase_client", return_value=client),
+            patch("app.deps.require_supabase_client", return_value=client),
+            patch("app.optimization.preference_aggregator.require_supabase_client", return_value=client),
+        ):
+            # 1. Non-destructive GET workspace checks
+            ws_req = make_req("GET")
+            ws_req.headers["Authorization"] = "Bearer test-token"
+            ws_res = get_institution_workspace("uni-1", ws_req)
+            sections_by_id = {s["id"]: s for s in ws_res["workspace"]["sections"]}
+            self.assertEqual(sections_by_id["cs-is-lec"]["instructorId"], "inst-mehdi")
+            self.assertEqual(sections_by_id["cs-is-lab"]["instructorId"], "inst-mehdi")
+            self.assertEqual(sections_by_id["cs-is-lab"]["labEngineerId"], "inst-eng1")
+            self.assertEqual(sections_by_id["cs-cn-lab"]["instructorId"], "inst-fac2")
+            self.assertEqual(sections_by_id["cs-db-lab"]["instructorId"], "inst-fac2")
+            self.assertFalse(sections_by_id["cs-db-lab"]["labEngineerId"])
+            # Pure lab must NOT substitute Lab Engineer as Instructor
+            self.assertEqual(sections_by_id["cs-ws-lab"]["instructorId"], "")
+            self.assertEqual(sections_by_id["cs-ws-lab"]["labEngineerId"], "inst-eng1")
+
+            ws_entries_by_id = {e["id"]: e for e in ws_res["workspace"]["scenarios"][0]["timetableEntries"]}
+            self.assertEqual(ws_entries_by_id["te-is-lab"]["instructor_id"], "inst-mehdi")
+            self.assertEqual(ws_entries_by_id["te-is-lab"]["lab_engineer_id"], "inst-eng1")
+            self.assertEqual(ws_entries_by_id["te-cn-lab"]["instructor_id"], "inst-fac2")
+            self.assertEqual(ws_entries_by_id["te-db-lab"]["instructor_id"], "inst-fac2")
+            self.assertIsNone(ws_entries_by_id["te-ws-lab"]["instructor_id"])
+
+            # Existing DB rows remain untouched on GET
+            raw_is_lab = next(r for r in client.tables["course_sessions"] if r["id"] == "cs-is-lab")
+            raw_te_is_lab = next(r for r in client.tables["timetable_entries"] if r["id"] == "te-is-lab")
+            self.assertIsNone(raw_is_lab["instructor_id"])
+            self.assertIsNone(raw_te_is_lab["instructor_id"])
+
+            # 2. Non-destructive GET /api/timetables checks
+            tt_res = list_timetable_versions(make_req("GET", query={"universityId": "uni-1"}))
+            tt_entries = {e["id"]: e for e in tt_res["timetables"][0]["timetableEntries"]}
+            self.assertEqual(tt_entries["te-is-lab"]["instructor_id"], "inst-mehdi")
+            self.assertEqual(tt_entries["te-is-lab"]["lab_engineer_id"], "inst-eng1")
+            self.assertEqual(tt_entries["te-cn-lab"]["instructor_id"], "inst-fac2")
+            self.assertEqual(tt_entries["te-db-lab"]["instructor_id"], "inst-fac2")
+            self.assertIsNone(tt_entries["te-ws-lab"]["instructor_id"])
+
+            # 3. Optimizer input loading resolves InfoSec lab instructor & keeps pure lab empty
+            opt_inputs = load_university_optimization_inputs(
+                "uni-1",
+                {"scope": {"mode": "whole_university", "termIds": ["term-f26"]}},
+                client=client,
+            )
+            opt_secs = {s["id"]: s for s in opt_inputs["sections"]}
+            self.assertEqual(opt_secs["cs-is-lab"]["instructorId"], "inst-mehdi")
+            self.assertEqual(opt_secs["cs-is-lab"]["labEngineerId"], "inst-eng1")
+            self.assertEqual(opt_secs["cs-cn-lab"]["instructorId"], "inst-fac2")
+            self.assertEqual(opt_secs["cs-db-lab"]["instructorId"], "inst-fac2")
+            self.assertEqual(opt_secs["cs-ws-lab"]["instructorId"], "")
+            self.assertEqual(opt_secs["cs-ws-lab"]["labEngineerId"], "inst-eng1")
+
+            # 4. Workload calculation never double-counts or mislabels faculty as Lab Engineer
+            assign_ctx = load_institution_assignment_context(client, "uni-1")
+            workloads = compute_staff_workloads(assign_ctx)
+            mehdi_wl = workloads["inst-mehdi"]
+            self.assertEqual(mehdi_wl["currentLectureHours"], 3.0)
+            self.assertEqual(mehdi_wl["currentLabHours"], 0.0)
+            self.assertEqual(mehdi_wl["currentWeeklyHours"], 3.0)
+            self.assertTrue(all(o["role"] == "Lecture Instructor" for o in mehdi_wl["assignedOfferings"]))
+            fac2_wl = workloads["inst-fac2"]
+            self.assertEqual(fac2_wl["currentLectureHours"], 3.0)
+            self.assertEqual(fac2_wl["currentLabHours"], 0.0)
+            self.assertEqual(fac2_wl["currentWeeklyHours"], 3.0)
+            self.assertTrue(all(o["role"] == "Lecture Instructor" for o in fac2_wl["assignedOfferings"]))
+
+            # 5. Assignment update keeps separate CN lab instructor while syncing InfoSec lab instructor
+            run_async(
+                update_single_offering_assignment(
+                    "cs-is-lec",
+                    make_req(
+                        "PUT",
+                        body={
+                            "universityId": "uni-1",
+                            "instructorId": "inst-mehdi",
+                            "labEngineerId": "inst-eng1",
+                            "confirmTimetableImpact": True,
+                        },
+                    ),
+                )
+            )
+            self.assertEqual(raw_is_lab["instructor_id"], "inst-mehdi")
+            self.assertEqual(raw_is_lab["lab_engineer_id"], "inst-eng1")
+            raw_cn_lab = next(r for r in client.tables["course_sessions"] if r["id"] == "cs-cn-lab")
+            self.assertEqual(raw_cn_lab["instructor_id"], "inst-fac2")
+
+            # 6. Fresh optimization persists InfoSec lab entry with Mehdi Hussain & Eng separately
+            opt_res = run_async(
+                run_optimization(
+                    make_req(
+                        "POST",
+                        body={
+                            "universityId": "uni-1",
+                            "scope": {"mode": "whole_university", "termIds": ["term-f26"]},
+                            "algorithm": "dsatur_only",
+                        },
+                    )
+                )
+            )
+            new_is_labs = [
+                e
+                for e in opt_res["entries"]
+                if e.get("courseCode") == "CS-410" and str(e.get("sessionType") or "").lower() == "lab"
+            ]
+            self.assertTrue(len(new_is_labs) >= 1)
+            for lab_e in new_is_labs:
+                self.assertEqual(lab_e["instructorId"], "inst-mehdi")
+                self.assertEqual(lab_e["labEngineerId"], "inst-eng1")
+
 
 if __name__ == "__main__":
     unittest.main()

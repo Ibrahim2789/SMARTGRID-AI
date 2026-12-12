@@ -111,6 +111,79 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
     return collided;
   };
 
+  const normalizeBaseSection = (raw?: string): string =>
+    String(raw || 'A').replace(/-lab$/i, '').replace(/-m\d+$/i, '').trim().toUpperCase() || 'A';
+
+  const siblingLecExact = new Map<string, string>();
+  const siblingLecUntyped = new Map<string, string>();
+  const siblingLecGroupTermCandidates = new Map<string, Set<string>>();
+  const siblingLecGroupCandidates = new Map<string, Set<string>>();
+
+  store.sections.forEach(s => {
+    if (!s.instructorId) return;
+    const sIsExt = isExtendedLectureSession({
+      sessionType: s.assignedSlot?.sessionType || s.sessionType,
+      componentType: s.assignedSlot?.componentType || s.componentType
+    });
+    const sIsLab =
+      !sIsExt &&
+      isLabSession({
+        sessionType: s.assignedSlot?.sessionType || s.sessionType,
+        componentType: s.assignedSlot?.componentType || s.componentType,
+        spanSlots: s.assignedSlot?.spanSlots || s.spanSlots,
+        sectionNumber: s.sectionNumber
+      });
+    if (sIsLab) return;
+    const egId = s.electiveGroupId || (s.studentGroupId?.startsWith('eg::') ? s.studentGroupId.slice(4) : '');
+    const tId = String(s.termId || '').trim();
+    const baseSec = normalizeBaseSection(s.sectionNumber);
+    if (egId) {
+      if (tId) siblingLecExact.set(`${s.courseId}::eg::${egId}::${tId}`, s.instructorId);
+      if (!siblingLecUntyped.has(`${s.courseId}::eg::${egId}`)) {
+        siblingLecUntyped.set(`${s.courseId}::eg::${egId}`, s.instructorId);
+      }
+    } else {
+      if (tId) {
+        siblingLecExact.set(`${s.courseId}::${s.studentGroupId}::${baseSec}::${tId}`, s.instructorId);
+        const gtKey = `${s.courseId}::${s.studentGroupId}::${tId}`;
+        const gtSet = siblingLecGroupTermCandidates.get(gtKey) || new Set<string>();
+        gtSet.add(s.instructorId);
+        siblingLecGroupTermCandidates.set(gtKey, gtSet);
+      }
+      if (!siblingLecUntyped.has(`${s.courseId}::${s.studentGroupId}::${baseSec}`)) {
+        siblingLecUntyped.set(`${s.courseId}::${s.studentGroupId}::${baseSec}`, s.instructorId);
+      }
+      const gKey = `${s.courseId}::${s.studentGroupId}`;
+      const gSet = siblingLecGroupCandidates.get(gKey) || new Set<string>();
+      gSet.add(s.instructorId);
+      siblingLecGroupCandidates.set(gKey, gSet);
+    }
+  });
+
+  const lookupSiblingLectureInstructor = (sec: (typeof store.sections)[number], egId?: string): string => {
+    const tId = String(sec.termId || '').trim();
+    const baseSec = normalizeBaseSection(sec.sectionNumber);
+    if (egId) {
+      if (tId && siblingLecExact.has(`${sec.courseId}::eg::${egId}::${tId}`)) {
+        return siblingLecExact.get(`${sec.courseId}::eg::${egId}::${tId}`) || '';
+      }
+      return siblingLecUntyped.get(`${sec.courseId}::eg::${egId}`) || '';
+    }
+    if (tId && siblingLecExact.has(`${sec.courseId}::${sec.studentGroupId}::${baseSec}::${tId}`)) {
+      return siblingLecExact.get(`${sec.courseId}::${sec.studentGroupId}::${baseSec}::${tId}`) || '';
+    }
+    if (siblingLecUntyped.has(`${sec.courseId}::${sec.studentGroupId}::${baseSec}`)) {
+      return siblingLecUntyped.get(`${sec.courseId}::${sec.studentGroupId}::${baseSec}`) || '';
+    }
+    if (tId) {
+      const gtSet = siblingLecGroupTermCandidates.get(`${sec.courseId}::${sec.studentGroupId}::${tId}`);
+      if (gtSet && gtSet.size === 1) return Array.from(gtSet)[0] || '';
+    }
+    const gSet = siblingLecGroupCandidates.get(`${sec.courseId}::${sec.studentGroupId}`);
+    if (gSet && gSet.size === 1) return Array.from(gSet)[0] || '';
+    return '';
+  };
+
   store.sections.forEach(sec => {
     if (!sec.assignedSlot) return;
 
@@ -127,7 +200,6 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
 
     const course = store.courses.find(c => c.id === sec.courseId);
     const room = store.rooms.find(r => r.id === roomId);
-    const instructor = store.instructors.find(i => i.id === (sec.instructorId || course?.assignedInstructorId));
     const resolvedEgId =
       sec.electiveGroupId ||
       (sec.studentGroupId?.startsWith('eg::') ? sec.studentGroupId.slice(4) : undefined);
@@ -156,6 +228,16 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
         sectionNumber: sec.sectionNumber
       });
 
+    const resolvedInstructorId =
+      sec.instructorId ||
+      (isLab ? lookupSiblingLectureInstructor(sec, resolvedEgId) : '') ||
+      electiveGroup?.instructorId ||
+      course?.assignedInstructorId ||
+      '';
+    const instructor = resolvedInstructorId
+      ? store.instructors.find(i => i.id === resolvedInstructorId)
+      : undefined;
+
     // Extended Lectures NEVER require or bind a Lab Engineer
     const resolvedLabEngId = isLab
       ? sec.labEngineerId || course?.assignedLabEngineerId || ''
@@ -167,7 +249,10 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
     const code = course?.code || electiveGroup?.courseCode || 'CRS-101';
     const title = course?.title || electiveGroup?.courseTitle || 'Academic Seminar';
     const roomCode = room?.code || 'Hall A1';
-    const profName = instructor?.name || electiveGroup?.instructorName || 'Unassigned Instructor';
+    const profName =
+      instructor?.name ||
+      (!sec.instructorId ? electiveGroup?.instructorName : undefined) ||
+      'Unassigned Instructor';
     const labEngineerName = labEngineer?.name;
     const egDisplayName =
       sec.electiveGroupName ||
