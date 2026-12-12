@@ -498,6 +498,8 @@ def run_hybrid_timetable_pipeline(
             max_iterations=tabu_iters,
             tabu_tenure=tabu_tenure,
             constraints_config=constraints_config,
+            student_preferences=student_preferences,
+            instructor_preferences=instructor_preferences,
         )
         # Convert tuple genes back into SessionGene objects so canonical/metric builders work uniformly
         best_chrom = TimetableChromosome()

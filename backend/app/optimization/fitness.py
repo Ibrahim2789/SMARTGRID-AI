@@ -579,6 +579,8 @@ def evaluate_timetable_fitness(
                 pref_free_day = raw_free[:3].capitalize() if raw_free else ""
                 pref_lab_win = str(sp.get("preferred_lab_window") or sp.get("preferredLabWindow") or "").strip().lower()
                 pref_break = str(sp.get("break_schedule_preference") or sp.get("breakSchedulePreference") or "").strip().lower()
+                pref_compact_mode = str(sp.get("daily_compactness_mode") or "").strip().lower()
+                pref_workload_mode = str(sp.get("workload_distribution_mode") or "").strip().lower()
                 prefer_compact = sp.get("prefer_compact_schedule") if "prefer_compact_schedule" in sp else sp.get("preferCompactSchedule")
                 pref_days_raw = sp.get("preferred_days") or sp.get("preferredDays") or []
                 pref_days_set = {str(d).strip()[:3].capitalize() for d in pref_days_raw if str(d).strip()}
@@ -586,21 +588,32 @@ def evaluate_timetable_fitness(
                 win_m = _cat_mult("preferred_lecture_timing")
                 free_m = _cat_mult("preferred_free_day")
                 lab_m = _cat_mult("lab_timing_preferences")
+                comp_m = _cat_mult("daily_compactness")
+                work_m = _cat_mult("workload_distribution")
                 brk_m = _cat_mult("break_schedule_preference")
 
                 if max_gap_pref is not None and gstats["longestGapMinutes"] > max_gap_pref:
-                    pref_pen += 4.0 * brk_m
+                    pref_pen += 4.0 * max(brk_m, comp_m)
+                if pref_compact_mode == "compact" and gstats["compactness"] < 92.0:
+                    pref_pen += (92.0 - gstats["compactness"]) * 0.25 * comp_m
+                elif pref_compact_mode == "spread" and gstats["compactness"] > 96.0:
+                    pref_pen += (gstats["compactness"] - 85.0) * 0.15 * comp_m
                 if (pref_break == "compact" or prefer_compact is True) and gstats["compactness"] < 92.0:
-                    pref_pen += (92.0 - gstats["compactness"]) * 0.25 * brk_m
+                    pref_pen += (92.0 - gstats["compactness"]) * 0.22 * brk_m
                 elif pref_break == "balanced" and gstats["overlongRuns"] > 0:
                     pref_pen += gstats["overlongRuns"] * 3.0 * brk_m
                 if pref_free_day and any(g.day == pref_free_day for _, g in batch_items):
                     pref_pen += 4.5 * free_m
                 if max_daily_pref is not None:
                     cap_d = max(1, max_daily_pref)
+                    w_scale = work_m if "workload_distribution" in cat_strengths else manual_mult
                     for d_cnt in day_lecture_counts.values():
                         if d_cnt > cap_d:
-                            pref_pen += (d_cnt - cap_d) * 2.5 * manual_mult
+                            pref_pen += (d_cnt - cap_d) * 2.5 * w_scale
+                if pref_workload_mode == "concentrated" and day_lecture_counts:
+                    spread_days = sum(1 for c in day_lecture_counts.values() if c == 1)
+                    if spread_days > 1:
+                        pref_pen += spread_days * 1.8 * work_m
                 for sess_obj, g in batch_items:
                     if pref_days_set and g.day not in pref_days_set:
                         pref_pen += 1.5 * win_m
@@ -844,6 +857,8 @@ def evaluate_timetable_fitness(
                 pref_free_day = raw_free[:3].capitalize() if raw_free else ""
                 pref_lab_win = str(sp.get("preferred_lab_window") or sp.get("preferredLabWindow") or "").strip().lower()
                 pref_break = str(sp.get("break_schedule_preference") or sp.get("breakSchedulePreference") or "").strip().lower()
+                pref_compact_mode = str(sp.get("daily_compactness_mode") or "").strip().lower()
+                pref_workload_mode = str(sp.get("workload_distribution_mode") or "").strip().lower()
                 prefer_compact = sp.get("prefer_compact_schedule") if "prefer_compact_schedule" in sp else sp.get("preferCompactSchedule")
                 pref_days_raw = sp.get("preferred_days") or sp.get("preferredDays") or []
                 pref_days_set = {str(d).strip()[:3].capitalize() for d in pref_days_raw if str(d).strip()}
@@ -851,21 +866,32 @@ def evaluate_timetable_fitness(
                 win_m = _cat_m("preferred_lecture_timing")
                 free_m = _cat_m("preferred_free_day")
                 lab_m = _cat_m("lab_timing_preferences")
+                comp_m = _cat_m("daily_compactness")
+                work_m = _cat_m("workload_distribution")
                 brk_m = _cat_m("break_schedule_preference")
 
                 if max_gap_pref is not None and gstats["longestGapMinutes"] > max_gap_pref:
-                    p_pen += 10.0 * brk_m
+                    p_pen += 10.0 * max(brk_m, comp_m)
+                if pref_compact_mode == "compact" and gstats["compactness"] < 92.0:
+                    p_pen += (92.0 - gstats["compactness"]) * 0.5 * comp_m
+                elif pref_compact_mode == "spread" and gstats["compactness"] > 96.0:
+                    p_pen += (gstats["compactness"] - 85.0) * 0.3 * comp_m
                 if (pref_break == "compact" or prefer_compact is True) and gstats["compactness"] < 92.0:
-                    p_pen += (92.0 - gstats["compactness"]) * 0.5 * brk_m
+                    p_pen += (92.0 - gstats["compactness"]) * 0.45 * brk_m
                 elif pref_break == "balanced" and gstats["overlongRuns"] > 0:
                     p_pen += gstats["overlongRuns"] * 5.0 * brk_m
                 if pref_free_day and any(g.day == pref_free_day for _, g in batch_items):
                     p_pen += 10.0 * free_m
                 if max_daily_pref is not None:
                     cap_d = max(1, max_daily_pref)
+                    w_scale = work_m if "workload_distribution" in cat_strengths else manual_mult
                     for d_cnt in day_lecture_counts_p.values():
                         if d_cnt > cap_d:
-                            p_pen += (d_cnt - cap_d) * 5.0 * manual_mult
+                            p_pen += (d_cnt - cap_d) * 5.0 * w_scale
+                if pref_workload_mode == "concentrated" and day_lecture_counts_p:
+                    spread_days = sum(1 for c in day_lecture_counts_p.values() if c == 1)
+                    if spread_days > 1:
+                        p_pen += spread_days * 3.5 * work_m
                 for sess_obj, g in batch_items:
                     if pref_days_set and g.day not in pref_days_set:
                         p_pen += 3.0 * win_m

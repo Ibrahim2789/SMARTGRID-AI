@@ -225,19 +225,28 @@ export function resolveUserCohort(
 }
 
 /**
- * Resolves all sections belonging strictly to a Batch Representative's assigned batch.
- * Never returns cohorts from other batches or departments.
+ * Resolves all sections belonging strictly to a Batch Representative's assigned parent batch.
+ * Matches via academicBatchId first, then parent batch code prefix, never leaking sibling batches.
  */
 export function resolveBrBatchCohorts(
   user: Partial<AuthenticatedVotingUser> | null | undefined,
   studentGroups: StudentGroup[]
 ): StudentGroup[] {
   if (!user || studentGroups.length === 0) return [];
-  const batchCode = (user.batchCode || '').trim().toUpperCase();
 
+  const abId = String(user.academicBatchId || '').trim();
+  if (abId) {
+    const byParent = studentGroups.filter(
+      g => String(g.academicBatchId || '').trim() === abId || g.id === abId
+    );
+    if (byParent.length > 0) return byParent;
+  }
+
+  const batchCode = (user.batchCode || '').trim().toUpperCase();
   if (batchCode) {
     const matching = studentGroups.filter(
       g =>
+        String(g.batchCode || '').trim().toUpperCase() === batchCode ||
         g.code.toUpperCase() === batchCode ||
         g.code.toUpperCase().startsWith(`${batchCode}-`) ||
         g.name.toUpperCase().includes(batchCode)
@@ -246,6 +255,12 @@ export function resolveBrBatchCohorts(
   }
 
   const fallbackSingle = resolveUserCohort(user, studentGroups);
+  if (fallbackSingle?.academicBatchId) {
+    const siblings = studentGroups.filter(
+      g => g.academicBatchId === fallbackSingle.academicBatchId
+    );
+    if (siblings.length > 0) return siblings;
+  }
   return fallbackSingle ? [fallbackSingle] : [];
 }
 

@@ -2297,4 +2297,39 @@ export interface OptimizationReadinessResponseDTO {
   blockers: OptimizationReadinessBlockerDTO[];
 }
 
+export interface PollTraceabilityDTO {
+  institutionId?: string;
+  termId?: string | null;
+  pollId: string;
+  pollTitle: string;
+  pollCategory: string;
+  affectedDimension?: string;
+  batchId?: string;
+  academicBatchId?: string;
+  batchCode?: string;
+  batchName?: string;
+  sectionIds?: string[];
+  sectionsIncluded?: string[];
+  selectedPreferenceKey?: string;
+  selectedPreferenceValue?: string;
+  winningOption: string;
+  winPercentage?: number;
+  participationPercentage?: number;
+  participationConfidence?: number;
+  preferenceStrength?: number;
+  effectiveWeight?: number;
+  normalizedWeight?: number;
+  approvalStatus?: string;
+  optimizationEligible?: boolean;
+  isLowParticipation?: boolean;
+  lowParticipationFlag?: boolean;
+  votesInBatch?: number;
+  enrolledInBatch?: number;
+  fulfillmentStatus?: 'satisfied' | 'partially_satisfied' | 'not_satisfied';
+  fulfillmentScore?: number;
+  hardConstraintBlocked?: boolean;
+  fulfillmentReason?: string;
+}
+
+
 

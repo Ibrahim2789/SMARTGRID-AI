@@ -38,19 +38,23 @@ function formatPollCategoryLabel(cat?: string): string {
     case 'lecture_timing':
       return 'Lecture Timing';
     case 'preferred_free_day':
-      return 'Free Day';
+      return 'Preferred Free Day';
     case 'lab_timing_preferences':
     case 'lab_timing':
       return 'Lab Timing';
+    case 'daily_compactness':
+      return 'Daily Compactness';
+    case 'workload_distribution':
+      return 'Workload Distribution';
     case 'break_schedule_preference':
     case 'break_and_daily_schedule_preferences':
     case 'break_preferences':
     case 'compactness':
-      return 'Break & Compactness';
+      return 'Break Preference';
     case 'alternative_scheduling':
       return 'Alternative Scheduling';
     default:
-      return 'Advisory Suggestion';
+      return 'General Feedback (Advisory)';
   }
 }
 
@@ -171,9 +175,24 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
   const closedPollsCount = polls.filter(p => p.isExpired || p.status === 'Closed').length;
   const participatedPollsCount = polls.filter(p => p.hasVoted).length;
 
+  const studentParentBatch =
+    batches.find(
+      b =>
+        (syncedUser.academicBatchId &&
+          (b.id === syncedUser.academicBatchId ||
+            b.academicBatchId === syncedUser.academicBatchId)) ||
+        (syncedUser.batchId &&
+          (b.id === syncedUser.batchId || b.sectionIds?.includes(syncedUser.batchId)))
+    ) || null;
+
   const filteredPolls = polls.filter(poll => {
-    if (selectedBatchFilter !== 'ALL' && poll.batchId !== selectedBatchFilter) {
-      return false;
+    if (selectedBatchFilter !== 'ALL') {
+      const targetFilterBatch = batches.find(b => b.id === selectedBatchFilter);
+      const matchesFilter =
+        poll.batchId === selectedBatchFilter ||
+        poll.academicBatchId === selectedBatchFilter ||
+        Boolean(targetFilterBatch?.sectionIds?.includes(poll.batchId));
+      if (!matchesFilter) return false;
     }
     if (activeTab === 'active') return poll.isActiveVotingWindow;
     if (activeTab === 'upcoming') return poll.isUpcoming;
@@ -293,23 +312,33 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
             const isSubmittingThis = submittingPollId === poll.id;
             const currentSelectedOption = selectedOptions[poll.id] || poll.myVotedOptionId || '';
 
+            const myParentBatchId =
+              syncedUser.academicBatchId || studentParentBatch?.id || syncedUser.batchId || '';
+            const mySiblingSectionIds = new Set<string>(
+              [syncedUser.batchId || '', ...(studentParentBatch?.sectionIds || [])].filter(Boolean)
+            );
+            const matchesParentOrSection =
+              (myParentBatchId && poll.academicBatchId === myParentBatchId) ||
+              (syncedUser.batchId && poll.batchId === syncedUser.batchId) ||
+              mySiblingSectionIds.has(poll.batchId);
+
             const isEligibleBatch =
               poll.targetScope === 'all_batches' ||
-              (poll.targetScope === 'submitting_batch' && syncedUser.batchId === poll.batchId) ||
+              (poll.targetScope === 'submitting_batch' && matchesParentOrSection) ||
               (poll.targetScope === 'selected_batches' &&
                 (!poll.targetBatchIds?.length ||
-                  (syncedUser.batchId ? poll.targetBatchIds.includes(syncedUser.batchId) : false)));
-            const isEligibleSection =
-              !poll.sectionCode ||
-              !syncedUser.section ||
-              syncedUser.section.trim().toUpperCase() === poll.sectionCode.trim().toUpperCase();
-            const isEligibleVoter = isEligibleBatch && isEligibleSection;
+                  Boolean(myParentBatchId && poll.targetBatchIds.includes(myParentBatchId)) ||
+                  Array.from(mySiblingSectionIds).some(sid => poll.targetBatchIds?.includes(sid))));
+            const isEligibleVoter = isEligibleBatch;
 
             const canCastVoteNow =
               isStudentRole && isEligibleVoter && poll.isActiveVotingWindow && !poll.hasVoted;
 
             const pollTerm = poll.termId ? store.terms.find(t => t.id === poll.termId) : null;
             const isAdvisory = poll.pollCategory === 'general_suggestion';
+            const coveredSections = poll.sectionsIncluded && poll.sectionsIncluded.length > 0
+              ? poll.sectionsIncluded.join(', ')
+              : poll.sectionCode || '';
 
             return (
               <Card key={poll.id}>
@@ -328,17 +357,17 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
                           </span>
                         </>
                       )}
-                      {poll.sectionCode && (
+                      {coveredSections && (
                         <>
                           <span>·</span>
                           <span className="font-mono-tabular text-[#062b42]">
-                            Sec {poll.sectionCode}
+                            Sections {coveredSections}
                           </span>
                         </>
                       )}
                       <span>·</span>
                       <span>
-                        {poll.brGenderRole === 'female' ? 'Female BR' : 'Male BR'} ({poll.submittedByName})
+                        {poll.brGenderRole === 'female' ? 'Female BR' : 'Regular BR'} ({poll.submittedByName})
                       </span>
                     </div>
 
@@ -530,14 +559,14 @@ export const StudentVotingPage: React.FC<StudentVotingPageProps> = ({
                           <EyeOff className="w-3.5 h-3.5" />
                           <span>
                             {poll.resultVisibility === 'after_vote'
-                              ? 'Results unlock immediately after you cast your vote'
-                              : 'Results unlock once voting closes'}
+                              ? 'Anonymous ballot · results unlock immediately after voting'
+                              : 'Anonymous ballot · results unlock once voting closes'}
                           </span>
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1.5 text-[#062b42]">
                           <BarChart3 className="w-3.5 h-3.5 text-[#5300ff]" />
-                          <span>Aggregated batch results visible</span>
+                          <span>Anonymous ballot · aggregated batch results visible</span>
                         </span>
                       )}
                     </div>

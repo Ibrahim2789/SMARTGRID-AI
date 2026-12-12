@@ -71,6 +71,7 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
   const [newGender, setNewGender] = useState<'male' | 'female'>('male');
   const [newRegNo, setNewRegNo] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [newReplaceExisting, setNewReplaceExisting] = useState(true);
 
   // Edit User Modal
   const [editingUser, setEditingUser] = useState<ManagedUserDTO | null>(null);
@@ -80,6 +81,8 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
   const [editDeptId, setEditDeptId] = useState('');
   const [editBatchId, setEditBatchId] = useState('');
   const [editSection, setEditSection] = useState('');
+  const [editGender, setEditGender] = useState<'male' | 'female'>('male');
+  const [editReplaceExisting, setEditReplaceExisting] = useState(true);
 
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
   const [setupBanner, setSetupBanner] = useState<{
@@ -113,6 +116,47 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
   useEffect(() => {
     void loadUsers();
   }, [loadUsers]);
+
+  const parentBatchOptions = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        parentKey: string;
+        academicBatchId?: string;
+        primaryBatchId: string;
+        batchCode: string;
+        label: string;
+        sections: string[];
+      }
+    >();
+    store.studentGroups.forEach(g => {
+      const batchCode = g.batchCode || g.code.split('-').slice(0, -1).join('-') || g.code;
+      const parentKey = g.academicBatchId || batchCode;
+      const prog = store.programs.find(p => p.id === g.programId);
+      const dept = store.departments.find(d => d.id === (prog?.departmentId || g.departmentId));
+      const sec = g.section || g.code.split('-').slice(-1)[0] || 'A';
+      const existing = map.get(parentKey);
+      if (existing) {
+        if (!existing.sections.includes(sec)) existing.sections.push(sec);
+      } else {
+        const prefix = [dept?.code || g.departmentCode, prog?.code || prog?.name, `Batch ${batchCode}`]
+          .filter(Boolean)
+          .join(' · ');
+        map.set(parentKey, {
+          parentKey,
+          academicBatchId: g.academicBatchId,
+          primaryBatchId: g.id,
+          batchCode,
+          label: prefix,
+          sections: [sec]
+        });
+      }
+    });
+    return Array.from(map.values()).map(item => ({
+      ...item,
+      sectionsLabel: item.sections.sort().join(', ')
+    }));
+  }, [store.studentGroups, store.programs, store.departments]);
 
   useEffect(() => {
     if (!newDeptId && store.departments.length > 0) {
@@ -167,6 +211,10 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
     }
     setCreatingUser(true);
     try {
+      const pickedGroup = store.studentGroups.find(g => g.id === newBatchId);
+      const pickedParent = parentBatchOptions.find(
+        pb => pb.primaryBatchId === newBatchId || pb.academicBatchId === newBatchId
+      );
       const res = await createInstitutionUserApi(currentUser, {
         institutionId: activeInstId || undefined,
         name: newName.trim(),
@@ -177,10 +225,20 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
           newRole === 'department_admin' || newRole === 'faculty' ? newDeptId || undefined : undefined,
         departmentIds:
           newRole === 'department_admin' && newDeptId ? [newDeptId] : undefined,
-        batchId: newRole === 'br' || newRole === 'student' ? newBatchId || undefined : undefined,
+        batchId:
+          newRole === 'br'
+            ? pickedParent?.primaryBatchId || newBatchId || undefined
+            : newRole === 'student'
+            ? newBatchId || undefined
+            : undefined,
+        academicBatchId:
+          newRole === 'br'
+            ? pickedParent?.academicBatchId || pickedGroup?.academicBatchId || undefined
+            : undefined,
         section: newRole === 'student' ? newSection.trim() || undefined : undefined,
         registrationNumber: newRole === 'student' ? newRegNo.trim() || undefined : undefined,
-        gender: newRole === 'br' ? newGender : undefined
+        gender: newRole === 'br' ? newGender : undefined,
+        replaceExisting: newRole === 'br' ? newReplaceExisting : undefined
       });
       showAppPopup({ title: 'User Created', message: res.message, variant: 'success' });
       if (res.inviteSetup) {
@@ -212,8 +270,18 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
     setEditName(u.name);
     setEditRole(u.systemRole);
     setEditDeptId(u.departmentId || (u.departmentIds && u.departmentIds[0]) || store.departments[0]?.id || '');
-    setEditBatchId(u.batchId || '');
+    const matchingParent =
+      u.systemRole === 'br'
+        ? parentBatchOptions.find(
+            pb =>
+              pb.primaryBatchId === u.batchId ||
+              (pb.academicBatchId && pb.academicBatchId === (u as { academicBatchId?: string }).academicBatchId) ||
+              (u.batchCode && pb.batchCode.toUpperCase() === u.batchCode.toUpperCase())
+          )
+        : undefined;
+    setEditBatchId(matchingParent?.primaryBatchId || u.batchId || '');
     setEditSection(u.section || '');
+    setEditGender(u.gender === 'female' ? 'female' : 'male');
   };
 
   const handleSaveEditUser = async (e: React.FormEvent) => {
@@ -229,6 +297,12 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
     }
     setEditSaving(true);
     try {
+      const pickedParent =
+        editRole === 'br'
+          ? parentBatchOptions.find(
+              pb => pb.primaryBatchId === editBatchId || pb.academicBatchId === editBatchId
+            )
+          : undefined;
       const payload: Parameters<typeof updateInstitutionUserApi>[2] = {
         name: editName.trim(),
         ...(editingUser.systemRole !== 'super_admin' ? { systemRole: editRole } : {}),
@@ -236,8 +310,14 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
           editRole === 'department_admin' || editRole === 'faculty' ? editDeptId || null : null,
         departmentIds:
           editRole === 'department_admin' && editDeptId ? [editDeptId] : [],
-        batchId: editBatchId || null,
-        section: editSection.trim() || null
+        batchId:
+          editRole === 'br'
+            ? pickedParent?.primaryBatchId || editBatchId || null
+            : editBatchId || null,
+        academicBatchId: editRole === 'br' ? pickedParent?.academicBatchId || null : undefined,
+        section: editRole === 'br' ? null : editSection.trim() || null,
+        gender: editRole === 'br' ? editGender : undefined,
+        replaceExisting: editRole === 'br' ? editReplaceExisting : undefined
       };
       const res = await updateInstitutionUserApi(currentUser, editingUser.id, payload);
       showAppPopup({ title: 'Account Updated', message: res.message, variant: 'success' });
@@ -675,7 +755,53 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
             </div>
           )}
 
-          {(newRole === 'br' || newRole === 'student') && (
+          {newRole === 'br' && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#062b42] mb-1">
+                    Target Parent Batch *
+                  </label>
+                  <Select
+                    value={newBatchId}
+                    onChange={e => setNewBatchId(e.target.value)}
+                    required
+                  >
+                    <option value="">Select parent batch...</option>
+                    {parentBatchOptions.map(pb => (
+                      <option key={pb.parentKey} value={pb.primaryBatchId}>
+                        {pb.label} (Sections {pb.sectionsLabel})
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#062b42] mb-1">
+                    Batch Representative Slot *
+                  </label>
+                  <Select
+                    value={newGender}
+                    onChange={e => setNewGender(e.target.value as 'male' | 'female')}
+                  >
+                    <option value="male">Regular BR (Male)</option>
+                    <option value="female">Female BR (Female)</option>
+                  </Select>
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs text-[#062b42]/80 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newReplaceExisting}
+                  onChange={e => setNewReplaceExisting(e.target.checked)}
+                />
+                <span>
+                  Replace existing active {newGender === 'female' ? 'Female BR' : 'Regular BR'} for this batch if slot is occupied
+                </span>
+              </label>
+            </div>
+          )}
+
+          {newRole === 'student' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-semibold text-[#062b42] mb-1">
@@ -715,29 +841,16 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
                   })}
                 </Select>
               </div>
-              {newRole === 'br' ? (
-                <div>
-                  <label className="block text-xs font-semibold text-[#062b42] mb-1">Representative Role *</label>
-                  <Select
-                    value={newGender}
-                    onChange={e => setNewGender(e.target.value as 'male' | 'female')}
-                  >
-                    <option value="male">Male Representative</option>
-                    <option value="female">Female Representative</option>
-                  </Select>
-                </div>
-              ) : (
-                <div>
-                  <label className="block text-xs font-semibold text-[#062b42] mb-1">Registration No.</label>
-                  <input
-                    type="text"
-                    value={newRegNo}
-                    onChange={e => setNewRegNo(e.target.value)}
-                    placeholder="2026-CS-001"
-                    className="input-field h-10 text-xs font-mono-tabular"
-                  />
-                </div>
-              )}
+              <div>
+                <label className="block text-xs font-semibold text-[#062b42] mb-1">Registration No.</label>
+                <input
+                  type="text"
+                  value={newRegNo}
+                  onChange={e => setNewRegNo(e.target.value)}
+                  placeholder="2026-CS-001"
+                  className="input-field h-10 text-xs font-mono-tabular"
+                />
+              </div>
             </div>
           )}
 
@@ -853,7 +966,52 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
               </div>
             )}
 
-            {(editRole === 'br' || editRole === 'student') && (
+            {editRole === 'br' && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1">
+                      Target Parent Batch
+                    </label>
+                    <Select
+                      value={editBatchId}
+                      onChange={e => setEditBatchId(e.target.value)}
+                    >
+                      <option value="">None</option>
+                      {parentBatchOptions.map(pb => (
+                        <option key={pb.parentKey} value={pb.primaryBatchId}>
+                          {pb.label} (Sec {pb.sectionsLabel})
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#062b42] mb-1">
+                      Representative Slot
+                    </label>
+                    <Select
+                      value={editGender}
+                      onChange={e => setEditGender(e.target.value as 'male' | 'female')}
+                    >
+                      <option value="male">Regular BR (Male)</option>
+                      <option value="female">Female BR (Female)</option>
+                    </Select>
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs text-[#062b42]/80 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editReplaceExisting}
+                    onChange={e => setEditReplaceExisting(e.target.checked)}
+                  />
+                  <span>
+                    Replace existing active {editGender === 'female' ? 'Female BR' : 'Regular BR'} if occupied
+                  </span>
+                </label>
+              </div>
+            )}
+
+            {editRole === 'student' && (
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-[#062b42] mb-1">

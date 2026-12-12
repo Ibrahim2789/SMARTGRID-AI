@@ -120,12 +120,14 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
   const [publishEndAt, setPublishEndAt] = useState<string>('');
   const [publishVisibility, setPublishVisibility] = useState<ResultVisibility>('after_vote');
   const [publishScope, setPublishScope] = useState<'all_batches' | 'submitting_batch'>(
-    'all_batches'
+    'submitting_batch'
   );
 
-  // Reject Modal State
+  // Reject / Request Corrections Modal State
   const [rejectingPoll, setRejectingPoll] = useState<PollDTO | null>(null);
   const [rejectionReasonInput, setRejectionReasonInput] = useState<string>('');
+  const [correctingPoll, setCorrectingPoll] = useState<PollDTO | null>(null);
+  const [correctionNoteInput, setCorrectionNoteInput] = useState<string>('');
 
   // Create Batch Form State
   const [showCreateBatchModal, setShowCreateBatchModal] = useState(false);
@@ -136,7 +138,9 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
   const [newBatchSemester, setNewBatchSemester] = useState(1);
   const [newBatchStudents, setNewBatchStudents] = useState(90);
 
-  // Create BR Account & Assign to Batch Form State
+  // Create / Appoint BR Account & Assign to Parent Batch Form State
+  const [brAppointMode, setBrAppointMode] = useState<'existing' | 'create'>('existing');
+  const [brFormExistingUserId, setBrFormExistingUserId] = useState<string>('');
   const [brFormBatchId, setBrFormBatchId] = useState<string>('');
   const [brFormGender, setBrFormGender] = useState<BrGenderRole>('male');
   const [brFormName, setBrFormName] = useState<string>('');
@@ -257,7 +261,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
     setPublishStartAt(poll.startAt ? poll.startAt.split('T')[0] : todayStr);
     setPublishEndAt(defaultEndStr);
     setPublishVisibility(poll.resultVisibility || 'after_vote');
-    setPublishScope(poll.targetScope === 'submitting_batch' ? 'submitting_batch' : 'all_batches');
+    setPublishScope(poll.targetScope === 'all_batches' ? 'all_batches' : 'submitting_batch');
   };
 
   const handleQuickStatusChange = async (
@@ -265,6 +269,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
     status: PollStatus,
     extra?: {
       rejectionReason?: string;
+      correctionNote?: string;
       resultVisibility?: ResultVisibility;
       startAt?: string | null;
       endAt?: string | null;
@@ -283,6 +288,8 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
       setPreviewPoll(null);
       setRejectingPoll(null);
       setRejectionReasonInput('');
+      setCorrectingPoll(null);
+      setCorrectionNoteInput('');
       refreshActivePrefsReport();
     } catch (err) {
       showAdminPopup(
@@ -398,35 +405,68 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
     }
   };
 
+  const selectedParentBatch =
+    batches.find(b => b.id === brFormBatchId || b.academicBatchId === brFormBatchId) || null;
+
+  const eligibleBatchCandidates = (selectedParentBatch?.eligibleStudents || []).filter(stu => {
+    const g = String(stu.gender || '').trim().toLowerCase();
+    return !g || g === brFormGender;
+  });
+
   const handleCreateBrAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isCreatingBr) return;
+    if (brAppointMode === 'existing' && !brFormExistingUserId) {
+      showAdminPopup('error', 'Select an eligible student belonging to the batch.', 'Student Required');
+      return;
+    }
     setIsCreatingBr(true);
     try {
-      const res = await createBrAccountAdmin(currentUser, {
-        name: brFormName,
-        email: brFormEmail,
-        password: brFormPassword.trim(),
-        batchId: brFormBatchId,
-        genderRole: brFormGender,
-        replaceExisting: brFormReplaceExisting
-      });
-      setIssuedCredsCard({
-        name: res.issuedCredentials.name,
-        email: res.issuedCredentials.email,
-        batchCode: res.issuedCredentials.batchCode,
-        genderRole: res.issuedCredentials.genderRole,
-        resetSetup: res.resetSetup || null
-      });
-      showAdminPopup('success', res.message, 'BR Account Issued');
+      const res = await createBrAccountAdmin(
+        currentUser,
+        brAppointMode === 'existing'
+          ? {
+              existingUserId: brFormExistingUserId,
+              batchId: brFormBatchId,
+              academicBatchId: selectedParentBatch?.academicBatchId || brFormBatchId,
+              genderRole: brFormGender,
+              gender: brFormGender,
+              replaceExisting: brFormReplaceExisting
+            }
+          : {
+              name: brFormName,
+              email: brFormEmail,
+              password: brFormPassword.trim() || undefined,
+              batchId: brFormBatchId,
+              academicBatchId: selectedParentBatch?.academicBatchId || brFormBatchId,
+              genderRole: brFormGender,
+              gender: brFormGender,
+              replaceExisting: brFormReplaceExisting
+            }
+      );
+      if (res.issuedCredentials) {
+        setIssuedCredsCard({
+          name: res.issuedCredentials.name,
+          email: res.issuedCredentials.email,
+          batchCode: res.issuedCredentials.batchCode,
+          genderRole: res.issuedCredentials.genderRole,
+          resetSetup: res.resetSetup || null
+        });
+      }
+      showAdminPopup(
+        'success',
+        res.message,
+        brAppointMode === 'existing' ? 'Batch Representative Appointed' : 'BR Account Issued'
+      );
       setBrFormName('');
       setBrFormEmail('');
       setBrFormPassword('');
+      setBrFormExistingUserId('');
       await loadAdminOverview();
     } catch (err) {
       showAdminPopup(
         'error',
-        err instanceof Error ? err.message : 'Failed to create BR account.'
+        err instanceof Error ? err.message : 'Failed to assign Batch Representative.'
       );
     } finally {
       setIsCreatingBr(false);
@@ -435,7 +475,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
 
   const handleBrAccountAction = async (
     userId: string,
-    action: 'activate' | 'deactivate' | 'reset_password',
+    action: 'activate' | 'deactivate' | 'reset_password' | 'remove_slot',
     newPassword?: string
   ) => {
     if (busyBrActionId) return;
@@ -498,7 +538,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
   });
 
   const brGenderPieData = [
-    { name: 'Male BR Submissions', value: maleBrQuestionsCount, color: '#062b42' },
+    { name: 'Regular BR Submissions', value: maleBrQuestionsCount, color: '#062b42' },
     { name: 'Female BR Submissions', value: femaleBrQuestionsCount, color: '#ff4a22' }
   ];
 
@@ -506,13 +546,21 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
     { status: 'Published', count: activeQuestionsCount },
     { status: 'Closed', count: closedQuestionsCount },
     { status: 'Pending', count: pendingApprovalCount },
+    { status: 'Needs Fix', count: polls.filter(p => p.status === 'Needs Correction').length },
     { status: 'Approved', count: polls.filter(p => p.status === 'Approved').length },
     { status: 'Rejected', count: polls.filter(p => p.status === 'Rejected').length }
   ];
 
   // Filtered Polls
   const filteredPolls = polls.filter(p => {
-    if (filterBatch !== 'ALL' && p.batchId !== filterBatch) return false;
+    if (filterBatch !== 'ALL') {
+      const bObj = batches.find(b => b.id === filterBatch || b.academicBatchId === filterBatch);
+      const matchesBatch =
+        p.batchId === filterBatch ||
+        p.academicBatchId === filterBatch ||
+        Boolean(bObj?.sectionIds?.includes(p.batchId));
+      if (!matchesBatch) return false;
+    }
     if (filterGender !== 'ALL' && p.brGenderRole !== filterGender) return false;
     if (filterStatus !== 'ALL' && p.status !== filterStatus) return false;
     if (filterDateRange !== 'ALL') {
@@ -529,6 +577,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
   const statusBadgeTone = (status: PollDTO['status']): BadgeTone => {
     switch (status) {
       case 'Pending':
+      case 'Needs Correction':
         return 'warning';
       case 'Approved':
         return 'cyan';
@@ -983,9 +1032,9 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                     onChange={e => setFilterGender(e.target.value as 'ALL' | 'male' | 'female')}
                     className="w-full sm:w-56"
                   >
-                    <option value="ALL">All Representatives (Male &amp; Female BR)</option>
-                    <option value="male">Male Representative Only</option>
-                    <option value="female">Female Representative Only</option>
+                    <option value="ALL">All Representatives (Regular &amp; Female BR)</option>
+                    <option value="male">Regular BR Only</option>
+                    <option value="female">Female BR Only</option>
                   </Select>
 
                   <Select
@@ -996,6 +1045,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                   >
                     <option value="ALL">All Statuses</option>
                     <option value="Pending">Pending Review</option>
+                    <option value="Needs Correction">Needs Correction</option>
                     <option value="Approved">Approved (Ready to Publish)</option>
                     <option value="Published">Published (Live Voting)</option>
                     <option value="Closed">Closed</option>
@@ -1095,6 +1145,11 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                             <span className="font-mono-tabular font-bold text-[#062b42]">
                               {poll.batchCode}
                             </span>
+                            {poll.sectionsIncluded && poll.sectionsIncluded.length > 0 && (
+                              <span className="text-[11px] font-mono-tabular text-[#062b42]/65">
+                                (Sections {poll.sectionsIncluded.join(', ')})
+                              </span>
+                            )}
                             {poll.termId && (
                               <>
                                 <span className="text-[#062b42]/25">·</span>
@@ -1105,7 +1160,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                             )}
                             <span className="text-[#062b42]/25">·</span>
                             <span className="font-medium text-[#062b42]/75">
-                              {poll.brGenderRole === 'female' ? 'Female BR' : 'Male BR'}
+                              {poll.brGenderRole === 'female' ? 'Female BR' : 'Regular BR'}
                             </span>
                             <span className="text-[#062b42]/25">·</span>
                             <span className="text-[#062b42]/70">{poll.submittedByName}</span>
@@ -1123,6 +1178,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                             </span>
                             <span className="font-mono-tabular font-bold text-[#062b42]">
                               {poll.totalVotes} Votes
+                              {poll.participationRate !== undefined ? ` (${poll.participationRate}% turnout)` : ''}
                             </span>
                           </div>
                         </div>
@@ -1158,7 +1214,14 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                                       style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
                                     />
                                     <div className="relative z-10 flex items-center justify-between gap-3 text-xs">
-                                      <span className="font-medium text-[#062b42]">{opt.label}</span>
+                                      <span className="font-medium text-[#062b42]">
+                                        {opt.label}
+                                        {opt.optionKey && (
+                                          <span className="ml-2 text-[10px] font-mono-tabular text-[#062b42]/50">
+                                            [{opt.optionKey}]
+                                          </span>
+                                        )}
+                                      </span>
                                       <span className="font-mono-tabular font-semibold text-[#062b42] shrink-0">
                                         {opt.percentage ?? 0}% ({opt.votes ?? 0})
                                       </span>
@@ -1172,7 +1235,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                           {poll.batchBreakdown.length > 0 && (
                             <div className="lg:col-span-5 space-y-2">
                               <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-[#062b42]/65">
-                                Turnout by Batch
+                                Turnout by Batch / Section
                               </div>
                               <div className="border border-[#062b42]/12 rounded-2xl divide-y divide-[#062b42]/10 overflow-hidden bg-white">
                                 {poll.batchBreakdown.map(b => (
@@ -1196,6 +1259,12 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                             </div>
                           )}
                         </div>
+
+                        {poll.status === 'Needs Correction' && (poll.correctionNote || poll.rejectionReason) && (
+                          <Alert variant="warning" title="Correction Requested from BR">
+                            {poll.correctionNote || poll.rejectionReason}
+                          </Alert>
+                        )}
 
                         {poll.status === 'Rejected' && poll.rejectionReason && (
                           <Alert variant="error" title="Rejection Feedback Sent to BR">
@@ -1223,6 +1292,14 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                                 </strong>
                               </span>
                             )}
+                            {poll.status === 'Closed' && poll.options.length > 0 && (() => {
+                              const top = [...poll.options].sort((a, b) => (b.votes ?? 0) - (a.votes ?? 0))[0];
+                              return top && (top.votes ?? 0) > 0 ? (
+                                <span>
+                                  · Winner: <strong className="text-[#062b42]">{top.label} ({top.percentage ?? 0}%)</strong>
+                                </span>
+                              ) : null;
+                            })()}
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
@@ -1236,7 +1313,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                               Configure
                             </Button>
 
-                            {poll.status === 'Pending' && (
+                            {(poll.status === 'Pending' || poll.status === 'Needs Correction') && (
                               <Button
                                 variant="violet"
                                 size="xs"
@@ -1245,11 +1322,11 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                                 onClick={() => handleQuickStatusChange(poll.id, 'Approved')}
                                 leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
                               >
-                                Approve
+                                Approve Poll
                               </Button>
                             )}
 
-                            {(poll.status === 'Pending' || poll.status === 'Approved') && (
+                            {(poll.status === 'Pending' || poll.status === 'Approved' || poll.status === 'Needs Correction') && (
                               <Button
                                 variant="primary"
                                 size="xs"
@@ -1259,6 +1336,21 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                                 leftIcon={<Globe className="w-3.5 h-3.5" />}
                               >
                                 Publish
+                              </Button>
+                            )}
+
+                            {poll.status !== 'Published' && poll.status !== 'Closed' && poll.status !== 'Rejected' && (
+                              <Button
+                                variant="secondary"
+                                size="xs"
+                                disabled={busyPollId === poll.id}
+                                onClick={() => {
+                                  setCorrectingPoll(poll);
+                                  setCorrectionNoteInput(poll.correctionNote || '');
+                                }}
+                                leftIcon={<AlertTriangle className="w-3.5 h-3.5" />}
+                              >
+                                Request Corrections
                               </Button>
                             )}
 
@@ -1291,36 +1383,36 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                             )}
 
                             {poll.status === 'Closed' && (
-                              <>
-                                {poll.optimizerApprovalStatus !== 'approved_for_optimizer' ? (
-                                  <Button
-                                    variant="primary"
-                                    size="xs"
-                                    fillStyle="filled"
-                                    loading={busyPollId === poll.id}
-                                    loadingText="Updating..."
-                                    onClick={() =>
-                                      handleOptimizerApproval(poll.id, 'approved_for_optimizer')
-                                    }
-                                    leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
-                                  >
-                                    Approve for Optimizer
-                                  </Button>
-                                ) : (
-                                  <Button
-                                    variant="tertiary"
-                                    size="xs"
-                                    loading={busyPollId === poll.id}
-                                    loadingText="Updating..."
-                                    onClick={() =>
-                                      handleOptimizerApproval(poll.id, 'rejected_from_optimizer')
-                                    }
-                                    leftIcon={<XCircle className="w-3.5 h-3.5" />}
-                                  >
-                                    Optimizer Approved (Exclude)
-                                  </Button>
-                                )}
-                              </>
+                              poll.pollCategory === 'general_suggestion' || poll.optimizerEligible === false ? (
+                                <Badge tone="neutral">Advisory Only · Excluded from Optimizer</Badge>
+                              ) : poll.optimizerApprovalStatus !== 'approved_for_optimizer' ? (
+                                <Button
+                                  variant="primary"
+                                  size="xs"
+                                  fillStyle="filled"
+                                  loading={busyPollId === poll.id}
+                                  loadingText="Updating..."
+                                  onClick={() =>
+                                    handleOptimizerApproval(poll.id, 'approved_for_optimizer')
+                                  }
+                                  leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                                >
+                                  Approve Results for Optimizer
+                                </Button>
+                              ) : (
+                                <Button
+                                  variant="tertiary"
+                                  size="xs"
+                                  loading={busyPollId === poll.id}
+                                  loadingText="Updating..."
+                                  onClick={() =>
+                                    handleOptimizerApproval(poll.id, 'rejected_from_optimizer')
+                                  }
+                                  leftIcon={<XCircle className="w-3.5 h-3.5" />}
+                                >
+                                  Optimizer Approved (Exclude)
+                                </Button>
+                              )
                             )}
 
                             <IconButton
@@ -1428,8 +1520,8 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             <Card
               className="lg:col-span-7"
-              title="Batches & Representatives"
-              subtitle="Assign male and female Batch Representatives to each cohort."
+              title="Parent Batches & Batch Representatives"
+              subtitle="Each parent batch has one active Regular BR and one active Female BR covering all sections."
               padding="none"
               action={
                 <Button
@@ -1447,7 +1539,7 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                 <div className="p-6">
                   <EmptyState
                     title="No batches created yet"
-                    description="Create a university cohort batch to assign male and female Batch Representatives."
+                    description="Create a university batch cohort to assign Regular and Female Batch Representatives."
                   />
                 </div>
               ) : (
@@ -1455,21 +1547,36 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="bg-[#f9f0e5]/85 border-b border-[#062b42]/12 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#062b42]/72">
-                        <th className="py-3 px-4">Batch &amp; Department</th>
+                        <th className="py-3 px-4">Batch &amp; Sections</th>
                         <th className="py-3 px-3">Sem / Size</th>
-                        <th className="py-3 px-4">Male Representative</th>
-                        <th className="py-3 px-4">Female Representative</th>
+                        <th className="py-3 px-4">Regular BR</th>
+                        <th className="py-3 px-4">Female BR</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#062b42]/8 text-xs">
                       {batches.map(batch => (
                         <tr key={batch.id} className="hover:bg-[#fcf7f1] transition-colors align-top">
                           <td className="py-3.5 px-4">
-                            <div className="font-mono-tabular font-bold text-[#062b42]">{batch.code}</div>
+                            <div className="font-mono-tabular font-bold text-[#062b42]">
+                              {batch.batchCode || batch.code}
+                            </div>
                             <div className="text-[11px] text-[#062b42]/75 mt-0.5">{batch.name}</div>
                             <div className="text-[10.5px] text-[#062b42]/58 mt-0.5">
-                              Dept: {batch.departmentCode} · Year {batch.year}
+                              {batch.departmentCode}
+                              {batch.programCode ? ` · ${batch.programCode}` : ''} · Year {batch.year}
                             </div>
+                            {batch.sections && batch.sections.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-1.5">
+                                {batch.sections.map(sec => (
+                                  <span
+                                    key={sec.id}
+                                    className="px-1.5 py-0.5 rounded bg-[#f9f0e5] border border-[#062b42]/12 text-[10px] font-mono-tabular text-[#062b42]"
+                                  >
+                                    Sec {sec.section || sec.code}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3.5 px-3 font-mono-tabular text-[11px] text-[#062b42]/75 whitespace-nowrap">
                             <div>Sem {batch.semester}</div>
@@ -1477,15 +1584,42 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                           </td>
                           <td className="py-3.5 px-4">
                             {batch.maleRepresentative ? (
-                              <div className="space-y-0.5">
+                              <div className="space-y-1">
                                 <div className="font-semibold text-[#062b42]">
-                                  {batch.maleRepresentative.name}
+                                  {batch.maleRepresentative.name.replace(/\s*\(.*\)$/, '')}
                                 </div>
                                 {batch.maleRepresentative.email && (
                                   <div className="text-[11px] text-[#062b42]/68 font-mono-tabular truncate max-w-[180px]">
                                     {batch.maleRepresentative.email}
                                   </div>
                                 )}
+                                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setBrFormBatchId(batch.id);
+                                      setBrFormGender('male');
+                                      setBrFormExistingUserId('');
+                                      setBrFormReplaceExisting(true);
+                                    }}
+                                    className="text-[10.5px] font-semibold text-[#062b42]/75 hover:text-[#062b42] underline cursor-pointer"
+                                  >
+                                    Replace
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busyBrActionId === batch.maleRepresentative.userId}
+                                    onClick={() =>
+                                      handleBrAccountAction(
+                                        batch.maleRepresentative!.userId,
+                                        'remove_slot'
+                                      )
+                                    }
+                                    className="text-[10.5px] font-semibold text-[#dc2626] hover:underline cursor-pointer"
+                                  >
+                                    Remove
+                                  </button>
+                                </div>
                               </div>
                             ) : (
                               <div className="space-y-1">
@@ -1495,25 +1629,53 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                                   onClick={() => {
                                     setBrFormBatchId(batch.id);
                                     setBrFormGender('male');
+                                    setBrFormExistingUserId('');
                                     setBrFormEmail(
-                                      `br.male.${batch.code.toLowerCase().replace(/[^a-z0-9]/g, '')}@${currentUser?.email?.split('@')[1] || 'university.edu'}`
+                                      `br.regular.${batch.code.toLowerCase().replace(/[^a-z0-9]/g, '')}@${currentUser?.email?.split('@')[1] || 'university.edu'}`
                                     );
                                   }}
                                   className="text-[11px] font-semibold text-[#ff4a22] hover:text-[#062b42] underline cursor-pointer transition-colors"
                                 >
-                                  + Assign Male BR
+                                  + Appoint Regular BR
                                 </button>
                               </div>
                             )}
                           </td>
                           <td className="py-3.5 px-4">
                             {batch.femaleRepresentative ? (
-                              <div className="space-y-0.5">
+                              <div className="space-y-1">
                                 <div className="font-semibold text-[#062b42]">
-                                  {batch.femaleRepresentative.name}
+                                  {batch.femaleRepresentative.name.replace(/\s*\(.*\)$/, '')}
                                 </div>
                                 <div className="text-[11px] text-[#062b42]/68 font-mono-tabular truncate max-w-[180px]">
                                   {batch.femaleRepresentative.email}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setBrFormBatchId(batch.id);
+                                      setBrFormGender('female');
+                                      setBrFormExistingUserId('');
+                                      setBrFormReplaceExisting(true);
+                                    }}
+                                    className="text-[10.5px] font-semibold text-[#062b42]/75 hover:text-[#062b42] underline cursor-pointer"
+                                  >
+                                    Replace
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busyBrActionId === batch.femaleRepresentative.userId}
+                                    onClick={() =>
+                                      handleBrAccountAction(
+                                        batch.femaleRepresentative!.userId,
+                                        'remove_slot'
+                                      )
+                                    }
+                                    className="text-[10.5px] font-semibold text-[#dc2626] hover:underline cursor-pointer"
+                                  >
+                                    Remove
+                                  </button>
                                 </div>
                               </div>
                             ) : (
@@ -1524,13 +1686,14 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                                   onClick={() => {
                                     setBrFormBatchId(batch.id);
                                     setBrFormGender('female');
+                                    setBrFormExistingUserId('');
                                     setBrFormEmail(
                                       `br.female.${batch.code.toLowerCase().replace(/[^a-z0-9]/g, '')}@${currentUser?.email?.split('@')[1] || 'university.edu'}`
                                     );
                                   }}
                                   className="text-[11px] font-semibold text-[#ff4a22] hover:text-[#062b42] underline cursor-pointer transition-colors"
                                 >
-                                  + Assign Female BR
+                                  + Appoint Female BR
                                 </button>
                               </div>
                             )}
@@ -1544,17 +1707,48 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
             </Card>
 
             <div className="lg:col-span-5 space-y-6">
-              <Card title="Create BR Account & Assign Slot">
+              <Card title="Appoint or Create Batch Representative">
                 <form onSubmit={handleCreateBrAccount} className="space-y-4">
-                  <FormField label="Target Batch" required>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setBrAppointMode('existing')}
+                      className={`py-2 px-3 rounded-2xl border text-xs font-semibold cursor-pointer transition-colors ${
+                        brAppointMode === 'existing'
+                          ? 'border-[#062b42] bg-[#062b42] text-[#f9f0e5]'
+                          : 'border-[#062b42]/14 bg-[#fcf7f1] text-[#062b42]/75'
+                      }`}
+                    >
+                      Appoint Batch Member
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBrAppointMode('create')}
+                      className={`py-2 px-3 rounded-2xl border text-xs font-semibold cursor-pointer transition-colors ${
+                        brAppointMode === 'create'
+                          ? 'border-[#062b42] bg-[#062b42] text-[#f9f0e5]'
+                          : 'border-[#062b42]/14 bg-[#fcf7f1] text-[#062b42]/75'
+                      }`}
+                    >
+                      Create New Account
+                    </button>
+                  </div>
+
+                  <FormField label="Target Parent Batch" required>
                     <Select
                       size="sm"
                       value={brFormBatchId}
-                      onChange={e => setBrFormBatchId(e.target.value)}
+                      onChange={e => {
+                        setBrFormBatchId(e.target.value);
+                        setBrFormExistingUserId('');
+                      }}
                     >
                       {batches.map(b => (
                         <option key={b.id} value={b.id}>
-                          {b.code} — {b.name}
+                          {b.batchCode || b.code} — {b.name}
+                          {b.sections && b.sections.length > 0
+                            ? ` (${b.sections.map(s => s.section || s.code).join(', ')})`
+                            : ''}
                         </option>
                       ))}
                     </Select>
@@ -1562,72 +1756,112 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
 
                   <div>
                     <label className="block text-[12px] font-semibold text-[#062b42] mb-1.5">
-                      Representative Gender Role *
+                      Representative Role *
                     </label>
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
-                        onClick={() => setBrFormGender('male')}
+                        onClick={() => {
+                          setBrFormGender('male');
+                          setBrFormExistingUserId('');
+                        }}
                         className={`py-2.5 px-3 rounded-2xl border text-xs font-semibold cursor-pointer transition-colors ${
                           brFormGender === 'male'
                             ? 'border-[#062b42] bg-[#c9fcff]/60 text-[#062b42]'
                             : 'border-[#062b42]/14 bg-[#fcf7f1] text-[#062b42]/70 hover:text-[#062b42]'
                         }`}
                       >
-                        Male Representative
+                        Regular BR (Male)
                       </button>
                       <button
                         type="button"
-                        onClick={() => setBrFormGender('female')}
+                        onClick={() => {
+                          setBrFormGender('female');
+                          setBrFormExistingUserId('');
+                        }}
                         className={`py-2.5 px-3 rounded-2xl border text-xs font-semibold cursor-pointer transition-colors ${
                           brFormGender === 'female'
                             ? 'border-[#5300ff] bg-[#dddcff]/70 text-[#062b42]'
                             : 'border-[#062b42]/14 bg-[#fcf7f1] text-[#062b42]/70 hover:text-[#062b42]'
                         }`}
                       >
-                        Female Representative
+                        Female BR (Female)
                       </button>
                     </div>
                   </div>
 
-                  <FormField label="Student Representative Full Name" required>
-                    <Input
-                      size="sm"
-                      type="text"
+                  {brAppointMode === 'existing' ? (
+                    <FormField
+                      label={`Select Student Belonging to ${selectedParentBatch?.code || 'Batch'}`}
                       required
-                      placeholder="e.g., Mariam Tariq"
-                      value={brFormName}
-                      onChange={e => setBrFormName(e.target.value)}
-                    />
-                  </FormField>
+                    >
+                      {eligibleBatchCandidates.length === 0 ? (
+                        <div className="p-3 rounded-2xl border border-[#062b42]/14 bg-[#fcf7f1] text-xs text-[#062b42]/72">
+                          No matching students registered in this batch yet. Switch to &ldquo;Create New Account&rdquo; or enroll students first.
+                        </div>
+                      ) : (
+                        <Select
+                          size="sm"
+                          value={brFormExistingUserId}
+                          onChange={e => setBrFormExistingUserId(e.target.value)}
+                          required
+                        >
+                          <option value="">Select batch member...</option>
+                          {eligibleBatchCandidates.map(stu => (
+                            <option key={stu.id} value={stu.id}>
+                              {stu.name}
+                              {stu.section ? ` · Sec ${stu.section}` : ''}
+                              {stu.registrationNumber ? ` · ${stu.registrationNumber}` : ''}
+                              {stu.gender ? ` (${stu.gender})` : ''}
+                            </option>
+                          ))}
+                        </Select>
+                      )}
+                    </FormField>
+                  ) : (
+                    <>
+                      <FormField label="Batch Representative Full Name" required>
+                        <Input
+                          size="sm"
+                          type="text"
+                          required
+                          placeholder="e.g., Mariam Tariq"
+                          value={brFormName}
+                          onChange={e => setBrFormName(e.target.value)}
+                        />
+                      </FormField>
 
-                  <FormField label="Issued Institutional Login Email" required>
-                    <Input
-                      size="sm"
-                      type="email"
-                      required
-                      placeholder={`br.female.cohort@${currentUser?.email?.split('@')[1] || 'university.edu'}`}
-                      value={brFormEmail}
-                      onChange={e => setBrFormEmail(e.target.value)}
-                      className="font-mono-tabular"
-                    />
-                  </FormField>
+                      <FormField label="Issued Institutional Login Email" required>
+                        <Input
+                          size="sm"
+                          type="email"
+                          required
+                          placeholder={`br.female.cohort@${currentUser?.email?.split('@')[1] || 'university.edu'}`}
+                          value={brFormEmail}
+                          onChange={e => setBrFormEmail(e.target.value)}
+                          className="font-mono-tabular"
+                        />
+                      </FormField>
 
-                  <FormField label="Initial Password (Optional)">
-                    <Input
-                      size="sm"
-                      type="password"
-                      value={brFormPassword}
-                      placeholder="Leave blank to issue a one-time setup link"
-                      onChange={e => setBrFormPassword(e.target.value)}
-                      className="font-mono-tabular"
-                    />
-                  </FormField>
+                      <FormField label="Initial Password (Optional)">
+                        <Input
+                          size="sm"
+                          type="password"
+                          value={brFormPassword}
+                          placeholder="Leave blank to issue a one-time setup link"
+                          onChange={e => setBrFormPassword(e.target.value)}
+                          className="font-mono-tabular"
+                        />
+                      </FormField>
+                    </>
+                  )}
 
                   <Checkbox
                     checked={brFormReplaceExisting}
                     onChange={setBrFormReplaceExisting}
-                    label={`Replace existing active ${brFormGender} representative for this batch if slot is occupied`}
+                    label={`Replace existing active ${
+                      brFormGender === 'female' ? 'Female BR' : 'Regular BR'
+                    } for this batch if slot is occupied`}
                   />
 
                   <Button
@@ -1637,10 +1871,13 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
                     fillStyle="filled"
                     fullWidth
                     loading={isCreatingBr}
-                    loadingText="Creating Account..."
+                    loadingText="Assigning..."
+                    disabled={brAppointMode === 'existing' && eligibleBatchCandidates.length === 0}
                     leftIcon={<KeyRound className="w-4 h-4" />}
                   >
-                    Create Account
+                    {brAppointMode === 'existing'
+                      ? `Appoint ${brFormGender === 'female' ? 'Female BR' : 'Regular BR'}`
+                      : `Create ${brFormGender === 'female' ? 'Female BR' : 'Regular BR'} Account`}
                   </Button>
                 </form>
               </Card>
@@ -1840,6 +2077,58 @@ export const AdminVotingManagementPage: React.FC<AdminVotingManagementPageProps>
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* REQUEST CORRECTIONS MODAL */}
+      <Modal
+        open={Boolean(correctingPoll)}
+        onClose={() => setCorrectingPoll(null)}
+        title="Request Poll Revisions"
+        subtitle={
+          correctingPoll
+            ? `Send revision instructions for “${correctingPoll.title}” back to the Batch Representative.`
+            : undefined
+        }
+        size="md"
+        footer={
+          correctingPoll ? (
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busyPollId === correctingPoll.id}
+                onClick={() => setCorrectingPoll(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                fillStyle="filled"
+                disabled={!correctionNoteInput.trim()}
+                loading={busyPollId === correctingPoll.id}
+                loadingText="Sending..."
+                onClick={() =>
+                  handleQuickStatusChange(correctingPoll.id, 'Needs Correction', {
+                    correctionNote: correctionNoteInput.trim()
+                  })
+                }
+              >
+                Request Corrections
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
+        <FormField label="Correction Note" required>
+          <Textarea
+            rows={3}
+            required
+            placeholder="Specify what options, dates, or descriptions the BR should revise before approval..."
+            value={correctionNoteInput}
+            onChange={e => setCorrectionNoteInput(e.target.value)}
+          />
+        </FormField>
       </Modal>
 
       {/* REJECT QUESTION MODAL */}

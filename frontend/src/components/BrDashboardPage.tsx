@@ -6,6 +6,7 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  Edit3,
   FileText,
   Lock,
   Plus,
@@ -21,11 +22,14 @@ import {
   BackendNotificationDTO,
   BackendReschedulingProposalDTO,
   BatchDTO,
+  CANONICAL_POLL_CATEGORIES,
   DisruptionRecordDTO,
   PollCategory,
   PollDTO,
   ReschedulingProposalDetailDTO,
+  StructuredPollCategoryDTO,
   closeBrPoll,
+  editResubmitBrPoll,
   fetchNotificationsBackend,
   fetchReschedulingDisruptionsBackend,
   fetchReschedulingProposalDetailBackend,
@@ -83,12 +87,18 @@ interface BrDashboardPageProps {
 }
 
 const POLL_CATEGORY_LABELS: Record<string, string> = {
-  preferred_lecture_timing: 'Lecture Timing',
+  preferred_lecture_timing: 'Lecture Timing Preference',
+  lecture_timing: 'Lecture Timing Preference',
   preferred_free_day: 'Preferred Free Day',
-  lab_timing_preferences: 'Lab Window',
-  break_schedule_preference: 'Break & Compactness',
+  lab_timing_preferences: 'Lab Timing Preference',
+  lab_timing: 'Lab Timing Preference',
+  daily_compactness: 'Daily Compactness',
+  workload_distribution: 'Workload Distribution',
+  break_schedule_preference: 'Break Preference',
+  break_preferences: 'Break Preference',
+  compactness: 'Daily Compactness',
   alternative_scheduling: 'Alternative Scheduling',
-  general_suggestion: 'Advisory Suggestion'
+  general_suggestion: 'General Feedback (Advisory Only)'
 };
 
 export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
@@ -114,6 +124,9 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
   const [subView, setSubView] = useState<BrWorkspaceTab>(initialSubView);
   const [polls, setPolls] = useState<PollDTO[]>([]);
   const [batches, setBatches] = useState<BatchDTO[]>([]);
+  const [pollCategories, setPollCategories] = useState<StructuredPollCategoryDTO[]>(
+    CANONICAL_POLL_CATEGORIES
+  );
   const [syncedUser, setSyncedUser] = useState<AuthenticatedVotingUser>(currentUser);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -141,22 +154,20 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
     }
   }, [brBatchCohorts, selectedCohortId]);
 
-  // New Question Form State
+  // New / Edit Question Form State
+  const [editingPollId, setEditingPollId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [options, setOptions] = useState<string[]>([
-    'Morning Schedule Block (09:00 AM – 12:00 PM)',
-    'Afternoon Schedule Block (02:00 PM – 05:00 PM)'
-  ]);
+  const [options, setOptions] = useState<string[]>(['', '']);
+  const [selectedStructuredKeys, setSelectedStructuredKeys] = useState<string[]>(() =>
+    CANONICAL_POLL_CATEGORIES[0].options.slice(0, 3).map(o => o.key)
+  );
   const [startAtDate, setStartAtDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [endAtDate, setEndAtDate] = useState<string>(() => {
     const d = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
     return d.toISOString().split('T')[0];
   });
   const [selectedTermId, setSelectedTermId] = useState<string>(activeTerm?.id || '');
-  const [targetScope, setTargetScope] = useState<'all_batches' | 'submitting_batch'>(
-    'submitting_batch'
-  );
   const [pollCategory, setPollCategory] = useState<PollCategory>('preferred_lecture_timing');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [closingPollId, setClosingPollId] = useState<string | null>(null);
@@ -234,6 +245,9 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
       hasLoadedOnceRef.current = true;
       setPolls(data.polls);
       setBatches(data.batches);
+      if (Array.isArray(data.pollCategories) && data.pollCategories.length > 0) {
+        setPollCategories(data.pollCategories);
+      }
       if (data.user) {
         setSyncedUser(data.user);
         onUserSyncedRef.current?.(data.user);
@@ -250,7 +264,15 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
     loadBrData();
   }, [loadBrData]);
 
-  const assignedBatch = batches.find(b => b.id === syncedUser.batchId) || null;
+  const assignedBatch =
+    batches.find(
+      b =>
+        (syncedUser.academicBatchId &&
+          (b.id === syncedUser.academicBatchId ||
+            b.academicBatchId === syncedUser.academicBatchId)) ||
+        (syncedUser.batchId &&
+          (b.id === syncedUser.batchId || b.sectionIds?.includes(syncedUser.batchId)))
+    ) || null;
   const ownCohortObj = useMemo(
     () => resolveUserCohort(syncedUser, brBatchCohorts) || brBatchCohorts[0] || null,
     [syncedUser, brBatchCohorts]
@@ -346,15 +368,18 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
     [activeCohortSections, store, computedTiming, changeBySectionId]
   );
 
-  const myBatchSubmissions = useMemo(
-    () =>
-      polls.filter(
-        p =>
-          p.submittedByUserId === syncedUser.id ||
-          (syncedUser.batchId && p.batchId === syncedUser.batchId)
-      ),
-    [polls, syncedUser.id, syncedUser.batchId]
-  );
+  const myBatchSubmissions = useMemo(() => {
+    const myAbId = syncedUser.academicBatchId || assignedBatch?.id || '';
+    const mySecIds = new Set<string>(
+      [syncedUser.batchId || '', ...(assignedBatch?.sectionIds || [])].filter(Boolean)
+    );
+    return polls.filter(
+      p =>
+        p.submittedByUserId === syncedUser.id ||
+        (myAbId && p.academicBatchId === myAbId) ||
+        mySecIds.has(p.batchId)
+    );
+  }, [polls, syncedUser.id, syncedUser.academicBatchId, syncedUser.batchId, assignedBatch]);
 
   const permittedResultsPolls = useMemo(
     () =>
@@ -392,15 +417,48 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
   );
 
   const pendingCount = myBatchSubmissions.filter(p => p.status === 'Pending').length;
+  const needsCorrectionCount = myBatchSubmissions.filter(
+    p => p.status === 'Needs Correction'
+  ).length;
   const liveOrApprovedCount = myBatchSubmissions.filter(
     p => p.status === 'Published' || p.status === 'Approved'
   ).length;
   const totalBatchVotesCast = myBatchSubmissions.reduce((acc, p) => acc + (p.totalVotes || 0), 0);
   const unreadNotifsCount = notifications.filter(n => !n.is_read).length;
 
+  const activeCategoryDef = useMemo(
+    () =>
+      pollCategories.find(c => c.key === pollCategory) ||
+      CANONICAL_POLL_CATEGORIES.find(c => c.key === pollCategory) ||
+      CANONICAL_POLL_CATEGORIES[0],
+    [pollCategories, pollCategory]
+  );
+
   const handleOpenBatchMatrix = () => {
     window.location.hash = 'timetables';
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleCategoryChange = (nextCat: PollCategory) => {
+    setPollCategory(nextCat);
+    const def =
+      pollCategories.find(c => c.key === nextCat) ||
+      CANONICAL_POLL_CATEGORIES.find(c => c.key === nextCat);
+    if (def && !def.allowCustomOptions) {
+      setSelectedStructuredKeys(def.options.slice(0, 3).map(o => o.key));
+    } else {
+      setOptions(['', '']);
+    }
+  };
+
+  const handleToggleStructuredKey = (optKey: string) => {
+    setSelectedStructuredKeys(prev =>
+      prev.includes(optKey)
+        ? prev.filter(k => k !== optKey)
+        : prev.length < 6
+        ? [...prev, optKey]
+        : prev
+    );
   };
 
   const handleAddOption = () => {
@@ -417,24 +475,84 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
     setOptions(prev => prev.map((opt, i) => (i === idx ? val : opt)));
   };
 
+  const handleStartEditPoll = (poll: PollDTO) => {
+    setEditingPollId(poll.id);
+    setTitle(poll.title);
+    setDescription(poll.description);
+    const cat = (poll.pollCategory || 'general_suggestion') as PollCategory;
+    setPollCategory(cat);
+    const catDef =
+      pollCategories.find(c => c.key === cat) ||
+      CANONICAL_POLL_CATEGORIES.find(c => c.key === cat);
+    if (catDef && !catDef.allowCustomOptions) {
+      const matchedKeys = poll.options
+        .map(
+          o =>
+            o.optionKey ||
+            catDef.options.find(co => co.label.toLowerCase() === o.label.trim().toLowerCase())?.key
+        )
+        .filter((k): k is string => Boolean(k));
+      setSelectedStructuredKeys(
+        matchedKeys.length >= 2 ? matchedKeys : catDef.options.slice(0, 3).map(o => o.key)
+      );
+    } else {
+      setOptions(poll.options.length >= 2 ? poll.options.map(o => o.label) : ['', '']);
+    }
+    setStartAtDate(poll.startAt ? poll.startAt.split('T')[0] : new Date().toISOString().split('T')[0]);
+    setEndAtDate(
+      poll.endAt
+        ? poll.endAt.split('T')[0]
+        : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+    );
+    if (poll.termId) setSelectedTermId(poll.termId);
+    setSubmitBanner(null);
+    setSubView('submit');
+  };
+
+  const handleCancelEdit = () => {
+    setEditingPollId(null);
+    setTitle('');
+    setDescription('');
+    setPollCategory('preferred_lecture_timing');
+    setSelectedStructuredKeys(CANONICAL_POLL_CATEGORIES[0].options.slice(0, 3).map(o => o.key));
+    setOptions(['', '']);
+    setSubmitBanner(null);
+  };
+
   const handleSubmitQuestion = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
     setSubmitBanner(null);
 
-    const trimmedOptions = options.map(o => o.trim()).filter(Boolean);
-    if (trimmedOptions.length < 2) {
-      const msg = 'Please provide at least two non-empty answer options.';
-      setSubmitBanner({ type: 'error', text: msg });
-      showAppPopup({ title: 'Incomplete Poll', message: msg, variant: 'error' });
-      return;
+    let payloadOptions: Array<string | { optionKey?: string; label: string }> = [];
+    if (!activeCategoryDef.allowCustomOptions) {
+      const selectedDefs = activeCategoryDef.options.filter(o =>
+        selectedStructuredKeys.includes(o.key)
+      );
+      if (selectedDefs.length < 2) {
+        const msg = 'Please select at least two structured answer options for this category.';
+        setSubmitBanner({ type: 'error', text: msg });
+        showAppPopup({ title: 'Incomplete Poll', message: msg, variant: 'error' });
+        return;
+      }
+      payloadOptions = selectedDefs.map(o => ({ optionKey: o.key, label: o.label }));
+    } else {
+      const trimmedOptions = options.map(o => o.trim()).filter(Boolean);
+      if (trimmedOptions.length < 2) {
+        const msg = 'Please provide at least two non-empty answer options.';
+        setSubmitBanner({ type: 'error', text: msg });
+        showAppPopup({ title: 'Incomplete Poll', message: msg, variant: 'error' });
+        return;
+      }
+      if (new Set(trimmedOptions.map(o => o.toLowerCase())).size !== trimmedOptions.length) {
+        const msg = 'Answer options must be distinct from one another.';
+        setSubmitBanner({ type: 'error', text: msg });
+        showAppPopup({ title: 'Duplicate Options', message: msg, variant: 'error' });
+        return;
+      }
+      payloadOptions = trimmedOptions;
     }
-    if (new Set(trimmedOptions.map(o => o.toLowerCase())).size !== trimmedOptions.length) {
-      const msg = 'Answer options must be distinct from one another.';
-      setSubmitBanner({ type: 'error', text: msg });
-      showAppPopup({ title: 'Duplicate Options', message: msg, variant: 'error' });
-      return;
-    }
+
     if (startAtDate && endAtDate && startAtDate > endAtDate) {
       const msg = 'Start date must be on or before the closing deadline.';
       setSubmitBanner({ type: 'error', text: msg });
@@ -446,26 +564,41 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
     try {
       const startIso = startAtDate ? new Date(`${startAtDate}T00:00:00`).toISOString() : null;
       const endIso = endAtDate ? new Date(`${endAtDate}T23:59:59`).toISOString() : null;
-      const result = await submitBrQuestion(syncedUser, {
-        title,
-        description,
-        options: trimmedOptions,
-        startAt: startIso,
-        endAt: endIso,
-        expiresAt: endIso,
-        termId: selectedTermId || null,
-        targetScope,
-        pollCategory
-      });
-      setPolls(prev => [result.poll, ...prev]);
-      setTitle('');
-      setDescription('');
-      setOptions([
-        'Morning Schedule Block (09:00 AM – 12:00 PM)',
-        'Afternoon Schedule Block (02:00 PM – 05:00 PM)'
-      ]);
-      setSubmitBanner({ type: 'success', text: result.message });
-      showAppPopup({ title: 'Question Submitted', message: result.message, variant: 'success' });
+      if (editingPollId) {
+        const result = await editResubmitBrPoll(syncedUser, editingPollId, {
+          title,
+          description,
+          options: payloadOptions,
+          startAt: startIso,
+          endAt: endIso,
+          expiresAt: endIso,
+          termId: selectedTermId || null,
+          pollCategory
+        });
+        setPolls(prev => prev.map(p => (p.id === editingPollId ? result.poll : p)));
+        setEditingPollId(null);
+        setTitle('');
+        setDescription('');
+        setSubmitBanner({ type: 'success', text: result.message });
+        showAppPopup({ title: 'Poll Resubmitted', message: result.message, variant: 'success' });
+      } else {
+        const result = await submitBrQuestion(syncedUser, {
+          title,
+          description,
+          options: payloadOptions,
+          startAt: startIso,
+          endAt: endIso,
+          expiresAt: endIso,
+          termId: selectedTermId || null,
+          targetScope: 'submitting_batch',
+          pollCategory
+        });
+        setPolls(prev => [result.poll, ...prev]);
+        setTitle('');
+        setDescription('');
+        setSubmitBanner({ type: 'success', text: result.message });
+        showAppPopup({ title: 'Question Submitted', message: result.message, variant: 'success' });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to submit question.';
       setSubmitBanner({ type: 'error', text: msg });
@@ -625,11 +758,13 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
             ? `${assignedBatch.code} — ${assignedBatch.name}`
             : `${syncedUser.batchCode || 'Assigned Batch'} Coordination Hub`
         }
-        description="Your permissions are scoped strictly to your assigned batch cohort. Submit poll questions for Registrar approval and monitor batch class timings."
+        description="Your permissions span all sections of your assigned parent batch. Submit structured poll questions for Registrar approval and monitor batch class timings."
         action={
           <Badge tone="cyan" dot>
-            {brBatchCohorts.length > 0
-              ? `${brBatchCohorts.length} Section${brBatchCohorts.length === 1 ? '' : 's'} Assigned`
+            {assignedBatch?.sections && assignedBatch.sections.length > 0
+              ? `Sections: ${assignedBatch.sections.map(s => s.section || s.code).join(', ')}`
+              : brBatchCohorts.length > 0
+              ? `${brBatchCohorts.length} Section${brBatchCohorts.length === 1 ? '' : 's'} Covered`
               : 'Batch Scoped'}
           </Badge>
         }
@@ -647,16 +782,16 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
             </span>
             <span className="text-white/30">·</span>
             <span>
-              Male BR:{' '}
+              Regular BR:{' '}
               <strong className="text-[#f9f0e5]">
-                {assignedBatch.maleRepresentative?.name || 'Unassigned'}
+                {assignedBatch.maleRepresentative?.name.replace(/\s*\(.*\)$/, '') || 'Unassigned'}
               </strong>
             </span>
             <span className="text-white/30">·</span>
             <span>
               Female BR:{' '}
               <strong className="text-[#f9f0e5]">
-                {assignedBatch.femaleRepresentative?.name || 'Unassigned'}
+                {assignedBatch.femaleRepresentative?.name.replace(/\s*\(.*\)$/, '') || 'Unassigned'}
               </strong>
             </span>
           </div>
@@ -916,8 +1051,15 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-7">
             <Card
-              title="Submit a Batch Question"
-              subtitle="Questions enter Registrar review before opening to eligible students in your batch."
+              title={editingPollId ? 'Edit & Resubmit Batch Question' : 'Submit a Batch Question'}
+              subtitle="Structured questions cover all sections in your assigned batch and enter Registrar review before voting opens."
+              action={
+                editingPollId ? (
+                  <Button variant="secondary" size="xs" onClick={handleCancelEdit}>
+                    Cancel Edit
+                  </Button>
+                ) : undefined
+              }
             >
               <div className="space-y-4">
                 {submitBanner && (
@@ -933,12 +1075,36 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
                 )}
 
                 <form onSubmit={handleSubmitQuestion} className="space-y-4">
+                  <FormField label="Timetable Optimization Category" htmlFor="br-poll-category" required>
+                    <div className="space-y-2">
+                      <Select
+                        id="br-poll-category"
+                        value={pollCategory}
+                        onChange={e => handleCategoryChange(e.target.value as PollCategory)}
+                      >
+                        {(pollCategories.length > 0 ? pollCategories : CANONICAL_POLL_CATEGORIES).map(cat => (
+                          <option key={cat.key} value={cat.key}>
+                            {cat.label} {cat.optimizerEligible ? '(Optimizer-Eligible)' : '(Advisory Only)'}
+                          </option>
+                        ))}
+                      </Select>
+                      <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[#062b42]/70">
+                        <Badge tone={activeCategoryDef.optimizerEligible ? 'cyan' : 'neutral'}>
+                          {activeCategoryDef.optimizerEligible
+                            ? 'Structured · Optimizer-Eligible'
+                            : 'Advisory Only · Excluded from Optimizer'}
+                        </Badge>
+                        <span>{activeCategoryDef.description}</span>
+                      </div>
+                    </div>
+                  </FormField>
+
                   <FormField label="Question Title" htmlFor="br-poll-title" required>
                     <Input
                       id="br-poll-title"
                       type="text"
                       required
-                      placeholder="e.g., Preferred Continuous 3-Hour Lab Slot for Microprocessors"
+                      placeholder={`e.g., ${activeCategoryDef.label} for ${assignedBatch?.code || syncedUser.batchCode || 'Our Batch'}`}
                       value={title}
                       onChange={e => setTitle(e.target.value)}
                     />
@@ -959,51 +1125,90 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
                     />
                   </FormField>
 
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="text-[12px] font-semibold text-[#062b42]">
-                        Answer Options (2–6 Distinct Choices) *
-                      </label>
-                      {options.length < 6 && (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="xs"
-                          onClick={handleAddOption}
-                          leftIcon={<Plus className="w-3.5 h-3.5" />}
-                        >
-                          Add Option
-                        </Button>
-                      )}
+                  {!activeCategoryDef.allowCustomOptions ? (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[12px] font-semibold text-[#062b42]">
+                          Structured Answer Options (Select 2–{activeCategoryDef.options.length} Canonical Choices) *
+                        </label>
+                        <span className="text-[11px] font-mono-tabular text-[#062b42]/65">
+                          {selectedStructuredKeys.length} selected
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2">
+                        {activeCategoryDef.options.map(opt => {
+                          const checked = selectedStructuredKeys.includes(opt.key);
+                          return (
+                            <label
+                              key={opt.key}
+                              className={`flex items-center gap-3 px-3.5 py-2.5 rounded-2xl border text-[12.5px] font-medium cursor-pointer transition-colors ${
+                                checked
+                                  ? 'border-[#062b42] bg-[#c9fcff]/45 text-[#062b42]'
+                                  : 'border-[#062b42]/14 bg-[#fcf7f1] text-[#062b42]/75 hover:border-[#062b42]/30'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => handleToggleStructuredKey(opt.key)}
+                                className="rounded border-[#062b42]/30"
+                              />
+                              <span className="flex-1">{opt.label}</span>
+                              <span className="text-[10.5px] font-mono-tabular text-[#062b42]/55">
+                                {opt.key}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
                     </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[12px] font-semibold text-[#062b42]">
+                          General Feedback Options (2–6 Distinct Choices) *
+                        </label>
+                        {options.length < 6 && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="xs"
+                            onClick={handleAddOption}
+                            leftIcon={<Plus className="w-3.5 h-3.5" />}
+                          >
+                            Add Option
+                          </Button>
+                        )}
+                      </div>
 
-                    <div className="space-y-2">
-                      {options.map((opt, idx) => (
-                        <div key={idx} className="flex items-center gap-2">
-                          <span className="w-8 h-[42px] rounded-2xl bg-[#f9f0e5] border border-[#062b42]/14 text-[12px] font-mono-tabular font-semibold text-[#062b42] flex items-center justify-center shrink-0">
-                            {idx + 1}
-                          </span>
-                          <Input
-                            type="text"
-                            required
-                            placeholder={`Answer option ${idx + 1}`}
-                            value={opt}
-                            onChange={e => handleOptionChange(idx, e.target.value)}
-                            className="flex-1"
-                          />
-                          {options.length > 2 && (
-                            <IconButton
-                              aria-label={`Remove option ${idx + 1}`}
-                              variant="destructive"
-                              size="md"
-                              icon={<Trash2 className="w-4 h-4" />}
-                              onClick={() => handleRemoveOption(idx)}
+                      <div className="space-y-2">
+                        {options.map((opt, idx) => (
+                          <div key={idx} className="flex items-center gap-2">
+                            <span className="w-8 h-[42px] rounded-2xl bg-[#f9f0e5] border border-[#062b42]/14 text-[12px] font-mono-tabular font-semibold text-[#062b42] flex items-center justify-center shrink-0">
+                              {idx + 1}
+                            </span>
+                            <Input
+                              type="text"
+                              required
+                              placeholder={`Answer option ${idx + 1}`}
+                              value={opt}
+                              onChange={e => handleOptionChange(idx, e.target.value)}
+                              className="flex-1"
                             />
-                          )}
-                        </div>
-                      ))}
+                            {options.length > 2 && (
+                              <IconButton
+                                aria-label={`Remove option ${idx + 1}`}
+                                variant="destructive"
+                                size="md"
+                                icon={<Trash2 className="w-4 h-4" />}
+                                onClick={() => handleRemoveOption(idx)}
+                              />
+                            )}
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
                     <FormField label="Voting Start Date" htmlFor="br-start-date">
@@ -1026,22 +1231,17 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <FormField label="Voter Participation Scope" htmlFor="br-target-scope">
-                      <div className="w-full min-w-0">
-                        <Select
-                          id="br-target-scope"
-                          value={targetScope}
-                          onChange={e =>
-                            setTargetScope(e.target.value as 'all_batches' | 'submitting_batch')
-                          }
-                        >
-                          <option value="submitting_batch">
-                            My Batch Only ({syncedUser.batchCode || 'Assigned Batch'})
-                          </option>
-                          <option value="all_batches">Open to All Batches</option>
-                        </Select>
+                    <div className="px-3.5 py-2.5 rounded-2xl border border-[#062b42]/14 bg-[#fcf7f1] space-y-0.5">
+                      <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#062b42]/60">
+                        Scoped Batch Audience
                       </div>
-                    </FormField>
+                      <div className="text-[12.5px] font-semibold text-[#062b42]">
+                        {assignedBatch?.code || syncedUser.batchCode || 'Assigned Batch'}{' '}
+                        {assignedBatch?.sections && assignedBatch.sections.length > 0
+                          ? `(Sections ${assignedBatch.sections.map(s => s.section || s.code).join(', ')})`
+                          : ''}
+                      </div>
+                    </div>
 
                     {store.terms.length > 0 && (
                       <FormField label="Academic Term Scope" htmlFor="br-term-scope">
@@ -1062,29 +1262,6 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
                     )}
                   </div>
 
-                  <FormField label="Timetable Optimization Category" htmlFor="br-poll-category">
-                    <div className="w-full min-w-0">
-                      <Select
-                        id="br-poll-category"
-                        value={pollCategory}
-                        onChange={e => setPollCategory(e.target.value as PollCategory)}
-                      >
-                        <option value="preferred_lecture_timing">
-                          Preferred Lecture Timing Window
-                        </option>
-                        <option value="preferred_free_day">Preferred Free / Light Day</option>
-                        <option value="lab_timing_preferences">Lab Session Window Preference</option>
-                        <option value="break_schedule_preference">
-                          Break &amp; Daily Compactness Preference
-                        </option>
-                        <option value="alternative_scheduling">Alternative Scheduling Proposal</option>
-                        <option value="general_suggestion">
-                          General Academic Suggestion (Advisory Only)
-                        </option>
-                      </Select>
-                    </div>
-                  </FormField>
-
                   <div className="pt-2">
                     <Button
                       type="submit"
@@ -1092,11 +1269,11 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
                       fillStyle="filled"
                       fullWidth
                       loading={isSubmitting}
-                      loadingText="Submitting Question..."
+                      loadingText={editingPollId ? 'Resubmitting...' : 'Submitting Question...'}
                       disabled={syncedUser.systemRole !== 'br'}
                       leftIcon={<Send className="w-4 h-4" />}
                     >
-                      Submit Poll Question
+                      {editingPollId ? 'Save & Resubmit for Review' : 'Submit Poll Question'}
                     </Button>
                   </div>
                 </form>
@@ -1182,6 +1359,11 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
                 items={[
                   { id: 'ALL', label: 'All', badge: myBatchSubmissions.length },
                   { id: 'Pending', label: 'Pending', badge: pendingCount },
+                  {
+                    id: 'Needs Correction',
+                    label: 'Needs Correction',
+                    badge: needsCorrectionCount
+                  },
                   { id: 'Published', label: 'Published', badge: liveOrApprovedCount },
                   {
                     id: 'Closed',
@@ -1201,7 +1383,10 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
                 variant="primary"
                 fillStyle="filled"
                 size="xs"
-                onClick={() => setSubView('submit')}
+                onClick={() => {
+                  handleCancelEdit();
+                  setSubView('submit');
+                }}
                 leftIcon={<Plus className="w-3.5 h-3.5" />}
               >
                 New Question
@@ -1224,68 +1409,104 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
             />
           ) : (
             <div className="space-y-5">
-              {filteredSubmissions.map(poll => (
-                <Card key={poll.id}>
-                  <div className="space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-[#062b42]/10">
-                      <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                        <Badge tone={statusBadgeTone(poll.status)} dot>
-                          {poll.status}
-                        </Badge>
-                        <span className="font-mono-tabular font-bold text-[#062b42]">
-                          {poll.batchCode}
-                        </span>
-                        <span className="text-[#062b42]/45">·</span>
-                        <span className="text-[#062b42]/72">{poll.submittedByName}</span>
-                      </div>
+              {filteredSubmissions.map(poll => {
+                const belongsToMyBatch =
+                  (syncedUser.academicBatchId && poll.academicBatchId === syncedUser.academicBatchId) ||
+                  syncedUser.batchId === poll.batchId ||
+                  Boolean(assignedBatch?.sectionIds?.includes(poll.batchId));
+                const canEditResubmit =
+                  belongsToMyBatch &&
+                  (poll.status === 'Pending' ||
+                    poll.status === 'Needs Correction' ||
+                    poll.status === 'Rejected');
 
-                      <div className="flex flex-wrap items-center gap-3 text-[12px] text-[#062b42]/70 font-mono-tabular">
-                        <span>{poll.totalVotes} Votes</span>
-                        {poll.endAt && (
-                          <span className="inline-flex items-center gap-1">
-                            <Calendar className="w-3.5 h-3.5 text-[#ff4a22]" />
-                            <span>Due {new Date(poll.endAt).toLocaleDateString()}</span>
+                return (
+                  <Card key={poll.id}>
+                    <div className="space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-[#062b42]/10">
+                        <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                          <Badge tone={statusBadgeTone(poll.status)} dot>
+                            {poll.status}
+                          </Badge>
+                          <span className="font-mono-tabular font-bold text-[#062b42]">
+                            {poll.batchCode}
                           </span>
-                        )}
-                        {poll.status === 'Published' && syncedUser.batchId === poll.batchId && (
-                          <Button
-                            variant="secondary"
-                            size="xs"
-                            loading={closingPollId === poll.id}
-                            loadingText="Closing..."
-                            onClick={() => handleClosePoll(poll.id)}
-                            leftIcon={<Lock className="w-3.5 h-3.5" />}
-                          >
-                            Close Poll
-                          </Button>
-                        )}
+                          {poll.sectionsIncluded && poll.sectionsIncluded.length > 0 && (
+                            <span className="text-[11px] font-mono-tabular text-[#062b42]/65">
+                              (Sections {poll.sectionsIncluded.join(', ')})
+                            </span>
+                          )}
+                          <span className="text-[#062b42]/45">·</span>
+                          <span className="text-[#062b42]/72">
+                            {poll.brGenderRole === 'female' ? 'Female BR' : 'Regular BR'} ({poll.submittedByName})
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-3 text-[12px] text-[#062b42]/70 font-mono-tabular">
+                          <span>{poll.totalVotes} Votes</span>
+                          {poll.endAt && (
+                            <span className="inline-flex items-center gap-1">
+                              <Calendar className="w-3.5 h-3.5 text-[#ff4a22]" />
+                              <span>Due {new Date(poll.endAt).toLocaleDateString()}</span>
+                            </span>
+                          )}
+                          {canEditResubmit && (
+                            <Button
+                              variant="secondary"
+                              size="xs"
+                              onClick={() => handleStartEditPoll(poll)}
+                              leftIcon={<Edit3 className="w-3.5 h-3.5" />}
+                            >
+                              Edit &amp; Resubmit
+                            </Button>
+                          )}
+                          {poll.status === 'Published' && belongsToMyBatch && (
+                            <Button
+                              variant="secondary"
+                              size="xs"
+                              loading={closingPollId === poll.id}
+                              loadingText="Closing..."
+                              onClick={() => handleClosePoll(poll.id)}
+                              leftIcon={<Lock className="w-3.5 h-3.5" />}
+                            >
+                              Close Poll
+                            </Button>
+                          )}
+                        </div>
                       </div>
-                    </div>
 
-                    <div className="space-y-1">
-                      <h3 className="font-serif-editorial text-[22px] text-[#062b42] leading-snug">
-                        {poll.title}
-                      </h3>
-                      <p className="text-[13px] text-[#062b42]/74 leading-relaxed">
-                        {poll.description}
-                      </p>
-                    </div>
+                      <div className="space-y-1">
+                        <h3 className="font-serif-editorial text-[22px] text-[#062b42] leading-snug">
+                          {poll.title}
+                        </h3>
+                        <p className="text-[13px] text-[#062b42]/74 leading-relaxed">
+                          {poll.description}
+                        </p>
+                      </div>
 
-                    {poll.status === 'Rejected' && poll.rejectionReason && (
-                      <StatusCard
-                        status="error"
-                        title="Registrar Rejection Feedback"
-                        description={poll.rejectionReason}
-                      />
-                    )}
+                      {poll.status === 'Needs Correction' && (poll.correctionNote || poll.rejectionReason) && (
+                        <StatusCard
+                          status="warning"
+                          title="Correction Requested by Administrator"
+                          description={poll.correctionNote || poll.rejectionReason || ''}
+                        />
+                      )}
 
-                    {poll.status === 'Pending' && (
-                      <StatusCard
-                        status="warning"
-                        title="Awaiting Registrar Approval"
-                        description="Eligible batch students will be able to vote once the Registrar approves and publishes this poll."
-                      />
-                    )}
+                      {poll.status === 'Rejected' && poll.rejectionReason && (
+                        <StatusCard
+                          status="error"
+                          title="Registrar Rejection Feedback"
+                          description={poll.rejectionReason}
+                        />
+                      )}
+
+                      {poll.status === 'Pending' && (
+                        <StatusCard
+                          status="warning"
+                          title="Awaiting Registrar Approval"
+                          description="Eligible batch students across all sections will be able to vote once the Registrar approves and publishes this poll."
+                        />
+                      )}
 
                     {poll.batchBreakdown && poll.batchBreakdown.length > 0 && (
                       <div className="space-y-2">
@@ -1330,7 +1551,8 @@ export const BrDashboardPage: React.FC<BrDashboardPageProps> = ({
                     </div>
                   </div>
                 </Card>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

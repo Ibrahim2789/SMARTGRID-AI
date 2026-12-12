@@ -24,20 +24,33 @@ from app.deps import (
     assert_institution_access,
     build_enriched_polls_for_user,
     get_authorized_department_ids,
+    get_institution_meta,
     get_query_param,
     get_user_auth_context,
     insert_public_user_profile,
+    invalidate_auth_cache_for_user,
     is_department_admin,
     is_missing_table_error,
+    normalize_system_role,
     parse_json_body,
     provision_supabase_auth_user_for_profile,
     raise_supabase_http_error,
     require_auth_user,
     require_supabase_auth_ready,
     resolve_batch_department_id,
+    resolve_parent_batches_for_institution,
     safe_json_loads,
+    safe_select_optional,
     scoped_uni_id,
+    update_institution_meta,
     write_audit_log,
+)
+from app.optimization.preference_aggregator import (
+    ALLOWED_POLL_CATEGORIES,
+    CANONICAL_POLL_CATEGORY_KEYS,
+    STRUCTURED_POLL_CATEGORIES,
+    normalize_poll_category,
+    validate_structured_poll_options,
 )
 import json
 from database import hash_password, now_iso
@@ -62,10 +75,16 @@ def get_voting_overview(request: Request) -> Dict[str, Any]:
                 filters={"institution_id": f"eq.{user_inst_id}"},
                 order="year.desc,code.asc",
             ),
+            "academic_batches": lambda: safe_select_optional(
+                client, "academic_batches", filters={"institution_id": f"eq.{user_inst_id}"}, order="batch_code.asc"
+            ),
+            "depts": lambda: safe_select_optional(client, "departments", filters={"institution_id": f"eq.{user_inst_id}"}),
+            "progs": lambda: safe_select_optional(client, "academic_programs", filters={"institution_id": f"eq.{user_inst_id}"}),
+            "meta": lambda: get_institution_meta(client, user_inst_id),
             "inst_polls": lambda: client.select(
                 "polls",
                 filters={"institution_id": f"eq.{user_inst_id}"},
-                select="id,batch_id,br_gender_role,submitted_by_user_id",
+                select="id,batch_id,academic_batch_id,br_gender_role,submitted_by_user_id",
             ),
             "all_users": lambda: client.select(
                 "users",
@@ -73,15 +92,12 @@ def get_voting_overview(request: Request) -> Dict[str, Any]:
                 order="created_at.desc",
             ),
         }
-        if dept_admin:
-            wave1_tasks["depts"] = lambda: client.select("departments", filters={"institution_id": f"eq.{user_inst_id}"})
-            wave1_tasks["progs"] = lambda: client.select("academic_programs", filters={"institution_id": f"eq.{user_inst_id}"})
         if role_norm == "br":
             my_uid = auth_user.get("userId")
             wave1_tasks["my_br_assigns"] = lambda: client.select(
                 "br_assignments",
                 filters={"user_id": f"eq.{my_uid}", "is_active": "eq.true"},
-                select="batch_id",
+                select="batch_id,academic_batch_id",
             )
 
         wave1 = run_parallel(wave1_tasks)
@@ -90,23 +106,42 @@ def get_voting_overview(request: Request) -> Dict[str, Any]:
         progs = wave1.get("progs", [])
         all_users = wave1["all_users"]
         inst_polls = wave1["inst_polls"]
+        inst_meta = wave1.get("meta") or {}
+
+        parent_ctx = resolve_parent_batches_for_institution(
+            client,
+            user_inst_id,
+            meta=inst_meta,
+            batches=all_batches,
+            academic_batches=wave1.get("academic_batches", []),
+            programs=progs,
+            departments=depts,
+        )
+        parent_batches_all = parent_ctx["parentBatches"]
+        parent_by_id = parent_ctx["parentById"]
+        section_to_parent = parent_ctx["sectionToParentId"]
 
         if dept_admin:
             auth_dept_ids = set(get_authorized_department_ids(auth_user))
-            batches = [
-                b for b in all_batches
-                if resolve_batch_department_id(b, depts, progs) in auth_dept_ids
+            scoped_parents = [
+                p for p in parent_batches_all
+                if str(p.get("departmentId") or "") in auth_dept_ids
             ]
         else:
-            batches = all_batches
+            scoped_parents = parent_batches_all
 
-        batch_ids = [b["id"] for b in batches]
-        batch_id_set = set(batch_ids)
+        scoped_section_ids = [
+            sid
+            for p in scoped_parents
+            for sid in (p.get("sectionIds") or [])
+            if sid
+        ]
+        scoped_parent_id_set = {p["id"] for p in scoped_parents}
 
         active_assignments: List[Dict[str, Any]] = []
         all_votes: List[Dict[str, Any]] = []
-        if batch_ids:
-            batch_in = f"in.({','.join(batch_ids)})"
+        if scoped_section_ids:
+            batch_in = f"in.({','.join(scoped_section_ids)})"
             wave2 = run_parallel(
                 {
                     "raw_assigns": lambda: client.select(
@@ -125,74 +160,128 @@ def get_voting_overview(request: Request) -> Dict[str, Any]:
             user_by_id = {u["id"]: u for u in all_users}
             for a in raw_assigns:
                 u = user_by_id.get(a["user_id"], {})
+                ab_id = str(a.get("academic_batch_id") or "") or section_to_parent.get(str(a.get("batch_id") or ""), "")
                 active_assignments.append(
                     {
                         **a,
+                        "academic_batch_id": ab_id,
                         "user_name": u.get("name") or "",
                         "user_email": u.get("email") or "",
+                        "user_gender": u.get("gender") or a.get("gender_role"),
+                        "user_section": u.get("section") or "",
+                        "user_reg_no": u.get("registration_number") or "",
                         "user_is_active": bool(u.get("is_active", True)),
                     }
                 )
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
-    preload_polls: Dict[str, Any] = {"batches": all_batches}
-    if dept_admin:
-        preload_polls["departments"] = depts
-        preload_polls["academic_programs"] = progs
+    preload_polls: Dict[str, Any] = {
+        "batches": all_batches,
+        "academic_batches": wave1.get("academic_batches", []),
+        "departments": depts,
+        "academic_programs": progs,
+        "inst_meta": inst_meta,
+        "parent_ctx": parent_ctx,
+    }
     if role_norm == "br":
         preload_polls["br_assignments"] = wave1.get("my_br_assigns", [])
     polls = build_enriched_polls_for_user(auth_user, preloaded=preload_polls)
 
-    votes_per_batch: Dict[str, int] = defaultdict(int)
-    voters_per_batch: Dict[str, Set[str]] = defaultdict(set)
+    votes_per_parent: Dict[str, int] = defaultdict(int)
+    voters_per_parent: Dict[str, Set[str]] = defaultdict(set)
     for v in all_votes:
-        b_id = v["batch_id"]
-        votes_per_batch[b_id] += 1
-        if v.get("student_user_id"):
-            voters_per_batch[b_id].add(v["student_user_id"])
+        ab_id = section_to_parent.get(str(v.get("batch_id") or ""), "")
+        if ab_id:
+            votes_per_parent[ab_id] += 1
+            if v.get("student_user_id"):
+                voters_per_parent[ab_id].add(v["student_user_id"])
 
     q_total: Dict[str, int] = defaultdict(int)
     q_male: Dict[str, int] = defaultdict(int)
     q_female: Dict[str, int] = defaultdict(int)
     q_by_user: Dict[str, int] = defaultdict(int)
     for p in inst_polls:
-        b_id = p.get("batch_id")
-        if b_id in batch_id_set:
-            q_total[b_id] += 1
+        ab_id = str(p.get("academic_batch_id") or "") or section_to_parent.get(str(p.get("batch_id") or ""), "")
+        if ab_id in scoped_parent_id_set:
+            q_total[ab_id] += 1
             if p.get("br_gender_role") == "male":
-                q_male[b_id] += 1
+                q_male[ab_id] += 1
             elif p.get("br_gender_role") == "female":
-                q_female[b_id] += 1
+                q_female[ab_id] += 1
         if p.get("submitted_by_user_id"):
             q_by_user[p["submitted_by_user_id"]] += 1
 
+    br_scopes = inst_meta.get("brBatchScopes") if isinstance(inst_meta.get("brBatchScopes"), dict) else {}
+    eligible_students_by_parent: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    if is_admin:
+        for u in all_users:
+            if not u.get("is_active", True):
+                continue
+            sys_r = normalize_system_role(u.get("role"))
+            if sys_r not in ("student", "br"):
+                continue
+            u_ab_id = str(br_scopes.get(u["id"]) or "") or section_to_parent.get(str(u.get("batch_id") or ""), "")
+            if u_ab_id in scoped_parent_id_set:
+                eligible_students_by_parent[u_ab_id].append(
+                    {
+                        "id": u["id"],
+                        "name": u.get("name") or "",
+                        "email": u.get("email") or "",
+                        "role": sys_r,
+                        "gender": u.get("gender"),
+                        "section": u.get("section") or "",
+                        "registrationNumber": u.get("registration_number") or "",
+                        "batchId": u.get("batch_id"),
+                        "academicBatchId": u_ab_id,
+                    }
+                )
+
     enriched_batches = []
-    for b in batches:
-        b_id = b["id"]
-        male_br = next((a for a in active_assignments if a["batch_id"] == b_id and a["gender_role"] == "male"), None)
-        female_br = next((a for a in active_assignments if a["batch_id"] == b_id and a["gender_role"] == "female"), None)
+    for p in scoped_parents:
+        p_id = p["id"]
+        male_br = next(
+            (a for a in active_assignments if a.get("academic_batch_id") == p_id and a["gender_role"] == "male"),
+            None,
+        )
+        female_br = next(
+            (a for a in active_assignments if a.get("academic_batch_id") == p_id and a["gender_role"] == "female"),
+            None,
+        )
 
         enriched_batches.append(
             {
-                "id": b_id,
-                "code": b["code"],
-                "name": b["name"],
-                "departmentCode": b["department_code"],
-                "year": b["year"],
-                "semester": b["semester"],
-                "studentCount": b["student_count"],
-                "totalVotesCast": votes_per_batch.get(b_id, 0),
-                "uniqueVoters": len(voters_per_batch.get(b_id, set())),
-                "questionsSubmitted": q_total.get(b_id, 0),
-                "maleBrQuestions": q_male.get(b_id, 0),
-                "femaleBrQuestions": q_female.get(b_id, 0),
+                "id": p_id,
+                "academicBatchId": p_id,
+                "primaryBatchRowId": p["primaryBatchRowId"],
+                "code": p["batchCode"],
+                "batchCode": p["batchCode"],
+                "name": p["name"],
+                "departmentId": p.get("departmentId") or "",
+                "departmentCode": p.get("departmentCode") or "GEN",
+                "programId": p.get("programId") or "",
+                "programCode": p.get("programCode") or "",
+                "programName": p.get("programName") or "",
+                "year": p.get("year") or 1,
+                "semester": p.get("semester") or 1,
+                "studentCount": int(p.get("studentCount") or 0),
+                "sections": p.get("sections") or [],
+                "sectionIds": p.get("sectionIds") or [],
+                "totalVotesCast": votes_per_parent.get(p_id, 0),
+                "uniqueVoters": len(voters_per_parent.get(p_id, set())),
+                "questionsSubmitted": q_total.get(p_id, 0),
+                "maleBrQuestions": q_male.get(p_id, 0),
+                "femaleBrQuestions": q_female.get(p_id, 0),
+                "eligibleStudents": eligible_students_by_parent.get(p_id, []) if is_admin else [],
                 "maleRepresentative": (
                     {
                         "assignmentId": male_br["id"],
                         "userId": male_br["user_id"],
                         "name": male_br["user_name"],
                         "email": male_br["user_email"],
+                        "genderRole": "male",
+                        "section": male_br.get("user_section") or "",
+                        "registrationNumber": male_br.get("user_reg_no") or "",
                         "isActive": bool(male_br["user_is_active"]),
                         "credentialHint": None,
                         "assignedAt": male_br["assigned_at"],
@@ -206,6 +295,9 @@ def get_voting_overview(request: Request) -> Dict[str, Any]:
                         "userId": female_br["user_id"],
                         "name": female_br["user_name"],
                         "email": female_br["user_email"],
+                        "genderRole": "female",
+                        "section": female_br.get("user_section") or "",
+                        "registrationNumber": female_br.get("user_reg_no") or "",
                         "isActive": bool(female_br["user_is_active"]),
                         "credentialHint": None,
                         "assignedAt": female_br["assigned_at"],
@@ -218,33 +310,48 @@ def get_voting_overview(request: Request) -> Dict[str, Any]:
 
     br_accounts: List[Dict[str, Any]] = []
     if is_admin:
-        batch_by_id = {b["id"]: b for b in batches}
         for u in all_users:
             if u.get("role") != "br":
                 continue
-            b_obj = batch_by_id.get(u.get("batch_id") or "", {})
+            u_ab_id = str(br_scopes.get(u["id"]) or "") or section_to_parent.get(str(u.get("batch_id") or ""), "")
+            p_obj = parent_by_id.get(u_ab_id, {})
+            active_slot = next((a for a in active_assignments if a["user_id"] == u["id"]), None)
             br_accounts.append(
                 {
                     "id": u["id"],
                     "name": u["name"],
                     "email": u["email"],
-                    "gender": u.get("gender"),
+                    "gender": u.get("gender") or (active_slot.get("gender_role") if active_slot else None),
                     "batchId": u.get("batch_id"),
-                    "batchCode": b_obj.get("code"),
-                    "batchName": b_obj.get("name"),
+                    "academicBatchId": u_ab_id or None,
+                    "batchCode": p_obj.get("batchCode"),
+                    "batchName": p_obj.get("name"),
+                    "sections": [s.get("section") for s in (p_obj.get("sections") or []) if s.get("section")],
+                    "section": u.get("section"),
+                    "registrationNumber": u.get("registration_number"),
                     "isActive": bool(u.get("is_active")),
-                    "hasActiveAssignment": any(a["user_id"] == u["id"] for a in active_assignments),
+                    "hasActiveAssignment": bool(active_slot),
                     "credentialHint": None,
                     "questionsSubmittedCount": q_by_user.get(u["id"], 0),
                     "createdAt": u["created_at"],
                 }
             )
 
+    category_order = [
+        "preferred_lecture_timing",
+        "preferred_free_day",
+        "lab_timing_preferences",
+        "daily_compactness",
+        "workload_distribution",
+        "break_schedule_preference",
+        "general_suggestion",
+    ]
     return {
         "user": get_user_auth_context(auth_user["userId"]),
         "polls": polls,
         "batches": enriched_batches,
         "brAccounts": br_accounts,
+        "pollCategories": [STRUCTURED_POLL_CATEGORIES[k] for k in category_order if k in STRUCTURED_POLL_CATEGORIES],
     }
 
 
@@ -292,18 +399,6 @@ async def cast_vote(pollId: str, request: Request) -> Dict[str, Any]:
                 detail={"error": "The voting deadline for this question has passed."},
             )
 
-        if poll.get("target_scope") == "submitting_batch" and auth_user.get("batchId") != poll.get("batch_id"):
-            raise HTTPException(
-                status_code=403,
-                detail={"error": "This poll is restricted to students of the submitting batch."},
-            )
-        if poll.get("target_scope") == "selected_batches":
-            allowed_batches = safe_json_loads(poll.get("target_batch_ids"), [])
-            if allowed_batches and auth_user.get("batchId") not in allowed_batches:
-                raise HTTPException(
-                    status_code=403,
-                    detail={"error": "This poll is restricted to selected batches."},
-                )
         checks = run_parallel(
             {
                 "poll_meta_row": lambda: client.select_one(
@@ -311,6 +406,7 @@ async def cast_vote(pollId: str, request: Request) -> Dict[str, Any]:
                     filters={"institution_id": f"eq.{poll['institution_id']}", "category": f"eq.poll_meta:{pollId}"},
                     order="created_at.desc",
                 ),
+                "parent_ctx": lambda: resolve_parent_batches_for_institution(client, poll["institution_id"]),
                 "option_row": lambda: client.select_one(
                     "poll_options",
                     filters={"id": f"eq.{option_id}", "poll_id": f"eq.{pollId}"},
@@ -325,13 +421,35 @@ async def cast_vote(pollId: str, request: Request) -> Dict[str, Any]:
         )
         poll_meta_row = checks["poll_meta_row"]
         poll_meta = safe_json_loads((poll_meta_row or {}).get("comment"), {}) if poll_meta_row else {}
-        if isinstance(poll_meta, dict) and poll_meta.get("section_code"):
-            user_sec = str(auth_user.get("section") or "").strip().upper()
-            req_sec = str(poll_meta.get("section_code") or "").strip().upper()
-            if req_sec and user_sec and user_sec != req_sec:
+        if not isinstance(poll_meta, dict):
+            poll_meta = {}
+        parent_ctx = checks["parent_ctx"]
+        sec_to_parent = parent_ctx["sectionToParentId"]
+
+        stu_bid = str(auth_user.get("batchId") or "").strip()
+        stu_ab = sec_to_parent.get(stu_bid) or str(auth_user.get("academicBatchId") or "").strip()
+        poll_ab = (
+            str(poll.get("academic_batch_id") or poll_meta.get("academic_batch_id") or "").strip()
+            or sec_to_parent.get(str(poll.get("batch_id") or "").strip())
+            or ""
+        )
+
+        target_scope = poll.get("target_scope") or "submitting_batch"
+        if target_scope == "submitting_batch":
+            same_parent = bool(stu_ab and poll_ab and stu_ab == poll_ab)
+            same_row = bool(stu_bid and stu_bid == str(poll.get("batch_id") or ""))
+            if not (same_parent or same_row):
                 raise HTTPException(
                     status_code=403,
-                    detail={"error": f"This poll is restricted to Section {req_sec} students."},
+                    detail={"error": "This poll is restricted to students of the target batch across its sections."},
+                )
+        elif target_scope == "selected_batches":
+            allowed_batches = [str(x) for x in safe_json_loads(poll.get("target_batch_ids"), []) if x]
+            allowed_abs = {sec_to_parent.get(x, x) for x in allowed_batches}
+            if allowed_batches and (stu_bid not in allowed_batches) and (not stu_ab or stu_ab not in allowed_abs):
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error": "This poll is restricted to selected batches."},
                 )
 
         option_row = checks["option_row"]
@@ -387,13 +505,24 @@ async def submit_br_poll(request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request, allowed_roles=["br"])
     body = await parse_json_body(request)
     client = require_supabase_client()
+    user_inst_id = auth_user.get("institutionId") or ""
 
     try:
-        assign_rows = client.select(
-            "br_assignments",
-            filters={"user_id": f"eq.{auth_user['userId']}", "is_active": "eq.true"},
-            select="batch_id,gender_role,user_id",
+        wave = run_parallel(
+            {
+                "assign_rows": lambda: client.select(
+                    "br_assignments",
+                    filters={"user_id": f"eq.{auth_user['userId']}", "is_active": "eq.true"},
+                    select="batch_id,academic_batch_id,gender_role,user_id",
+                ),
+                "user_row": lambda: client.select_one(
+                    "users", filters={"id": f"eq.{auth_user['userId']}"}, select="name,gender"
+                ),
+                "inst_meta": lambda: get_institution_meta(client, user_inst_id),
+                "parent_ctx": lambda: resolve_parent_batches_for_institution(client, user_inst_id),
+            }
         )
+        assign_rows = wave["assign_rows"]
         if not assign_rows:
             raise HTTPException(
                 status_code=403,
@@ -401,48 +530,82 @@ async def submit_br_poll(request: Request) -> Dict[str, Any]:
                     "error": "You do not have an active Batch Representative assignment. Please contact the Administrator."
                 },
             )
-        assigned_by_batch = {str(r["batch_id"]): r for r in assign_rows if r.get("batch_id")}
-        requested_batch_id = str(body.get("requestedBatchId") or body.get("batchId") or "").strip()
-        if requested_batch_id:
-            if requested_batch_id not in assigned_by_batch:
+        user_row = wave["user_row"]
+        inst_meta = wave["inst_meta"] or {}
+        parent_ctx = wave["parent_ctx"]
+        sec_to_parent = parent_ctx["sectionToParentId"]
+        parent_by_id = parent_ctx["parentById"]
+
+        br_scopes = inst_meta.get("brBatchScopes") if isinstance(inst_meta.get("brBatchScopes"), dict) else {}
+        assigned_parent_assign: Dict[str, Dict[str, Any]] = {}
+        for r in assign_rows:
+            ab_id = (
+                str(r.get("academic_batch_id") or "").strip()
+                or sec_to_parent.get(str(r.get("batch_id") or "").strip(), "")
+                or str(br_scopes.get(auth_user["userId"]) or "").strip()
+            )
+            if ab_id:
+                assigned_parent_assign[ab_id] = r
+
+        req_raw = str(
+            body.get("academicBatchId") or body.get("requestedBatchId") or body.get("batchId") or ""
+        ).strip()
+        if req_raw:
+            req_ab = req_raw if req_raw in parent_by_id else sec_to_parent.get(req_raw, req_raw)
+            if req_ab not in assigned_parent_assign:
                 raise HTTPException(
                     status_code=403,
                     detail={
-                        "error": "Batch Representatives can only submit questions for their own assigned batch(es)."
+                        "error": "Batch Representatives can only submit questions for their own assigned batch."
                     },
                 )
-            assign_row = assigned_by_batch[requested_batch_id]
+            target_parent_id = req_ab
+            assign_row = assigned_parent_assign[req_ab]
         else:
             assign_row = assign_rows[0]
+            target_parent_id = (
+                str(assign_row.get("academic_batch_id") or "").strip()
+                or sec_to_parent.get(str(assign_row.get("batch_id") or "").strip(), "")
+                or str(br_scopes.get(auth_user["userId"]) or "").strip()
+            )
 
-        batch_row = client.select_one("batches", filters={"id": f"eq.{assign_row['batch_id']}"}, select="code,name,institution_id,term_id")
-        if batch_row:
-            assert_institution_access(auth_user, batch_row.get("institution_id"))
-        user_row = client.select_one("users", filters={"id": f"eq.{auth_user['userId']}"}, select="name")
+        parent_obj = parent_by_id.get(target_parent_id) or {}
+        primary_batch_id = str(parent_obj.get("primaryBatchRowId") or assign_row["batch_id"])
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
+    raw_scope = str(body.get("targetScope") or "submitting_batch").strip()
+    if raw_scope in ("all_batches", "selected_batches"):
+        req_tb_ids = body.get("targetBatchIds") if isinstance(body.get("targetBatchIds"), list) else []
+        if raw_scope == "all_batches" or any(
+            (x if x in parent_by_id else sec_to_parent.get(str(x), str(x))) != target_parent_id
+            for x in req_tb_ids
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": "Batch Representatives cannot target other batches or all campus batches."
+                },
+            )
+
     assignment = {
-        "batch_id": assign_row["batch_id"],
+        "batch_id": primary_batch_id,
+        "academic_batch_id": target_parent_id,
         "gender_role": assign_row["gender_role"],
-        "batch_code": (batch_row or {}).get("code") or assign_row["batch_id"],
-        "batch_name": (batch_row or {}).get("name") or "",
+        "batch_code": parent_obj.get("batchCode") or primary_batch_id,
+        "batch_name": parent_obj.get("name") or "",
         "user_name": (user_row or {}).get("name") or auth_user.get("name") or "BR",
     }
 
     clean_title = str(body.get("title") or "").strip()
     clean_description = str(body.get("description") or "").strip()
-    options = body.get("options")
     start_at = str(body.get("startAt") or "").strip() or None
     end_at = str(body.get("endAt") or "").strip() or None
     expires_at = str(body.get("expiresAt") or "").strip() or None
-    term_id = str(body.get("termId") or (batch_row or {}).get("term_id") or "").strip() or None
-    section_code = str(body.get("sectionCode") or "").strip() or None
-    target_scope = body.get("targetScope")
+    term_id = str(body.get("termId") or parent_obj.get("termId") or "").strip() or None
 
     if start_at and end_at and start_at >= end_at:
         raise HTTPException(status_code=400, detail={"error": "Poll start date/time must be earlier than end deadline."})
-
     if len(clean_title) < 5:
         raise HTTPException(status_code=400, detail={"error": "Question title must be at least 5 characters long."})
     if len(clean_description) < 10:
@@ -450,70 +613,38 @@ async def submit_br_poll(request: Request) -> Dict[str, Any]:
             status_code=400,
             detail={"error": "Please provide a clear question description or context (at least 10 characters)."},
         )
-    if not isinstance(options, list):
-        raise HTTPException(status_code=400, detail={"error": "At least two answer options are required."})
 
-    clean_options = [str(o or "").strip() for o in options if str(o or "").strip()]
-    if len(clean_options) < 2:
-        raise HTTPException(
-            status_code=400,
-            detail={"error": "Please provide at least two non-empty answer options."},
-        )
-
-    unique_options = {o.lower() for o in clean_options}
-    if len(unique_options) != len(clean_options):
-        raise HTTPException(
-            status_code=400,
-            detail={"error": "Answer options must be distinct from one another."},
-        )
-
-    current_iso = now_iso()
-    poll_id = f"poll-{uuid.uuid4()}"
-    has_poll_ext = getattr(client, "has_column", lambda t, c: True)("polls", "optimizer_approval_status")
-    scope = (
-        "submitting_batch"
-        if target_scope == "submitting_batch"
-        else ("selected_batches" if (target_scope == "selected_batches" and has_poll_ext) else "all_batches")
-    )
-    user_inst_id = auth_user.get("institutionId") or ""
-
-    from app.optimization.preference_aggregator import ALLOWED_POLL_CATEGORIES
     raw_cat = str(body.get("pollCategory") or body.get("poll_category") or "general_suggestion").strip().lower()
-    if raw_cat not in ALLOWED_POLL_CATEGORIES:
+    norm_cat = normalize_poll_category(raw_cat)
+    if raw_cat not in ALLOWED_POLL_CATEGORIES and norm_cat not in CANONICAL_POLL_CATEGORY_KEYS:
         raise HTTPException(
             status_code=400,
-            detail={"error": f"Invalid poll category '{raw_cat}'. Allowed: {', '.join(sorted(ALLOWED_POLL_CATEGORIES))}."},
+            detail={"error": f"Invalid poll category '{raw_cat}'. Allowed: {', '.join(sorted(CANONICAL_POLL_CATEGORY_KEYS))}."},
         )
 
-    raw_target_batches = body.get("targetBatchIds") if isinstance(body.get("targetBatchIds"), list) else []
-    target_batch_ids = [str(x).strip() for x in raw_target_batches if str(x).strip()]
-    if scope == "submitting_batch":
-        target_batch_ids = [assignment["batch_id"]]
-    elif scope == "selected_batches":
-        if not target_batch_ids:
-            target_batch_ids = [assignment["batch_id"]]
-        inst_batches = client.select("batches", filters={"institution_id": f"eq.{user_inst_id}"}, select="id")
-        valid_inst_bids = {str(b["id"]) for b in inst_batches}
-        invalid_bids = [bid for bid in target_batch_ids if bid not in valid_inst_bids]
-        if invalid_bids:
-            raise HTTPException(
-                status_code=400,
-                detail={"error": f"Selected batches do not belong to this institution: {', '.join(invalid_bids)}."},
-            )
+    validated_opts, opt_err = validate_structured_poll_options(raw_cat, body.get("options"))
+    if opt_err:
+        raise HTTPException(status_code=400, detail={"error": opt_err})
 
     if term_id:
         t_row = client.select_one("semesters", filters={"id": f"eq.{term_id}", "institution_id": f"eq.{user_inst_id}"}, select="id")
         if not t_row:
             raise HTTPException(status_code=400, detail={"error": "Selected academic term does not belong to this institution."})
 
-    poll_row = {
+    current_iso = now_iso()
+    poll_id = f"poll-{uuid.uuid4()}"
+    has_poll_ab = getattr(client, "has_column", lambda t, c: False)("polls", "academic_batch_id")
+    has_opt_key = getattr(client, "has_column", lambda t, c: False)("poll_options", "option_key")
+    has_term_col = getattr(client, "has_column", lambda t, c: False)("polls", "term_id")
+
+    poll_row: Dict[str, Any] = {
         "id": poll_id,
         "title": clean_title,
         "description": clean_description,
         "batch_id": assignment["batch_id"],
-        "target_scope": scope,
-        "target_batch_ids": target_batch_ids,
-        "poll_category": raw_cat,
+        "target_scope": "submitting_batch",
+        "target_batch_ids": [assignment["batch_id"]],
+        "poll_category": norm_cat,
         "optimizer_approval_status": "pending_review",
         "submitted_by_user_id": auth_user["userId"],
         "submitted_by_name": assignment["user_name"],
@@ -529,45 +660,58 @@ async def submit_br_poll(request: Request) -> Dict[str, Any]:
         "created_at": current_iso,
         "updated_at": current_iso,
     }
+    if has_poll_ab and target_parent_id:
+        poll_row["academic_batch_id"] = target_parent_id
+    if has_term_col and term_id:
+        poll_row["term_id"] = term_id
+
+    opt_rows: List[Dict[str, Any]] = []
+    option_keys_by_id: Dict[str, str] = {}
+    option_key_list: List[str] = []
+    for idx, opt_obj in enumerate(validated_opts):
+        opt_id = f"opt-{uuid.uuid4()}"
+        option_keys_by_id[opt_id] = opt_obj["key"]
+        option_key_list.append(opt_obj["key"])
+        row_o: Dict[str, Any] = {
+            "id": opt_id,
+            "poll_id": poll_id,
+            "label": opt_obj["label"],
+            "sort_order": idx + 1,
+        }
+        if has_opt_key:
+            row_o["option_key"] = opt_obj["key"]
+        opt_rows.append(row_o)
 
     try:
         client.insert("polls", poll_row)
+        client.insert("poll_options", opt_rows)
         client.insert(
-            "poll_options",
-            [
-                {
-                    "id": f"opt-{uuid.uuid4()}",
-                    "poll_id": poll_id,
-                    "label": label,
-                    "sort_order": idx + 1,
-                }
-                for idx, label in enumerate(clean_options)
-            ],
+            "feedback",
+            {
+                "id": str(uuid.uuid4()),
+                "institution_id": user_inst_id,
+                "user_id": auth_user["userId"],
+                "category": f"poll_meta:{poll_id}",
+                "rating": 5,
+                "comment": json.dumps(
+                    {
+                        "poll_id": poll_id,
+                        "poll_category": norm_cat,
+                        "academic_batch_id": target_parent_id,
+                        "target_batch_ids": [assignment["batch_id"]],
+                        "target_scope": "submitting_batch",
+                        "optimizer_approval_status": "pending_review",
+                        "term_id": term_id,
+                        "expires_at": expires_at,
+                        "option_keys_by_id": option_keys_by_id,
+                        "option_key_list": option_key_list,
+                        "workflow_status": "Pending",
+                        "correction_note": None,
+                    }
+                ),
+                "created_at": current_iso,
+            },
         )
-        if (not has_poll_ext) or term_id or section_code or expires_at:
-            client.insert(
-                "feedback",
-                {
-                    "id": str(uuid.uuid4()),
-                    "institution_id": user_inst_id,
-                    "user_id": auth_user["userId"],
-                    "category": f"poll_meta:{poll_id}",
-                    "rating": 5,
-                    "comment": json.dumps(
-                        {
-                            "poll_id": poll_id,
-                            "poll_category": raw_cat,
-                            "target_batch_ids": target_batch_ids,
-                            "target_scope": target_scope or scope,
-                            "optimizer_approval_status": "pending_review",
-                            "term_id": term_id,
-                            "section_code": section_code,
-                            "expires_at": expires_at,
-                        }
-                    ),
-                    "created_at": current_iso,
-                },
-            )
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -580,18 +724,197 @@ async def submit_br_poll(request: Request) -> Dict[str, Any]:
     }
 
 
+@router.patch("/api/voting/br/polls/{pollId}")
+async def edit_resubmit_br_poll(pollId: str, request: Request) -> Dict[str, Any]:
+    auth_user = require_auth_user(request, allowed_roles=["br"])
+    body = await parse_json_body(request)
+    client = require_supabase_client()
+    user_inst_id = auth_user.get("institutionId") or ""
+
+    try:
+        wave = run_parallel(
+            {
+                "poll": lambda: client.select_one("polls", filters={"id": f"eq.{pollId}"}),
+                "assign_rows": lambda: client.select(
+                    "br_assignments",
+                    filters={"user_id": f"eq.{auth_user['userId']}", "is_active": "eq.true"},
+                    select="batch_id,academic_batch_id",
+                ),
+                "meta_row": lambda: client.select_one(
+                    "feedback",
+                    filters={"institution_id": f"eq.{user_inst_id}", "category": f"eq.poll_meta:{pollId}"},
+                    order="created_at.desc",
+                ),
+                "inst_meta": lambda: get_institution_meta(client, user_inst_id),
+                "parent_ctx": lambda: resolve_parent_batches_for_institution(client, user_inst_id),
+            }
+        )
+        poll = wave["poll"]
+        if not poll:
+            raise HTTPException(status_code=404, detail={"error": "Poll not found."})
+        assert_institution_access(auth_user, poll.get("institution_id"))
+
+        assign_rows = wave["assign_rows"]
+        if not assign_rows:
+            raise HTTPException(status_code=403, detail={"error": "You do not have an active Batch Representative assignment."})
+
+        parent_ctx = wave["parent_ctx"]
+        sec_to_parent = parent_ctx["sectionToParentId"]
+        inst_meta = wave["inst_meta"] or {}
+        br_scopes = inst_meta.get("brBatchScopes") if isinstance(inst_meta.get("brBatchScopes"), dict) else {}
+
+        my_parent_ids: Set[str] = set()
+        for r in assign_rows:
+            ab = str(r.get("academic_batch_id") or "") or sec_to_parent.get(str(r.get("batch_id") or ""), "")
+            if ab:
+                my_parent_ids.add(ab)
+        if br_scopes.get(auth_user["userId"]):
+            my_parent_ids.add(str(br_scopes[auth_user["userId"]]))
+
+        existing_meta = safe_json_loads((wave["meta_row"] or {}).get("comment"), {}) if wave["meta_row"] else {}
+        if not isinstance(existing_meta, dict):
+            existing_meta = {}
+        poll_parent_id = (
+            str(poll.get("academic_batch_id") or existing_meta.get("academic_batch_id") or "")
+            or sec_to_parent.get(str(poll.get("batch_id") or ""), "")
+        )
+        if poll_parent_id not in my_parent_ids:
+            raise HTTPException(
+                status_code=403,
+                detail={"error": "Batch Representatives can only edit polls belonging to their own assigned batch."},
+            )
+
+        if poll.get("status") in ("Published", "Closed"):
+            raise HTTPException(
+                status_code=400,
+                detail={"error": f"Published or closed polls cannot be edited (current status: {poll.get('status')})."},
+            )
+
+        clean_title = str(body.get("title") if "title" in body else poll.get("title") or "").strip()
+        clean_description = str(body.get("description") if "description" in body else poll.get("description") or "").strip()
+        start_at = (str(body.get("startAt") or "").strip() or None) if "startAt" in body else poll.get("start_at")
+        end_at = (str(body.get("endAt") or "").strip() or None) if "endAt" in body else poll.get("end_at")
+        expires_at = (str(body.get("expiresAt") or "").strip() or None) if "expiresAt" in body else existing_meta.get("expires_at")
+        term_id = (str(body.get("termId") or "").strip() or None) if "termId" in body else (poll.get("term_id") or existing_meta.get("term_id"))
+
+        if start_at and end_at and start_at >= end_at:
+            raise HTTPException(status_code=400, detail={"error": "Poll start date/time must be earlier than end deadline."})
+        if len(clean_title) < 5:
+            raise HTTPException(status_code=400, detail={"error": "Question title must be at least 5 characters long."})
+        if len(clean_description) < 10:
+            raise HTTPException(status_code=400, detail={"error": "Question description must be at least 10 characters."})
+
+        raw_cat = str(body.get("pollCategory") or body.get("poll_category") or poll.get("poll_category") or "general_suggestion").strip().lower()
+        norm_cat = normalize_poll_category(raw_cat)
+        if raw_cat not in ALLOWED_POLL_CATEGORIES and norm_cat not in CANONICAL_POLL_CATEGORY_KEYS:
+            raise HTTPException(status_code=400, detail={"error": f"Invalid poll category '{raw_cat}'."})
+
+        option_keys_by_id: Dict[str, str] = existing_meta.get("option_keys_by_id") if isinstance(existing_meta.get("option_keys_by_id"), dict) else {}
+        option_key_list: List[str] = existing_meta.get("option_key_list") if isinstance(existing_meta.get("option_key_list"), list) else []
+
+        if "options" in body:
+            validated_opts, opt_err = validate_structured_poll_options(raw_cat, body.get("options"))
+            if opt_err:
+                raise HTTPException(status_code=400, detail={"error": opt_err})
+            client.delete("poll_options", {"poll_id": f"eq.{pollId}"})
+            has_opt_key = getattr(client, "has_column", lambda t, c: False)("poll_options", "option_key")
+            new_opt_rows: List[Dict[str, Any]] = []
+            option_keys_by_id = {}
+            option_key_list = []
+            for idx, opt_obj in enumerate(validated_opts):
+                opt_id = f"opt-{uuid.uuid4()}"
+                option_keys_by_id[opt_id] = opt_obj["key"]
+                option_key_list.append(opt_obj["key"])
+                row_o: Dict[str, Any] = {
+                    "id": opt_id,
+                    "poll_id": pollId,
+                    "label": opt_obj["label"],
+                    "sort_order": idx + 1,
+                }
+                if has_opt_key:
+                    row_o["option_key"] = opt_obj["key"]
+                new_opt_rows.append(row_o)
+            client.insert("poll_options", new_opt_rows)
+
+        current_iso = now_iso()
+        poll_patch: Dict[str, Any] = {
+            "title": clean_title,
+            "description": clean_description,
+            "poll_category": norm_cat,
+            "status": "Pending",
+            "rejection_reason": None,
+            "optimizer_approval_status": "pending_review",
+            "start_at": start_at,
+            "end_at": end_at,
+            "updated_at": current_iso,
+        }
+        if getattr(client, "has_column", lambda t, c: False)("polls", "correction_note"):
+            poll_patch["correction_note"] = None
+        if getattr(client, "has_column", lambda t, c: False)("polls", "term_id"):
+            poll_patch["term_id"] = term_id
+        client.update("polls", {"id": f"eq.{pollId}"}, poll_patch)
+
+        existing_meta.update(
+            {
+                "poll_id": pollId,
+                "poll_category": norm_cat,
+                "academic_batch_id": poll_parent_id,
+                "optimizer_approval_status": "pending_review",
+                "term_id": term_id,
+                "expires_at": expires_at,
+                "option_keys_by_id": option_keys_by_id,
+                "option_key_list": option_key_list,
+                "workflow_status": "Pending",
+                "correction_note": None,
+            }
+        )
+        if wave["meta_row"]:
+            client.update("feedback", {"id": f"eq.{wave['meta_row']['id']}"}, {"comment": json.dumps(existing_meta)})
+        else:
+            client.insert(
+                "feedback",
+                {
+                    "id": str(uuid.uuid4()),
+                    "institution_id": user_inst_id,
+                    "user_id": auth_user["userId"],
+                    "category": f"poll_meta:{pollId}",
+                    "rating": 5,
+                    "comment": json.dumps(existing_meta),
+                    "created_at": current_iso,
+                },
+            )
+    except SupabaseQueryError as err:
+        raise_supabase_http_error(err)
+
+    updated_polls = build_enriched_polls_for_user(auth_user, poll_id=pollId)
+    updated_poll = next((p for p in updated_polls if p["id"] == pollId), None)
+    return {
+        "message": "Poll updated and resubmitted for Administrator review.",
+        "poll": updated_poll,
+    }
+
+
 @router.patch("/api/voting/br/polls/{pollId}/close")
 def close_br_poll(pollId: str, request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request, allowed_roles=["br"])
     client = require_supabase_client()
     current_iso = now_iso()
+    user_inst_id = auth_user.get("institutionId") or ""
 
     try:
-        assign_rows = client.select(
-            "br_assignments",
-            filters={"user_id": f"eq.{auth_user['userId']}", "is_active": "eq.true"},
-            select="batch_id",
+        wave = run_parallel(
+            {
+                "assign_rows": lambda: client.select(
+                    "br_assignments",
+                    filters={"user_id": f"eq.{auth_user['userId']}", "is_active": "eq.true"},
+                    select="batch_id,academic_batch_id",
+                ),
+                "poll": lambda: client.select_one("polls", filters={"id": f"eq.{pollId}"}),
+                "parent_ctx": lambda: resolve_parent_batches_for_institution(client, user_inst_id),
+                "inst_meta": lambda: get_institution_meta(client, user_inst_id),
+            }
         )
+        assign_rows = wave["assign_rows"]
         assigned_bids = {str(r["batch_id"]) for r in assign_rows if r.get("batch_id")}
         if not assigned_bids:
             raise HTTPException(
@@ -599,12 +922,24 @@ def close_br_poll(pollId: str, request: Request) -> Dict[str, Any]:
                 detail={"error": "You do not have an active Batch Representative assignment."},
             )
 
-        poll = client.select_one("polls", filters={"id": f"eq.{pollId}"})
+        poll = wave["poll"]
         if not poll:
             raise HTTPException(status_code=404, detail={"error": "Poll not found."})
         assert_institution_access(auth_user, poll.get("institution_id"))
 
-        if str(poll.get("batch_id") or "") not in assigned_bids:
+        parent_ctx = wave["parent_ctx"]
+        sec_to_parent = parent_ctx["sectionToParentId"]
+        br_scopes = (wave["inst_meta"] or {}).get("brBatchScopes") if isinstance((wave["inst_meta"] or {}).get("brBatchScopes"), dict) else {}
+
+        my_parent_ids: Set[str] = {sec_to_parent.get(bid, bid) for bid in assigned_bids}
+        for r in assign_rows:
+            if r.get("academic_batch_id"):
+                my_parent_ids.add(str(r["academic_batch_id"]))
+        if br_scopes.get(auth_user["userId"]):
+            my_parent_ids.add(str(br_scopes[auth_user["userId"]]))
+
+        poll_ab_id = str(poll.get("academic_batch_id") or "") or sec_to_parent.get(str(poll.get("batch_id") or ""), "")
+        if (str(poll.get("batch_id") or "") not in assigned_bids) and (poll_ab_id not in my_parent_ids):
             raise HTTPException(
                 status_code=403,
                 detail={"error": "Batch Representatives can only close polls created for their own assigned batch."},
@@ -705,42 +1040,171 @@ async def create_br_account(request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request, allowed_roles=ADMIN_ROLES)
     body = await parse_json_body(request)
 
+    existing_user_id = str(body.get("existingUserId") or "").strip()
     clean_name = str(body.get("name") or "").strip()
     clean_email = str(body.get("email") or "").strip().lower()
     clean_password = str(body.get("password") or "").strip()
-    batch_id = str(body.get("batchId") or "").strip()
-    gender_role = str(body.get("genderRole") or "").strip()
+    req_batch_id = str(body.get("academicBatchId") or body.get("batchId") or "").strip()
+    gender_role = str(body.get("genderRole") or "").strip().lower()
+    explicit_gender = str(body.get("gender") or "").strip().lower()
     replace_existing = bool(body.get("replaceExisting"))
-
-    if not clean_name or not clean_email or not batch_id or not gender_role:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "error": (
-                    "Full name, institutional email, target batch, and representative "
-                    "gender role (male/female) are required."
-                )
-            },
-        )
 
     if gender_role not in ("male", "female"):
         raise HTTPException(
             status_code=400,
-            detail={"error": 'Representative role must be either "male" or "female".'},
+            detail={"error": 'Representative slot role must explicitly be either "male" (Regular BR) or "female" (Female BR).'},
         )
-
-    if clean_password and len(clean_password) < 6:
+    if explicit_gender and explicit_gender != gender_role:
         raise HTTPException(
             status_code=400,
-            detail={"error": "BR password must be at least 6 characters long."},
+            detail={"error": f'Explicit gender "{explicit_gender}" does not match target representative slot "{gender_role}".'},
         )
+    if not req_batch_id:
+        raise HTTPException(status_code=400, detail={"error": "Target parent batch is required."})
+    if not existing_user_id and (not clean_name or not clean_email):
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "Select an existing batch student or provide full name and institutional email."},
+        )
+    if clean_password and len(clean_password) < 6:
+        raise HTTPException(status_code=400, detail={"error": "BR password must be at least 6 characters long."})
 
     client = require_supabase_client()
+    user_inst_id = scoped_uni_id(auth_user, str(body.get("institutionId") or ""))
+
     try:
-        batch_row = client.select_one("batches", filters={"id": f"eq.{batch_id}"}, select="id,code,name,institution_id")
-        if not batch_row:
-            raise HTTPException(status_code=404, detail={"error": "Selected batch does not exist."})
-        assert_institution_access(auth_user, batch_row.get("institution_id"))
+        parent_ctx = resolve_parent_batches_for_institution(client, user_inst_id)
+        parent_by_id = parent_ctx["parentById"]
+        sec_to_parent = parent_ctx["sectionToParentId"]
+
+        parent_obj = parent_by_id.get(req_batch_id) or parent_by_id.get(sec_to_parent.get(req_batch_id, ""))
+        if not parent_obj or not parent_obj.get("primaryBatchRowId"):
+            raise HTTPException(status_code=404, detail={"error": "Selected parent batch or its section records do not exist."})
+
+        primary_batch_id = str(parent_obj["primaryBatchRowId"])
+        sibling_sec_ids = [str(s) for s in (parent_obj.get("sectionIds") or [primary_batch_id]) if s]
+        parent_code = parent_obj["batchCode"]
+        parent_name = parent_obj["name"]
+        role_label = "Female BR" if gender_role == "female" else "Regular BR"
+
+        # Enforce unique active Regular BR / Female BR across ALL sibling sections of the parent batch
+        existing_slots = client.select(
+            "br_assignments",
+            filters={
+                "batch_id": f"in.({','.join(sibling_sec_ids)})",
+                "gender_role": f"eq.{gender_role}",
+                "is_active": "eq.true",
+            },
+            select="id,user_id",
+        )
+        if existing_slots:
+            if not replace_existing:
+                slot_user = client.select_one("users", filters={"id": f"eq.{existing_slots[0]['user_id']}"}, select="name")
+                current_br_name = (slot_user or {}).get("name") or existing_slots[0]["user_id"]
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "error": (
+                            f'Batch {parent_code} already has an active {role_label} ({current_br_name}). '
+                            f'Enable "Replace current representative" or remove the existing {role_label} first.'
+                        )
+                    },
+                )
+            replaced_uids = [str(s["user_id"]) for s in existing_slots if s.get("user_id")]
+            client.update(
+                "br_assignments",
+                {"batch_id": f"in.({','.join(sibling_sec_ids)})", "gender_role": f"eq.{gender_role}", "is_active": "eq.true"},
+                {"is_active": False},
+            )
+            inst_meta_curr = get_institution_meta(client, user_inst_id)
+            prev_roles_map = inst_meta_curr.get("brPrevRoles") if isinstance(inst_meta_curr.get("brPrevRoles"), dict) else {}
+            for ruid in replaced_uids:
+                if existing_user_id and ruid == existing_user_id:
+                    continue
+                if prev_roles_map.get(ruid) == "student":
+                    client.update("users", {"id": f"eq.{ruid}"}, {"role": "student"})
+                r_row = client.select_one("users", filters={"id": f"eq.{ruid}"}, select="auth_user_id")
+                invalidate_auth_cache_for_user(user_id=ruid, auth_uid=str((r_row or {}).get("auth_user_id") or "") or None)
+
+        current_iso = now_iso()
+        has_ab_col = getattr(client, "has_column", lambda t, c: False)("br_assignments", "academic_batch_id")
+
+        if existing_user_id:
+            target_u = client.select_one("users", filters={"id": f"eq.{existing_user_id}"})
+            if not target_u:
+                raise HTTPException(status_code=404, detail={"error": "Selected student/member account not found."})
+            assert_institution_access(auth_user, target_u.get("institution_id"))
+            if not target_u.get("is_active", True):
+                raise HTTPException(status_code=400, detail={"error": "Inactive accounts cannot be appointed as Batch Representative."})
+            u_sys_role = normalize_system_role(target_u.get("role"))
+            if u_sys_role not in ("student", "br"):
+                raise HTTPException(status_code=400, detail={"error": "Only members/students belonging to the batch can be appointed as BR."})
+
+            inst_meta_curr = get_institution_meta(client, user_inst_id)
+            br_scopes = inst_meta_curr.get("brBatchScopes") if isinstance(inst_meta_curr.get("brBatchScopes"), dict) else {}
+            u_parent_id = str(br_scopes.get(existing_user_id) or "") or sec_to_parent.get(str(target_u.get("batch_id") or ""), "")
+            if u_parent_id != parent_obj["id"]:
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error": f"Selected member does not belong to Batch {parent_code}. BRs must belong to the batch they represent."},
+                )
+
+            u_existing_gender = str(target_u.get("gender") or "").strip().lower()
+            if u_existing_gender in ("male", "female") and u_existing_gender != gender_role:
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "error": (
+                            f"Selected member's recorded gender ({u_existing_gender}) does not match the "
+                            f"{role_label} role ({gender_role})."
+                        )
+                    },
+                )
+
+            client.update("br_assignments", {"user_id": f"eq.{existing_user_id}", "is_active": "eq.true"}, {"is_active": False})
+            client.update(
+                "users",
+                {"id": f"eq.{existing_user_id}"},
+                {"role": "br", "gender": gender_role},
+            )
+            assign_row: Dict[str, Any] = {
+                "id": f"assign-{uuid.uuid4().hex[:8]}",
+                "batch_id": str(target_u.get("batch_id") or primary_batch_id),
+                "user_id": existing_user_id,
+                "gender_role": gender_role,
+                "is_active": True,
+                "assigned_by": auth_user.get("name") or "Administrator",
+                "assigned_at": current_iso,
+            }
+            if has_ab_col:
+                assign_row["academic_batch_id"] = parent_obj["id"]
+            client.insert("br_assignments", assign_row)
+            update_institution_meta(
+                client,
+                user_inst_id,
+                lambda meta: {
+                    **meta,
+                    "brBatchScopes": {
+                        **(meta.get("brBatchScopes") if isinstance(meta.get("brBatchScopes"), dict) else {}),
+                        existing_user_id: parent_obj["id"],
+                    },
+                    "brPrevRoles": {
+                        **(meta.get("brPrevRoles") if isinstance(meta.get("brPrevRoles"), dict) else {}),
+                        existing_user_id: (
+                            (meta.get("brPrevRoles") or {}).get(existing_user_id)
+                            or ("student" if u_sys_role == "student" else u_sys_role)
+                        ),
+                    },
+                },
+            )
+            invalidate_auth_cache_for_user(
+                user_id=existing_user_id,
+                auth_uid=str(target_u.get("auth_user_id") or "") or None,
+            )
+            return {
+                "message": f'Appointed {target_u["name"]} as {role_label} for {parent_code}.',
+                "appointedUserId": existing_user_id,
+            }
 
         existing_email = client.select_one("users", filters={"email": f"ilike.{clean_email}"}, select="id")
         if existing_email:
@@ -749,34 +1213,11 @@ async def create_br_account(request: Request) -> Dict[str, Any]:
                 detail={"error": f'An account with email "{clean_email}" already exists.'},
             )
 
-        existing_slot = client.select_one(
-            "br_assignments",
-            filters={"batch_id": f"eq.{batch_id}", "gender_role": f"eq.{gender_role}", "is_active": "eq.true"},
-            select="id,user_id",
-        )
-        if existing_slot:
-            slot_user = client.select_one("users", filters={"id": f"eq.{existing_slot['user_id']}"}, select="name")
-            current_br_name = (slot_user or {}).get("name") or existing_slot["user_id"]
-            if not replace_existing:
-                raise HTTPException(
-                    status_code=409,
-                    detail={
-                        "error": (
-                            f'Batch {batch_row["code"]} already has an active {gender_role} Batch Representative '
-                            f'({current_br_name}). Enable "Replace current {gender_role} representative" or '
-                            "deactivate the existing assignment first."
-                        )
-                    },
-                )
-            client.update("br_assignments", {"id": f"eq.{existing_slot['id']}"}, {"is_active": False})
-
-        current_iso = now_iso()
         new_user_id = f"user-br-{gender_role}-{uuid.uuid4().hex[:8]}"
-        gender_label = "Male" if gender_role == "male" else "Female"
-        display_label = f"{clean_name} ({gender_label} BR · {batch_row['code']})"
+        gender_label = "Female" if gender_role == "female" else "Regular"
+        display_label = f"{clean_name} ({gender_label} BR · {parent_code})"
 
-        admin_inst_id = batch_row.get("institution_id") or auth_user.get("institutionId") or ""
-        admin_inst_row = client.select_one("institutions", filters={"id": f"eq.{admin_inst_id}"}, select="name")
+        admin_inst_row = client.select_one("institutions", filters={"id": f"eq.{user_inst_id}"}, select="name")
         admin_inst_name = admin_inst_row["name"] if admin_inst_row else ""
 
         internal_secret = clean_password or uuid.uuid4().hex + uuid.uuid4().hex
@@ -784,7 +1225,7 @@ async def create_br_account(request: Request) -> Dict[str, Any]:
             email=clean_email,
             password=internal_secret,
             name=display_label,
-            user_metadata={"name": display_label, "institution_id": admin_inst_id},
+            user_metadata={"name": display_label, "institution_id": user_inst_id},
         )
         new_user_row: Dict[str, Any] = {
             "id": new_user_id,
@@ -793,12 +1234,12 @@ async def create_br_account(request: Request) -> Dict[str, Any]:
             "password_hash": None if created_auth_uid else hash_password(internal_secret),
             "role": "br",
             "gender": gender_role,
-            "batch_id": batch_id,
+            "batch_id": primary_batch_id,
             "is_active": True,
             "must_reset_password": True,
             "credential_hint": None,
             "institution": admin_inst_name,
-            "institution_id": admin_inst_id,
+            "institution_id": user_inst_id,
             "created_at": current_iso,
         }
         if created_auth_uid:
@@ -809,18 +1250,30 @@ async def create_br_account(request: Request) -> Dict[str, Any]:
             if created_auth_uid:
                 supabase_admin_delete_user(created_auth_uid)
             raise
-        client.insert(
-            "br_assignments",
-            {
-                "id": f"assign-{uuid.uuid4().hex[:8]}",
-                "batch_id": batch_id,
-                "user_id": new_user_id,
-                "gender_role": gender_role,
-                "is_active": True,
-                "assigned_by": auth_user.get("name") or "Administrator",
-                "assigned_at": current_iso,
+        assign_row = {
+            "id": f"assign-{uuid.uuid4().hex[:8]}",
+            "batch_id": primary_batch_id,
+            "user_id": new_user_id,
+            "gender_role": gender_role,
+            "is_active": True,
+            "assigned_by": auth_user.get("name") or "Administrator",
+            "assigned_at": current_iso,
+        }
+        if has_ab_col:
+            assign_row["academic_batch_id"] = parent_obj["id"]
+        client.insert("br_assignments", assign_row)
+        update_institution_meta(
+            client,
+            user_inst_id,
+            lambda meta: {
+                **meta,
+                "brBatchScopes": {
+                    **(meta.get("brBatchScopes") if isinstance(meta.get("brBatchScopes"), dict) else {}),
+                    new_user_id: parent_obj["id"],
+                },
             },
         )
+        invalidate_auth_cache_for_user(user_id=new_user_id, auth_uid=created_auth_uid)
         from app.routers.auth import issue_user_password_token
         reset_setup = issue_user_password_token(
             client,
@@ -832,13 +1285,13 @@ async def create_br_account(request: Request) -> Dict[str, Any]:
         raise_supabase_http_error(err)
 
     return {
-        "message": f"Created {gender_label} Batch Representative account for {batch_row['code']}.",
+        "message": f"Created {role_label} account for {parent_code}.",
         "issuedCredentials": {
             "userId": new_user_id,
             "name": display_label,
             "email": clean_email,
-            "batchCode": batch_row["code"],
-            "batchName": batch_row["name"],
+            "batchCode": parent_code,
+            "batchName": parent_name,
             "genderRole": gender_role,
             "mustResetPassword": True,
         },
@@ -852,8 +1305,8 @@ async def update_br_account(userId: str, request: Request) -> Dict[str, Any]:
     body = await parse_json_body(request)
     action = body.get("action")
     new_password = str(body.get("newPassword") or "").strip()
-    batch_id = body.get("batchId")
-    gender_role = body.get("genderRole")
+    req_batch_id = str(body.get("academicBatchId") or body.get("batchId") or "").strip()
+    gender_role = str(body.get("genderRole") or "").strip().lower()
 
     client = require_supabase_client()
     try:
@@ -861,8 +1314,34 @@ async def update_br_account(userId: str, request: Request) -> Dict[str, Any]:
         if not br_user:
             raise HTTPException(status_code=404, detail={"error": "Batch Representative account not found."})
         assert_institution_access(auth_user, br_user.get("institution_id"))
-
+        user_inst_id = str(br_user.get("institution_id") or auth_user.get("institutionId") or "")
         current_iso = now_iso()
+
+        if action == "remove_slot":
+            client.update("br_assignments", {"user_id": f"eq.{userId}", "is_active": "eq.true"}, {"is_active": False})
+            inst_meta = get_institution_meta(client, user_inst_id)
+            prev_roles = inst_meta.get("brPrevRoles") if isinstance(inst_meta.get("brPrevRoles"), dict) else {}
+            stu_rec = client.select_one("students", filters={"user_id": f"eq.{userId}"}, select="id")
+            if prev_roles.get(userId) == "student" or stu_rec:
+                client.update("users", {"id": f"eq.{userId}"}, {"role": "student"})
+                msg = f'Removed BR role for "{br_user["name"]}" and restored Student status.'
+            else:
+                client.update("users", {"id": f"eq.{userId}"}, {"is_active": False})
+                msg = f'Removed BR assignment and deactivated standalone BR account "{br_user["name"]}".'
+            update_institution_meta(
+                client,
+                user_inst_id,
+                lambda meta: {
+                    **meta,
+                    "brBatchScopes": {
+                        k: v
+                        for k, v in (meta.get("brBatchScopes") if isinstance(meta.get("brBatchScopes"), dict) else {}).items()
+                        if k != userId
+                    },
+                },
+            )
+            invalidate_auth_cache_for_user(user_id=userId, auth_uid=str(br_user.get("auth_user_id") or "") or None)
+            return {"message": msg}
 
         if action == "deactivate":
             br_auth_uid = str(br_user.get("auth_user_id") or "").strip()
@@ -874,6 +1353,7 @@ async def update_br_account(userId: str, request: Request) -> Dict[str, Any]:
                     raise HTTPException(status_code=502, detail={"error": err.message})
             client.update("users", {"id": f"eq.{userId}"}, {"is_active": False})
             client.update("br_assignments", {"user_id": f"eq.{userId}"}, {"is_active": False})
+            invalidate_auth_cache_for_user(user_id=userId, auth_uid=br_auth_uid or None)
             return {"message": f'Deactivated BR account "{br_user["name"]}".'}
 
         if action == "activate":
@@ -885,24 +1365,32 @@ async def update_br_account(userId: str, request: Request) -> Dict[str, Any]:
                 except SupabaseAuthError as err:
                     raise HTTPException(status_code=502, detail={"error": err.message})
             client.update("users", {"id": f"eq.{userId}"}, {"is_active": True})
-            if br_user.get("batch_id") and br_user.get("gender"):
+            parent_ctx = resolve_parent_batches_for_institution(client, user_inst_id)
+            br_g = str(br_user.get("gender") or "").strip().lower()
+            inst_meta = get_institution_meta(client, user_inst_id)
+            br_scopes = inst_meta.get("brBatchScopes") if isinstance(inst_meta.get("brBatchScopes"), dict) else {}
+            target_ab_id = str(br_scopes.get(userId) or "") or parent_ctx["sectionToParentId"].get(str(br_user.get("batch_id") or ""), "")
+            parent_obj = parent_ctx["parentById"].get(target_ab_id)
+            if parent_obj and br_g in ("male", "female"):
+                sib_ids = [str(s) for s in (parent_obj.get("sectionIds") or [parent_obj["primaryBatchRowId"]]) if s]
                 client.update(
                     "br_assignments",
-                    {"batch_id": f"eq.{br_user['batch_id']}", "gender_role": f"eq.{br_user['gender']}"},
+                    {"batch_id": f"in.({','.join(sib_ids)})", "gender_role": f"eq.{br_g}", "is_active": "eq.true"},
                     {"is_active": False},
                 )
-                client.insert(
-                    "br_assignments",
-                    {
-                        "id": f"assign-{uuid.uuid4().hex[:8]}",
-                        "batch_id": br_user["batch_id"],
-                        "user_id": userId,
-                        "gender_role": br_user["gender"],
-                        "is_active": True,
-                        "assigned_by": auth_user.get("name") or "Administrator",
-                        "assigned_at": current_iso,
-                    },
-                )
+                assign_row: Dict[str, Any] = {
+                    "id": f"assign-{uuid.uuid4().hex[:8]}",
+                    "batch_id": parent_obj["primaryBatchRowId"],
+                    "user_id": userId,
+                    "gender_role": br_g,
+                    "is_active": True,
+                    "assigned_by": auth_user.get("name") or "Administrator",
+                    "assigned_at": current_iso,
+                }
+                if getattr(client, "has_column", lambda t, c: False)("br_assignments", "academic_batch_id"):
+                    assign_row["academic_batch_id"] = parent_obj["id"]
+                client.insert("br_assignments", assign_row)
+            invalidate_auth_cache_for_user(user_id=userId, auth_uid=br_auth_uid or None)
             return {"message": f'Activated BR account "{br_user["name"]}".'}
 
         if action == "reset_password":
@@ -952,37 +1440,60 @@ async def update_br_account(userId: str, request: Request) -> Dict[str, Any]:
             }
 
         if action == "assign_slot":
-            if not batch_id or not gender_role:
-                raise HTTPException(status_code=400, detail={"error": "batchId and genderRole are required."})
-            target_batch = client.select_one("batches", filters={"id": f"eq.{batch_id}"}, select="id,institution_id")
-            if not target_batch:
-                raise HTTPException(status_code=404, detail={"error": "Target batch not found."})
-            assert_institution_access(auth_user, target_batch.get("institution_id"))
+            if not req_batch_id or gender_role not in ("male", "female"):
+                raise HTTPException(status_code=400, detail={"error": "Target parent batch and genderRole (male/female) are required."})
+            u_g = str(br_user.get("gender") or "").strip().lower()
+            if u_g in ("male", "female") and u_g != gender_role:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"error": f"Account gender ({u_g}) does not match requested BR role ({gender_role})."},
+                )
 
+            parent_ctx = resolve_parent_batches_for_institution(client, user_inst_id)
+            parent_obj = parent_ctx["parentById"].get(req_batch_id) or parent_ctx["parentById"].get(
+                parent_ctx["sectionToParentId"].get(req_batch_id, "")
+            )
+            if not parent_obj or not parent_obj.get("primaryBatchRowId"):
+                raise HTTPException(status_code=404, detail={"error": "Target parent batch not found."})
+
+            sib_ids = [str(s) for s in (parent_obj.get("sectionIds") or [parent_obj["primaryBatchRowId"]]) if s]
             client.update(
                 "br_assignments",
-                {"batch_id": f"eq.{batch_id}", "gender_role": f"eq.{gender_role}"},
+                {"batch_id": f"in.({','.join(sib_ids)})", "gender_role": f"eq.{gender_role}", "is_active": "eq.true"},
                 {"is_active": False},
             )
-            client.update("br_assignments", {"user_id": f"eq.{userId}"}, {"is_active": False})
+            client.update("br_assignments", {"user_id": f"eq.{userId}", "is_active": "eq.true"}, {"is_active": False})
             client.update(
                 "users",
                 {"id": f"eq.{userId}"},
-                {"batch_id": batch_id, "gender": gender_role, "is_active": True},
+                {"batch_id": parent_obj["primaryBatchRowId"], "gender": gender_role, "is_active": True},
             )
-            client.insert(
-                "br_assignments",
-                {
-                    "id": f"assign-{uuid.uuid4().hex[:8]}",
-                    "batch_id": batch_id,
-                    "user_id": userId,
-                    "gender_role": gender_role,
-                    "is_active": True,
-                    "assigned_by": auth_user.get("name") or "Administrator",
-                    "assigned_at": current_iso,
+            assign_row = {
+                "id": f"assign-{uuid.uuid4().hex[:8]}",
+                "batch_id": parent_obj["primaryBatchRowId"],
+                "user_id": userId,
+                "gender_role": gender_role,
+                "is_active": True,
+                "assigned_by": auth_user.get("name") or "Administrator",
+                "assigned_at": current_iso,
+            }
+            if getattr(client, "has_column", lambda t, c: False)("br_assignments", "academic_batch_id"):
+                assign_row["academic_batch_id"] = parent_obj["id"]
+            client.insert("br_assignments", assign_row)
+            update_institution_meta(
+                client,
+                user_inst_id,
+                lambda meta: {
+                    **meta,
+                    "brBatchScopes": {
+                        **(meta.get("brBatchScopes") if isinstance(meta.get("brBatchScopes"), dict) else {}),
+                        userId: parent_obj["id"],
+                    },
                 },
             )
-            return {"message": f'Assigned "{br_user["name"]}" as {gender_role} BR.'}
+            invalidate_auth_cache_for_user(user_id=userId, auth_uid=str(br_user.get("auth_user_id") or "") or None)
+            role_lbl = "Female BR" if gender_role == "female" else "Regular BR"
+            return {"message": f'Assigned "{br_user["name"]}" as {role_lbl} for {parent_obj["batchCode"]}.'}
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -1001,15 +1512,22 @@ async def update_poll_status(pollId: str, request: Request) -> Dict[str, Any]:
             raise HTTPException(status_code=404, detail={"error": "Question not found."})
         assert_institution_access(auth_user, existing.get("institution_id"))
 
-        next_status = body.get("status") or existing["status"]
+        next_status = str(body.get("status") or existing["status"]).strip()
+        if next_status not in ("Pending", "Approved", "Published", "Needs Correction", "Rejected", "Closed"):
+            raise HTTPException(status_code=400, detail={"error": f"Unsupported poll status '{next_status}'."})
+
         rejection_reason = str(body.get("rejectionReason") or "").strip()
+        correction_note = str(body.get("correctionNote") or body.get("rejectionReason") or "").strip()
 
         if next_status == "Rejected" and not rejection_reason:
             raise HTTPException(
                 status_code=400,
-                detail={
-                    "error": "Please provide a rejection reason so the Batch Representative understands the feedback."
-                },
+                detail={"error": "Please provide a rejection reason so the Batch Representative understands the feedback."},
+            )
+        if next_status == "Needs Correction" and not correction_note:
+            raise HTTPException(
+                status_code=400,
+                detail={"error": "Please provide clear correction notes explaining what the Batch Representative should revise."},
             )
 
         current_iso = now_iso()
@@ -1031,21 +1549,59 @@ async def update_poll_status(pollId: str, request: Request) -> Dict[str, Any]:
             else (None if next_status == "Published" else existing.get("closed_at"))
         )
 
-        client.update(
-            "polls",
-            {"id": f"eq.{pollId}"},
-            {
-                "status": next_status,
-                "rejection_reason": rejection_reason if next_status == "Rejected" else None,
-                "result_visibility": next_visibility,
-                "start_at": next_start_at,
-                "end_at": next_end_at,
-                "target_scope": next_scope,
-                "published_at": published_at,
-                "closed_at": closed_at,
-                "updated_at": current_iso,
-            },
+        has_corr_col = getattr(client, "has_column", lambda t, c: False)("polls", "correction_note")
+        db_status = "Rejected" if (next_status == "Needs Correction" and not has_corr_col) else next_status
+        poll_patch: Dict[str, Any] = {
+            "status": db_status,
+            "rejection_reason": rejection_reason if next_status == "Rejected" else (correction_note if db_status == "Rejected" else None),
+            "result_visibility": next_visibility,
+            "start_at": next_start_at,
+            "end_at": next_end_at,
+            "target_scope": next_scope,
+            "published_at": published_at,
+            "closed_at": closed_at,
+            "updated_at": current_iso,
+        }
+        if has_corr_col:
+            poll_patch["correction_note"] = correction_note if next_status == "Needs Correction" else None
+
+        # Stage 1 poll approval MUST NEVER auto-approve Stage 2 optimizer eligibility
+        if next_status in ("Approved", "Published") and existing.get("optimizer_approval_status") != "pending_review":
+            poll_patch["optimizer_approval_status"] = "pending_review"
+
+        client.update("polls", {"id": f"eq.{pollId}"}, poll_patch)
+
+        meta_cat = f"poll_meta:{pollId}"
+        existing_meta_row = client.select_one(
+            "feedback",
+            filters={"institution_id": f"eq.{existing['institution_id']}", "category": f"eq.{meta_cat}"},
+            order="created_at.desc",
         )
+        parsed_meta = safe_json_loads(existing_meta_row.get("comment"), {}) if existing_meta_row else {}
+        if not isinstance(parsed_meta, dict):
+            parsed_meta = {}
+        parsed_meta.update(
+            {
+                "poll_id": pollId,
+                "workflow_status": next_status,
+                "correction_note": correction_note if next_status == "Needs Correction" else None,
+            }
+        )
+        if existing_meta_row:
+            client.update("feedback", {"id": f"eq.{existing_meta_row['id']}"}, {"comment": json.dumps(parsed_meta)})
+        elif next_status == "Needs Correction":
+            client.insert(
+                "feedback",
+                {
+                    "id": str(uuid.uuid4()),
+                    "institution_id": existing["institution_id"],
+                    "user_id": auth_user.get("userId"),
+                    "category": meta_cat,
+                    "rating": 5,
+                    "comment": json.dumps(parsed_meta),
+                    "created_at": current_iso,
+                },
+            )
     except SupabaseQueryError as err:
         raise_supabase_http_error(err)
 
@@ -1100,6 +1656,18 @@ async def update_poll_optimizer_approval(pollId: str, request: Request) -> Dict[
         if not poll:
             raise HTTPException(status_code=404, detail={"error": "Poll not found."})
         assert_institution_access(auth_user, poll.get("institution_id"))
+
+        if approval_status in ("approved_for_optimizer", "rejected_from_optimizer") and poll.get("status") != "Closed":
+            raise HTTPException(
+                status_code=400,
+                detail={"error": "Only Closed polls can be reviewed or approved for timetable optimization."},
+            )
+        norm_cat = normalize_poll_category(poll.get("poll_category") or "")
+        if approval_status == "approved_for_optimizer" and norm_cat == "general_suggestion":
+            raise HTTPException(
+                status_code=400,
+                detail={"error": "General Feedback polls are advisory only and cannot be approved for the optimizer."},
+            )
 
         client.update(
             "polls",
@@ -1160,8 +1728,10 @@ async def update_poll_optimizer_approval(pollId: str, request: Request) -> Dict[
 def get_active_preferences_overview(request: Request) -> Dict[str, Any]:
     auth_user = require_auth_user(request)
     uni_id = scoped_uni_id(auth_user, get_query_param(request, "universityId", ""))
-    term_id = get_query_param(request, "termId", "").strip()
-    scoped_term_ids = {term_id} if term_id else None
+    term_raw = get_query_param(request, "termIds", get_query_param(request, "termId", "")).strip()
+    scoped_term_ids = {t.strip() for t in term_raw.split(",") if t.strip()} or None
+    batch_raw = get_query_param(request, "batchIds", "").strip()
+    scoped_batch_ids = {b.strip() for b in batch_raw.split(",") if b.strip()} or None
     client = require_supabase_client()
     try:
         inst = client.select_one("institutions", filters={"id": f"eq.{uni_id}"}) or {}
@@ -1177,6 +1747,7 @@ def get_active_preferences_overview(request: Request) -> Dict[str, Any]:
         inf_weight,
         low_thresh,
         client=client,
+        scoped_batch_ids=scoped_batch_ids,
         scoped_term_ids=scoped_term_ids,
     )
 
@@ -1185,6 +1756,7 @@ def get_active_preferences_overview(request: Request) -> Dict[str, Any]:
         "votingPreferenceInfluence": inf_weight,
         "lowParticipationThreshold": low_thresh,
         "batchPreferences": agg.get("batchPreferences", {}),
+        "parentBatchPreferences": agg.get("parentBatchPreferences", {}),
         "traceability": agg.get("traceability", []),
         "excluded": agg.get("excluded", []),
         "conflicts": agg.get("conflicts", []),

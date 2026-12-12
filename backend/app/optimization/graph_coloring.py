@@ -332,11 +332,23 @@ def dsatur_construct_schedule(
                         hardship += 1.5
                     else:
                         granted += 1.0
+                elif p_w == "midday":
+                    if st_m < 11 * 60 or st_m >= 14 * 60 + 30:
+                        hardship += 1.5
+                    else:
+                        granted += 1.0
                 elif p_w == "afternoon":
                     if st_m < 12 * 60:
                         hardship += 1.5
                     else:
                         granted += 1.0
+            w_mode = str(pref.get("workload_distribution_mode") or "").lower()
+            max_dl = pref.get("max_daily_lectures")
+            cur_day_lecs = group_day_lecture_counts.get((sess_obj.student_group_keys[0] if sess_obj.student_group_keys else sess_obj.batch_id, day), 0)
+            if not sess_obj.is_lab and w_mode == "balanced" and max_dl is not None and cur_day_lecs >= int(max_dl):
+                hardship += 1.5
+            elif not sess_obj.is_lab and w_mode == "concentrated" and cur_day_lecs > 0:
+                granted += 0.5
         # Also penalize idle gaps created on same day for the cohort
         breaks = time_config.get_day_breaks(day)
         trans_b = time_config.friday_short_break if day == "Fri" else time_config.short_break_minutes

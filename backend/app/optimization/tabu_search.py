@@ -86,6 +86,8 @@ def run_tabu_search_reschedule(
     max_iterations: int = 25,
     tabu_tenure: int = 7,
     constraints_config: Optional[Dict[str, Any]] = None,
+    student_preferences: Optional[List[Dict[str, Any]]] = None,
+    instructor_preferences: Optional[List[Dict[str, Any]]] = None,
 ) -> TimetableChromosome:
     """Uses Tabu Search to repair `affected_session_ids` with minimal changes to `original_genes`."""
     norm_rooms = normalize_rooms_input(rooms)
@@ -126,6 +128,8 @@ def run_tabu_search_reschedule(
             time_config,
             weights=weights,
             instructors=inst_list,
+            student_preferences=student_preferences,
+            instructor_preferences=instructor_preferences,
             unavailable_instructor_slots=unavail_inst,
             unavailable_room_slots=unavail_room,
             constraints_config=constraints_config,
@@ -354,6 +358,8 @@ def run_tabu_search_reschedule(
         time_config,
         weights=weights,
         instructors=inst_list,
+        student_preferences=student_preferences,
+        instructor_preferences=instructor_preferences,
         unavailable_instructor_slots=unavail_inst,
         unavailable_room_slots=unavail_room,
         constraints_config=constraints_config,

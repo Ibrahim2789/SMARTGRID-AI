@@ -292,13 +292,35 @@ CREATE INDEX IF NOT EXISTS idx_semesters_institution ON public.semesters(institu
 CREATE INDEX IF NOT EXISTS idx_semesters_inst_status ON public.semesters(institution_id, status);
 
 -- ============================================================================
--- 7. BATCHES (COHORTS & SECTIONS)
+-- 7. ACADEMIC BATCHES (PARENT COHORTS) & SECTION BATCHES
 -- ============================================================================
+CREATE TABLE IF NOT EXISTS public.academic_batches (
+    id TEXT PRIMARY KEY DEFAULT ('ab-' || gen_random_uuid()::text),
+    institution_id TEXT NOT NULL REFERENCES public.institutions(id) ON DELETE CASCADE,
+    department_id TEXT REFERENCES public.departments(id) ON DELETE SET NULL,
+    program_id TEXT NOT NULL REFERENCES public.academic_programs(id) ON DELETE CASCADE,
+    term_id TEXT REFERENCES public.semesters(id) ON DELETE SET NULL,
+    batch_code TEXT NOT NULL,
+    name TEXT NOT NULL,
+    year INTEGER NOT NULL DEFAULT 1 CHECK (year >= 1),
+    semester INTEGER NOT NULL DEFAULT 1 CHECK (semester BETWEEN 1 AND 16),
+    academic_year INTEGER DEFAULT 2026,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (institution_id, program_id, batch_code)
+);
+
+CREATE INDEX IF NOT EXISTS idx_academic_batches_institution ON public.academic_batches(institution_id);
+CREATE INDEX IF NOT EXISTS idx_academic_batches_program ON public.academic_batches(institution_id, program_id);
+CREATE INDEX IF NOT EXISTS idx_academic_batches_department ON public.academic_batches(institution_id, department_id);
+CREATE INDEX IF NOT EXISTS idx_academic_batches_term ON public.academic_batches(institution_id, term_id);
+
 CREATE TABLE IF NOT EXISTS public.batches (
     id TEXT PRIMARY KEY DEFAULT ('batch-' || gen_random_uuid()::text),
     institution_id TEXT NOT NULL REFERENCES public.institutions(id) ON DELETE CASCADE,
     department_id TEXT REFERENCES public.departments(id) ON DELETE SET NULL,
     program_id TEXT REFERENCES public.academic_programs(id) ON DELETE SET NULL,
+    academic_batch_id TEXT REFERENCES public.academic_batches(id) ON DELETE SET NULL,
     code TEXT NOT NULL,
     batch_code TEXT,
     name TEXT NOT NULL,
@@ -319,6 +341,7 @@ CREATE TABLE IF NOT EXISTS public.batches (
 
 CREATE INDEX IF NOT EXISTS idx_batches_institution_id ON public.batches(institution_id);
 CREATE INDEX IF NOT EXISTS idx_batches_program ON public.batches(institution_id, program_id);
+CREATE INDEX IF NOT EXISTS idx_batches_academic_batch ON public.batches(institution_id, academic_batch_id);
 CREATE INDEX IF NOT EXISTS idx_batches_department ON public.batches(institution_id, department_id);
 CREATE INDEX IF NOT EXISTS idx_batches_term ON public.batches(institution_id, term_id);
 
@@ -908,6 +931,7 @@ CREATE INDEX IF NOT EXISTS idx_resched_history_proposal ON public.rescheduling_h
 CREATE TABLE IF NOT EXISTS public.br_assignments (
     id TEXT PRIMARY KEY DEFAULT ('assign-' || gen_random_uuid()::text),
     batch_id TEXT NOT NULL REFERENCES public.batches(id) ON DELETE CASCADE,
+    academic_batch_id TEXT REFERENCES public.academic_batches(id) ON DELETE CASCADE,
     user_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
     gender_role TEXT NOT NULL CHECK (gender_role IN ('male', 'female')),
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -916,17 +940,23 @@ CREATE TABLE IF NOT EXISTS public.br_assignments (
 );
 
 CREATE INDEX IF NOT EXISTS idx_br_assignments_batch_active ON public.br_assignments(batch_id, is_active);
+CREATE INDEX IF NOT EXISTS idx_br_assignments_academic_batch_active ON public.br_assignments(academic_batch_id, is_active);
 CREATE INDEX IF NOT EXISTS idx_br_assignments_user_active ON public.br_assignments(user_id, is_active);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_br_assignments_active_slot_unique
     ON public.br_assignments (batch_id, gender_role)
     WHERE is_active = TRUE;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_br_assignments_active_parent_slot_unique
+    ON public.br_assignments (academic_batch_id, gender_role)
+    WHERE is_active = TRUE AND academic_batch_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS public.polls (
     id TEXT PRIMARY KEY DEFAULT ('poll-' || gen_random_uuid()::text),
     title TEXT NOT NULL,
     description TEXT NOT NULL,
     batch_id TEXT NOT NULL REFERENCES public.batches(id) ON DELETE CASCADE,
-    target_scope TEXT NOT NULL DEFAULT 'all_batches'
+    academic_batch_id TEXT REFERENCES public.academic_batches(id) ON DELETE SET NULL,
+    term_id TEXT REFERENCES public.semesters(id) ON DELETE SET NULL,
+    target_scope TEXT NOT NULL DEFAULT 'submitting_batch'
         CHECK (target_scope IN ('all_batches', 'submitting_batch', 'selected_batches')),
     target_batch_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
     poll_category TEXT NOT NULL DEFAULT 'general_suggestion',
@@ -936,7 +966,8 @@ CREATE TABLE IF NOT EXISTS public.polls (
     submitted_by_name TEXT NOT NULL,
     br_gender_role TEXT NOT NULL CHECK (br_gender_role IN ('male', 'female')),
     status TEXT NOT NULL DEFAULT 'Pending'
-        CHECK (status IN ('Pending', 'Approved', 'Rejected', 'Published', 'Closed')),
+        CHECK (status IN ('Pending', 'Approved', 'Needs Correction', 'Rejected', 'Published', 'Closed')),
+    correction_note TEXT,
     rejection_reason TEXT,
     optimizer_approval_status TEXT NOT NULL DEFAULT 'pending_review'
         CHECK (optimizer_approval_status IN ('pending_review', 'approved_for_optimizer', 'rejected_from_optimizer')),
@@ -956,12 +987,14 @@ CREATE TABLE IF NOT EXISTS public.polls (
 
 CREATE INDEX IF NOT EXISTS idx_polls_institution_status ON public.polls(institution_id, status);
 CREATE INDEX IF NOT EXISTS idx_polls_batch_id ON public.polls(batch_id);
+CREATE INDEX IF NOT EXISTS idx_polls_academic_batch_id ON public.polls(academic_batch_id);
 CREATE INDEX IF NOT EXISTS idx_polls_optimizer_ready
     ON public.polls(institution_id, status, optimizer_approval_status);
 
 CREATE TABLE IF NOT EXISTS public.poll_options (
     id TEXT PRIMARY KEY DEFAULT ('opt-' || gen_random_uuid()::text),
     poll_id TEXT NOT NULL REFERENCES public.polls(id) ON DELETE CASCADE,
+    option_key TEXT,
     label TEXT NOT NULL,
     sort_order INTEGER NOT NULL DEFAULT 0
 );
@@ -990,19 +1023,28 @@ CREATE TABLE IF NOT EXISTS public.optimization_poll_traceability (
     timetable_version_id TEXT REFERENCES public.timetable_versions(id) ON DELETE CASCADE,
     poll_id TEXT REFERENCES public.polls(id) ON DELETE SET NULL,
     batch_id TEXT REFERENCES public.batches(id) ON DELETE SET NULL,
+    academic_batch_id TEXT REFERENCES public.academic_batches(id) ON DELETE SET NULL,
+    sections_included JSONB NOT NULL DEFAULT '[]'::jsonb,
     poll_category TEXT,
+    selected_preference_key TEXT,
+    selected_preference_value TEXT,
     winning_option TEXT,
     win_percentage NUMERIC(5,2),
     participation_percentage NUMERIC(5,2),
     preference_strength NUMERIC(4,3),
     normalized_weight NUMERIC(4,3),
     low_participation_flag BOOLEAN NOT NULL DEFAULT FALSE,
+    fulfillment_status TEXT CHECK (fulfillment_status IS NULL OR fulfillment_status IN ('satisfied', 'partially_satisfied', 'not_satisfied')),
+    fulfillment_score NUMERIC(5,2),
+    hard_constraint_blocked BOOLEAN NOT NULL DEFAULT FALSE,
+    fulfillment_reason TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS idx_opt_poll_trace_inst ON public.optimization_poll_traceability(institution_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_opt_poll_trace_run ON public.optimization_poll_traceability(optimization_run_id);
 CREATE INDEX IF NOT EXISTS idx_opt_poll_trace_version ON public.optimization_poll_traceability(timetable_version_id);
+CREATE INDEX IF NOT EXISTS idx_opt_poll_trace_academic_batch ON public.optimization_poll_traceability(academic_batch_id);
 
 -- ============================================================================
 -- 30. FEEDBACK, TIMETABLE FEEDBACK & COMMUNITY SCHEDULE PROPOSALS
@@ -1231,6 +1273,11 @@ CREATE TRIGGER trg_resched_proposals_updated_at
     BEFORE UPDATE ON public.rescheduling_proposals
     FOR EACH ROW EXECUTE FUNCTION public.update_updated_at_column();
 
+DROP TRIGGER IF EXISTS trg_academic_batches_updated_at ON public.academic_batches;
+CREATE TRIGGER trg_academic_batches_updated_at
+    BEFORE UPDATE ON public.academic_batches
+    FOR EACH ROW EXECUTE FUNCTION public.update_updated_at_column();
+
 DROP TRIGGER IF EXISTS trg_polls_updated_at ON public.polls;
 CREATE TRIGGER trg_polls_updated_at
     BEFORE UPDATE ON public.polls
@@ -1265,6 +1312,7 @@ ALTER TABLE IF EXISTS public.buildings DISABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.departments DISABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.academic_programs DISABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.semesters DISABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.academic_batches DISABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.batches DISABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.users DISABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.students DISABLE ROW LEVEL SECURITY;

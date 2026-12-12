@@ -28,6 +28,7 @@ from app.deps import (
 from app.optimization.constraints import expand_sections_to_sessions, normalize_rooms_input
 from app.optimization.evaluation import compare_optimization_algorithms
 from app.optimization.fitness import _coerce_slot_dict
+from app.optimization.preference_aggregator import evaluate_poll_preference_fulfillment
 from app.optimization.scheduler import run_hybrid_timetable_pipeline
 from app.optimization.validator import validate_timetable_assignments
 from app.services.assignment_validation import validate_sections_for_optimization
@@ -475,6 +476,13 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
     version_name = body.get("versionName") or f"Hybrid AI Schedule ({current_iso[:10]})"
 
     voting_traceability = list(inputs.get("voting_traceability") or [])
+    if voting_traceability:
+        voting_traceability = evaluate_poll_preference_fulfillment(
+            pipeline_result.get("entries") or [],
+            sessions=[],
+            time_config=inputs["time_config"],
+            traceability_items=voting_traceability,
+        )
     voting_config = dict(inputs.get("voting_config") or {})
     cross_lock_summary = {
         "lockedVersionIds": list(cross_locks.get("locked_version_ids") or []),
@@ -742,8 +750,10 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
 
         # 7. Persist optimization_poll_traceability rows if any voting polls influenced this run
         if voting_traceability:
-            trace_rows = [
-                {
+            trace_cols = client.get_table_columns("optimization_poll_traceability") if hasattr(client, "get_table_columns") else None
+            trace_rows = []
+            for tr in voting_traceability:
+                row_t: Dict[str, Any] = {
                     "id": f"opt-trace-{uuid.uuid4().hex[:10]}",
                     "institution_id": uni_id,
                     "optimization_run_id": run_id,
@@ -759,8 +769,18 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
                     "low_participation_flag": bool(tr.get("isLowParticipation", False)),
                     "created_at": current_iso,
                 }
-                for tr in voting_traceability
-            ]
+                optional_t = {
+                    "academic_batch_id": tr.get("academicBatchId"),
+                    "selected_preference_key": tr.get("selectedPreferenceKey"),
+                    "fulfillment_status": tr.get("fulfillmentStatus"),
+                    "fulfillment_score": tr.get("fulfillmentScore"),
+                    "hard_constraint_blocked": bool(tr.get("hardConstraintBlocked", False)),
+                    "fulfillment_reason": tr.get("fulfillmentReason"),
+                }
+                for col_k, col_v in optional_t.items():
+                    if trace_cols is None or col_k in trace_cols:
+                        row_t[col_k] = col_v
+                trace_rows.append(row_t)
             safe_insert_optional(client, "optimization_poll_traceability", trace_rows)
 
         write_audit_log(

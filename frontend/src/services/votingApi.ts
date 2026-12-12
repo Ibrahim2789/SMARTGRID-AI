@@ -7,6 +7,7 @@ import type {
   ElectiveGroupDTO,
   ElectiveGroupsListResponseDTO,
   OptimizationReadinessResponseDTO,
+  PollTraceabilityDTO,
   StaffWorkloadDTO
 } from '../types/institutional';
 import {
@@ -20,7 +21,13 @@ import {
 
 export type VotingRole = 'Registrar' | 'Admin' | 'BR' | 'Student' | 'Faculty';
 export type BrGenderRole = 'male' | 'female';
-export type PollStatus = 'Pending' | 'Approved' | 'Rejected' | 'Published' | 'Closed';
+export type PollStatus =
+  | 'Pending'
+  | 'Approved'
+  | 'Rejected'
+  | 'Needs Correction'
+  | 'Published'
+  | 'Closed';
 export type ResultVisibility = 'always' | 'after_vote' | 'after_close';
 export type PollCategory =
   | 'preferred_lecture_timing'
@@ -28,6 +35,8 @@ export type PollCategory =
   | 'preferred_free_day'
   | 'lab_timing_preferences'
   | 'lab_timing'
+  | 'daily_compactness'
+  | 'workload_distribution'
   | 'break_schedule_preference'
   | 'break_and_daily_schedule_preferences'
   | 'break_preferences'
@@ -38,6 +47,111 @@ export type OptimizerApprovalStatus =
   | 'pending_review'
   | 'approved_for_optimizer'
   | 'rejected_from_optimizer';
+
+export interface StructuredPollCategoryOptionDTO {
+  key: string;
+  label: string;
+  signal?: Record<string, unknown>;
+}
+
+export interface StructuredPollCategoryDTO {
+  key: PollCategory;
+  label: string;
+  description: string;
+  optimizerEligible: boolean;
+  allowCustomOptions: boolean;
+  options: StructuredPollCategoryOptionDTO[];
+}
+
+export const CANONICAL_POLL_CATEGORIES: StructuredPollCategoryDTO[] = [
+  {
+    key: 'preferred_lecture_timing',
+    label: 'Lecture Timing Preference',
+    description: 'Preferred daily time window for theory lecture classes across all batch sections.',
+    optimizerEligible: true,
+    allowCustomOptions: false,
+    options: [
+      { key: 'morning_window', label: 'Morning Window (9:00 AM – 12:30 PM)' },
+      { key: 'midday_window', label: 'Midday Window (11:00 AM – 2:30 PM)' },
+      { key: 'afternoon_window', label: 'Afternoon Window (12:30 PM – 5:00 PM)' },
+      { key: 'avoid_early_8am', label: 'Avoid Early Morning Starts (9:00 AM or Later)' },
+      { key: 'avoid_late_afternoon', label: 'Avoid Late Afternoon Slots (Finish by 4:00 PM)' },
+      { key: 'balanced_timing', label: 'Balanced / No Time Window Preference' }
+    ]
+  },
+  {
+    key: 'preferred_free_day',
+    label: 'Preferred Free Day',
+    description: 'Preferred weekday to keep free of scheduled classes where hard constraints permit.',
+    optimizerEligible: true,
+    allowCustomOptions: false,
+    options: [
+      { key: 'free_mon', label: 'Monday Free' },
+      { key: 'free_tue', label: 'Tuesday Free' },
+      { key: 'free_wed', label: 'Wednesday Free' },
+      { key: 'free_thu', label: 'Thursday Free' },
+      { key: 'free_fri', label: 'Friday Free' },
+      { key: 'no_free_day_preference', label: 'No Free Day Preference' }
+    ]
+  },
+  {
+    key: 'lab_timing_preferences',
+    label: 'Lab Timing Preference',
+    description: 'Preferred time of day or session continuity for laboratory sessions.',
+    optimizerEligible: true,
+    allowCustomOptions: false,
+    options: [
+      { key: 'lab_morning', label: 'Morning Labs (Before 12:30 PM)' },
+      { key: 'lab_afternoon', label: 'Afternoon Labs (After 12:30 PM)' },
+      { key: 'lab_continuous', label: 'Continuous 3-Hour Lab Block' },
+      { key: 'lab_no_preference', label: 'No Lab Timing Preference' }
+    ]
+  },
+  {
+    key: 'daily_compactness',
+    label: 'Daily Compactness',
+    description: 'Controls how tightly classes are packed together on each teaching day.',
+    optimizerEligible: true,
+    allowCustomOptions: false,
+    options: [
+      { key: 'compact_back_to_back', label: 'Compact Back-to-Back Classes (Minimal Daily Span)' },
+      { key: 'moderate_pacing', label: 'Moderate Gaps Permitted Between Classes' },
+      { key: 'spread_out_day', label: 'Spread Out Across Teaching Hours' }
+    ]
+  },
+  {
+    key: 'workload_distribution',
+    label: 'Workload Distribution',
+    description: 'Distributes weekly lectures evenly or concentrates them onto fewer heavy days.',
+    optimizerEligible: true,
+    allowCustomOptions: false,
+    options: [
+      { key: 'balanced_daily_load', label: 'Balanced Daily Load (Max 3–4 Classes Per Day)' },
+      { key: 'concentrated_days', label: 'Concentrated Into Fewer Heavier Days' },
+      { key: 'workload_no_preference', label: 'No Workload Distribution Preference' }
+    ]
+  },
+  {
+    key: 'break_schedule_preference',
+    label: 'Break Preference',
+    description: 'Preference for lunch/recovery breaks vs. minimizing idle gaps between sessions.',
+    optimizerEligible: true,
+    allowCustomOptions: false,
+    options: [
+      { key: 'preserve_lunch_break', label: 'Preserve Clear Midday / Lunch Break' },
+      { key: 'short_recovery_breaks', label: 'Include Short Recovery Breaks Between Classes' },
+      { key: 'minimal_idle_gaps', label: 'Minimize Idle Gaps Between Scheduled Classes' }
+    ]
+  },
+  {
+    key: 'general_suggestion',
+    label: 'General Feedback',
+    description: 'Advisory student feedback for administrators only. Never used by the timetable optimizer.',
+    optimizerEligible: false,
+    allowCustomOptions: true,
+    options: []
+  }
+];
 
 export interface AuthenticatedVotingUser {
   id?: string;
@@ -62,9 +176,12 @@ export interface AuthenticatedVotingUser {
   onboardingCompleted?: boolean;
   mustResetPassword?: boolean;
   batchId?: string | null;
+  academicBatchId?: string | null;
   batchCode?: string | null;
   batchName?: string | null;
+  batchSections?: string[];
   brGenderRole?: BrGenderRole | null;
+  gender?: BrGenderRole | string | null;
   registrationNumber?: string | null;
   section?: string | null;
   isActive?: boolean;
@@ -99,6 +216,7 @@ export interface PublicBatchOption {
 export interface PollOptionDTO {
   id: string;
   label: string;
+  optionKey?: string | null;
   sortOrder: number;
   votes: number | null;
   percentage: number | null;
@@ -106,8 +224,10 @@ export interface PollOptionDTO {
 
 export interface BatchParticipationDTO {
   batchId: string;
+  academicBatchId?: string | null;
   batchCode: string;
   batchName: string;
+  section?: string | null;
   studentCount: number;
   votesCast: number;
   participationRate: number;
@@ -118,15 +238,20 @@ export interface PollDTO {
   title: string;
   description: string;
   batchId: string;
+  academicBatchId?: string | null;
   batchCode: string;
   batchName: string;
   departmentCode: string;
   targetScope: 'all_batches' | 'submitting_batch' | 'selected_batches';
   targetBatchIds?: string[];
+  sectionsIncluded?: string[];
+  eligibleStudentCount?: number;
+  participationRate?: number;
   termId?: string | null;
   sectionCode?: string | null;
   expiresAt?: string | null;
   pollCategory?: PollCategory;
+  optimizerEligible?: boolean;
   optimizerApprovalStatus?: OptimizerApprovalStatus;
   optimizerRejectionReason?: string | null;
   submittedByUserId: string;
@@ -134,6 +259,7 @@ export interface PollDTO {
   brGenderRole: BrGenderRole;
   status: PollStatus;
   rejectionReason: string | null;
+  correctionNote?: string | null;
   resultVisibility: ResultVisibility;
   startAt: string | null;
   endAt: string | null;
@@ -158,24 +284,56 @@ export interface BatchRepresentativeAssignmentDTO {
   userId: string;
   name: string;
   email: string;
+  genderRole?: BrGenderRole;
+  section?: string | null;
+  registrationNumber?: string | null;
   isActive: boolean;
   credentialHint?: string | null;
   assignedAt: string;
 }
 
-export interface BatchDTO {
+export interface BatchSectionDetailDTO {
   id: string;
   code: string;
+  section?: string;
+  studentCount?: number;
+}
+
+export interface BatchEligibleStudentDTO {
+  id: string;
   name: string;
+  email: string;
+  role: string;
+  gender?: string | null;
+  section?: string;
+  registrationNumber?: string | null;
+  batchId?: string | null;
+  academicBatchId?: string | null;
+}
+
+export interface BatchDTO {
+  id: string;
+  academicBatchId?: string;
+  primaryBatchRowId?: string;
+  code: string;
+  batchCode?: string;
+  name: string;
+  departmentId?: string | null;
   departmentCode: string;
+  programId?: string | null;
+  programCode?: string | null;
+  programName?: string | null;
   year: number;
   semester: number;
   studentCount: number;
+  sections?: BatchSectionDetailDTO[];
+  sectionIds?: string[];
   totalVotesCast?: number;
   uniqueVoters?: number;
   questionsSubmitted?: number;
   maleBrQuestions?: number;
   femaleBrQuestions?: number;
+  eligibleStudents?: BatchEligibleStudentDTO[];
   maleRepresentative: BatchRepresentativeAssignmentDTO | null;
   femaleRepresentative: BatchRepresentativeAssignmentDTO | null;
 }
@@ -186,8 +344,12 @@ export interface BrAccountDTO {
   email: string;
   gender: BrGenderRole | null;
   batchId: string | null;
+  academicBatchId?: string | null;
   batchCode: string | null;
   batchName: string | null;
+  sections?: string[];
+  section?: string | null;
+  registrationNumber?: string | null;
   isActive: boolean;
   hasActiveAssignment: boolean;
   credentialHint: string | null;
@@ -200,6 +362,7 @@ export interface VotingOverviewResponse {
   polls: PollDTO[];
   batches: BatchDTO[];
   brAccounts: BrAccountDTO[];
+  pollCategories?: StructuredPollCategoryDTO[];
 }
 
 let activeSessionEpoch = 0;
@@ -1557,7 +1720,7 @@ export async function submitBrQuestion(
   payload: {
     title: string;
     description: string;
-    options: string[];
+    options: Array<string | { optionKey?: string; label: string }>;
     startAt?: string | null;
     endAt?: string | null;
     expiresAt?: string | null;
@@ -1573,6 +1736,30 @@ export async function submitBrQuestion(
     currentUser,
     {
       method: 'POST',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
+export async function editResubmitBrPoll(
+  currentUser: AuthenticatedVotingUser,
+  pollId: string,
+  payload: {
+    title?: string;
+    description?: string;
+    options?: Array<string | { optionKey?: string; label: string }>;
+    startAt?: string | null;
+    endAt?: string | null;
+    expiresAt?: string | null;
+    termId?: string | null;
+    pollCategory?: PollCategory;
+  }
+): Promise<{ message: string; poll: PollDTO }> {
+  return authorizedFetch<{ message: string; poll: PollDTO }>(
+    `/api/voting/br/polls/${encodeURIComponent(pollId)}`,
+    currentUser,
+    {
+      method: 'PATCH',
       body: JSON.stringify(payload)
     }
   );
@@ -1615,16 +1802,20 @@ export async function createBatchAdmin(
 export async function createBrAccountAdmin(
   currentUser: AuthenticatedVotingUser,
   payload: {
-    name: string;
-    email: string;
-    password: string;
+    existingUserId?: string;
+    name?: string;
+    email?: string;
+    password?: string;
     batchId: string;
+    academicBatchId?: string;
     genderRole: BrGenderRole;
+    gender?: BrGenderRole;
     replaceExisting?: boolean;
   }
 ): Promise<{
   message: string;
-  issuedCredentials: {
+  appointedUserId?: string;
+  issuedCredentials?: {
     userId: string;
     name: string;
     email: string;
@@ -1645,9 +1836,10 @@ export async function updateBrAccountAdmin(
   currentUser: AuthenticatedVotingUser,
   userId: string,
   payload: {
-    action: 'activate' | 'deactivate' | 'reset_password' | 'assign_slot';
+    action: 'activate' | 'deactivate' | 'reset_password' | 'assign_slot' | 'remove_slot';
     newPassword?: string;
     batchId?: string;
+    academicBatchId?: string;
     genderRole?: BrGenderRole;
   }
 ): Promise<{
@@ -1676,6 +1868,7 @@ export async function updatePollStatusAdmin(
   payload: {
     status?: PollStatus;
     rejectionReason?: string;
+    correctionNote?: string;
     resultVisibility?: ResultVisibility;
     startAt?: string | null;
     endAt?: string | null;
@@ -1754,19 +1947,31 @@ export async function updateOptimizerVotingConfigAdmin(
 
 export async function fetchActiveVotingPreferencesAdmin(
   currentUser: AuthenticatedVotingUser,
-  termId?: string
+  termIds?: string | string[],
+  batchIds?: string[]
 ): Promise<{
   useVotingPreferences: boolean;
   votingPreferenceInfluence: number;
   lowParticipationThreshold: number;
   batchPreferences: Record<string, Record<string, unknown>>;
-  traceability: Array<Record<string, unknown>>;
+  parentBatchPreferences?: Record<string, Record<string, unknown>>;
+  traceability: PollTraceabilityDTO[];
   excluded?: Array<Record<string, unknown>>;
   conflicts?: Array<Record<string, unknown>>;
   lowParticipationAlerts?: Array<Record<string, unknown>>;
   advisorySuggestions?: Array<Record<string, unknown>>;
 }> {
-  const qs = termId ? `?termId=${encodeURIComponent(termId)}` : '';
+  const params = new URLSearchParams();
+  if (Array.isArray(termIds)) {
+    const cleanTerms = termIds.map(t => t.trim()).filter(Boolean);
+    if (cleanTerms.length > 0) params.set('termIds', cleanTerms.join(','));
+  } else if (termIds && String(termIds).trim()) {
+    params.set('termId', String(termIds).trim());
+  }
+  if (Array.isArray(batchIds) && batchIds.length > 0) {
+    params.set('batchIds', batchIds.map(b => b.trim()).filter(Boolean).join(','));
+  }
+  const qs = params.toString() ? `?${params.toString()}` : '';
   return authorizedFetch(`/api/voting/admin/active-preferences${qs}`, currentUser);
 }
 
@@ -2012,6 +2217,8 @@ export interface SolveOptimizationPayload {
   useVotingPreferences?: boolean;
   votingPreferenceInfluence?: number;
   lowParticipationThreshold?: number;
+  includedPollIds?: string[];
+  excludedPollIds?: string[];
   hyperparameters?: {
     populationSize?: number;
     generations?: number;
@@ -2081,6 +2288,8 @@ export interface BackendOptimizationRunResult {
   fitnessHistory: number[];
   scope?: Record<string, unknown>;
   crossScopeLocks?: Record<string, unknown>;
+  votingConfig?: Record<string, unknown>;
+  votingTraceability?: PollTraceabilityDTO[];
   validationReport?: Record<string, unknown>;
   preValidation?: BackendPreValidationReport;
   timeConfig?: Record<string, unknown>;
@@ -3469,6 +3678,8 @@ export interface SolveOptimizationApiResponse {
   timetableVersionId?: string;
   scope?: Record<string, unknown>;
   crossScopeLocks?: Record<string, unknown>;
+  votingConfig?: Record<string, unknown>;
+  votingTraceability?: PollTraceabilityDTO[];
   metrics: {
     placedCount: number;
     unplacedCount: number;
@@ -3552,6 +3763,8 @@ export async function solveOptimizationApi(
     timetableVersionId: result.timetableVersionId,
     scope: result.scope,
     crossScopeLocks: result.crossScopeLocks,
+    votingConfig: result.votingConfig,
+    votingTraceability: result.votingTraceability,
     metrics: {
       placedCount: result.placedCount ?? Object.keys(result.assignments || {}).length,
       unplacedCount: result.unplacedCount ?? 0,
@@ -4425,9 +4638,11 @@ export async function createInstitutionUserApi(
     departmentId?: string;
     departmentIds?: string[];
     batchId?: string;
+    academicBatchId?: string;
     section?: string;
     registrationNumber?: string;
     gender?: 'male' | 'female';
+    replaceExisting?: boolean;
   }
 ): Promise<{
   message: string;
@@ -4450,7 +4665,10 @@ export async function updateInstitutionUserApi(
     departmentId?: string | null;
     departmentIds?: string[];
     batchId?: string | null;
+    academicBatchId?: string | null;
     section?: string | null;
+    gender?: 'male' | 'female' | null;
+    replaceExisting?: boolean;
     issueResetToken?: boolean;
     newPassword?: string;
   }

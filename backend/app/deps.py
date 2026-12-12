@@ -971,6 +971,30 @@ def _build_user_auth_context_from_row(
     ob_status = post.get("ob", {"completed": True})
     primary_dept_id, dept_ids, dept_name = post["scope"]
 
+    parent_ctx = None
+    if inst_id and effective_batch_id:
+        parent_ctx = resolve_parent_batches_for_institution(client, inst_id, meta=meta)
+    resolved_ab_id = ""
+    resolved_ab_name = effective_batch_name
+    resolved_sections: List[Dict[str, Any]] = []
+    if parent_ctx and effective_batch_id:
+        p_id = parent_ctx["sectionToParentId"].get(str(effective_batch_id))
+        if not p_id and canonical_role == "br":
+            br_scopes = meta.get("brBatchScopes") if isinstance(meta.get("brBatchScopes"), dict) else {}
+            p_id = str(br_scopes.get(user["id"]) or "")
+        if not p_id and str(effective_batch_id) in parent_ctx["parentById"]:
+            p_id = str(effective_batch_id)
+        if p_id and p_id in parent_ctx["parentById"]:
+            p_obj = parent_ctx["parentById"][p_id]
+            resolved_ab_id = p_id
+            effective_batch_code = p_obj.get("batchCode") or effective_batch_code
+            resolved_ab_name = p_obj.get("name") or effective_batch_name
+            effective_batch_name = resolved_ab_name
+            resolved_sections = [
+                {"id": s["id"], "code": s["code"], "section": s["section"], "name": s["name"]}
+                for s in (p_obj.get("sections") or [])
+            ]
+
     canonical_role = normalize_system_role(user.get("role"))
     if external_token:
         token = external_token
@@ -988,6 +1012,7 @@ def _build_user_auth_context_from_row(
                 "departmentId": primary_dept_id,
                 "departmentIds": dept_ids,
                 "batchId": effective_batch_id,
+                "academicBatchId": resolved_ab_id or None,
                 "brGenderRole": effective_br_gender,
             }
         )
@@ -1007,9 +1032,12 @@ def _build_user_auth_context_from_row(
         "departmentIds": dept_ids,
         "departmentName": dept_name,
         "batchId": effective_batch_id,
+        "academicBatchId": resolved_ab_id or None,
         "batchCode": effective_batch_code,
         "batchName": effective_batch_name,
+        "batchSections": resolved_sections,
         "brGenderRole": effective_br_gender,
+        "gender": user.get("gender") or None,
         "registrationNumber": user.get("registration_number") or None,
         "section": user.get("section") or None,
         "isActive": bool(user.get("is_active")),
@@ -1187,6 +1215,23 @@ def require_auth_user(request: Request, allowed_roles: Optional[List[str]] = Non
         else:
             payload["batchId"] = db_user.get("batch_id")
 
+        eff_bid = payload.get("batchId")
+        if inst_id and eff_bid:
+            p_ctx = resolve_parent_batches_for_institution(client, inst_id, meta=meta)
+            ab_id = p_ctx["sectionToParentId"].get(str(eff_bid))
+            if not ab_id and canonical_role == "br":
+                br_scopes = meta.get("brBatchScopes") if isinstance(meta.get("brBatchScopes"), dict) else {}
+                ab_id = str(br_scopes.get(db_user["id"]) or "")
+            if not ab_id and str(eff_bid) in p_ctx["parentById"]:
+                ab_id = str(eff_bid)
+            payload["academicBatchId"] = ab_id or None
+            if ab_id and ab_id in p_ctx["parentById"]:
+                p_obj = p_ctx["parentById"][ab_id]
+                payload["batchCode"] = p_obj.get("batchCode")
+                payload["batchSectionIds"] = list(p_obj.get("sectionIds") or [])
+        else:
+            payload["academicBatchId"] = None
+
         primary_dept_id, dept_ids, dept_name = get_user_department_scope(client, db_user, meta=meta)
         payload["role"] = canonical_role
         payload["name"] = db_user["name"]
@@ -1220,6 +1265,8 @@ def build_enriched_polls_for_user(
     poll_id: Optional[str] = None,
     preloaded: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
+    from app.optimization.preference_aggregator import normalize_poll_category
+
     current_iso = now_iso()
     user_inst_id = auth_user.get("institutionId") or ""
     role = normalize_system_role(auth_user.get("role"))
@@ -1244,30 +1291,49 @@ def build_enriched_polls_for_user(
             wave1_tasks["batches"] = lambda: client.select(
                 "batches",
                 filters={"institution_id": f"eq.{user_inst_id}"},
-                select="id,code,name,department_code,department_id,program_id,student_count",
             )
+        if "departments" not in preload:
+            wave1_tasks["departments"] = lambda: safe_select_optional(
+                client, "departments", filters={"institution_id": f"eq.{user_inst_id}"}
+            )
+        if "academic_programs" not in preload:
+            wave1_tasks["academic_programs"] = lambda: safe_select_optional(
+                client, "academic_programs", filters={"institution_id": f"eq.{user_inst_id}"}
+            )
+        if "academic_batches" not in preload:
+            wave1_tasks["academic_batches"] = lambda: safe_select_optional(
+                client, "academic_batches", filters={"institution_id": f"eq.{user_inst_id}"}
+            )
+        if "inst_meta" not in preload and user_inst_id:
+            wave1_tasks["inst_meta"] = lambda: get_institution_meta(client, user_inst_id)
         if role == "br" and "br_assignments" not in preload:
             my_user_id = auth_user.get("userId")
             wave1_tasks["br_assignments"] = lambda: client.select(
                 "br_assignments",
                 filters={"user_id": f"eq.{my_user_id}", "is_active": "eq.true"},
-                select="batch_id",
             )
-        elif role == "department_admin":
-            if "departments" not in preload:
-                wave1_tasks["departments"] = lambda: safe_select_optional(
-                    client, "departments", filters={"institution_id": f"eq.{user_inst_id}"}
-                )
-            if "academic_programs" not in preload:
-                wave1_tasks["academic_programs"] = lambda: safe_select_optional(
-                    client, "academic_programs", filters={"institution_id": f"eq.{user_inst_id}"}
-                )
 
         wave1 = run_parallel(wave1_tasks)
         all_inst_polls = wave1["polls"]
         batches = preload["batches"] if "batches" in preload else wave1["batches"]
+        depts_list = preload["departments"] if "departments" in preload else wave1.get("departments", [])
+        progs_list = preload["academic_programs"] if "academic_programs" in preload else wave1.get("academic_programs", [])
+        ab_list = preload["academic_batches"] if "academic_batches" in preload else wave1.get("academic_batches", [])
+        inst_meta = preload["inst_meta"] if "inst_meta" in preload else wave1.get("inst_meta", {})
 
-        # Only trigger auto-close write when expired published polls actually exist
+        parent_ctx = preload.get("parent_ctx") or resolve_parent_batches_for_institution(
+            client,
+            user_inst_id,
+            meta=inst_meta,
+            batches=batches,
+            academic_batches=ab_list,
+            programs=progs_list,
+            departments=depts_list,
+        )
+        section_to_parent = parent_ctx["sectionToParentId"]
+        parent_by_id = parent_ctx["parentById"]
+
+        # Auto-close expired published polls cleanly
         expired_poll_ids = [
             str(p["id"])
             for p in all_inst_polls
@@ -1293,9 +1359,9 @@ def build_enriched_polls_for_user(
 
             submit_background(_close_expired_bg)
 
+        meta_by_poll: Dict[str, Dict[str, Any]] = {}
         if all_inst_polls:
             meta_rows = wave1["meta_rows"]
-            meta_by_poll: Dict[str, Dict[str, Any]] = {}
             for mr in meta_rows:
                 cat = str(mr.get("category") or "")
                 pid = cat.split("poll_meta:", 1)[1] if cat.startswith("poll_meta:") else ""
@@ -1311,42 +1377,81 @@ def build_enriched_polls_for_user(
                         "optimizer_approval_status",
                         "optimizer_rejection_reason",
                         "term_id",
-                        "section_code",
                         "expires_at",
+                        "academic_batch_id",
+                        "correction_note",
+                        "workflow_status",
                     ):
                         if p.get(k) is None and m.get(k) is not None:
                             p[k] = m[k]
 
-        if role in ("student", "faculty"):
+        def _poll_parent_ab_id(poll_row: Dict[str, Any]) -> str:
+            explicit_ab = str(poll_row.get("academic_batch_id") or "").strip()
+            if explicit_ab and explicit_ab in parent_by_id:
+                return explicit_ab
+            raw_bid = str(poll_row.get("batch_id") or "").strip()
+            return section_to_parent.get(raw_bid) or explicit_ab or raw_bid
+
+        if role == "student":
+            my_stu_bid = str(auth_user.get("batchId") or "").strip()
+            my_stu_ab = section_to_parent.get(my_stu_bid) or str(auth_user.get("academicBatchId") or "").strip()
+            raw_polls = []
+            for p in all_inst_polls:
+                if p.get("status") not in ("Published", "Closed"):
+                    continue
+                t_scope = p.get("target_scope") or "submitting_batch"
+                p_ab = _poll_parent_ab_id(p)
+                t_bids = {str(x) for x in (p.get("target_batch_ids") or []) if x}
+                t_ab_ids = {section_to_parent.get(x, x) for x in t_bids}
+                if (
+                    t_scope == "all_batches"
+                    or (my_stu_ab and (p_ab == my_stu_ab or my_stu_ab in t_ab_ids))
+                    or (my_stu_bid and (str(p.get("batch_id") or "") == my_stu_bid or my_stu_bid in t_bids))
+                ):
+                    raw_polls.append(p)
+        elif role == "faculty":
             raw_polls = [p for p in all_inst_polls if p.get("status") in ("Published", "Closed")]
         elif role == "br":
-            my_batch_id = auth_user.get("batchId") or ""
+            my_batch_id = str(auth_user.get("batchId") or "").strip()
             my_user_id = auth_user.get("userId")
             br_assign_rows = preload.get("br_assignments") if "br_assignments" in preload else wave1.get("br_assignments", [])
             my_br_batches = {str(r["batch_id"]) for r in br_assign_rows if r.get("batch_id")}
             if my_batch_id:
-                my_br_batches.add(str(my_batch_id))
+                my_br_batches.add(my_batch_id)
+            my_br_abs: Set[str] = {section_to_parent.get(bid, bid) for bid in my_br_batches}
+            for r in br_assign_rows:
+                if r.get("academic_batch_id"):
+                    my_br_abs.add(str(r["academic_batch_id"]))
+            if auth_user.get("academicBatchId"):
+                my_br_abs.add(str(auth_user["academicBatchId"]))
+            br_scopes = inst_meta.get("brBatchScopes") if isinstance(inst_meta.get("brBatchScopes"), dict) else {}
+            if my_user_id and br_scopes.get(my_user_id):
+                my_br_abs.add(str(br_scopes[my_user_id]))
             raw_polls = [
                 p
                 for p in all_inst_polls
-                if str(p.get("batch_id") or "") in my_br_batches
+                if _poll_parent_ab_id(p) in my_br_abs
+                or str(p.get("batch_id") or "") in my_br_batches
                 or p.get("submitted_by_user_id") == my_user_id
-                or p.get("status") in ("Published", "Closed")
             ]
         elif role == "department_admin":
             auth_depts = set(get_authorized_department_ids(auth_user))
-            depts_list = preload.get("departments") if "departments" in preload else wave1.get("departments", [])
-            progs_list = preload.get("academic_programs") if "academic_programs" in preload else wave1.get("academic_programs", [])
             dept_batch_ids = {
                 str(b["id"])
                 for b in batches
                 if b.get("id") and resolve_batch_department_id(b, depts_list, progs_list) in auth_depts
             }
+            dept_ab_ids = {
+                pid
+                for pid, p_obj in parent_by_id.items()
+                if str(p_obj.get("departmentId") or "") in auth_depts
+            }
             raw_polls = [
                 p
                 for p in all_inst_polls
-                if str(p.get("batch_id") or "") in dept_batch_ids
-                or any(str(tb) in dept_batch_ids for tb in (p.get("target_batch_ids") or []))
+                if _poll_parent_ab_id(p) in dept_ab_ids
+                or str(p.get("batch_id") or "") in dept_batch_ids
+                or any(str(tb) in dept_batch_ids or str(tb) in dept_ab_ids for tb in (p.get("target_batch_ids") or []))
             ]
         else:
             raw_polls = all_inst_polls
@@ -1361,7 +1466,6 @@ def build_enriched_polls_for_user(
                 "options": lambda: client.select(
                     "poll_options",
                     filters={"poll_id": poll_ids_filter},
-                    select="id,poll_id,label,sort_order",
                     order="sort_order.asc",
                 ),
                 "votes": lambda: client.select(
@@ -1391,93 +1495,164 @@ def build_enriched_polls_for_user(
     enriched_polls: List[Dict[str, Any]] = []
 
     for poll in raw_polls:
-        poll_id = poll["id"]
+        p_id = poll["id"]
+        p_meta = meta_by_poll.get(p_id) or {}
+        p_ab_id = _poll_parent_ab_id(poll)
+        parent_info = parent_by_id.get(p_ab_id, {})
         batch_info = batch_by_id.get(poll.get("batch_id") or "", {})
-        options_for_poll = [o for o in all_options if o["poll_id"] == poll_id]
-        option_counts = vote_counts_map.get(poll_id, {})
+        options_for_poll = [o for o in all_options if o["poll_id"] == p_id]
+        option_counts = vote_counts_map.get(p_id, {})
         total_votes = sum(option_counts.values())
 
-        my_vote = user_vote_map.get(poll_id)
+        opt_key_by_id = p_meta.get("option_keys_by_id") if isinstance(p_meta.get("option_keys_by_id"), dict) else {}
+        opt_key_list = p_meta.get("option_key_list") if isinstance(p_meta.get("option_key_list"), list) else []
+
+        my_vote = user_vote_map.get(p_id)
         has_voted = bool(my_vote)
 
         start_at = poll.get("start_at")
         end_at = poll.get("end_at")
-        status = poll.get("status")
+        db_status = poll.get("status")
+        eff_status = (
+            "Needs Correction"
+            if (p_meta.get("workflow_status") == "Needs Correction" and db_status == "Rejected")
+            else db_status
+        )
+        correction_note = (
+            poll.get("correction_note")
+            or p_meta.get("correction_note")
+            or (poll.get("rejection_reason") if eff_status == "Needs Correction" else None)
+        )
 
-        is_upcoming = status == "Published" and bool(start_at and start_at > current_iso)
-        is_expired = status == "Closed" or (status == "Published" and bool(end_at and end_at < current_iso))
-        is_active_window = status == "Published" and not is_upcoming and not is_expired
+        is_upcoming = eff_status == "Published" and bool(start_at and start_at > current_iso)
+        is_expired = eff_status == "Closed" or (eff_status == "Published" and bool(end_at and end_at < current_iso))
+        is_active_window = eff_status == "Published" and not is_upcoming and not is_expired
 
         can_view_results = False
         visibility = poll.get("result_visibility")
+        my_stu_ab = section_to_parent.get(str(auth_user.get("batchId") or "")) or str(auth_user.get("academicBatchId") or "")
         if role in DEPARTMENT_SCOPED_MANAGER_ROLES:
             can_view_results = True
         elif role == "br":
             can_view_results = (
                 visibility == "always"
                 or is_expired
-                or status == "Closed"
+                or eff_status == "Closed"
                 or poll.get("submitted_by_user_id") == my_uid
+                or p_ab_id == my_stu_ab
                 or poll.get("batch_id") == auth_user.get("batchId")
             )
         else:
             if visibility == "always":
                 can_view_results = True
             elif visibility == "after_vote":
-                can_view_results = has_voted or is_expired or status == "Closed"
+                can_view_results = has_voted or is_expired or eff_status == "Closed"
             elif visibility == "after_close":
-                can_view_results = is_expired or status == "Closed"
+                can_view_results = is_expired or eff_status == "Closed"
 
         enriched_options = []
-        for opt in options_for_poll:
+        for idx_o, opt in enumerate(options_for_poll):
             votes = int(option_counts.get(opt["id"], 0))
             percentage = round((votes / total_votes) * 100, 1) if total_votes > 0 else 0
+            opt_key = (
+                opt.get("option_key")
+                or opt_key_by_id.get(opt["id"])
+                or (opt_key_list[idx_o] if idx_o < len(opt_key_list) else None)
+            )
             enriched_options.append(
                 {
                     "id": opt["id"],
                     "label": opt["label"],
+                    "optionKey": opt_key,
                     "sortOrder": opt["sort_order"],
                     "votes": votes if can_view_results else None,
                     "percentage": percentage if can_view_results else None,
                 }
             )
 
+        eligible_student_count = int(parent_info.get("studentCount") or batch_info.get("student_count") or 0)
+        participation_rate = (
+            min(100.0, round((total_votes / max(1, eligible_student_count)) * 100.0, 1))
+            if eligible_student_count > 0
+            else 0.0
+        )
+
         batch_breakdown = []
         if role in CATALOG_MANAGER_ROLES or can_view_results:
-            for b_id, v_cast in batch_votes_map.get(poll_id, {}).items():
-                b_obj = batch_by_id.get(b_id, {})
-                st_count = int(b_obj.get("student_count") or 0)
-                p_rate = min(100.0, round((v_cast / st_count) * 100, 1)) if st_count > 0 else 0
-                batch_breakdown.append(
-                    {
-                        "batchId": b_id,
-                        "batchCode": b_obj.get("code") or b_id,
-                        "batchName": b_obj.get("name") or b_id,
-                        "studentCount": st_count,
-                        "votesCast": v_cast,
-                        "participationRate": p_rate,
-                    }
-                )
+            sec_list = parent_info.get("sections") or []
+            if sec_list:
+                for sec_obj in sec_list:
+                    sec_id = sec_obj["id"]
+                    v_cast = batch_votes_map.get(p_id, {}).get(sec_id, 0)
+                    st_count = int(sec_obj.get("studentCount") or 0)
+                    p_rate = min(100.0, round((v_cast / st_count) * 100, 1)) if st_count > 0 else 0
+                    batch_breakdown.append(
+                        {
+                            "batchId": sec_id,
+                            "batchCode": sec_obj.get("code") or sec_id,
+                            "batchName": f"Section {sec_obj.get('section') or sec_obj.get('code')}",
+                            "section": sec_obj.get("section") or "",
+                            "studentCount": st_count,
+                            "votesCast": v_cast,
+                            "participationRate": p_rate,
+                        }
+                    )
+            else:
+                for b_id, v_cast in batch_votes_map.get(p_id, {}).items():
+                    b_obj = batch_by_id.get(b_id, {})
+                    st_count = int(b_obj.get("student_count") or 0)
+                    p_rate = min(100.0, round((v_cast / st_count) * 100, 1)) if st_count > 0 else 0
+                    batch_breakdown.append(
+                        {
+                            "batchId": b_id,
+                            "batchCode": b_obj.get("code") or b_id,
+                            "batchName": b_obj.get("name") or b_id,
+                            "section": b_obj.get("section") or "",
+                            "studentCount": st_count,
+                            "votesCast": v_cast,
+                            "participationRate": p_rate,
+                        }
+                    )
+
+        raw_cat = poll.get("poll_category") or "general_suggestion"
+        norm_cat = normalize_poll_category(raw_cat)
+        optimizer_eligible = norm_cat != "general_suggestion"
+        sections_included = [
+            str(s.get("section") or s.get("code") or "")
+            for s in (parent_info.get("sections") or [])
+            if (s.get("section") or s.get("code"))
+        ]
 
         enriched_polls.append(
             {
-                "id": poll_id,
+                "id": p_id,
                 "title": poll["title"],
                 "description": poll["description"],
                 "batchId": poll["batch_id"],
-                "batchCode": batch_info.get("code") or poll["batch_id"],
-                "batchName": batch_info.get("name") or poll["batch_id"],
-                "departmentCode": batch_info.get("department_code") or "GEN",
+                "academicBatchId": p_ab_id or None,
+                "batchCode": parent_info.get("batchCode") or batch_info.get("code") or poll["batch_id"],
+                "batchName": parent_info.get("name") or batch_info.get("name") or poll["batch_id"],
+                "programId": parent_info.get("programId") or batch_info.get("program_id") or None,
+                "programCode": parent_info.get("programCode") or None,
+                "programName": parent_info.get("programName") or None,
+                "departmentId": parent_info.get("departmentId") or batch_info.get("department_id") or None,
+                "departmentCode": parent_info.get("departmentCode") or batch_info.get("department_code") or "GEN",
+                "sectionsIncluded": sections_included,
+                "eligibleStudentCount": eligible_student_count,
+                "participationRate": participation_rate if can_view_results else None,
                 "targetScope": poll["target_scope"],
                 "targetBatchIds": poll.get("target_batch_ids") or [],
-                "pollCategory": poll.get("poll_category") or "general_suggestion",
+                "pollCategory": raw_cat,
+                "normalizedCategory": norm_cat,
+                "optimizerEligible": optimizer_eligible,
                 "optimizerApprovalStatus": poll.get("optimizer_approval_status") or "pending_review",
                 "optimizerRejectionReason": poll.get("optimizer_rejection_reason"),
                 "submittedByUserId": poll["submitted_by_user_id"],
                 "submittedByName": poll["submitted_by_name"],
                 "brGenderRole": poll["br_gender_role"],
-                "status": status,
-                "rejectionReason": poll.get("rejection_reason") if role in (*CATALOG_MANAGER_ROLES, "br") else None,
+                "status": eff_status,
+                "rejectionReason": poll.get("rejection_reason") if role in (*DEPARTMENT_SCOPED_MANAGER_ROLES, "br") else None,
+                "correctionNote": correction_note if role in (*DEPARTMENT_SCOPED_MANAGER_ROLES, "br") else None,
                 "resultVisibility": visibility,
                 "startAt": start_at,
                 "endAt": end_at,
@@ -1485,7 +1660,7 @@ def build_enriched_polls_for_user(
                 "closedAt": poll.get("closed_at"),
                 "expiresAt": poll.get("expires_at"),
                 "termId": poll.get("term_id"),
-                "sectionCode": poll.get("section_code"),
+                "sectionCode": None,
                 "createdAt": poll["created_at"],
                 "updatedAt": poll["updated_at"],
                 "isUpcoming": is_upcoming,
@@ -1649,6 +1824,201 @@ def resolve_batch_department_id(
     if len(departments) == 1 and b_dept_code in ("", "GEN"):
         return str(departments[0]["id"])
     return ""
+
+
+def _deterministic_parent_batch_slug(program_id: str, batch_code: str) -> str:
+    p_slug = re.sub(r"[^a-z0-9]+", "-", (program_id or "gen").lower()).strip("-")[:18]
+    b_slug = re.sub(r"[^a-z0-9]+", "-", (batch_code or "batch").lower()).strip("-")[:16]
+    return f"abat-{p_slug}-{b_slug}"
+
+
+def resolve_parent_batches_for_institution(
+    client: Any,
+    institution_id: str,
+    *,
+    meta: Optional[Dict[str, Any]] = None,
+    batches: Optional[List[Dict[str, Any]]] = None,
+    academic_batches: Optional[List[Dict[str, Any]]] = None,
+    programs: Optional[List[Dict[str, Any]]] = None,
+    departments: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Deterministically resolves parent academic batches (University -> Dept -> Program -> Batch -> Section)
+    across explicit `academic_batches`, `institution_data.academicBatches`, and child `batches` section rows.
+    """
+    if not institution_id:
+        return {
+            "parentBatches": [],
+            "parentById": {},
+            "sectionToParentId": {},
+            "sectionIdsByParentId": {},
+        }
+
+    tasks: Dict[str, Callable[[], Any]] = {}
+    if meta is None:
+        tasks["meta"] = lambda: get_institution_meta(client, institution_id)
+    if batches is None:
+        tasks["batches"] = lambda: client.select(
+            "batches",
+            filters={"institution_id": f"eq.{institution_id}"},
+            order="code.asc",
+        )
+    if academic_batches is None:
+        tasks["academic_batches"] = lambda: safe_select_optional(
+            client,
+            "academic_batches",
+            filters={"institution_id": f"eq.{institution_id}"},
+            order="batch_code.asc",
+        )
+    if programs is None:
+        tasks["programs"] = lambda: safe_select_optional(
+            client, "academic_programs", filters={"institution_id": f"eq.{institution_id}"}
+        )
+    if departments is None:
+        tasks["departments"] = lambda: safe_select_optional(
+            client, "departments", filters={"institution_id": f"eq.{institution_id}"}
+        )
+    fetched = run_parallel(tasks) if tasks else {}
+
+    eff_meta = meta if meta is not None else fetched.get("meta", {})
+    eff_batches = batches if batches is not None else fetched.get("batches", [])
+    eff_db_ab = academic_batches if academic_batches is not None else fetched.get("academic_batches", [])
+    eff_progs = programs if programs is not None else fetched.get("programs", [])
+    eff_depts = departments if departments is not None else fetched.get("departments", [])
+    meta_ab = eff_meta.get("academicBatches") if isinstance(eff_meta.get("academicBatches"), list) else []
+
+    dept_by_id = {str(d.get("id") or ""): d for d in eff_depts if d.get("id")}
+    prog_by_id = {str(p.get("id") or ""): p for p in eff_progs if p.get("id")}
+
+    parent_by_id: Dict[str, Dict[str, Any]] = {}
+    key_index: Dict[Tuple[str, str], str] = {}
+    code_only_index: Dict[str, Optional[str]] = {}
+
+    def _register_parent(row: Dict[str, Any]) -> Optional[str]:
+        rid = str(row.get("id") or "").strip()
+        bcode = str(row.get("batch_code") or row.get("batchCode") or "").strip().upper()
+        if not rid or not bcode:
+            return None
+        pid = str(row.get("program_id") or row.get("programId") or "").strip()
+        did = str(row.get("department_id") or row.get("departmentId") or "").strip()
+        p_obj = prog_by_id.get(pid, {})
+        if not did and p_obj.get("department_id"):
+            did = str(p_obj["department_id"])
+        d_obj = dept_by_id.get(did, {})
+        p_code = str(p_obj.get("code") or "").strip().upper()
+        d_code = str(d_obj.get("code") or row.get("department_code") or row.get("departmentCode") or p_code or "GEN").strip().upper()
+        raw_name = str(row.get("name") or bcode).strip()
+        if p_code and raw_name.upper() == bcode and p_code not in raw_name.upper():
+            display_name = f"{p_code} {bcode}"
+        else:
+            display_name = raw_name
+
+        if rid not in parent_by_id:
+            parent_by_id[rid] = {
+                "id": rid,
+                "institutionId": institution_id,
+                "departmentId": did,
+                "departmentCode": d_code,
+                "programId": pid,
+                "programCode": p_code,
+                "programName": str(p_obj.get("name") or ""),
+                "termId": str(row.get("term_id") or row.get("termId") or ""),
+                "batchCode": bcode,
+                "name": display_name,
+                "year": int(row.get("year") or 1),
+                "semester": int(row.get("semester") or 1),
+                "academicYear": int(row.get("academic_year") or row.get("academicYear") or 2026),
+                "primaryBatchRowId": "",
+                "sectionIds": [],
+                "sections": [],
+                "studentCount": 0,
+            }
+        key_index[(pid, bcode)] = rid
+        if bcode in code_only_index and code_only_index[bcode] != rid:
+            code_only_index[bcode] = None
+        else:
+            code_only_index[bcode] = rid
+        return rid
+
+    for r in eff_db_ab:
+        _register_parent(r)
+    for r in meta_ab:
+        if isinstance(r, dict):
+            _register_parent(r)
+
+    section_to_parent: Dict[str, str] = {}
+    section_ids_by_parent: Dict[str, List[str]] = defaultdict(list)
+
+    for b in sorted(eff_batches, key=lambda row: (str(row.get("code") or ""), str(row.get("section") or ""), str(row.get("id") or ""))):
+        sec_id = str(b.get("id") or "").strip()
+        if not sec_id:
+            continue
+        r_dept = resolve_batch_department_id(b, eff_depts, eff_progs)
+        r_prog = resolve_program_for_batch(b, eff_progs, r_dept)
+        pid = str(b.get("program_id") or b.get("programId") or (r_prog or {}).get("id") or "").strip()
+        raw_code = str(b.get("code") or "").strip().upper()
+        bcode = str(b.get("batch_code") or b.get("batchCode") or (raw_code.rsplit("-", 1)[0] if "-" in raw_code else raw_code)).strip().upper()
+        if not bcode:
+            bcode = raw_code or sec_id.upper()
+
+        ab_id = str(b.get("academic_batch_id") or b.get("academicBatchId") or "").strip()
+        resolved_parent_id = ""
+        if ab_id and ab_id in parent_by_id:
+            resolved_parent_id = ab_id
+        elif (pid, bcode) in key_index:
+            resolved_parent_id = key_index[(pid, bcode)]
+        elif not pid and bcode in code_only_index and code_only_index[bcode]:
+            resolved_parent_id = str(code_only_index[bcode])
+        else:
+            resolved_parent_id = ab_id or _deterministic_parent_batch_slug(pid or r_dept or "gen", bcode)
+            _register_parent(
+                {
+                    "id": resolved_parent_id,
+                    "department_id": r_dept,
+                    "department_code": b.get("department_code") or (dept_by_id.get(r_dept, {}) or {}).get("code") or "GEN",
+                    "program_id": pid,
+                    "term_id": b.get("term_id") or "",
+                    "batch_code": bcode,
+                    "name": bcode,
+                    "year": int(b.get("year") or 1),
+                    "semester": int(b.get("semester") or 1),
+                    "academic_year": int(b.get("academic_year") or 2026),
+                }
+            )
+
+        p_entry = parent_by_id[resolved_parent_id]
+        sec_label = str(b.get("section") or (raw_code.rsplit("-", 1)[1] if "-" in raw_code else "A")).strip().upper()
+        st_count = max(0, int(b.get("student_count") or 0))
+        if not p_entry["primaryBatchRowId"]:
+            p_entry["primaryBatchRowId"] = sec_id
+        if sec_id not in p_entry["sectionIds"]:
+            p_entry["sectionIds"].append(sec_id)
+            p_entry["sections"].append(
+                {
+                    "id": sec_id,
+                    "code": raw_code or sec_id,
+                    "name": str(b.get("name") or raw_code or sec_id),
+                    "section": sec_label,
+                    "studentCount": st_count,
+                    "semester": int(b.get("semester") or p_entry["semester"] or 1),
+                    "termId": str(b.get("term_id") or p_entry["termId"] or ""),
+                }
+            )
+            p_entry["studentCount"] += st_count
+        section_to_parent[sec_id] = resolved_parent_id
+        if sec_id not in section_ids_by_parent[resolved_parent_id]:
+            section_ids_by_parent[resolved_parent_id].append(sec_id)
+
+    parent_list = sorted(
+        parent_by_id.values(),
+        key=lambda p: (-int(p.get("year") or 1), str(p.get("programCode") or ""), str(p.get("batchCode") or "")),
+    )
+    return {
+        "parentBatches": parent_list,
+        "parentById": parent_by_id,
+        "sectionToParentId": section_to_parent,
+        "sectionIdsByParentId": dict(section_ids_by_parent),
+    }
 
 
 def resolve_matching_batches_for_course(
@@ -2597,12 +2967,26 @@ def load_university_optimization_inputs(
         if "lowParticipationThreshold" in body and body["lowParticipationThreshold"] is not None
         else (inst_row.get("low_participation_threshold") if inst_row.get("low_participation_threshold") is not None else 25.0)
     )
+    raw_inc_polls = body.get("includedPollIds") if isinstance(body.get("includedPollIds"), list) else None
+    included_poll_ids: Optional[Set[str]] = (
+        {str(x).strip() for x in raw_inc_polls if str(x).strip()}
+        if raw_inc_polls is not None
+        else None
+    )
+    raw_exc_polls = body.get("excludedPollIds") if isinstance(body.get("excludedPollIds"), list) else None
+    excluded_poll_ids: Optional[Set[str]] = (
+        {str(x).strip() for x in raw_exc_polls if str(x).strip()}
+        if raw_exc_polls is not None
+        else None
+    )
     voting_traceability: List[Dict[str, Any]] = []
     voting_excluded: List[Dict[str, Any]] = []
     voting_config: Dict[str, Any] = {
         "useVotingPreferences": use_voting,
         "votingPreferenceInfluence": inf_weight,
         "lowParticipationThreshold": low_thresh,
+        "includedPollIds": sorted(included_poll_ids) if included_poll_ids is not None else None,
+        "excludedPollIds": sorted(excluded_poll_ids) if excluded_poll_ids is not None else None,
     }
 
     if use_voting and university_id and inf_weight > 0.0:
@@ -2615,6 +2999,8 @@ def load_university_optimization_inputs(
                 client=client,
                 scoped_batch_ids=scoped_batch_ids if db_batches else None,
                 scoped_term_ids=scoped_term_set if scoped_term_set else None,
+                included_poll_ids=included_poll_ids,
+                excluded_poll_ids=excluded_poll_ids,
                 raise_on_error=True,
             )
         except SupabaseQueryError as err:
@@ -2629,7 +3015,7 @@ def load_university_optimization_inputs(
                 if b_id in consolidated_by_batch:
                     existing = consolidated_by_batch[b_id]
                     cats = prefs.get("categoryStrengths") or {}
-                    # Authoritative poll precedence per covered dimension (zero double counting)
+                    merged_cats = {**(existing.get("categoryStrengths") or {}), **cats}
                     if "preferred_lecture_timing" in cats or "alternative_scheduling" in cats:
                         for k in ("preferred_time_window", "avoid_early_8am", "avoid_late_after_4pm", "preferred_days"):
                             if prefs.get(k) is not None:
@@ -2638,12 +3024,21 @@ def load_university_optimization_inputs(
                         existing["preferred_free_day"] = prefs["preferred_free_day"]
                     if "lab_timing_preferences" in cats and prefs.get("preferred_lab_window") is not None:
                         existing["preferred_lab_window"] = prefs["preferred_lab_window"]
+                    if "daily_compactness" in cats:
+                        for k in ("daily_compactness_mode", "prefer_compact_schedule", "max_acceptable_gap_minutes"):
+                            if prefs.get(k) is not None:
+                                existing[k] = prefs[k]
+                    if "workload_distribution" in cats:
+                        for k in ("workload_distribution_mode", "max_daily_lectures"):
+                            if prefs.get(k) is not None:
+                                existing[k] = prefs[k]
                     if "break_schedule_preference" in cats:
                         for k in ("break_schedule_preference", "prefer_compact_schedule", "max_acceptable_gap_minutes"):
                             if prefs.get(k) is not None:
                                 existing[k] = prefs[k]
-                    existing["preferenceStrength"] = prefs.get("preferenceStrength", existing.get("preferenceStrength", 0.65))
-                    existing["categoryStrengths"] = cats
+                    existing["academic_batch_id"] = prefs.get("academic_batch_id")
+                    existing["preferenceStrength"] = max(float(existing.get("preferenceStrength") or 0.0), float(prefs.get("preferenceStrength") or 0.0))
+                    existing["categoryStrengths"] = merged_cats
                     existing["source"] = "manual+voting_poll"
                 else:
                     consolidated_by_batch[b_id] = {

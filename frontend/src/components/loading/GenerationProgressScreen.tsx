@@ -12,6 +12,7 @@ import {
   Clock,
   History
 } from 'lucide-react';
+import { PollTraceabilityDTO } from '../../types/institutional';
 import { Button } from '../ui';
 
 export type GenerationStageStatus =
@@ -58,6 +59,7 @@ export interface GenerationResultSummary {
     reasonCode?: string;
     message?: string;
   }>;
+  votingTraceability?: PollTraceabilityDTO[];
 }
 
 interface GenerationProgressScreenProps {
@@ -377,6 +379,75 @@ export const GenerationProgressScreen: React.FC<GenerationProgressScreenProps> =
                   </li>
                 ))}
               </ul>
+            </div>
+          )}
+
+          {resultSummary.votingTraceability && resultSummary.votingTraceability.length > 0 && (
+            <div className="p-3 rounded-xl bg-white border border-[#062b42]/12 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-semibold text-[#062b42]">
+                  Approved Student Voting Fulfillment ({resultSummary.votingTraceability.length})
+                </div>
+                <div className="text-[10.5px] font-mono-tabular text-[#062b42]/60">
+                  {
+                    resultSummary.votingTraceability.filter(
+                      t => t.fulfillmentStatus === 'satisfied'
+                    ).length
+                  }{' '}
+                  satisfied
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                {resultSummary.votingTraceability.map(item => {
+                  const status = item.fulfillmentStatus || 'not_satisfied';
+                  const badgeCls =
+                    status === 'satisfied'
+                      ? 'bg-[#dcfce7] text-[#15803d] border-[#15803d]/20'
+                      : status === 'partially_satisfied'
+                      ? 'bg-[#fef3c7] text-[#b45309] border-[#d97706]/25'
+                      : 'bg-[#fee2e2] text-[#b91c1c] border-[#dc2626]/20';
+                  const statusLabel =
+                    status === 'satisfied'
+                      ? 'Satisfied'
+                      : status === 'partially_satisfied'
+                      ? 'Partially Satisfied'
+                      : 'Not Satisfied';
+                  return (
+                    <div
+                      key={`${item.pollId}-${item.batchId || item.batchCode || 'batch'}`}
+                      className="rounded-lg bg-[#fcf7f1]/70 border border-[#062b42]/10 px-2.5 py-2 text-[11px] space-y-1"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="font-semibold text-[#062b42]">
+                          {item.batchCode || item.batchName || 'Batch'}
+                          {item.sectionsIncluded && item.sectionsIncluded.length > 0
+                            ? ` (${item.sectionsIncluded.join(', ')})`
+                            : ''}
+                          {' · '}
+                          <span className="font-normal text-[#062b42]/80">{item.pollTitle}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {item.hardConstraintBlocked && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#fee2e2] text-[#991b1b] text-[10px] font-semibold">
+                              Hard Constraint Blocked
+                            </span>
+                          )}
+                          <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${badgeCls}`}>
+                            {statusLabel}
+                            {item.fulfillmentScore !== undefined
+                              ? ` (${Math.round(Number(item.fulfillmentScore))}%)`
+                              : ''}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="text-[10.5px] text-[#062b42]/70">
+                        Winning choice: <strong className="text-[#062b42]">{item.winningOption}</strong>
+                        {item.fulfillmentReason ? ` — ${item.fulfillmentReason}` : ''}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>

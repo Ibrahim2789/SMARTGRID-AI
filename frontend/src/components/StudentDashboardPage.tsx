@@ -293,7 +293,15 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
     loadStudentOverview(!hasLoadedOnceRef.current);
   }, [loadStudentOverview]);
 
-  const studentBatch = batches.find(b => b.id === syncedUser.batchId) || null;
+  const studentBatch =
+    batches.find(
+      b =>
+        (syncedUser.academicBatchId &&
+          (b.id === syncedUser.academicBatchId ||
+            b.academicBatchId === syncedUser.academicBatchId)) ||
+        (syncedUser.batchId &&
+          (b.id === syncedUser.batchId || b.sectionIds?.includes(syncedUser.batchId)))
+    ) || null;
   const matchedCohort = resolveUserCohort(syncedUser, store.studentGroups);
 
   const myEnrolledElectiveGroups = useMemo(
@@ -1099,7 +1107,7 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
               <>
                 <span className="text-white/30">·</span>
                 <span>
-                  Male BR:{' '}
+                  Regular BR:{' '}
                   <strong className="text-[#f9f0e5]">
                     {studentBatch.maleRepresentative?.name.replace(/\s*\(.*\)$/, '') || 'Unassigned'}
                   </strong>

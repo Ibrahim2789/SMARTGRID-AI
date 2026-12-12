@@ -31,6 +31,7 @@ from app.deps import (
     raise_supabase_http_error,
     require_auth_user,
     require_supabase_auth_ready,
+    resolve_parent_batches_for_institution,
     safe_select_optional,
     scoped_uni_id,
     update_institution_meta,
@@ -122,6 +123,7 @@ def _serialize_user_safe(
         instructors_by_email=instructors_by_email,
     )
     batch = batch_by_id.get(str(u.get("batch_id") or "")) or {}
+    br_scopes = meta.get("brBatchScopes") if isinstance(meta.get("brBatchScopes"), dict) else {}
     return {
         "id": u["id"],
         "name": u.get("name") or "",
@@ -134,7 +136,8 @@ def _serialize_user_safe(
         "departmentIds": dept_ids,
         "departmentName": dept_name,
         "batchId": u.get("batch_id"),
-        "batchCode": batch.get("code"),
+        "academicBatchId": br_scopes.get(u["id"]) or batch.get("academic_batch_id") or None,
+        "batchCode": batch.get("batch_code") or batch.get("code"),
         "batchName": batch.get("name"),
         "section": u.get("section"),
         "registrationNumber": u.get("registration_number"),
@@ -237,12 +240,56 @@ async def create_institution_user(request: Request) -> Dict[str, Any]:
                 detail={"error": "A Department Administrator must be assigned to at least one department."},
             )
 
-        if batch_id:
-            b_row = client.select_one("batches", filters={"id": f"eq.{batch_id}"}, select="id,institution_id,semester")
-            if not b_row or b_row.get("institution_id") != uni_id:
+        resolved_parent_obj: Optional[Dict[str, Any]] = None
+        if batch_id or target_role == "br":
+            if not batch_id:
+                raise HTTPException(status_code=400, detail={"error": "A target parent batch is required for Batch Representative accounts."})
+            parent_ctx = resolve_parent_batches_for_institution(client, uni_id)
+            if batch_id in parent_ctx["parentById"]:
+                resolved_parent_obj = parent_ctx["parentById"][batch_id]
+            elif batch_id in parent_ctx["sectionToParentId"]:
+                resolved_parent_obj = parent_ctx["parentById"].get(parent_ctx["sectionToParentId"][batch_id])
+            if not resolved_parent_obj:
                 raise HTTPException(status_code=400, detail={"error": "Selected batch does not belong to this university."})
-        elif target_role == "br":
-            raise HTTPException(status_code=400, detail={"error": "A target batch is required for Batch Representative accounts."})
+            if target_role == "br":
+                if gender not in ("male", "female"):
+                    raise HTTPException(
+                        status_code=400,
+                        detail={"error": "Batch Representatives must explicitly specify 'male' (Regular BR) or 'female' (Female BR)."},
+                    )
+                if not resolved_parent_obj.get("primaryBatchRowId"):
+                    raise HTTPException(
+                        status_code=400,
+                        detail={"error": "Selected parent batch must contain at least one section before assigning a BR."},
+                    )
+                batch_id = str(resolved_parent_obj["primaryBatchRowId"])
+                sib_ids = [str(s) for s in (resolved_parent_obj.get("sectionIds") or [batch_id]) if s]
+                existing_active_slots = client.select(
+                    "br_assignments",
+                    filters={
+                        "batch_id": f"in.({','.join(sib_ids)})",
+                        "gender_role": f"eq.{gender}",
+                        "is_active": "eq.true",
+                    },
+                    select="id,user_id",
+                )
+                if existing_active_slots and not bool(body.get("replaceExisting")):
+                    holder = client.select_one("users", filters={"id": f"eq.{existing_active_slots[0]['user_id']}"}, select="name")
+                    holder_name = (holder or {}).get("name") or existing_active_slots[0]["user_id"]
+                    role_lbl = "Female BR" if gender == "female" else "Regular BR"
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "error": (
+                                f"Batch {resolved_parent_obj['batchCode']} already has an active {role_lbl} ({holder_name}). "
+                                "Enable replaceExisting or remove the existing BR first."
+                            )
+                        },
+                    )
+            elif not resolved_parent_obj.get("sectionIds"):
+                raise HTTPException(status_code=400, detail={"error": "Selected batch has no valid sections."})
+            elif batch_id == resolved_parent_obj.get("id"):
+                batch_id = str(resolved_parent_obj["primaryBatchRowId"])
 
         user_id = f"user-{target_role.replace('_', '-')}-{uuid.uuid4().hex[:8]}"
         secret_pw = password or re.sub(r"[^A-Za-z0-9]", "", uuid.uuid4().hex + uuid.uuid4().hex)[:24]
@@ -297,23 +344,35 @@ async def create_institution_user(request: Request) -> Dict[str, Any]:
                 },
             )
 
-        if target_role == "br" and batch_id:
-            br_gender = gender if gender in ("male", "female") else "male"
+        if target_role == "br" and batch_id and resolved_parent_obj:
+            br_gender = str(gender)
+            sib_ids = [str(s) for s in (resolved_parent_obj.get("sectionIds") or [batch_id]) if s]
             client.update(
                 "br_assignments",
-                {"batch_id": f"eq.{batch_id}", "gender_role": f"eq.{br_gender}"},
+                {"batch_id": f"in.({','.join(sib_ids)})", "gender_role": f"eq.{br_gender}", "is_active": "eq.true"},
                 {"is_active": False},
             )
-            client.insert(
-                "br_assignments",
-                {
-                    "id": f"assign-{uuid.uuid4().hex[:8]}",
-                    "batch_id": batch_id,
-                    "user_id": user_id,
-                    "gender_role": br_gender,
-                    "is_active": True,
-                    "assigned_by": auth_user.get("name") or "Administrator",
-                    "assigned_at": current_iso,
+            assign_row: Dict[str, Any] = {
+                "id": f"assign-{uuid.uuid4().hex[:8]}",
+                "batch_id": batch_id,
+                "user_id": user_id,
+                "gender_role": br_gender,
+                "is_active": True,
+                "assigned_by": auth_user.get("name") or "Administrator",
+                "assigned_at": current_iso,
+            }
+            if getattr(client, "has_column", lambda _t, _c: False)("br_assignments", "academic_batch_id"):
+                assign_row["academic_batch_id"] = resolved_parent_obj["id"]
+            client.insert("br_assignments", assign_row)
+            update_institution_meta(
+                client,
+                uni_id,
+                lambda meta: {
+                    **meta,
+                    "brBatchScopes": {
+                        **(meta.get("brBatchScopes") if isinstance(meta.get("brBatchScopes"), dict) else {}),
+                        user_id: resolved_parent_obj["id"],
+                    },
                 },
             )
         elif target_role == "faculty":
@@ -421,13 +480,35 @@ async def update_institution_user(userId: str, request: Request) -> Dict[str, An
                 except SupabaseAuthError as err:
                     raise HTTPException(status_code=502, detail={"error": err.message})
 
-        if "batchId" in body:
-            b_val = str(body.get("batchId") or "").strip() or None
+        resolved_parent_obj: Optional[Dict[str, Any]] = None
+        if "batchId" in body or next_role == "br":
+            b_val = str(body.get("batchId") if "batchId" in body else (target_user.get("batch_id") or "")).strip() or None
             if b_val:
-                b_row = client.select_one("batches", filters={"id": f"eq.{b_val}"}, select="id,institution_id")
-                if not b_row or b_row.get("institution_id") != uni_id:
+                parent_ctx = resolve_parent_batches_for_institution(client, uni_id)
+                if b_val in parent_ctx["parentById"]:
+                    resolved_parent_obj = parent_ctx["parentById"][b_val]
+                    b_val = str(resolved_parent_obj.get("primaryBatchRowId") or "") or None
+                elif b_val in parent_ctx["sectionToParentId"]:
+                    resolved_parent_obj = parent_ctx["parentById"].get(parent_ctx["sectionToParentId"][b_val])
+                if not resolved_parent_obj or not b_val:
                     raise HTTPException(status_code=400, detail={"error": "Selected batch does not belong to this university."})
-            patch["batch_id"] = b_val
+            elif next_role == "br":
+                raise HTTPException(status_code=400, detail={"error": "A parent batch assignment is required for Batch Representatives."})
+            if "batchId" in body or (next_role == "br" and b_val != target_user.get("batch_id")):
+                patch["batch_id"] = b_val
+
+        if "gender" in body or "genderRole" in body:
+            g_raw = str(body.get("gender") or body.get("genderRole") or "").strip().lower()
+            if g_raw and g_raw not in ("male", "female"):
+                raise HTTPException(status_code=400, detail={"error": "Gender must be 'male' or 'female'."})
+            patch["gender"] = g_raw or None
+
+        eff_br_gender = str(patch.get("gender") if "gender" in patch else (target_user.get("gender") or "")).strip().lower()
+        if next_role == "br" and eff_br_gender not in ("male", "female"):
+            raise HTTPException(
+                status_code=400,
+                detail={"error": "Batch Representatives must have explicit gender ('male' or 'female')."},
+            )
 
         if "section" in body:
             patch["section"] = str(body.get("section") or "").strip() or None
@@ -490,10 +571,69 @@ async def update_institution_user(userId: str, request: Request) -> Dict[str, An
             patch["must_reset_password"] = True
             patch["credential_hint"] = None
 
+        if next_role == "br" and resolved_parent_obj and eff_br_gender in ("male", "female"):
+            next_active_flag = bool(patch.get("is_active", target_user.get("is_active", True)))
+            eff_bid = str(patch.get("batch_id", target_user.get("batch_id") or "") or resolved_parent_obj["primaryBatchRowId"])
+            sib_ids = [str(s) for s in (resolved_parent_obj.get("sectionIds") or [eff_bid]) if s]
+            if next_active_flag and sib_ids:
+                existing_active = client.select(
+                    "br_assignments",
+                    filters={
+                        "batch_id": f"in.({','.join(sib_ids)})",
+                        "gender_role": f"eq.{eff_br_gender}",
+                        "is_active": "eq.true",
+                    },
+                    select="id,user_id",
+                )
+                other_holders = [a for a in existing_active if str(a.get("user_id") or "") != userId]
+                if other_holders and not bool(body.get("replaceExisting")):
+                    holder = client.select_one("users", filters={"id": f"eq.{other_holders[0]['user_id']}"}, select="name")
+                    holder_name = (holder or {}).get("name") or other_holders[0]["user_id"]
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "error": (
+                                f"Batch {resolved_parent_obj['batchCode']} already has an active "
+                                f"{'Female BR' if eff_br_gender == 'female' else 'Regular BR'} ({holder_name})."
+                            )
+                        },
+                    )
+                if patch or body.get("replaceExisting") or target_current_role != "br" or "batchId" in body or "gender" in body or "genderRole" in body or "isActive" in body:
+                    client.update("br_assignments", {"user_id": f"eq.{userId}", "is_active": "eq.true"}, {"is_active": False})
+                    client.update(
+                        "br_assignments",
+                        {"batch_id": f"in.({','.join(sib_ids)})", "gender_role": f"eq.{eff_br_gender}", "is_active": "eq.true"},
+                        {"is_active": False},
+                    )
+                    assign_row: Dict[str, Any] = {
+                        "id": f"assign-{uuid.uuid4().hex[:8]}",
+                        "batch_id": eff_bid,
+                        "user_id": userId,
+                        "gender_role": eff_br_gender,
+                        "is_active": True,
+                        "assigned_by": auth_user.get("name") or "Administrator",
+                        "assigned_at": now_iso(),
+                    }
+                    if getattr(client, "has_column", lambda _t, _c: False)("br_assignments", "academic_batch_id"):
+                        assign_row["academic_batch_id"] = resolved_parent_obj["id"]
+                    client.insert("br_assignments", assign_row)
+                    update_institution_meta(
+                        client,
+                        uni_id,
+                        lambda meta: {
+                            **meta,
+                            "brBatchScopes": {
+                                **(meta.get("brBatchScopes") if isinstance(meta.get("brBatchScopes"), dict) else {}),
+                                userId: resolved_parent_obj["id"],
+                            },
+                        },
+                    )
+
         if patch:
             client.update("users", {"id": f"eq.{userId}"}, patch)
-            if patch.get("is_active") is False and target_current_role == "br":
-                client.update("br_assignments", {"user_id": f"eq.{userId}"}, {"is_active": False})
+            if patch.get("is_active") is False or next_role != "br":
+                if target_current_role == "br" or next_role != "br":
+                    client.update("br_assignments", {"user_id": f"eq.{userId}", "is_active": "eq.true"}, {"is_active": False})
 
         write_audit_log(
             client,

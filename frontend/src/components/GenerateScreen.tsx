@@ -13,6 +13,7 @@ import {
   computeAcademicScheduleConfig,
   OptimizationReadinessBlockerDTO,
   OptimizationReadinessResponseDTO,
+  PollTraceabilityDTO,
   TimetableManagementPolicy,
   validateAcademicTimingConfig,
   isExtendedLectureSession,
@@ -28,6 +29,8 @@ import { exportTimetableToGoogleSheetsWorkbook } from '../utils/googleSheetsExpo
 import {
   AuthenticatedVotingUser,
   AssignmentApiError,
+  CANONICAL_POLL_CATEGORIES,
+  fetchActiveVotingPreferencesAdmin,
   fetchOptimizationReadinessApi,
   solveOptimizationApi,
   fetchInstitutionWorkspace,
@@ -54,7 +57,8 @@ import {
   CheckCircle2,
   AlertTriangle,
   UserCheck,
-  History
+  History,
+  Vote
 } from 'lucide-react';
 import {
   DashboardSkeleton,
@@ -245,7 +249,30 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
       message?: string;
     }>;
     algorithmSummary?: string;
+    votingTraceability?: PollTraceabilityDTO[];
   } | null>(null);
+
+  const [useVotingPreferences, setUseVotingPreferences] = useState<boolean>(true);
+  const [selectedVotingPollMap, setSelectedVotingPollMap] = useState<Record<string, boolean>>({});
+  const [activeVotingPreview, setActiveVotingPreview] = useState<{
+    loading: boolean;
+    error: string | null;
+    traceability: PollTraceabilityDTO[];
+    advisorySuggestions: Array<Record<string, unknown>>;
+    conflicts: Array<Record<string, unknown>>;
+    lowParticipationAlerts: Array<Record<string, unknown>>;
+    votingPreferenceInfluence: number;
+    lowParticipationThreshold: number;
+  }>({
+    loading: false,
+    error: null,
+    traceability: [],
+    advisorySuggestions: [],
+    conflicts: [],
+    lowParticipationAlerts: [],
+    votingPreferenceInfluence: 1,
+    lowParticipationThreshold: 25
+  });
 
   // Derive scoped academic hierarchy (Departments -> Semesters -> Batches -> Sections)
   const scopedDepartments = useMemo(() => {
@@ -333,6 +360,55 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
       return groupSet.has(s.studentGroupId) || (s.sharedGroupIds || []).some(gid => groupSet.has(gid));
     });
   }, [store.sections, scopedGroups, scopedElectiveGroups, selectedTermIds]);
+
+  useEffect(() => {
+    if (!currentUser?.token) return;
+    let cancelled = false;
+    const scopeBatchIds =
+      scopeMode === 'whole_university'
+        ? undefined
+        : scopedGroups.map(g => g.id).filter(Boolean);
+
+    setActiveVotingPreview(prev => ({ ...prev, loading: true, error: null }));
+    fetchActiveVotingPreferencesAdmin(currentUser, selectedTermIds, scopeBatchIds)
+      .then(res => {
+        if (cancelled) return;
+        const rows = Array.isArray(res.traceability) ? res.traceability : [];
+        setActiveVotingPreview({
+          loading: false,
+          error: null,
+          traceability: rows,
+          advisorySuggestions: Array.isArray(res.advisorySuggestions) ? res.advisorySuggestions : [],
+          conflicts: Array.isArray(res.conflicts) ? res.conflicts : [],
+          lowParticipationAlerts: Array.isArray(res.lowParticipationAlerts)
+            ? res.lowParticipationAlerts
+            : [],
+          votingPreferenceInfluence: Number(res.votingPreferenceInfluence ?? 1),
+          lowParticipationThreshold: Number(res.lowParticipationThreshold ?? 25)
+        });
+        setSelectedVotingPollMap(prev => {
+          const next = { ...prev };
+          for (const row of rows) {
+            if (row.pollId && next[row.pollId] === undefined) {
+              next[row.pollId] = true;
+            }
+          }
+          return next;
+        });
+      })
+      .catch(err => {
+        if (cancelled) return;
+        setActiveVotingPreview(prev => ({
+          ...prev,
+          loading: false,
+          error: err instanceof Error ? err.message : 'Unable to load approved student voting polls.'
+        }));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser, selectedTermIds, scopeMode, scopedGroups]);
 
   useEffect(() => {
     return () => {
@@ -655,11 +731,24 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
           : store.departments[0]?.id
         : undefined;
 
+    const uniquePollIds = Array.from(
+      new Set(activeVotingPreview.traceability.map(item => item.pollId).filter(Boolean))
+    );
+    const includedPollIds = useVotingPreferences
+      ? uniquePollIds.filter(pid => selectedVotingPollMap[pid] ?? true)
+      : [];
+    const excludedPollIds = useVotingPreferences
+      ? uniquePollIds.filter(pid => !(selectedVotingPollMap[pid] ?? true))
+      : uniquePollIds;
+
     return {
       universityId,
       versionName: versionTitle,
       algorithm: algo,
       forceRescheduleAll,
+      useVotingPreferences,
+      includedPollIds,
+      excludedPollIds,
       scope: {
         mode: scopeMode,
         termIds: selectedTermIds,
@@ -984,6 +1073,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
         warnings: warningsList,
         unplacedDiagnostics: unplacedDiags,
         algorithmSummary: stageSummary,
+        votingTraceability: apiRes.votingTraceability || [],
         policyLabel:
           scopeMode === 'whole_university'
             ? 'Whole-University Integrated Policy'
@@ -1011,6 +1101,7 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
         validationStatus: isFullyValid ? 'passed' : 'issues',
         algorithmSummary: stageSummary,
         unplacedDiagnostics: unplacedDiags,
+        votingTraceability: apiRes.votingTraceability || [],
         statusNote: isFullyValid
           ? 'Zero hard conflicts detected. Review draft in Timetables and publish when ready.'
           : `${res.conflictCount} hard conflicts and ${res.unplacedCount} unassigned sessions require review before publishing.`
@@ -1636,6 +1727,114 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
               </div>
             </div>
 
+            {/* Approved Student Voting Preferences (Soft Constraints Only) */}
+            <div className="rounded-2xl border border-[#062b42]/12 bg-[#fcf7f1]/75 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2.5 text-xs font-semibold text-[#062b42] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={useVotingPreferences}
+                    onChange={e => setUseVotingPreferences(e.target.checked)}
+                    className="rounded border-[#062b42]/30 accent-[#ff4a22]"
+                  />
+                  <Vote className="w-4 h-4 text-[#ff4a22] shrink-0" />
+                  <span>Include Approved Student Voting Preferences</span>
+                </label>
+                <Badge tone={useVotingPreferences ? 'info' : 'neutral'} className="font-mono-tabular">
+                  {activeVotingPreview.loading
+                    ? 'Loading polls...'
+                    : useVotingPreferences
+                    ? `${
+                        activeVotingPreview.traceability.filter(
+                          t => selectedVotingPollMap[t.pollId] ?? true
+                        ).length
+                      }/${activeVotingPreview.traceability.length} Active`
+                    : 'Ignored'}
+                </Badge>
+              </div>
+
+              <p className="text-[11px] text-[#062b42]/68 leading-snug">
+                Closed structured polls approved for optimization act as soft constraints across all sections of their batch while preserving clashes, labs, room capacities, and Friday break rules.
+              </p>
+
+              {activeVotingPreview.error && (
+                <div className="text-[11px] text-[#b45309] bg-[#fef3c7] border border-[#d97706]/25 rounded-xl px-3 py-2">
+                  {activeVotingPreview.error}
+                </div>
+              )}
+
+              {useVotingPreferences && !activeVotingPreview.loading && (
+                <>
+                  {activeVotingPreview.traceability.length === 0 ? (
+                    <div className="text-[11px] text-[#062b42]/60 bg-white border border-[#062b42]/10 rounded-xl px-3 py-2.5">
+                      No closed &amp; optimizer-approved structured student polls found for this scope yet.
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
+                      {activeVotingPreview.traceability.map(item => {
+                        const isChecked = selectedVotingPollMap[item.pollId] ?? true;
+                        const categoryLabel =
+                          CANONICAL_POLL_CATEGORIES.find(c => c.key === item.pollCategory)?.label ||
+                          item.pollCategory;
+                        const lowTurnout = Boolean(item.isLowParticipation || item.lowParticipationFlag);
+                        return (
+                          <label
+                            key={`${item.pollId}-${item.batchId || item.batchCode || 'batch'}`}
+                            className={`flex items-start justify-between gap-3 rounded-xl border px-3 py-2.5 text-xs cursor-pointer transition-colors ${
+                              isChecked
+                                ? 'bg-white border-[#062b42]/15'
+                                : 'bg-white/50 border-[#062b42]/10 opacity-65'
+                            }`}
+                          >
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={e =>
+                                  setSelectedVotingPollMap(prev => ({
+                                    ...prev,
+                                    [item.pollId]: e.target.checked
+                                  }))
+                                }
+                                className="mt-0.5 rounded border-[#062b42]/30 accent-[#ff4a22]"
+                              />
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="font-semibold text-[#062b42] truncate">
+                                  {item.batchCode || item.batchName || 'Batch'}
+                                  {item.sectionsIncluded && item.sectionsIncluded.length > 0
+                                    ? ` (${item.sectionsIncluded.join(', ')})`
+                                    : ''}
+                                  {' · '}
+                                  {categoryLabel}
+                                </div>
+                                <div className="text-[11px] text-[#062b42]/75 truncate">
+                                  {item.pollTitle} → <strong className="text-[#062b42]">{item.winningOption}</strong>
+                                </div>
+                              </div>
+                            </div>
+                            <div className="shrink-0 text-right font-mono-tabular text-[10.5px] space-y-0.5">
+                              <div className={lowTurnout ? 'text-[#b45309] font-semibold' : 'text-[#15803d] font-semibold'}>
+                                {Math.round(Number(item.participationPercentage ?? 0))}% turnout
+                              </div>
+                              <div className="text-[#062b42]/55">
+                                wt {Number(item.effectiveWeight ?? item.normalizedWeight ?? 0).toFixed(2)}
+                              </div>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {activeVotingPreview.advisorySuggestions.length > 0 && (
+                    <div className="text-[11px] text-[#062b42]/70 bg-white border border-[#062b42]/10 rounded-xl px-3 py-2">
+                      <strong>{activeVotingPreview.advisorySuggestions.length}</strong> General Feedback poll(s) in this scope are advisory-only and automatically excluded from optimizer weights.
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
             <AnimatePresence initial={false}>
               {showAdvancedDrawer && (
                 <motion.div
@@ -2171,6 +2370,64 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
                       ))}
                     </div>
                   )}
+
+                  {lastSolverStats.votingTraceability &&
+                    lastSolverStats.votingTraceability.length > 0 && (
+                      <div className="text-[11px] bg-white rounded-xl p-2.5 border border-[#062b42]/12 space-y-1.5">
+                        <div className="flex items-center justify-between font-semibold text-[#062b42]">
+                          <span>Voting Poll Fulfillment</span>
+                          <span className="font-mono-tabular text-[10px] text-[#062b42]/65">
+                            {
+                              lastSolverStats.votingTraceability.filter(
+                                t => t.fulfillmentStatus === 'satisfied'
+                              ).length
+                            }
+                            /{lastSolverStats.votingTraceability.length} Satisfied
+                          </span>
+                        </div>
+                        <div className="space-y-1 max-h-40 overflow-y-auto">
+                          {lastSolverStats.votingTraceability.map(item => {
+                            const status = item.fulfillmentStatus || 'not_satisfied';
+                            const tone =
+                              status === 'satisfied'
+                                ? 'text-[#15803d]'
+                                : status === 'partially_satisfied'
+                                ? 'text-[#b45309]'
+                                : 'text-[#b91c1c]';
+                            const label =
+                              status === 'satisfied'
+                                ? 'Satisfied'
+                                : status === 'partially_satisfied'
+                                ? 'Partial'
+                                : 'Not Satisfied';
+                            return (
+                              <div
+                                key={`${item.pollId}-${item.batchId || item.batchCode || 'batch'}`}
+                                className="rounded-lg bg-[#fcf7f1]/80 px-2 py-1.5 border border-[#062b42]/10 space-y-0.5"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-semibold text-[#062b42] truncate">
+                                    {item.batchCode || item.batchName || 'Batch'} · {item.winningOption}
+                                  </span>
+                                  <span className={`font-mono-tabular font-semibold shrink-0 ${tone}`}>
+                                    {label}
+                                    {item.fulfillmentScore !== undefined
+                                      ? ` ${Math.round(Number(item.fulfillmentScore))}%`
+                                      : ''}
+                                  </span>
+                                </div>
+                                {(item.hardConstraintBlocked || item.fulfillmentReason) && (
+                                  <div className="text-[10px] text-[#062b42]/70 leading-tight">
+                                    {item.hardConstraintBlocked ? 'Hard constraint blocked · ' : ''}
+                                    {item.fulfillmentReason}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                   <div className="space-y-2 pt-1">
                     <Button
