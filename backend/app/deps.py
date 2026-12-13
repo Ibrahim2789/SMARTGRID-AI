@@ -107,6 +107,258 @@ def strip_synthetic_session_suffix(session_id: Any) -> str:
     return re.sub(r"(?:__(?:m\d+|syn_\d+)|_m\d+)$", "", str(session_id or "").strip())
 
 
+def _canonical_course_credit_split(course: Dict[str, Any]) -> Tuple[str, int, int]:
+    raw_ct = str(course.get("course_type") or course.get("courseType") or "").strip().lower()
+    is_ext = raw_ct in ("extended_lecture", "extended lecture", "extended", "ext_lecture")
+    lec_cr_raw = course.get("lecture_credit_hours") if course.get("lecture_credit_hours") is not None else course.get("lectureCredits")
+    lab_cr_raw = course.get("lab_credit_hours") if course.get("lab_credit_hours") is not None else course.get("labCredits")
+    lec_h_raw = int(course.get("lecture_hours_per_week") or course.get("lectureHours") or 0)
+    lab_h_raw = int(course.get("lab_hours_per_week") or course.get("labHours") or 0)
+    cr_total = int(course.get("credit_hours") or course.get("creditHours") or 0)
+
+    if is_ext:
+        lec_cr = max(
+            1,
+            int(lec_cr_raw)
+            if (lec_cr_raw is not None and int(lec_cr_raw) > 0)
+            else (cr_total or (round(lec_h_raw / 3) if lec_h_raw > 0 else 1)),
+        )
+        return "extended_lecture", lec_cr, 0
+
+    if lab_cr_raw is not None:
+        lab_cr = max(0, int(lab_cr_raw))
+    elif raw_ct == "lab":
+        lab_cr = max(1, cr_total or (round(lab_h_raw / 3) if lab_h_raw > 0 else 1))
+    elif lab_h_raw > 0:
+        lab_cr = max(1, round(lab_h_raw / 3))
+    elif raw_ct == "lecture_lab":
+        lab_cr = 1
+    else:
+        lab_cr = 0
+
+    if raw_ct == "lab" and lec_cr_raw is None:
+        lec_cr = 0
+    elif lec_cr_raw is not None:
+        lec_cr = max(0, int(lec_cr_raw))
+    elif cr_total > 0:
+        lec_cr = max(0, cr_total - lab_cr)
+    elif lec_h_raw > 0:
+        lec_cr = lec_h_raw
+    else:
+        lec_cr = 0
+
+    if lec_cr == 0 and lab_cr == 0:
+        cr = max(1, cr_total or 3)
+        if raw_ct == "lab":
+            lab_cr = cr
+        else:
+            lec_cr = cr
+
+    if raw_ct in ("lecture", "lab", "lecture_lab"):
+        ctype = raw_ct
+    elif lec_cr > 0 and lab_cr > 0:
+        ctype = "lecture_lab"
+    elif lab_cr > 0:
+        ctype = "lab"
+    else:
+        ctype = "lecture"
+    return ctype, lec_cr, lab_cr
+
+
+def deduplicate_extended_lecture_sessions(
+    sessions_rows: List[Dict[str, Any]],
+    course_by_id: Dict[str, Dict[str, Any]],
+    elective_groups_by_id: Optional[Dict[str, Dict[str, Any]]] = None,
+    default_batch_id: str = "",
+) -> List[Dict[str, Any]]:
+    """Collapse stale duplicate/legacy course_sessions rows for extended_lecture and standard lecture/lab courses in memory."""
+    if not sessions_rows:
+        return []
+    from app.optimization.constraints import normalize_base_section_code
+
+    eg_map = elective_groups_by_id or {}
+    buckets: Dict[Tuple[str, str, str, str, str], List[Dict[str, Any]]] = defaultdict(list)
+    bucket_order: List[Tuple[str, Optional[Tuple[str, str, str, str, str]], Optional[Dict[str, Any]]]] = []
+    seen_buckets: Set[Tuple[str, str, str, str, str]] = set()
+
+    for s in sessions_rows:
+        cid = str(s.get("course_id") or "")
+        c = course_by_id.get(cid)
+        if not c:
+            bucket_order.append(("raw", None, s))
+            continue
+
+        ctype, lec_cr, lab_cr = _canonical_course_credit_split(c)
+        s_eg_id = str(s.get("elective_group_id") or "").strip() or None
+        eg_obj = eg_map.get(s_eg_id) if s_eg_id else None
+        s_batch_id = f"eg::{s_eg_id}" if s_eg_id else str(s.get("batch_id") or default_batch_id)
+        s_sec_code = str((eg_obj or {}).get("group_code") or s.get("section_code") or "A")
+        base_sec = normalize_base_section_code(s_sec_code)
+        s_term_id = str(s.get("term_id") or (eg_obj or {}).get("term_id") or "").strip()
+
+        raw_comp = str(s.get("component_type") or "").strip().lower()
+        raw_stype = str(s.get("session_type") or "").strip().lower()
+        if ctype == "extended_lecture":
+            comp_group = "extended_lecture"
+        elif raw_comp == "lab" or raw_stype == "lab":
+            if ctype == "lecture" and lab_cr == 0:
+                continue
+            comp_group = "lab"
+        elif raw_comp == "tutorial" or "tutorial" in raw_stype:
+            comp_group = "tutorial"
+        else:
+            if ctype == "lab" and lec_cr == 0:
+                # Legacy lab row stored with lecture/Theory session_type -> treat as lab bucket
+                comp_group = "lab"
+            else:
+                comp_group = "lecture"
+
+        bkey = (s_term_id, cid, s_batch_id, base_sec, comp_group)
+        buckets[bkey].append(s)
+        if bkey not in seen_buckets:
+            seen_buckets.add(bkey)
+            bucket_order.append(("bucket", bkey, None))
+
+    resolved_buckets: Dict[Tuple[str, str, str, str, str], List[Dict[str, Any]]] = {}
+    for bkey, rows in buckets.items():
+        cid = bkey[1]
+        comp_group = bkey[4]
+        c = course_by_id.get(cid) or {}
+        ctype, lec_cr, lab_cr = _canonical_course_credit_split(c)
+
+        if comp_group == "extended_lecture":
+            expected_credits = max(1, lec_cr)
+            expected_mins = expected_credits * 180
+            non_lab = [
+                r
+                for r in rows
+                if str(r.get("component_type") or "").lower() != "lab"
+                and str(r.get("session_type") or "").lower() != "lab"
+            ]
+            pool = non_lab if non_lab else list(rows)
+            if len(pool) > 1:
+                total_mins = sum(
+                    max(1, int(r.get("sessions_per_week") or 1)) * max(30, int(r.get("duration_minutes") or 180))
+                    for r in pool
+                )
+                if total_mins > expected_mins:
+                    def _pref_key_ext(r: Dict[str, Any]) -> Tuple[int, int, int, str, str]:
+                        comp = str(r.get("component_type") or "").lower()
+                        stype = str(r.get("session_type") or "").lower()
+                        is_ext = 1 if (comp == "extended_lecture" or "extended" in stype) else 0
+                        has_inst = 1 if str(r.get("instructor_id") or "").strip() else 0
+                        has_slot = 1 if (r.get("assigned_day") and r.get("assigned_start_time")) else 0
+                        ts = str(r.get("updated_at") or r.get("created_at") or "")
+                        return (is_ext, has_inst, has_slot, ts, str(r.get("id") or ""))
+
+                    best = dict(max(pool, key=_pref_key_ext))
+                    best["merged_source_session_ids"] = [str(r.get("id")) for r in rows if r.get("id")]
+                    if not str(best.get("instructor_id") or "").strip():
+                        fallback_inst = next(
+                            (str(r.get("instructor_id") or "").strip() for r in rows if str(r.get("instructor_id") or "").strip()),
+                            "",
+                        )
+                        if fallback_inst:
+                            best["instructor_id"] = fallback_inst
+                    pool = [best]
+
+            normalized_pool: List[Dict[str, Any]] = []
+            for r in pool:
+                nr = dict(r)
+                nr["session_type"] = "Extended Lecture"
+                nr["component_type"] = "extended_lecture"
+                nr["required_room_type"] = "lecture"
+                nr["lab_engineer_id"] = None
+                nr["assigned_lab_id"] = None
+                dur = int(nr.get("duration_minutes") or 0)
+                spw = int(nr.get("sessions_per_week") or 0)
+                if dur < 120 or dur > 240 or spw <= 0 or (len(pool) == 1 and spw * dur != expected_mins):
+                    nr["duration_minutes"] = 180
+                    nr["sessions_per_week"] = expected_credits
+                    nr["span_slots"] = 3
+                    nr["is_atomic_session"] = False
+                else:
+                    nr["span_slots"] = max(3, int(nr.get("span_slots") or 3))
+                normalized_pool.append(nr)
+            resolved_buckets[bkey] = normalized_pool
+            continue
+
+        is_lab = comp_group == "lab"
+        is_tutorial = comp_group == "tutorial"
+        exp_cr = max(1, lab_cr if is_lab else (max(int(r.get("sessions_per_week") or 1) for r in rows) if is_tutorial else lec_cr))
+        unit_dur = 180 if is_lab else 50
+        expected_mins = exp_cr * unit_dur
+        pool = list(rows)
+        if len(pool) > 1:
+            total_periods = sum(max(1, int(r.get("sessions_per_week") or 1)) for r in pool)
+            total_mins = sum(
+                max(1, int(r.get("sessions_per_week") or 1)) * max(30, int(r.get("duration_minutes") or unit_dur))
+                for r in pool
+            )
+            exceeds = (total_mins > expected_mins) if is_lab else (total_periods > exp_cr or total_mins > expected_mins + 15)
+            if exceeds:
+                def _pref_key_std(r: Dict[str, Any]) -> Tuple[int, int, int, int, int, str, str]:
+                    comp = str(r.get("component_type") or "").lower()
+                    is_canon = 1 if comp == comp_group else 0
+                    spw = int(r.get("sessions_per_week") or 0)
+                    exact_spw = 1 if spw == exp_cr else 0
+                    has_primary = 1 if (
+                        str(r.get("lab_engineer_id") or "").strip()
+                        if is_lab
+                        else str(r.get("instructor_id") or "").strip()
+                    ) else 0
+                    has_any = 1 if (str(r.get("instructor_id") or "").strip() or str(r.get("lab_engineer_id") or "").strip()) else 0
+                    has_slot = 1 if (r.get("assigned_day") and r.get("assigned_start_time")) else 0
+                    ts = str(r.get("updated_at") or r.get("created_at") or "")
+                    return (is_canon, has_primary, has_any, exact_spw, has_slot, ts, str(r.get("id") or ""))
+
+                best = dict(max(pool, key=_pref_key_std))
+                best["merged_source_session_ids"] = [str(r.get("id")) for r in rows if r.get("id")]
+                if not str(best.get("instructor_id") or "").strip():
+                    fallback_inst = next(
+                        (str(r.get("instructor_id") or "").strip() for r in rows if str(r.get("instructor_id") or "").strip()),
+                        "",
+                    )
+                    if fallback_inst:
+                        best["instructor_id"] = fallback_inst
+                if is_lab:
+                    if not str(best.get("lab_engineer_id") or "").strip():
+                        fallback_eng = next(
+                            (str(r.get("lab_engineer_id") or "").strip() for r in rows if str(r.get("lab_engineer_id") or "").strip()),
+                            "",
+                        )
+                        if fallback_eng:
+                            best["lab_engineer_id"] = fallback_eng
+                    if not str(best.get("assigned_lab_id") or "").strip():
+                        fallback_lab = next(
+                            (str(r.get("assigned_lab_id") or "").strip() for r in rows if str(r.get("assigned_lab_id") or "").strip()),
+                            "",
+                        )
+                        if fallback_lab:
+                            best["assigned_lab_id"] = fallback_lab
+                pool = [best]
+
+        normalized_std: List[Dict[str, Any]] = []
+        for r in pool:
+            nr = dict(r)
+            if comp_group == "lecture" and not is_lab and lec_cr > 0 and len(pool) == 1:
+                nr["sessions_per_week"] = lec_cr
+                raw_d = int(nr.get("duration_minutes") or 50)
+                if raw_d < 30 or raw_d > 65:
+                    nr["duration_minutes"] = 50
+                nr["is_atomic_session"] = False
+            normalized_std.append(nr)
+        resolved_buckets[bkey] = normalized_std
+
+    output: List[Dict[str, Any]] = []
+    for kind, bkey, raw_row in bucket_order:
+        if kind == "raw" and raw_row is not None:
+            output.append(raw_row)
+        elif kind == "bucket" and bkey is not None:
+            output.extend(resolved_buckets.get(bkey, []))
+    return output
+
+
 def scoped_uni_id(auth_user: Dict[str, Any], requested_uni_id: str = "") -> str:
     user_inst = str(auth_user.get("institutionId") or "").strip()
     role = normalize_system_role(auth_user.get("role"))
@@ -2277,6 +2529,7 @@ def normalize_generation_scope(
     if not raw_dept_id and raw_dept_code and raw_dept_code in dept_by_code:
         raw_dept_id = str(dept_by_code[raw_dept_code]["id"])
 
+    raw_prog_explicit = _pick("programIdsExplicit")
     raw_prog_ids = _pick("programIds")
     raw_single_prog = _pick("programId")
     req_prog_ids: List[str] = []
@@ -2305,6 +2558,15 @@ def normalize_generation_scope(
             detail={"error": f"Unsupported generation scope mode '{raw_mode}'. Allowed modes: whole_university, department_wise, custom_cohorts."},
         )
 
+    if raw_prog_explicit is not None:
+        explicit_prog_filter = bool(raw_prog_explicit) and bool(req_prog_ids)
+    elif bool(req_batch_ids):
+        # Persisted/round-tripped scopes include inferred programIds alongside batchIds;
+        # do not treat inferred programIds as an exclusion filter that drops batches without program_id.
+        explicit_prog_filter = False
+    else:
+        explicit_prog_filter = bool(req_prog_ids)
+
     term_set = set(term_ids)
 
     def _batch_in_term(b: Dict[str, Any]) -> bool:
@@ -2326,7 +2588,7 @@ def normalize_generation_scope(
             if _batch_in_term(b)
             and resolve_batch_department_id(b, db_departments, db_programs) == raw_dept_id
             and (
-                not req_prog_ids
+                not explicit_prog_filter
                 or str(b.get("program_id") or "") in req_prog_ids
             )
             and (not req_batch_ids or str(b.get("id") or "") in req_batch_ids)
@@ -2355,12 +2617,18 @@ def normalize_generation_scope(
                 detail={"error": "custom_cohorts scope requires at least one batchId or programId."},
             )
     else:
-        scoped_batches = [b for b in db_batches if _batch_in_term(b)]
-        if req_prog_ids:
-            scoped_batches = [b for b in scoped_batches if str(b.get("program_id") or "") in req_prog_ids]
+        scoped_batches = [
+            b for b in db_batches
+            if _batch_in_term(b)
+            and (
+                not explicit_prog_filter
+                or str(b.get("program_id") or "") in req_prog_ids
+            )
+            and (not req_batch_ids or str(b.get("id") or "") in req_batch_ids)
+        ]
 
     scoped_batch_ids = [str(b["id"]) for b in scoped_batches if b.get("id")]
-    if not req_prog_ids:
+    if not explicit_prog_filter:
         inferred_progs = []
         for b in scoped_batches:
             pid = str(b.get("program_id") or "").strip()
@@ -2374,6 +2642,7 @@ def normalize_generation_scope(
         "primaryTermId": term_ids[0] if term_ids else None,
         "departmentId": raw_dept_id or None,
         "programIds": req_prog_ids,
+        "programIdsExplicit": explicit_prog_filter,
         "batchIds": scoped_batch_ids,
     }
 
@@ -3373,7 +3642,13 @@ def load_university_optimization_inputs(
                     deleted_course_ids.add(segs[1])
 
     for c in db_courses:
-        c_sessions = sessions_by_course.get(c["id"], [])
+        raw_c_sessions = sessions_by_course.get(c["id"], [])
+        c_sessions = deduplicate_extended_lecture_sessions(
+            raw_c_sessions,
+            {c["id"]: c},
+            elective_groups_by_id=elective_groups_by_id,
+            default_batch_id=default_batch_id,
+        )
         c_egs = in_scope_eg_by_course.get(c["id"], [])
         # Keep courses that have in-scope sessions/elective groups OR match scoped batches
         target_batches = resolve_matching_batches_for_course(
@@ -3391,29 +3666,11 @@ def load_university_optimization_inputs(
             continue
 
         req_eq = c.get("required_equipment") if isinstance(c.get("required_equipment"), list) else safe_json_loads(c.get("required_equipment"), [])
-        lec_hrs = int(c.get("lecture_hours_per_week") or 0)
-        lab_hrs = int(c.get("lab_hours_per_week") or 0)
-        lec_cr = int(c.get("lecture_credit_hours") if c.get("lecture_credit_hours") is not None else lec_hrs)
-        lab_cr = int(c.get("lab_credit_hours") if c.get("lab_credit_hours") is not None else (round(lab_hrs / 3) if lab_hrs > 0 else 0))
-
-        raw_ct = str(c.get("course_type") or "").strip().lower()
-        if raw_ct in ("extended_lecture", "extended lecture", "extended", "ext_lecture"):
-            course_type = "extended_lecture"
-            lec_cr = max(1, lec_cr or int(c.get("credit_hours") or 1))
-            lab_cr = 0
-            lec_hrs = max(3, lec_hrs or (lec_cr * 3))
-            lab_hrs = 0
-        elif raw_ct in ("lecture", "lab", "lecture_lab"):
-            course_type = raw_ct
-        elif lec_cr > 0 and lab_cr > 0:
-            course_type = "lecture_lab"
-        elif lab_cr > 0:
-            course_type = "lab"
-        else:
-            course_type = "lecture"
-
+        course_type, lec_cr, lab_cr = _canonical_course_credit_split(c)
         is_pure_lab = course_type == "lab"
         is_ext_course = course_type == "extended_lecture"
+        lec_hrs = (lec_cr * 3) if is_ext_course else lec_cr
+        lab_hrs = 0 if is_ext_course else (lab_cr * 3)
         legacy_ctype = "Lab" if is_pure_lab else ("Extended Lecture" if is_ext_course else "Theory")
         assigned_inst_id = c.get("assigned_instructor_id") or ""
         assigned_lab_eng_id = "" if is_ext_course else (c.get("assigned_lab_engineer_id") or "")
@@ -3430,8 +3687,8 @@ def load_university_optimization_inputs(
                 "credits": int(c.get("credit_hours") or max(1, lec_cr + lab_cr)),
                 "lectureCredits": lec_cr,
                 "labCredits": lab_cr,
-                "lectureHours": (lec_cr * 3) if is_ext_course else (lec_hrs or lec_cr),
-                "labHours": 0 if is_ext_course else (lab_hrs or (lab_cr * 3)),
+                "lectureHours": lec_hrs,
+                "labHours": lab_hrs,
                 "assignedInstructorId": assigned_inst_id,
                 "assignedLabEngineerId": assigned_lab_eng_id,
                 "labSessionMode": c.get("lab_session_mode") or "continuous",
@@ -3491,10 +3748,8 @@ def load_university_optimization_inputs(
                 raw_comp_type = "extended_lecture"
                 if str(req_room_type or "").lower() == "lab" or not req_room_type:
                     req_room_type = "lecture"
-                if raw_dur is None:
-                    raw_dur = 180
-                if raw_spw is None:
-                    raw_spw = max(1, lec_cr)
+                raw_dur = 180 if (raw_dur is None or int(raw_dur) < 120) else int(raw_dur)
+                raw_spw = max(1, lec_cr) if (raw_spw is None or int(raw_spw) <= 0 or int(raw_spw) * raw_dur > max(1, lec_cr) * 180) else int(raw_spw)
             elif is_pure_lab and lec_cr == 0 and lab_cr > 0 and not s_is_lab:
                 s_is_lab = True
                 raw_s_type = "Lab"
@@ -3502,9 +3757,12 @@ def load_university_optimization_inputs(
                 raw_spw = lab_cr
                 raw_dur = lab_dur_cfg
                 req_room_type = "lab"
-            elif (not s_is_lab) and lec_cr in (1, 2) and raw_spw == 3 and (raw_dur is None or int(raw_dur) <= 60):
-                raw_spw = lec_cr
-                if raw_dur is None:
+            elif (not s_is_lab) and lec_cr > 0:
+                if not bool(s.get("is_atomic_session")):
+                    raw_spw = lec_cr
+                elif raw_spw is None or int(raw_spw) > lec_cr:
+                    raw_spw = lec_cr
+                if raw_dur is None or int(raw_dur) < 30 or int(raw_dur) > 65:
                     raw_dur = period_len_cfg
 
             comp_key = "extended_lecture" if s_is_ext else ("lab" if s_is_lab else "lecture")
@@ -3529,8 +3787,8 @@ def load_university_optimization_inputs(
                     or assigned_inst_id
                     or ""
                 )
-                eff_eng_id = "" if s_is_ext else (s.get("lab_engineer_id") or eg_obj.get("lab_engineer_id") or assigned_lab_eng_id or "")
-                eff_lab_id = None if s_is_ext else (s.get("assigned_lab_id") or eg_obj.get("assigned_lab_id") or None)
+                eff_eng_id = "" if not s_is_lab else (s.get("lab_engineer_id") or eg_obj.get("lab_engineer_id") or assigned_lab_eng_id or "")
+                eff_lab_id = None if not s_is_lab else (s.get("assigned_lab_id") or eg_obj.get("assigned_lab_id") or None)
                 enrolled_ids = list(members_by_group.get(s_eg_id, []))
                 enrolled_cnt = len(enrolled_ids)
                 exp_students = max(1, enrolled_cnt) if enrolled_cnt > 0 else max(1, int(s.get("expected_students") or 1))
@@ -3542,8 +3800,8 @@ def load_university_optimization_inputs(
                     or assigned_inst_id
                     or ""
                 )
-                eff_eng_id = "" if s_is_ext else (s.get("lab_engineer_id") or assigned_lab_eng_id or "")
-                eff_lab_id = None if s_is_ext else (s.get("assigned_lab_id") or None)
+                eff_eng_id = "" if not s_is_lab else (s.get("lab_engineer_id") or assigned_lab_eng_id or "")
+                eff_lab_id = None if not s_is_lab else (s.get("assigned_lab_id") or None)
                 enrolled_ids = []
                 enrolled_cnt = 0
                 exp_students = int(s.get("expected_students") or 60)
@@ -3613,6 +3871,8 @@ def load_university_optimization_inputs(
                 "isLocked": is_locked_row,
                 "pinnedSlot": pinned_slot,
             }
+            if s.get("merged_source_session_ids"):
+                sec_payload["mergedSourceSessionIds"] = list(s["merged_source_session_ids"])
             if s_eg_id:
                 sec_payload["electiveGroupId"] = s_eg_id
                 sec_payload["electiveGroupName"] = (eg_obj or {}).get("name") or s_sec_code
@@ -4031,4 +4291,7 @@ def load_university_optimization_inputs(
         "cross_scope_locks": cross_locks,
         "scheduling_constraints": db_constraints,
         "constraints_config": constraints_config,
+        "raw_course_sessions_by_id": {str(s["id"]): s for s in db_sessions if s.get("id")},
+        "raw_courses_by_id": {str(c["id"]): c for c in db_courses if c.get("id")},
+        "raw_batches_by_id": {str(b["id"]): b for b in db_batches if b.get("id")},
     }

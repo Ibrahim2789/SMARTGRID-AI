@@ -98,37 +98,63 @@ def _infer_cohort_and_program(
 def _course_credit_profile(course: Dict[str, Any]) -> Tuple[str, int, int, int, int]:
     raw_ct = str(course.get("course_type") or course.get("courseType") or "").strip().lower()
     is_ext = raw_ct in ("extended_lecture", "extended lecture", "extended", "ext_lecture")
-    lec_cr = int(course.get("lecture_credit_hours") if course.get("lecture_credit_hours") is not None else (course.get("lecture_hours_per_week") or 0))
-    lab_cr = 0 if is_ext else int(course.get("lab_credit_hours") if course.get("lab_credit_hours") is not None else (round(int(course.get("lab_hours_per_week") or 0) / 3) if course.get("lab_hours_per_week") else 0))
+
+    lec_cr_raw = course.get("lecture_credit_hours") if course.get("lecture_credit_hours") is not None else course.get("lectureCredits")
+    lab_cr_raw = course.get("lab_credit_hours") if course.get("lab_credit_hours") is not None else course.get("labCredits")
+    lec_h_raw = int(course.get("lecture_hours_per_week") or course.get("lectureHours") or 0)
+    lab_h_raw = int(course.get("lab_hours_per_week") or course.get("labHours") or 0)
+    cr_total = int(course.get("credit_hours") or course.get("creditHours") or 0)
 
     if is_ext:
-        lec_cr = max(1, lec_cr or int(course.get("credit_hours") or 1))
+        lec_cr = max(
+            1,
+            int(lec_cr_raw)
+            if (lec_cr_raw is not None and int(lec_cr_raw) > 0)
+            else (cr_total or (round(lec_h_raw / 3) if lec_h_raw > 0 else 1)),
+        )
+        return "extended_lecture", lec_cr, 0, lec_cr * 3, 0
+
+    if lab_cr_raw is not None:
+        lab_cr = max(0, int(lab_cr_raw))
+    elif raw_ct == "lab":
+        lab_cr = max(1, cr_total or (round(lab_h_raw / 3) if lab_h_raw > 0 else 1))
+    elif lab_h_raw > 0:
+        lab_cr = max(1, round(lab_h_raw / 3))
+    elif raw_ct == "lecture_lab":
+        lab_cr = 1
+    else:
         lab_cr = 0
-        lec_hrs = max(3, int(course.get("lecture_hours_per_week") or (lec_cr * 3)))
-        lab_hrs = 0
-        return "extended_lecture", lec_cr, 0, lec_hrs, 0
 
-    lec_hrs = int(course.get("lecture_hours_per_week") if course.get("lecture_hours_per_week") is not None else lec_cr)
-    lab_hrs = int(course.get("lab_hours_per_week") if course.get("lab_hours_per_week") is not None else (lab_cr * 3))
+    if raw_ct == "lab" and lec_cr_raw is None:
+        lec_cr = 0
+    elif lec_cr_raw is not None:
+        lec_cr = max(0, int(lec_cr_raw))
+    elif cr_total > 0:
+        lec_cr = max(0, cr_total - lab_cr)
+    elif lec_h_raw > 0:
+        lec_cr = lec_h_raw
+    else:
+        lec_cr = 0
 
-    if lec_cr == 0 and lab_cr == 0 and lec_hrs == 0 and lab_hrs == 0:
-        cr = max(1, int(course.get("credit_hours") or 3))
+    if lec_cr == 0 and lab_cr == 0:
+        cr = max(1, cr_total or 3)
         if raw_ct == "lab":
             lab_cr = cr
-            lab_hrs = cr * 3
         else:
             lec_cr = cr
-            lec_hrs = cr
 
     if raw_ct in ("lecture", "lab", "lecture_lab"):
         ctype = raw_ct
     elif lec_cr > 0 and lab_cr > 0:
         ctype = "lecture_lab"
-    elif lab_cr > 0 or lab_hrs > 0:
+    elif lab_cr > 0:
         ctype = "lab"
     else:
         ctype = "lecture"
 
+    # Authoritative rule: Lecture 1 CR = 1h/wk, Lab 1 CR = 3h/wk
+    lec_hrs = lec_cr
+    lab_hrs = lab_cr * 3
     return ctype, lec_cr, lab_cr, lec_hrs, lab_hrs
 
 
@@ -137,21 +163,120 @@ def _component_hours_from_sessions(
     fallback_hours: int,
     is_lab: bool,
 ) -> float:
+    if fallback_hours > 0:
+        return float(fallback_hours)
     if not comp_rows:
         return float(fallback_hours)
     total_mins = 0
     total_periods = 0
+    is_ext_comp = any(
+        str(r.get("component_type") or "").lower() == "extended_lecture"
+        or "extended" in str(r.get("session_type") or "").lower()
+        for r in comp_rows
+    )
     for row in comp_rows:
         spw = max(1, int(row.get("sessions_per_week") or 1))
-        dur = max(30, int(row.get("duration_minutes") or (180 if is_lab else 50)))
+        dur = max(30, int(row.get("duration_minutes") or (180 if (is_lab or is_ext_comp) else 50)))
         total_periods += spw
         total_mins += spw * dur
-    if is_lab:
+    if is_lab or is_ext_comp:
         return round(total_mins / 60.0, 2)
     # Academic standard: a 50-minute lecture period equals 1 academic contact hour
     if all(int(r.get("duration_minutes") or 50) <= 65 for r in comp_rows):
-        return float(max(total_periods, fallback_hours if fallback_hours > 0 and len(comp_rows) == 1 and int(comp_rows[0].get("sessions_per_week") or 1) == fallback_hours else total_periods))
+        return float(total_periods)
     return round(total_mins / 60.0, 2)
+
+
+def _deduplicate_component_rows(
+    rows: List[Dict[str, Any]],
+    expected_credits: int = 1,
+    is_lab: bool = False,
+    is_extended: bool = False,
+) -> List[Dict[str, Any]]:
+    """Collapse stale duplicate course_sessions rows for the same offering component down to canonical row(s)."""
+    if len(rows) <= 1:
+        return list(rows)
+    if is_extended:
+        non_lab = [
+            r
+            for r in rows
+            if str(r.get("component_type") or "").lower() != "lab"
+            and str(r.get("session_type") or "").lower() != "lab"
+        ]
+        pool = non_lab if non_lab else list(rows)
+    else:
+        pool = list(rows)
+    if len(pool) <= 1:
+        return pool
+
+    exp_cr = max(1, int(expected_credits or 1))
+    unit_dur = 180 if (is_lab or is_extended) else 50
+    expected_mins = exp_cr * unit_dur
+    total_periods = sum(max(1, int(r.get("sessions_per_week") or 1)) for r in pool)
+    total_mins = sum(
+        max(1, int(r.get("sessions_per_week") or 1)) * max(30, int(r.get("duration_minutes") or unit_dur))
+        for r in pool
+    )
+    if (is_extended or is_lab) and total_mins <= expected_mins:
+        return pool
+    if (not is_extended and not is_lab) and total_periods <= exp_cr and total_mins <= expected_mins + 15:
+        return pool
+
+    target_comp = "extended_lecture" if is_extended else ("lab" if is_lab else "lecture")
+
+    def _pref_key(r: Dict[str, Any]) -> Tuple[int, int, int, int, int, str, str]:
+        comp = str(r.get("component_type") or "").lower()
+        stype = str(r.get("session_type") or "").lower()
+        is_canon = 1 if (comp == target_comp or (is_extended and "extended" in stype)) else 0
+        spw = int(r.get("sessions_per_week") or 0)
+        exact_spw = 1 if spw == exp_cr else 0
+        has_staff = 1 if (
+            str(r.get("lab_engineer_id") or "").strip()
+            if is_lab
+            else str(r.get("instructor_id") or "").strip()
+        ) else 0
+        has_any_staff = 1 if (str(r.get("instructor_id") or "").strip() or str(r.get("lab_engineer_id") or "").strip()) else 0
+        has_slot = 1 if (r.get("assigned_day") and r.get("assigned_start_time")) else 0
+        ts = str(r.get("updated_at") or r.get("created_at") or "")
+        return (is_canon, has_staff, has_any_staff, exact_spw, has_slot, ts, str(r.get("id") or ""))
+
+    best = dict(max(pool, key=_pref_key))
+    if not str(best.get("instructor_id") or "").strip():
+        fallback_inst = next(
+            (str(r.get("instructor_id") or "").strip() for r in rows if str(r.get("instructor_id") or "").strip()),
+            "",
+        )
+        if fallback_inst:
+            best["instructor_id"] = fallback_inst
+    if is_lab:
+        if not str(best.get("lab_engineer_id") or "").strip():
+            fallback_eng = next(
+                (str(r.get("lab_engineer_id") or "").strip() for r in rows if str(r.get("lab_engineer_id") or "").strip()),
+                "",
+            )
+            if fallback_eng:
+                best["lab_engineer_id"] = fallback_eng
+        if not str(best.get("assigned_lab_id") or "").strip():
+            fallback_lab = next(
+                (str(r.get("assigned_lab_id") or "").strip() for r in rows if str(r.get("assigned_lab_id") or "").strip()),
+                "",
+            )
+            if fallback_lab:
+                best["assigned_lab_id"] = fallback_lab
+    return [best]
+
+
+def _deduplicate_extended_lecture_rows(
+    rows: List[Dict[str, Any]],
+    expected_credits: int = 1,
+) -> List[Dict[str, Any]]:
+    """Collapse stale duplicate/legacy-lab rows on an extended_lecture offering down to the canonical row(s)."""
+    return _deduplicate_component_rows(
+        rows,
+        expected_credits=expected_credits,
+        is_lab=False,
+        is_extended=True,
+    )
 
 
 def load_institution_assignment_context(
@@ -363,6 +488,29 @@ def _build_offering_groups(
         lookup_by_any_id[g["offeringKey"]] = g
         for row in g["allRows"]:
             lookup_by_any_id[str(row["id"])] = g
+        if g["courseType"] == "extended_lecture":
+            deduped_lec = _deduplicate_extended_lecture_rows(g["lectureRows"], expected_credits=g["lectureCredits"])
+            g["lectureRows"] = deduped_lec
+            g["labRows"] = []
+            g["allRows"] = list(deduped_lec)
+        else:
+            if g["courseType"] == "lab" and g["lectureCredits"] == 0:
+                g["lectureRows"] = []
+            elif g["lectureRows"]:
+                g["lectureRows"] = _deduplicate_component_rows(
+                    g["lectureRows"],
+                    expected_credits=max(1, g["lectureCredits"] or 1),
+                    is_lab=False,
+                )
+            if g["courseType"] == "lecture" and g["labCredits"] == 0:
+                g["labRows"] = []
+            elif g["labRows"]:
+                g["labRows"] = _deduplicate_component_rows(
+                    g["labRows"],
+                    expected_credits=max(1, g["labCredits"] or 1),
+                    is_lab=True,
+                )
+            g["allRows"] = list(g["lectureRows"]) + list(g["labRows"])
         if g["lectureRows"]:
             g["primarySessionId"] = str(g["lectureRows"][0]["id"])
         elif g["labRows"]:

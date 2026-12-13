@@ -775,6 +775,8 @@ class ScheduleSession:
     elective_group_code: Optional[str] = None
     enrolled_student_ids: List[str] = field(default_factory=list)
     enrolled_count: int = 0
+    term_id: str = ""
+    merged_source_session_ids: List[str] = field(default_factory=list)
 
     @property
     def base_section_code(self) -> str:
@@ -967,34 +969,48 @@ def _infer_course_components(course: Dict[str, Any]) -> Tuple[str, int, int]:
     lab_cr_raw = course.get("labCredits", course.get("lab_credit_hours"))
     lec_hrs_raw = course.get("lectureHours", course.get("lecture_hours_per_week"))
     lab_hrs_raw = course.get("labHours", course.get("lab_hours_per_week"))
+    cr_total = int(course.get("creditHours") or course.get("credit_hours") or 0)
 
-    if raw_type in ("extended_lecture", "extended lecture", "extended"):
+    if raw_type in ("extended_lecture", "extended lecture", "extended", "ext_lecture"):
         if lec_cr_raw is not None and int(lec_cr_raw or 0) > 0:
             ext_cr = max(1, int(lec_cr_raw))
-        elif course.get("creditHours") or course.get("credit_hours"):
-            ext_cr = max(1, int(course.get("creditHours") or course.get("credit_hours") or 1))
+        elif cr_total > 0:
+            ext_cr = max(1, cr_total)
         elif lec_hrs_raw is not None and int(lec_hrs_raw or 0) > 0:
             ext_cr = max(1, round(int(lec_hrs_raw) / 3))
         else:
             ext_cr = 1
         return "extended_lecture", ext_cr, 0
 
-    if lec_cr_raw is not None or lab_cr_raw is not None:
-        lec_cr = max(0, int(lec_cr_raw or 0))
+    is_pure_lab = raw_type == "lab" or (not raw_type and (legacy_type == "lab" or code.endswith("-L")))
+    if lab_cr_raw is not None:
         lab_cr = max(0, int(lab_cr_raw or 0))
-    elif lec_hrs_raw is not None or lab_hrs_raw is not None:
-        lec_cr = max(0, int(lec_hrs_raw or 0))
-        lab_h = max(0, int(lab_hrs_raw or 0))
-        lab_cr = max(1, round(lab_h / 3)) if lab_h > 0 else 0
+    elif is_pure_lab:
+        lab_cr = max(1, cr_total or (round(int(lab_hrs_raw) / 3) if lab_hrs_raw else 1))
+    elif lab_hrs_raw is not None and int(lab_hrs_raw or 0) > 0:
+        lab_cr = max(1, round(int(lab_hrs_raw) / 3))
+    elif raw_type == "lecture_lab":
+        lab_cr = 1
     else:
-        is_pure_lab = raw_type == "lab" or legacy_type == "lab" or code.endswith("-L")
-        credits = max(1, int(course.get("creditHours") or course.get("credit_hours") or (1 if is_pure_lab else 3)))
+        lab_cr = 0
+
+    if is_pure_lab and lec_cr_raw is None:
+        lec_cr = 0
+    elif lec_cr_raw is not None:
+        lec_cr = max(0, int(lec_cr_raw or 0))
+    elif cr_total > 0:
+        lec_cr = max(0, cr_total - lab_cr)
+    elif lec_hrs_raw is not None and int(lec_hrs_raw or 0) > 0:
+        lec_cr = max(0, int(lec_hrs_raw or 0))
+    else:
+        lec_cr = 0
+
+    if lec_cr == 0 and lab_cr == 0:
+        credits = max(1, cr_total or (1 if is_pure_lab else 3))
         if is_pure_lab:
-            lec_cr = 0
             lab_cr = credits
         else:
             lec_cr = credits
-            lab_cr = 0
 
     if raw_type in ("lecture", "lab", "lecture_lab", "extended_lecture"):
         ctype = raw_type
@@ -1112,6 +1128,112 @@ def expand_sections_to_sessions(
                         }
                     )
 
+    # Deduplicate redundant non-atomic section entries for the same offering+component
+    if raw_sections:
+        dedup_buckets: Dict[Tuple[str, str, str, str, str], List[Dict[str, Any]]] = {}
+        dedup_order: List[Tuple[str, str, str, str, str]] = []
+        for sec in raw_sections:
+            c_id = str(sec.get("courseId") or sec.get("course_id") or "")
+            c_obj = course_by_id.get(c_id, {})
+            ctype_k, lec_cr_k, lab_cr_k = _infer_course_components(c_obj)
+            eg_k = str(sec.get("electiveGroupId") or sec.get("elective_group_id") or "").strip()
+            b_k = (
+                f"eg::{eg_k}"
+                if eg_k
+                else str(
+                    sec.get("studentGroupId")
+                    or sec.get("batchId")
+                    or sec.get("batch_id")
+                    or c_obj.get("assignedBatchId")
+                    or c_obj.get("assigned_batch_id")
+                    or "cohort-default"
+                )
+            )
+            t_k = str(sec.get("termId") or sec.get("term_id") or "")
+            sc_k = normalize_base_section_code(str(sec.get("sectionCode") or sec.get("sectionNumber") or "A"))
+            st_raw_k = str(sec.get("sessionType") or sec.get("session_type") or "").strip().lower()
+            comp_raw_k = str(sec.get("componentType") or sec.get("component_type") or "").strip().lower()
+            is_ext_k = ctype_k == "extended_lecture" or comp_raw_k == "extended_lecture" or "extended" in st_raw_k
+            is_lab_k = (not is_ext_k) and (
+                comp_raw_k == "lab"
+                or "lab" in st_raw_k
+                or str(sec.get("requiredRoomType") or sec.get("required_room_type") or "").lower() == "lab"
+                or (ctype_k == "lab" and lec_cr_k == 0 and lab_cr_k > 0)
+            )
+            if is_ext_k:
+                comp_k = "extended_lecture"
+            elif is_lab_k:
+                if ctype_k == "lecture" and lab_cr_k == 0 and c_obj:
+                    continue
+                comp_k = "lab"
+            else:
+                comp_k = "tutorial" if "tutorial" in st_raw_k else "lecture"
+            bkey = (t_k, c_id, b_k, sc_k, comp_k)
+            if bkey not in dedup_buckets:
+                dedup_buckets[bkey] = []
+                dedup_order.append(bkey)
+            dedup_buckets[bkey].append(sec)
+
+        collapsed_sections: List[Dict[str, Any]] = []
+        for bkey in dedup_order:
+            group = dedup_buckets[bkey]
+            if len(group) <= 1:
+                collapsed_sections.extend(group)
+                continue
+            comp_k = bkey[4]
+            c_obj = course_by_id.get(bkey[1], {})
+            _, lec_cr_k, lab_cr_k = _infer_course_components(c_obj)
+            exp_cr_k = max(1, lab_cr_k if comp_k == "lab" else (lec_cr_k or 1))
+            all_atomic = all(bool(x.get("isAtomicSession") or x.get("is_atomic_session")) for x in group)
+            distinct_staff_or_room = len({
+                (
+                    str(x.get("instructorId") or x.get("instructor_id") or "").strip(),
+                    str(x.get("labEngineerId") or x.get("lab_engineer_id") or "").strip(),
+                    str(x.get("assignedLabId") or x.get("assigned_lab_id") or "").strip(),
+                )
+                for x in group
+            }) > 1
+            total_spw = sum(max(1, int(x.get("sessionsPerWeek") or x.get("sessions_per_week") or 1)) for x in group)
+            if comp_k != "extended_lecture" and total_spw <= exp_cr_k and (all_atomic or distinct_staff_or_room):
+                for gx in group:
+                    if distinct_staff_or_room and not bool(gx.get("isAtomicSession") or gx.get("is_atomic_session")):
+                        gx["_multiRowSplit"] = True
+                collapsed_sections.extend(group)
+                continue
+            # Keep single best offering row
+            best_sec = dict(
+                max(
+                    group,
+                    key=lambda r: (
+                        1 if str(r.get("componentType") or r.get("component_type") or "").lower() == comp_k else 0,
+                        1 if str(r.get("instructorId") or r.get("instructor_id") or "").strip() else 0,
+                        1 if (r.get("isLocked") or r.get("is_locked")) else 0,
+                        str(r.get("id") or ""),
+                    ),
+                )
+            )
+            merged_ids: List[str] = []
+            for r in group:
+                rid = str(r.get("id") or "").strip()
+                if rid and rid not in merged_ids:
+                    merged_ids.append(rid)
+                for mid in (r.get("mergedSourceSessionIds") or r.get("merged_source_session_ids") or []):
+                    m_tok = str(mid or "").strip()
+                    if m_tok and m_tok not in merged_ids:
+                        merged_ids.append(m_tok)
+            if merged_ids:
+                best_sec["mergedSourceSessionIds"] = merged_ids
+            if not str(best_sec.get("instructorId") or best_sec.get("instructor_id") or "").strip():
+                fb_i = next((str(r.get("instructorId") or r.get("instructor_id") or "").strip() for r in group if str(r.get("instructorId") or r.get("instructor_id") or "").strip()), "")
+                if fb_i:
+                    best_sec["instructorId"] = fb_i
+            if comp_k == "lab" and not str(best_sec.get("labEngineerId") or best_sec.get("lab_engineer_id") or "").strip():
+                fb_e = next((str(r.get("labEngineerId") or r.get("lab_engineer_id") or "").strip() for r in group if str(r.get("labEngineerId") or r.get("lab_engineer_id") or "").strip()), "")
+                if fb_e:
+                    best_sec["labEngineerId"] = fb_e
+            collapsed_sections.append(best_sec)
+        raw_sections = collapsed_sections
+
     # Pre-scan batches to detect multi-section generic cohorts (e.g., batch '2K23' split by section_code A..E)
     batch_single_sections: Dict[str, set[str]] = {}
     for sec in raw_sections:
@@ -1196,36 +1318,42 @@ def expand_sections_to_sessions(
                     durations = [180] * ext_credits
                     is_split_extended_lecture = False
             is_split_lab = False
-        elif is_atomic or (explicit_meetings is not None and int(explicit_meetings) == 1):
-            meetings_count = 1
-            if is_lab:
-                default_dur = int(sec.get("durationMinutes") or sec.get("duration_minutes") or cfg.lab_duration_minutes)
-            else:
-                default_dur = int(sec.get("durationMinutes") or sec.get("duration_minutes") or cfg.period_length_minutes)
-            is_split_lab = bool(sec.get("isSplitLab") or (is_lab and default_dur < 150))
-            durations = [default_dur]
         elif is_lab:
-            total_lab_hours = int(course.get("labHours") or course.get("lab_hours_per_week") or (lab_cr * 3) or 3)
-            blocks_needed = max(1, round(total_lab_hours / 3))
-            if explicit_meetings is not None and int(explicit_meetings) >= blocks_needed:
-                blocks_needed = int(explicit_meetings)
-            if allow_split and sec.get("preferSplitLab"):
-                # Split each 3h lab credit into two 90-min blocks
-                meetings_count = blocks_needed * 2
-                durations = [90] * meetings_count
-                is_split_lab = True
+            if is_atomic or (explicit_meetings is not None and int(explicit_meetings) == 1 and lab_cr <= 1):
+                meetings_count = 1
+                default_dur = int(sec.get("durationMinutes") or sec.get("duration_minutes") or cfg.lab_duration_minutes)
+                is_split_lab = bool(sec.get("isSplitLab") or (default_dur < 150))
+                durations = [default_dur]
             else:
-                meetings_count = blocks_needed
-                durations = [cfg.lab_duration_minutes] * meetings_count
-                is_split_lab = False
+                blocks_needed = max(1, lab_cr or round(int(course.get("labHours") or course.get("lab_hours_per_week") or 3) / 3))
+                if explicit_meetings is not None and lab_cr == 0 and int(explicit_meetings) >= blocks_needed:
+                    blocks_needed = int(explicit_meetings)
+                if allow_split and sec.get("preferSplitLab"):
+                    # Split each 3h lab credit into two 90-min blocks
+                    meetings_count = blocks_needed * 2
+                    durations = [90] * meetings_count
+                    is_split_lab = True
+                else:
+                    meetings_count = blocks_needed
+                    durations = [cfg.lab_duration_minutes] * meetings_count
+                    is_split_lab = False
+        elif is_atomic:
+            meetings_count = 1
+            default_dur = int(sec.get("durationMinutes") or sec.get("duration_minutes") or cfg.period_length_minutes)
+            durations = [default_dur]
+            is_split_lab = False
         else:
-            # Lecture: 1 credit hour = 1 scheduled lecture hour per week (or optional 2h continuous block)
-            if explicit_meetings is not None:
+            # Standard Lecture / Tutorial: strictly 1 credit hour = 1 scheduled lecture hour per week
+            if sec.get("_multiRowSplit") and explicit_meetings is not None:
+                lec_hours = max(1, min(lec_cr if lec_cr > 0 else int(explicit_meetings), int(explicit_meetings)))
+            elif lec_cr > 0 and component_type != "tutorial":
+                lec_hours = lec_cr
+            elif explicit_meetings is not None:
                 lec_hours = max(1, int(explicit_meetings))
             else:
                 lec_hours = max(
                     1,
-                    int(course.get("lectureHours") or course.get("lecture_hours_per_week") or lec_cr or 3),
+                    int(course.get("creditHours") or course.get("credit_hours") or course.get("lectureHours") or course.get("lecture_hours_per_week") or 3),
                 )
             allow_double = bool(sec.get("preferDoubleLecture") or course.get("preferDoubleLecture"))
             if allow_double and lec_hours >= 2:
@@ -1237,7 +1365,12 @@ def expand_sections_to_sessions(
                 meetings_count = len(durations)
             else:
                 meetings_count = lec_hours
-                unit_dur = int(sec.get("durationMinutes") or sec.get("duration_minutes") or cfg.period_length_minutes)
+                raw_sec_dur = sec.get("durationMinutes") or sec.get("duration_minutes")
+                unit_dur = (
+                    int(raw_sec_dur)
+                    if (raw_sec_dur is not None and 30 <= int(raw_sec_dur) <= 65)
+                    else cfg.period_length_minutes
+                )
                 durations = [unit_dur] * meetings_count
             is_split_lab = False
 
@@ -1448,6 +1581,12 @@ def expand_sections_to_sessions(
                     elective_group_code=eg_code,
                     enrolled_student_ids=enrolled_sids,
                     enrolled_count=enrolled_cnt,
+                    term_id=str(sec.get("termId") or sec.get("term_id") or ""),
+                    merged_source_session_ids=[
+                        str(x).strip()
+                        for x in (sec.get("mergedSourceSessionIds") or sec.get("merged_source_session_ids") or [])
+                        if str(x or "").strip()
+                    ],
                 )
             )
 

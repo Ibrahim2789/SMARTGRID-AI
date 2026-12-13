@@ -7,6 +7,7 @@ import {
   JeminiFilledButton,
   RollingNavText
 } from './landing/JeminiPrimitives';
+import { Select } from './ui';
 import studentsCollabImg from '../../../src/assets/images/university_students_collab_1796491865644.jpg';
 import labStudentsImg from '../../../src/assets/images/engineering_lab_students_1796491867438.jpg';
 import facultyPortraitImg from '../../../src/assets/images/university_faculty_portrait_1796491866240.jpg';
@@ -1865,31 +1866,30 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                           >
                             University
                           </label>
-                          <div className={getInputShellClass(fieldErrors.regInstId, 'h-11 px-3.5')}>
-                            <select
-                              id="student-signup-university"
-                              value={signupInstId}
-                              onChange={e => {
-                                setSignupInstId(e.target.value);
-                                if (fieldErrors.regInstId) {
-                                  setFieldErrors(prev => ({ ...prev, regInstId: '' }));
-                                }
-                              }}
-                              className="w-full bg-transparent text-[13.5px] font-medium text-[#062b42] focus:outline-none cursor-pointer"
-                            >
-                              {availableInstitutions.length === 0 ? (
-                                <option value="">
-                                  No universities registered yet — Onboard via Admin tab
+                          <Select
+                            id="student-signup-university"
+                            value={signupInstId}
+                            error={Boolean(fieldErrors.regInstId)}
+                            className="h-11"
+                            onChange={e => {
+                              setSignupInstId(e.target.value);
+                              if (fieldErrors.regInstId) {
+                                setFieldErrors(prev => ({ ...prev, regInstId: '' }));
+                              }
+                            }}
+                          >
+                            {availableInstitutions.length === 0 ? (
+                              <option value="">
+                                No universities registered yet — Onboard via Admin tab
+                              </option>
+                            ) : (
+                              availableInstitutions.map(inst => (
+                                <option key={inst.id} value={inst.id}>
+                                  {inst.name} ({inst.code})
                                 </option>
-                              ) : (
-                                availableInstitutions.map(inst => (
-                                  <option key={inst.id} value={inst.id}>
-                                    {inst.name} ({inst.code})
-                                  </option>
-                                ))
-                              )}
-                            </select>
-                          </div>
+                              ))
+                            )}
+                          </Select>
                           {fieldErrors.regInstId && (
                             <p className="text-[11.5px] font-medium text-[#B91C1C]">
                               {fieldErrors.regInstId}
@@ -2027,21 +2027,19 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                             >
                               Academic Batch
                             </label>
-                            <div className={getInputShellClass(false, 'h-11 px-3.5')}>
-                              <select
-                                id="student-signup-batch"
-                                value={regBatchId}
-                                onChange={e => setRegBatchId(e.target.value)}
-                                className="text-[13.5px] w-full bg-transparent text-[#062b42] focus:outline-none cursor-pointer"
-                              >
-                                {batches.map(b => (
-                                  <option key={b.id} value={b.id}>
-                                    {b.code} — {b.name}
-                                  </option>
-                                ))}
-                                <option value="__custom__">+ Enter Custom Cohort Code...</option>
-                              </select>
-                            </div>
+                            <Select
+                              id="student-signup-batch"
+                              value={regBatchId}
+                              className="h-11"
+                              onChange={e => setRegBatchId(e.target.value)}
+                            >
+                              {batches.map(b => (
+                                <option key={b.id} value={b.id}>
+                                  {b.code} — {b.name}
+                                </option>
+                              ))}
+                              <option value="__custom__">+ Enter Custom Cohort Code...</option>
+                            </Select>
                           </div>
 
                           <div className="min-w-0 space-y-1.5">
@@ -2051,19 +2049,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                             >
                               Class Section
                             </label>
-                            <div className={getInputShellClass(false, 'h-11 px-3.5')}>
-                              <select
-                                id="student-signup-section"
-                                value={regSection}
-                                onChange={e => setRegSection(e.target.value)}
-                                className="text-[13.5px] w-full bg-transparent text-[#062b42] focus:outline-none cursor-pointer"
-                              >
-                                <option value="Section A">Section A</option>
-                                <option value="Section B">Section B</option>
-                                <option value="Section C">Section C</option>
-                                <option value="Section D">Section D</option>
-                              </select>
-                            </div>
+                            <Select
+                              id="student-signup-section"
+                              value={regSection}
+                              className="h-11"
+                              onChange={e => setRegSection(e.target.value)}
+                            >
+                              <option value="Section A">Section A</option>
+                              <option value="Section B">Section B</option>
+                              <option value="Section C">Section C</option>
+                              <option value="Section D">Section D</option>
+                            </Select>
                           </div>
                         </div>
 
@@ -2242,31 +2238,30 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                           >
                             University
                           </label>
-                          <div className={getInputShellClass(fieldErrors.facInstId, 'h-11 px-3.5')}>
-                            <select
-                              id="faculty-activate-university"
-                              value={facInstId}
-                              onChange={e => {
-                                setFacInstId(e.target.value);
-                                if (fieldErrors.facInstId) {
-                                  setFieldErrors(prev => ({ ...prev, facInstId: '' }));
-                                }
-                              }}
-                              className="w-full bg-transparent text-[13.5px] font-medium text-[#062b42] focus:outline-none cursor-pointer"
-                            >
-                              {availableInstitutions.length === 0 ? (
-                                <option value="">
-                                  No universities registered yet — Onboard via Admin tab
+                          <Select
+                            id="faculty-activate-university"
+                            value={facInstId}
+                            error={Boolean(fieldErrors.facInstId)}
+                            className="h-11"
+                            onChange={e => {
+                              setFacInstId(e.target.value);
+                              if (fieldErrors.facInstId) {
+                                setFieldErrors(prev => ({ ...prev, facInstId: '' }));
+                              }
+                            }}
+                          >
+                            {availableInstitutions.length === 0 ? (
+                              <option value="">
+                                No universities registered yet — Onboard via Admin tab
+                              </option>
+                            ) : (
+                              availableInstitutions.map(inst => (
+                                <option key={inst.id} value={inst.id}>
+                                  {inst.name} ({inst.code})
                                 </option>
-                              ) : (
-                                availableInstitutions.map(inst => (
-                                  <option key={inst.id} value={inst.id}>
-                                    {inst.name} ({inst.code})
-                                  </option>
-                                ))
-                              )}
-                            </select>
-                          </div>
+                              ))
+                            )}
+                          </Select>
                           {fieldErrors.facInstId && (
                             <p className="text-[11.5px] font-medium text-[#B91C1C]">
                               {fieldErrors.facInstId}

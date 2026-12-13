@@ -16,7 +16,12 @@ from .fitness import (
     normalize_unavailable_slots_map,
     preparse_unavailable_map,
 )
-from .graph_coloring import _is_room_compatible, build_conflict_graph, dsatur_construct_schedule
+from .graph_coloring import (
+    _is_room_compatible,
+    build_conflict_graph,
+    dsatur_construct_schedule,
+    rescue_unplaced_sessions,
+)
 
 
 def _build_compatible_rooms_map(
@@ -186,6 +191,18 @@ def _repair_conflicts(
                     break
             if placed:
                 break
+
+    if len(repaired.genes) < len(sessions):
+        rescue_unplaced_sessions(
+            chromo=repaired,
+            sessions=sessions,
+            rooms=rooms,
+            time_config=time_config,
+            unavailable_instructor_slots=u_inst,
+            unavailable_room_slots=u_room,
+            compatible_rooms_by_session=comp_map,
+            constraints_config=constraints_config,
+        )
 
     return repaired
 

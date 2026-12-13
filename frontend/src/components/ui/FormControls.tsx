@@ -1,4 +1,5 @@
-import React, { useId, useState } from 'react';
+import React, { useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Eye, EyeOff, Minus, Search, X } from 'lucide-react';
 import { motion } from 'motion/react';
 
@@ -192,26 +193,498 @@ Textarea.displayName = 'Textarea';
 export interface SelectProps extends Omit<React.SelectHTMLAttributes<HTMLSelectElement>, 'size'> {
   size?: 'sm' | 'md' | 'lg';
   error?: boolean;
+  searchable?: boolean;
+  placeholder?: string;
+}
+
+interface ParsedSelectOption {
+  value: string;
+  label: string;
+  disabled: boolean;
+  groupLabel?: string;
+}
+
+function flattenReactText(node: React.ReactNode): string {
+  if (node === null || node === undefined || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(flattenReactText).join('');
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
+    return flattenReactText(node.props?.children);
+  }
+  return '';
+}
+
+function extractSelectOptions(
+  children: React.ReactNode,
+  groupLabel?: string,
+  groupDisabled?: boolean
+): ParsedSelectOption[] {
+  const results: ParsedSelectOption[] = [];
+  React.Children.forEach(children, child => {
+    if (child === null || child === undefined || typeof child === 'boolean') return;
+    if (Array.isArray(child)) {
+      results.push(...extractSelectOptions(child, groupLabel, groupDisabled));
+      return;
+    }
+    if (!React.isValidElement<Record<string, unknown>>(child)) return;
+
+    if (child.type === React.Fragment) {
+      results.push(...extractSelectOptions(child.props.children as React.ReactNode, groupLabel, groupDisabled));
+      return;
+    }
+
+    if (child.type === 'optgroup') {
+      const nextGroupLabel = typeof child.props.label === 'string' ? child.props.label : groupLabel;
+      const nextGroupDisabled = Boolean(groupDisabled || child.props.disabled);
+      results.push(...extractSelectOptions(child.props.children as React.ReactNode, nextGroupLabel, nextGroupDisabled));
+      return;
+    }
+
+    if (child.type === 'option') {
+      const labelText = flattenReactText(child.props.children as React.ReactNode).replace(/\s+/g, ' ').trim();
+      const rawVal = child.props.value;
+      const value = rawVal !== undefined && rawVal !== null ? String(rawVal) : labelText;
+      results.push({
+        value,
+        label: labelText || value,
+        disabled: Boolean(groupDisabled || child.props.disabled),
+        groupLabel
+      });
+      return;
+    }
+
+    if (child.props && 'children' in child.props) {
+      results.push(...extractSelectOptions(child.props.children as React.ReactNode, groupLabel, groupDisabled));
+    }
+  });
+  return results;
 }
 
 export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
-  ({ size = 'md', error = false, disabled, children, className = '', ...rest }, ref) => (
-    <div className={`relative ${shellClasses(error, disabled, size)} ${className}`}>
-      <select
-        ref={ref}
-        disabled={disabled}
-        aria-invalid={error || undefined}
-        className="w-full h-full pr-6 bg-transparent text-[13.5px] font-medium text-[#062b42] appearance-none focus:outline-none cursor-pointer disabled:cursor-not-allowed truncate"
-        {...rest}
-      >
-        {children}
-      </select>
-      <ChevronDown
-        className="w-4 h-4 text-[#062b42]/55 pointer-events-none shrink-0 absolute right-3"
-        aria-hidden="true"
-      />
-    </div>
-  )
+  (
+    {
+      size = 'md',
+      error = false,
+      disabled = false,
+      searchable,
+      placeholder = 'Select an option...',
+      children,
+      className = '',
+      value,
+      defaultValue,
+      onChange,
+      onBlur,
+      onFocus,
+      id,
+      name,
+      title,
+      'aria-label': ariaLabel,
+      'aria-labelledby': ariaLabelledBy,
+      'aria-describedby': ariaDescribedBy
+    },
+    ref
+  ) => {
+    const autoId = useId();
+    const triggerId = id || `sg-select-${autoId}`;
+    const listboxId = `${triggerId}-listbox`;
+    const triggerRef = useRef<HTMLButtonElement | null>(null);
+    const menuRef = useRef<HTMLDivElement | null>(null);
+    const searchInputRef = useRef<HTMLInputElement | null>(null);
+    const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+    const typeaheadRef = useRef<{ buffer: string; timer: number | null }>({ buffer: '', timer: null });
+
+    useImperativeHandle(
+      ref,
+      () => (triggerRef.current as unknown as HTMLSelectElement),
+      []
+    );
+
+    const options = useMemo(() => extractSelectOptions(children), [children]);
+    const isControlled = value !== undefined;
+    const [uncontrolledValue, setUncontrolledValue] = useState<string>(() => {
+      if (defaultValue !== undefined) return String(defaultValue);
+      const firstEnabled = options.find(opt => !opt.disabled) || options[0];
+      return firstEnabled ? firstEnabled.value : '';
+    });
+
+    const currentValue = isControlled ? String(value ?? '') : uncontrolledValue;
+    const selectedIndex = useMemo(
+      () => options.findIndex(opt => opt.value === currentValue),
+      [options, currentValue]
+    );
+    const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : undefined;
+
+    const [open, setOpen] = useState(false);
+    const [query, setQuery] = useState('');
+    const [activeIdx, setActiveIdx] = useState<number>(-1);
+    const [menuRect, setMenuRect] = useState<{
+      top?: number;
+      bottom?: number;
+      left: number;
+      minWidth: number;
+      maxWidth: number;
+      maxListHeight: number;
+      openUpward: boolean;
+    } | null>(null);
+
+    const showSearch = searchable ?? options.length >= 10;
+
+    const filteredOptions = useMemo(() => {
+      const q = query.trim().toLowerCase();
+      if (!q) return options;
+      return options.filter(
+        opt =>
+          opt.label.toLowerCase().includes(q) ||
+          opt.value.toLowerCase().includes(q) ||
+          (opt.groupLabel ? opt.groupLabel.toLowerCase().includes(q) : false)
+      );
+    }, [options, query]);
+
+    const updatePosition = useCallback(() => {
+      const el = triggerRef.current;
+      if (!el || typeof window === 'undefined') return;
+      const rect = el.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const spaceBelow = Math.max(0, vh - rect.bottom - 12);
+      const spaceAbove = Math.max(0, rect.top - 12);
+      const openUpward = spaceBelow < 210 && spaceAbove > spaceBelow;
+      const availableVertical = openUpward ? spaceAbove : spaceBelow;
+      const maxListHeight = Math.max(130, Math.min(272, availableVertical - (showSearch ? 56 : 16)));
+      const minWidth = Math.max(rect.width, 196);
+      const maxWidth = Math.min(Math.max(rect.width + 72, 340), vw - 16);
+      const clampedLeft = Math.max(8, Math.min(rect.left, vw - minWidth - 8));
+
+      setMenuRect({
+        top: openUpward ? undefined : rect.bottom + 6,
+        bottom: openUpward ? vh - rect.top + 6 : undefined,
+        left: clampedLeft,
+        minWidth,
+        maxWidth,
+        maxListHeight,
+        openUpward
+      });
+    }, [showSearch]);
+
+    const closeMenu = useCallback((restoreFocus = false) => {
+      setOpen(false);
+      setQuery('');
+      if (restoreFocus) {
+        requestAnimationFrame(() => triggerRef.current?.focus());
+      }
+    }, []);
+
+    const commitValue = useCallback(
+      (opt: ParsedSelectOption) => {
+        if (opt.disabled) return;
+        if (!isControlled) {
+          setUncontrolledValue(opt.value);
+        }
+        const syntheticEvent = {
+          target: { value: opt.value, name: name ?? '', id: triggerId },
+          currentTarget: { value: opt.value, name: name ?? '', id: triggerId },
+          preventDefault: () => {},
+          stopPropagation: () => {}
+        } as unknown as React.ChangeEvent<HTMLSelectElement>;
+        onChange?.(syntheticEvent);
+        closeMenu(true);
+      },
+      [closeMenu, isControlled, name, onChange, triggerId]
+    );
+
+    useEffect(() => {
+      if (!open) return;
+      updatePosition();
+      const selInFiltered = filteredOptions.findIndex(o => o.value === currentValue && !o.disabled);
+      const firstEnabled = filteredOptions.findIndex(o => !o.disabled);
+      setActiveIdx(selInFiltered >= 0 ? selInFiltered : firstEnabled);
+
+      if (showSearch) {
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+      }
+    }, [open]);
+
+    useEffect(() => {
+      if (!open) return;
+      const handlePointerDown = (e: MouseEvent) => {
+        const target = e.target as Node | null;
+        if (!target) return;
+        if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+        closeMenu(false);
+      };
+      const handleResizeOrScroll = (e: Event) => {
+        const target = e.target as Node | null;
+        if (target && menuRef.current?.contains(target)) return;
+        updatePosition();
+      };
+      document.addEventListener('mousedown', handlePointerDown, true);
+      window.addEventListener('resize', handleResizeOrScroll);
+      window.addEventListener('scroll', handleResizeOrScroll, true);
+      return () => {
+        document.removeEventListener('mousedown', handlePointerDown, true);
+        window.removeEventListener('resize', handleResizeOrScroll);
+        window.removeEventListener('scroll', handleResizeOrScroll, true);
+      };
+    }, [closeMenu, open, updatePosition]);
+
+    useEffect(() => {
+      if (!open || activeIdx < 0) return;
+      optionRefs.current[activeIdx]?.scrollIntoView({ block: 'nearest' });
+    }, [activeIdx, open]);
+
+    const moveActive = useCallback(
+      (dir: 1 | -1) => {
+        if (filteredOptions.length === 0) return;
+        let idx = activeIdx;
+        for (let step = 0; step < filteredOptions.length; step++) {
+          idx = (idx + dir + filteredOptions.length) % filteredOptions.length;
+          if (!filteredOptions[idx].disabled) {
+            setActiveIdx(idx);
+            return;
+          }
+        }
+      },
+      [activeIdx, filteredOptions]
+    );
+
+    const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (disabled) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!open) {
+          setOpen(true);
+        } else {
+          moveActive(e.key === 'ArrowDown' ? 1 : -1);
+        }
+        return;
+      }
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        if (!open) {
+          setOpen(true);
+        } else if (activeIdx >= 0 && filteredOptions[activeIdx]) {
+          commitValue(filteredOptions[activeIdx]);
+        }
+        return;
+      }
+      if (e.key === 'Escape' && open) {
+        e.preventDefault();
+        closeMenu(true);
+        return;
+      }
+      if (e.key === 'Tab' && open) {
+        closeMenu(false);
+        return;
+      }
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (typeaheadRef.current.timer) {
+          window.clearTimeout(typeaheadRef.current.timer);
+        }
+        typeaheadRef.current.buffer += e.key.toLowerCase();
+        typeaheadRef.current.timer = window.setTimeout(() => {
+          typeaheadRef.current.buffer = '';
+        }, 500);
+        const term = typeaheadRef.current.buffer;
+        const matchIdx = options.findIndex(o => !o.disabled && o.label.toLowerCase().startsWith(term));
+        if (matchIdx >= 0) {
+          if (open) {
+            setActiveIdx(matchIdx);
+          } else {
+            commitValue(options[matchIdx]);
+          }
+        }
+      }
+    };
+
+    const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        moveActive(1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        moveActive(-1);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        const first = filteredOptions.findIndex(o => !o.disabled);
+        if (first >= 0) setActiveIdx(first);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        for (let i = filteredOptions.length - 1; i >= 0; i--) {
+          if (!filteredOptions[i].disabled) {
+            setActiveIdx(i);
+            break;
+          }
+        }
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (activeIdx >= 0 && filteredOptions[activeIdx]) {
+          commitValue(filteredOptions[activeIdx]);
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closeMenu(true);
+      } else if (e.key === 'Tab') {
+        closeMenu(false);
+      }
+    };
+
+    const displayLabel = selectedOption ? selectedOption.label : placeholder;
+    const isPlaceholder = !selectedOption || selectedOption.value === '';
+
+    return (
+      <>
+        <button
+          ref={triggerRef}
+          id={triggerId}
+          type="button"
+          role="combobox"
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          aria-controls={open ? listboxId : undefined}
+          aria-invalid={error || undefined}
+          aria-label={ariaLabel}
+          aria-labelledby={ariaLabelledBy}
+          aria-describedby={ariaDescribedBy}
+          title={title || (selectedOption ? selectedOption.label : undefined)}
+          disabled={disabled}
+          onClick={() => {
+            if (!disabled) setOpen(prev => !prev);
+          }}
+          onKeyDown={handleTriggerKeyDown}
+          onFocus={onFocus as unknown as React.FocusEventHandler<HTMLButtonElement>}
+          onBlur={onBlur as unknown as React.FocusEventHandler<HTMLButtonElement>}
+          className={`justify-between text-left focus:outline-none ${
+            shellClasses(error, disabled, size)
+          } ${
+            open && !disabled && !error
+              ? '!bg-white !border-[#ff4a22] ring-2 ring-[#ff4a22]/18'
+              : ''
+          } ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'} ${className}`}
+        >
+          <span
+            className={`min-w-0 flex-1 truncate text-[13.5px] font-medium ${
+              isPlaceholder ? 'text-[#062b42]/65' : 'text-[#062b42]'
+            }`}
+          >
+            {displayLabel}
+          </span>
+          <ChevronDown
+            className={`w-4 h-4 shrink-0 transition-transform duration-150 ${
+              open ? 'rotate-180 text-[#ff4a22]' : 'text-[#062b42]/55'
+            }`}
+            aria-hidden="true"
+          />
+        </button>
+
+        {name ? <input type="hidden" name={name} value={currentValue} disabled={disabled} /> : null}
+
+        {open &&
+          menuRect &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              ref={menuRef}
+              onKeyDown={handleMenuKeyDown}
+              style={{
+                position: 'fixed',
+                top: menuRect.top,
+                bottom: menuRect.bottom,
+                left: menuRect.left,
+                minWidth: menuRect.minWidth,
+                maxWidth: menuRect.maxWidth
+              }}
+              className="z-[220] rounded-2xl bg-white border border-[#062b42]/18 shadow-[0_20px_50px_-14px_rgba(6,43,66,0.26)] overflow-hidden"
+            >
+              {showSearch && (
+                <div className="p-2 border-b border-[#062b42]/10 bg-[#fcf7f1]">
+                  <div className="flex items-center gap-2 px-2.5 h-8 rounded-xl bg-white border border-[#062b42]/15 focus-within:border-[#ff4a22] focus-within:ring-2 focus-within:ring-[#ff4a22]/15">
+                    <Search className="w-3.5 h-3.5 text-[#062b42]/45 shrink-0" />
+                    <input
+                      ref={searchInputRef}
+                      type="text"
+                      value={query}
+                      onChange={e => {
+                        setQuery(e.target.value);
+                        setActiveIdx(0);
+                      }}
+                      placeholder="Filter options..."
+                      className="w-full bg-transparent text-[12.5px] text-[#062b42] placeholder:text-[#062b42]/40 focus:outline-none"
+                    />
+                    {query && (
+                      <button
+                        type="button"
+                        onClick={() => setQuery('')}
+                        aria-label="Clear filter"
+                        className="p-0.5 rounded text-[#062b42]/45 hover:text-[#062b42] cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div
+                id={listboxId}
+                role="listbox"
+                aria-labelledby={triggerId}
+                style={{ maxHeight: menuRect.maxListHeight }}
+                className="overflow-y-auto p-1.5 space-y-0.5 overscroll-contain"
+              >
+                {filteredOptions.length === 0 ? (
+                  <div className="px-3 py-4 text-center text-[12px] text-[#062b42]/55">
+                    No matching options
+                  </div>
+                ) : (
+                  filteredOptions.map((opt, idx) => {
+                    const prevGroup = idx > 0 ? filteredOptions[idx - 1].groupLabel : undefined;
+                    const showGroupHeader = Boolean(opt.groupLabel && opt.groupLabel !== prevGroup);
+                    const isSelected = opt.value === currentValue;
+                    const isActive = idx === activeIdx;
+
+                    return (
+                      <React.Fragment key={`${opt.groupLabel || 'g'}::${opt.value}::${idx}`}>
+                        {showGroupHeader && (
+                          <div className="px-2.5 pt-2 pb-1 text-[10px] font-bold uppercase tracking-[0.08em] text-[#062b42]/45 select-none">
+                            {opt.groupLabel}
+                          </div>
+                        )}
+                        <button
+                          ref={el => {
+                            optionRefs.current[idx] = el;
+                          }}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          disabled={opt.disabled}
+                          onMouseEnter={() => {
+                            if (!opt.disabled) setActiveIdx(idx);
+                          }}
+                          onClick={() => commitValue(opt)}
+                          className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl text-left text-[13px] transition-colors ${
+                            opt.disabled
+                              ? 'opacity-45 cursor-not-allowed text-[#062b42]/55'
+                              : isSelected
+                              ? 'bg-[#f9f0e5] text-[#062b42] font-semibold cursor-pointer'
+                              : isActive
+                              ? 'bg-[#fcf7f1] text-[#062b42] cursor-pointer'
+                              : 'text-[#062b42]/85 hover:bg-[#fcf7f1] cursor-pointer'
+                          }`}
+                        >
+                          <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                          {isSelected && <Check className="w-3.5 h-3.5 text-[#ff4a22] shrink-0" />}
+                        </button>
+                      </React.Fragment>
+                    );
+                  })
+                )}
+              </div>
+            </div>,
+            document.body
+          )}
+      </>
+    );
+  }
 );
 Select.displayName = 'Select';
 

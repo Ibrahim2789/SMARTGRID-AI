@@ -40,7 +40,8 @@ import {
   EmptyState,
   MetricCard,
   Modal,
-  SegmentedTabs
+  SegmentedTabs,
+  Select
 } from './ui';
 
 interface DisruptionReschedulingPanelProps {
@@ -552,17 +553,17 @@ export const DisruptionReschedulingPanel: React.FC<DisruptionReschedulingPanelPr
               <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                 Disruption Type
               </label>
-              <select
+              <Select
+                size="sm"
                 value={disruptionType}
                 onChange={e => setDisruptionType(e.target.value as DisruptionTypeValue)}
-                className="input-field h-9 text-xs"
               >
                 {DISRUPTION_TYPE_OPTIONS.map(opt => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
 
             <div>
@@ -570,17 +571,17 @@ export const DisruptionReschedulingPanel: React.FC<DisruptionReschedulingPanelPr
                 Affected Resource
               </label>
               {resourceOptions.length > 0 ? (
-                <select
+                <Select
+                  size="sm"
                   value={affectedResourceId}
                   onChange={e => setAffectedResourceId(e.target.value)}
-                  className="input-field h-9 text-xs"
                 >
                   {resourceOptions.map(opt => (
                     <option key={opt.id} value={opt.id}>
                       {opt.label}
                     </option>
                   ))}
-                </select>
+                </Select>
               ) : (
                 <input
                   type="text"
@@ -595,10 +596,10 @@ export const DisruptionReschedulingPanel: React.FC<DisruptionReschedulingPanelPr
               <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                 Semester Scope
               </label>
-              <select
+              <Select
+                size="sm"
                 value={termId}
                 onChange={e => setTermId(e.target.value)}
-                className="input-field h-9 text-xs"
               >
                 <option value="">Active Published Scope</option>
                 {store.terms.map(t => (
@@ -606,18 +607,18 @@ export const DisruptionReschedulingPanel: React.FC<DisruptionReschedulingPanelPr
                     {t.name} ({t.status})
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
 
             <div>
               <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                 Department Filter (Optional)
               </label>
-              <select
+              <Select
+                size="sm"
                 value={deptId}
                 disabled={selectedDeptId !== 'ALL'}
                 onChange={e => setDeptId(e.target.value)}
-                className="input-field h-9 text-xs disabled:opacity-75"
               >
                 {selectedDeptId === 'ALL' && <option value="">All Departments</option>}
                 {store.departments
@@ -627,7 +628,7 @@ export const DisruptionReschedulingPanel: React.FC<DisruptionReschedulingPanelPr
                       {d.code} — {d.name}
                     </option>
                   ))}
-              </select>
+              </Select>
             </div>
           </div>
 
@@ -699,10 +700,10 @@ export const DisruptionReschedulingPanel: React.FC<DisruptionReschedulingPanelPr
               <label className="block text-xs font-semibold text-[#062b42] mb-1.5">
                 Target Scheduled Session (Optional)
               </label>
-              <select
+              <Select
+                size="sm"
                 value={affectedSessionId}
                 onChange={e => setAffectedSessionId(e.target.value)}
-                className="input-field h-9 text-xs"
               >
                 <option value="">Auto-detect from resource &amp; slots</option>
                 {scheduledSectionsOptions.map(opt => (
@@ -710,7 +711,7 @@ export const DisruptionReschedulingPanel: React.FC<DisruptionReschedulingPanelPr
                     {opt.label}
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
 
             <div>

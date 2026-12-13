@@ -930,8 +930,8 @@ class LocalInMemorySupabaseClient:
             is_lab = (not is_ext) and raw_t == "lab"
             lec_cr = 0 if is_lab else int(crs.get("credit_hours") or (1 if is_ext else 3))
             lab_cr = int(crs.get("credit_hours") or 1) if is_lab else 0
-            lec_h = 0 if is_lab else (lec_cr * 3 if is_ext else int(crs.get("hours_per_week") or 3))
-            lab_h = int(crs.get("hours_per_week") or 3) if is_lab else 0
+            lec_h = 0 if is_lab else (lec_cr * 3 if is_ext else lec_cr)
+            lab_h = (lab_cr * 3) if is_lab else 0
             self.tables["courses"].append(
                 {
                     "id": crs["id"],
@@ -970,7 +970,7 @@ class LocalInMemorySupabaseClient:
                         "component_type": "extended_lecture" if is_ext else ("lab" if is_lab else "lecture"),
                         "is_atomic_session": is_lab,
                         "span_slots": 3 if (is_lab or is_ext) else 1,
-                        "sessions_per_week": max(1, lec_cr) if is_ext else (1 if is_lab else max(1, lec_h)),
+                        "sessions_per_week": max(1, lec_cr) if is_ext else (1 if is_lab else max(1, lec_cr)),
                         "duration_minutes": 180 if (is_lab or is_ext) else 50,
                         "assignment_status": "unassigned",
                         "created_at": crs.get("created_at") or "2026-11-15T09:22:14.000Z",

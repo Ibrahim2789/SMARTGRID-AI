@@ -470,7 +470,39 @@ async def run_optimization(request: Request) -> Dict[str, Any]:
     fb = pipeline_result["fitness"]
     hist = pipeline_result.get("fitnessHistory") or [fb["totalScore"]]
     hard_violations = int(pipeline_result["hardConstraintViolations"])
-    is_feasible = bool(pipeline_result.get("feasible")) and hard_violations == 0
+    unplaced_sessions = list(pipeline_result.get("unplacedSessions") or [])
+    unplaced_count = int(pipeline_result.get("unplacedCount") or len(unplaced_sessions) or 0)
+    is_feasible = bool(pipeline_result.get("feasible")) and hard_violations == 0 and len(unplaced_sessions) == 0
+    if not is_feasible:
+        val_rep = pipeline_result.get("validationReport") or {}
+        val_violations = val_rep.get("violations") if isinstance(val_rep, dict) else []
+        hard_msgs = [
+            str(v.get("message") or v.get("type") or "")
+            for v in (val_violations or [])
+            if isinstance(v, dict) and str(v.get("severity") or "hard").lower() == "hard"
+        ]
+        unplaced_diags = list(pipeline_result.get("unplacedDiagnostics") or [])
+        first_diag = (
+            str(unplaced_diags[0].get("summary") or unplaced_diags[0].get("courseCode") or "")
+            if unplaced_diags and isinstance(unplaced_diags[0], dict)
+            else ""
+        )
+        detail_msg = (
+            f"Optimization failed hard-constraint validation: {hard_violations} hard conflict(s)"
+            + (f" and {len(unplaced_sessions)} unplaced session(s)" if unplaced_sessions else "")
+            + (f" ({hard_msgs[0]})" if hard_msgs else (f" ({first_diag})" if first_diag else "."))
+        )
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": detail_msg,
+                "hardViolations": hard_violations,
+                "unplacedCount": len(unplaced_sessions) or unplaced_count,
+                "validationReport": val_rep,
+                "unplacedDiagnostics": unplaced_diags,
+                "scope": scope,
+            },
+        )
     version_status = "draft"
     exec_ms = float(pipeline_result["executionTimeMs"])
     version_name = body.get("versionName") or f"Hybrid AI Schedule ({current_iso[:10]})"

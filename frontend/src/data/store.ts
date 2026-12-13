@@ -85,10 +85,16 @@ export function collapseSplitSectionsForSolver(
       });
     const baseSecCode = String(base.sectionNumber || 'A').replace(/-M\d+$/i, '') || 'A';
     const canonicalSpw = isExt
-      ? Math.max(1, group.length, base.sessionsPerWeek || course?.creditHours || 1)
+      ? (course?.lectureCredits && course.lectureCredits > 0
+          ? course.lectureCredits
+          : Math.max(1, course?.creditHours || base.sessionsPerWeek || 1))
       : isLab
-      ? Math.max(1, course?.labCredits || group.length || 1)
-      : Math.max(group.length, course?.lectureCredits || base.sessionsPerWeek || 1);
+      ? (course?.labCredits && course.labCredits > 0
+          ? course.labCredits
+          : Math.max(1, group.length || 1))
+      : course?.lectureCredits && course.lectureCredits > 0
+      ? course.lectureCredits
+      : Math.max(group.length, base.sessionsPerWeek || 1);
     const isAtomic = canonicalSpw <= 1 && Boolean(base.isAtomicSession) && group.length <= 1;
 
     result.push({
@@ -2131,7 +2137,7 @@ export const institutionalStore = {
       const lecHours = isExtLectureCourse ? lecCr * 3 : lecCr * 1;
       const labHours = labCr * 3;
       const totalCr = Math.max(1, lecCr + labCr);
-      const weekly = Math.max(1, Number(c.weeklyContactHours) || lecHours + labHours);
+      const weekly = Math.max(1, lecHours + labHours);
       const assignedInst = findInstructor(c.assignedInstructorKey, 'faculty');
       const assignedLabEng = isExtLectureCourse ? undefined : findInstructor(c.assignedLabEngineerKey, 'lab_engineer');
       const resolvedCourseType: Course['courseType'] = isExtLectureCourse
@@ -2531,7 +2537,9 @@ export const institutionalStore = {
         ? Math.max(0, course.lectureCredits)
         : isPureLabCourse
         ? 0
-        : Math.max(1, course.lectureHours > 0 ? course.lectureHours : course.creditHours || 3);
+        : course.creditHours > 0
+        ? Math.max(1, course.creditHours - (course.labCredits || 0))
+        : Math.max(1, course.lectureHours > 0 ? course.lectureHours : 3);
       const labCredits = isExtCourse
         ? 0
         : course.courseType === 'lecture'
@@ -4292,7 +4300,38 @@ export const institutionalStore = {
     }
 
     const wsTerms = Array.isArray(workspace.terms) ? (workspace.terms as AcademicTerm[]) : [];
-    const wsCourses = Array.isArray(workspace.courses) ? (workspace.courses as Course[]) : [];
+    const rawWsCourses = Array.isArray(workspace.courses) ? (workspace.courses as Course[]) : [];
+    const wsCourses: Course[] = rawWsCourses.map(c => {
+      const isExt = c.courseType === 'extended_lecture';
+      const labCr = isExt
+        ? 0
+        : c.labCredits !== undefined
+        ? Math.max(0, Number(c.labCredits))
+        : c.courseType === 'lab'
+        ? Math.max(1, Number(c.creditHours || 1))
+        : c.labHours > 0
+        ? Math.max(1, Math.round(Number(c.labHours) / 3))
+        : 0;
+      const lecCr = isExt
+        ? Math.max(1, Number(c.lectureCredits ?? c.creditHours ?? 1))
+        : c.courseType === 'lab'
+        ? 0
+        : c.lectureCredits !== undefined
+        ? Math.max(0, Number(c.lectureCredits))
+        : c.creditHours > 0
+        ? Math.max(0, Number(c.creditHours) - labCr)
+        : Math.max(0, Number(c.lectureHours || 3));
+      const lectureHours = isExt ? lecCr * 3 : lecCr;
+      const labHours = isExt ? 0 : labCr * 3;
+      return {
+        ...c,
+        lectureCredits: lecCr,
+        labCredits: labCr,
+        lectureHours,
+        labHours,
+        weeklyContactHours: lectureHours + labHours
+      };
+    });
     const wsGroups = Array.isArray(workspace.studentGroups) ? (workspace.studentGroups as StudentGroup[]) : [];
     const activeLabBlocks = computedTs.continuousLabBlocks.length > 0
       ? computedTs.continuousLabBlocks
@@ -4678,9 +4717,9 @@ export const institutionalStore = {
         const matchedCourse = wsCourses.find(c => c.code.trim().toUpperCase() === courseCodeUpper);
         const entryEgId = String(entry.electiveGroupId || entry.elective_group_id || '').trim();
         const egMeta = entryEgId ? egMap.get(entryEgId) : undefined;
-        const batchId = String(entry.batch_id || '');
-        const matchedGroup = !entryEgId ? (wsGroups.find(g => g.id === batchId) || wsGroups[0]) : undefined;
-        if (!matchedCourse || (!entryEgId && !matchedGroup)) return;
+        const batchId = String(entry.batch_id || '').trim();
+        const directGroup = !entryEgId && batchId ? wsGroups.find(g => g.id === batchId) : undefined;
+        if (!matchedCourse) return;
 
         const slot = buildAssignedSlotFromDbEntry(entry);
         const isExt = slot.sessionType === 'Extended Lecture' || matchedCourse.courseType === 'extended_lecture';
@@ -4692,10 +4731,34 @@ export const institutionalStore = {
         const rawEntrySec = String(
           (entryEgId ? (entry.electiveGroupCode || egMeta?.groupCode) : undefined) ||
             entry.section_code ||
-            matchedGroup?.section ||
+            directGroup?.section ||
             'A'
         );
-        const cleanEntrySec = rawEntrySec.replace(/-lab$/i, '').replace(/-m\d+$/i, '').trim().toUpperCase();
+        const cleanEntrySec = rawEntrySec.replace(/-lab$/i, '').replace(/-m\d+$/i, '').trim().toUpperCase() || 'A';
+
+        let matchedGroup = directGroup;
+        if (!entryEgId && !matchedGroup) {
+          const candidateGroups = baseSections
+            .filter(
+              s =>
+                s.courseId === matchedCourse.id &&
+                !s.electiveGroupId &&
+                !s.studentGroupId?.startsWith('eg::') &&
+                String(s.sectionNumber || 'A').replace(/-lab$/i, '').trim().toUpperCase() === cleanEntrySec
+            )
+            .map(s => wsGroups.find(g => g.id === s.studentGroupId))
+            .filter((g): g is NonNullable<typeof g> => Boolean(g));
+          const uniqueIds = Array.from(new Set(candidateGroups.map(g => g.id)));
+          if (uniqueIds.length === 1) {
+            matchedGroup = candidateGroups[0];
+          }
+        }
+
+        const isolatedOrphanGroupId = `orphaned::${matchedCourse.id}::${cleanEntrySec}`;
+        const resolvedStudentGroupId = entryEgId
+          ? `eg::${entryEgId}`
+          : matchedGroup?.id || batchId || isolatedOrphanGroupId;
+
         const matchedBaseSec = entryEgId
           ? baseSectionLookup.get(`${matchedCourse.id}::eg::${entryEgId}::${compKey}`)
           : (baseSectionLookup.get(`${matchedCourse.id}::${matchedGroup?.id || ''}::${cleanEntrySec}::${compKey}`) ||
@@ -4742,7 +4805,7 @@ export const institutionalStore = {
             ? (matchedBaseSec?.assignedLabId || egMeta?.assignedLabId || (resolvedRoomId ? resolvedRoomId : undefined))
             : undefined,
           programId: matchedGroup?.programId || matchedCourse.programId || '',
-          studentGroupId: entryEgId ? `eg::${entryEgId}` : (matchedGroup?.id || ''),
+          studentGroupId: resolvedStudentGroupId,
           sharedGroupIds: [],
           sessionType: isExt ? 'Extended Lecture' : isLab ? 'Lab' : 'Lecture',
           componentType: compKey,
@@ -4889,7 +4952,7 @@ export const institutionalStore = {
       programs: hydratedPrograms,
       academicBatches: hydratedAcademicBatches,
       rooms: Array.isArray(workspace.rooms) ? (workspace.rooms as Room[]) : [],
-      courses: Array.isArray(workspace.courses) ? (workspace.courses as Course[]) : [],
+      courses: wsCourses,
       instructors: Array.isArray(workspace.instructors) ? (workspace.instructors as Instructor[]) : [],
       studentGroups,
       electiveGroups: wsElectiveGroups,

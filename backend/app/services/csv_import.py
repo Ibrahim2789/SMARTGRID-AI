@@ -799,13 +799,24 @@ def load_institution_context(client: Any, institution_id: str) -> Dict[str, Any]
         for e in enrollments
     }
 
+    def _canon_sess_key_type(s_type_val: Any, comp_type_val: Any = "") -> str:
+        comp_low = str(comp_type_val or "").strip().lower()
+        st_low = str(s_type_val or "Theory").strip().lower()
+        if comp_low == "extended_lecture" or "extended" in st_low:
+            return "extended_lecture"
+        if comp_low == "lab" or st_low == "lab":
+            return "lab"
+        if comp_low == "tutorial" or st_low == "tutorial":
+            return "tutorial"
+        return "lecture"
+
     session_by_key = {
         (
             s["course_id"],
             str(s.get("term_id") or ""),
             s["batch_id"],
             str(s.get("section_code") or "A").strip().upper(),
-            str(s.get("session_type") or "Theory").strip().lower(),
+            _canon_sess_key_type(s.get("session_type"), s.get("component_type")),
         ): s
         for s in sessions
     }
@@ -814,7 +825,7 @@ def load_institution_context(client: Any, institution_id: str) -> Dict[str, Any]
             s["course_id"],
             s["batch_id"],
             str(s.get("section_code") or "A").strip().upper(),
-            str(s.get("session_type") or "Theory").strip().lower(),
+            _canon_sess_key_type(s.get("session_type"), s.get("component_type")),
         ): s
         for s in sessions
         if not s.get("term_id")
@@ -2100,7 +2111,11 @@ def validate_and_stage_import(
 
             if lec_cr is None and lab_cr is None:
                 if existing_catalog and not (cr_raw or ctype_raw):
-                    lec_cr = int(existing_catalog.get("lecture_credit_hours") or existing_catalog.get("lecture_hours_per_week") or 3)
+                    lec_cr = int(
+                        existing_catalog.get("lecture_credit_hours")
+                        if existing_catalog.get("lecture_credit_hours") is not None
+                        else (existing_catalog.get("credit_hours") or existing_catalog.get("lecture_hours_per_week") or 3)
+                    )
                     lab_cr = int(existing_catalog.get("lab_credit_hours") or 0)
                     if str(existing_catalog.get("course_type") or "").lower() == "extended_lecture":
                         is_ext_type = True
@@ -2385,10 +2400,10 @@ def validate_and_stage_import(
                             components_to_process.append(("Lab", "lab", max(1, min(6, lab_cr)), 180, "lab", lab_eng_obj))
 
                     for s_type, c_type, spw_eff, dur_eff, r_type, staff_rec in components_to_process:
-                        s_key = (course_obj["id"], eff_term_id, batch_obj["id"], eff_section, s_type.lower())
+                        s_key = (course_obj["id"], eff_term_id, batch_obj["id"], eff_section, c_type)
                         existing_s = staged_session_by_key.get(s_key)
                         if not existing_s and not eff_term_id:
-                            existing_s = staged_legacy_session_by_key.get((course_obj["id"], batch_obj["id"], eff_section, s_type.lower()))
+                            existing_s = staged_legacy_session_by_key.get((course_obj["id"], batch_obj["id"], eff_section, c_type))
                         staff_id_val = staff_rec["id"] if staff_rec else None
                         inst_col_val = staff_id_val if s_type != "Lab" else None
                         eng_col_val = staff_id_val if s_type == "Lab" else None
@@ -2813,7 +2828,12 @@ def validate_and_stage_import(
             else:
                 add_err("sessionType", "invalid_type", f"Invalid session type '{sess_type_raw}'.", "Allowed values: Theory, Lab, Tutorial, Extended Lecture.")
 
-            spw = 1 if sess_type in ("Lab", "Extended Lecture") else 3
+            if sess_type == "Extended Lecture":
+                spw = max(1, int((course_obj or {}).get("lecture_credit_hours") or (course_obj or {}).get("credit_hours") or 1))
+            elif sess_type == "Lab":
+                spw = max(1, int((course_obj or {}).get("lab_credit_hours") or 1))
+            else:
+                spw = max(1, int((course_obj or {}).get("lecture_credit_hours") or (course_obj or {}).get("credit_hours") or 3))
             if spw_raw:
                 try:
                     spw = parse_strict_int(spw_raw, "Sessions per week", min_val=1, max_val=12)
@@ -2891,15 +2911,15 @@ def validate_and_stage_import(
 
             offering_status = "create"
             if course_obj and batch_obj and not errors:
-                s_key = (course_obj["id"], eff_term_id, batch_obj["id"], section_code, sess_type.lower())
                 comp_type = "extended_lecture" if sess_type == "Extended Lecture" else ("lab" if sess_type == "Lab" else ("tutorial" if sess_type == "Tutorial" else "lecture"))
+                s_key = (course_obj["id"], eff_term_id, batch_obj["id"], section_code, comp_type)
                 inst_col_val = inst_obj["id"] if (inst_obj and sess_type != "Lab") else None
                 eng_col_val = lab_eng_obj["id"] if (lab_eng_obj and sess_type == "Lab") else None
                 assigned_staff_val = eng_col_val if sess_type == "Lab" else inst_col_val
 
                 existing = staged_session_by_key.get(s_key)
                 if not existing and not eff_term_id:
-                    existing = staged_legacy_session_by_key.get((course_obj["id"], batch_obj["id"], section_code, sess_type.lower()))
+                    existing = staged_legacy_session_by_key.get((course_obj["id"], batch_obj["id"], section_code, comp_type))
 
                 same_csv_row = in_file_session_row_num.get(s_key)
                 if same_csv_row is not None and existing:
@@ -3254,7 +3274,13 @@ def validate_and_stage_import(
                     sess_type = "Tutorial"
                 else:
                     add_err("sessionType", "invalid_type", f"Invalid session type '{sess_type_raw}'.", "Allowed values: Theory, Lab, Tutorial, Extended Lecture.")
-            spw_val = 1 if sess_type in ("Lab", "Extended Lecture") else 3
+            _crs_hint = staged_courses_by_code.get(course_code) if course_code else None
+            if sess_type == "Extended Lecture":
+                spw_val = max(1, int(lec_cr_val if lec_cr_val is not None else ((_crs_hint or {}).get("lecture_credit_hours") or total_cr_val or (_crs_hint or {}).get("credit_hours") or 1)))
+            elif sess_type == "Lab":
+                spw_val = max(1, int(lab_cr_val if lab_cr_val is not None else ((_crs_hint or {}).get("lab_credit_hours") or 1)))
+            else:
+                spw_val = max(1, int(lec_cr_val if lec_cr_val is not None else ((_crs_hint or {}).get("lecture_credit_hours") or total_cr_val or (_crs_hint or {}).get("credit_hours") or 3)))
             if spw_raw:
                 try:
                     spw_val = parse_strict_int(spw_raw, "Sessions per week", min_val=1, max_val=12)
@@ -3755,10 +3781,10 @@ def validate_and_stage_import(
                             session_specs.append(("Lab", "lab", max(1, min(6, eff_lab_cr)), 180, "lab", None, assign_lab_eng_id))
 
                     for s_type_lbl, comp_t, spw_i, dur_i, rtype_i, s_inst_i, s_eng_i in session_specs:
-                        s_key = (active_course_id, eff_term_id, active_batch_id, eff_section, s_type_lbl.lower())
+                        s_key = (active_course_id, eff_term_id, active_batch_id, eff_section, comp_t)
                         existing_s = staged_session_by_key.get(s_key)
                         if not existing_s and not eff_term_id:
-                            existing_s = staged_legacy_session_by_key.get((active_course_id, active_batch_id, eff_section, s_type_lbl.lower()))
+                            existing_s = staged_legacy_session_by_key.get((active_course_id, active_batch_id, eff_section, comp_t))
                         same_csv_row = in_file_session_row_num.get(s_key)
                         if same_csv_row is not None and existing_s:
                             ex_staff = existing_s.get("lab_engineer_id") if s_type_lbl == "Lab" else existing_s.get("instructor_id")

@@ -456,11 +456,12 @@ def dsatur_construct_schedule(
     for sid in remaining_ids:
         s_obj = sess_by_id[sid]
         remaining_batch_counts[s_obj.batch_id] += 1
+        is_multi_hour = 1 if (s_obj.is_lab or s_obj.duration_minutes >= 120) else 0
         heapq.heappush(
             heap,
             (
+                -is_multi_hour,
                 -saturation[sid],
-                -(1 if s_obj.is_lab else 0),
                 -s_obj.duration_minutes,
                 -len(graph[sid]),
                 len(compatible_rooms_by_session.get(sid, rooms)),
@@ -473,7 +474,7 @@ def dsatur_construct_schedule(
     while remaining_ids:
         next_sid: Optional[str] = None
         while heap:
-            neg_sat, _, _, _, _, _, cand_sid = heapq.heappop(heap)
+            _, neg_sat, _, _, _, _, cand_sid = heapq.heappop(heap)
             if cand_sid in remaining_ids and -neg_sat == saturation[cand_sid]:
                 next_sid = cand_sid
                 break
@@ -673,11 +674,12 @@ def dsatur_construct_schedule(
             if nb in remaining_ids:
                 saturation[nb] += 1
                 nb_obj = sess_by_id[nb]
+                nb_multi = 1 if (nb_obj.is_lab or nb_obj.duration_minutes >= 120) else 0
                 heapq.heappush(
                     heap,
                     (
+                        -nb_multi,
                         -saturation[nb],
-                        -(1 if nb_obj.is_lab else 0),
                         -nb_obj.duration_minutes,
                         -len(graph[nb]),
                         len(compatible_rooms_by_session.get(nb, [])),
@@ -687,6 +689,24 @@ def dsatur_construct_schedule(
                 )
 
     unplaced_sessions = [s for s in sessions if s.session_id not in chromo.genes]
+    if unplaced_sessions:
+        rescue_unplaced_sessions(
+            chromo=chromo,
+            sessions=sessions,
+            rooms=rooms,
+            time_config=time_config,
+            instructors=instructors,
+            unavailable_instructor_slots=unavailable_instructor_slots,
+            unavailable_room_slots=unavailable_room_slots,
+            compatible_rooms_by_session=compatible_rooms_by_session,
+            parsed_unavail_inst=p_unavail_inst,
+            parsed_unavail_room=p_unavail_room,
+            parsed_unavail_cohort=p_unavail_cohort,
+            constraints_config=constraints_config,
+            deadline=deadline,
+        )
+        unplaced_sessions = [s for s in sessions if s.session_id not in chromo.genes]
+
     if unplaced_sessions:
         unplaced_diags = [
             diagnose_unplaceable_session(
@@ -705,6 +725,349 @@ def dsatur_construct_schedule(
         chromo.metrics["unplacedDiagnostics"] = []
 
     return chromo
+
+
+def rescue_unplaced_sessions(
+    chromo: TimetableChromosome,
+    sessions: List[ScheduleSession],
+    rooms: List[Any],
+    time_config: TimeSlotConfig,
+    instructors: Optional[List[Dict[str, Any]]] = None,
+    unavailable_instructor_slots: Optional[Any] = None,
+    unavailable_room_slots: Optional[Any] = None,
+    compatible_rooms_by_session: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    parsed_unavail_inst: Optional[Dict[str, Any]] = None,
+    parsed_unavail_room: Optional[Dict[str, Any]] = None,
+    parsed_unavail_cohort: Optional[Dict[str, Any]] = None,
+    constraints_config: Optional[Dict[str, Any]] = None,
+    deadline: Optional[float] = None,
+    max_evictions: int = 3,
+) -> int:
+    """Strictly conflict-free eviction + reinsertion rescue for any unplaced sessions."""
+    unplaced = [s for s in sessions if s.session_id not in chromo.genes]
+    if not unplaced:
+        return 0
+
+    rooms = normalize_rooms_input(rooms)
+    c_cfg = constraints_config or {}
+    enforce_unavail = bool(c_cfg.get("respect_instructor_unavailability", True))
+    enforce_same_day_dup = bool(c_cfg.get("prevent_same_day_duplicate_course", True))
+    enforce_friday_policy = bool(c_cfg.get("enforce_friday_policy", True))
+    enforce_weekly_hrs = bool(c_cfg.get("enforce_instructor_max_weekly_hours", False))
+    enforce_daily_cls = bool(c_cfg.get("enforce_instructor_max_daily_classes", False))
+    enforce_consec_hrs = bool(c_cfg.get("enforce_instructor_max_consecutive_hours", False))
+    enforce_stu_daily = bool(c_cfg.get("enforce_student_max_daily_lectures", False))
+    default_max_stu_daily = int(c_cfg.get("max_daily_lectures") or 5)
+    inst_by_id = {str(i["id"]): i for i in (instructors or []) if i.get("id")}
+    sess_by_id = {s.session_id: s for s in sessions}
+
+    if not enforce_unavail:
+        p_unavail_inst: Dict[str, Any] = {}
+    elif parsed_unavail_inst is not None:
+        p_unavail_inst = parsed_unavail_inst
+    else:
+        p_unavail_inst = preparse_unavailable_map(normalize_unavailable_slots_map(unavailable_instructor_slots, instructors))
+
+    if parsed_unavail_room is not None:
+        p_unavail_room: Dict[str, Any] = parsed_unavail_room
+    else:
+        p_unavail_room = preparse_unavailable_map(normalize_unavailable_slots_map(unavailable_room_slots, None))
+
+    if parsed_unavail_cohort is not None:
+        p_unavail_cohort: Dict[str, Any] = parsed_unavail_cohort
+    else:
+        u_coh = normalize_unavailable_slots_map(c_cfg.get("unavailable_cohort_slots"), None)
+        p_unavail_cohort = preparse_unavailable_map(u_coh) if u_coh else {}
+
+    if compatible_rooms_by_session is not None:
+        comp_map = compatible_rooms_by_session
+    else:
+        comp_map = {}
+        for s in sessions:
+            comp = [r for r in rooms if _is_room_compatible(s, r)]
+            comp.sort(key=lambda rm: (max(0, int(rm.get("capacity") or 50) - s.expected_students), str(rm.get("code") or rm["id"])))
+            comp_map[s.session_id] = comp
+
+    eligible_days_true = list(time_config.working_days)
+    eligible_days_false = [d for d in time_config.working_days if d != "Fri"]
+
+    # Build indexed occupancy with session_id tags so blockers can be identified & evicted cleanly
+    staff_occ: Dict[Tuple[str, str], Dict[str, Tuple[int, int]]] = defaultdict(dict)
+    room_occ: Dict[Tuple[str, str], Dict[str, Tuple[int, int]]] = defaultdict(dict)
+    group_occ: Dict[Tuple[str, str], Dict[str, Tuple[int, int]]] = defaultdict(dict)
+    staff_weekly_mins: Dict[str, int] = defaultdict(int)
+    group_day_lecture_counts: Dict[Tuple[str, str], int] = defaultdict(int)
+    course_day_used: Dict[Tuple[str, str], int] = defaultdict(int)
+
+    def _register_gene(s_obj: ScheduleSession, g: SessionGene) -> None:
+        sid = s_obj.session_id
+        iv = (g.start_min, g.end_min)
+        for st_id in s_obj.staff_ids:
+            staff_occ[(st_id, g.day)][sid] = iv
+            staff_weekly_mins[st_id] += max(0, g.end_min - g.start_min)
+        room_occ[(g.room_id, g.day)][sid] = iv
+        for gk in s_obj.student_group_keys:
+            group_occ[(gk, g.day)][sid] = iv
+            if not s_obj.is_lab:
+                group_day_lecture_counts[(gk, g.day)] += 1
+        sec_key = f"{s_obj.batch_id}::{s_obj.course_id}::{s_obj.base_section_code}"
+        course_day_used[(sec_key, g.day)] += 1
+
+    def _unregister_gene(s_obj: ScheduleSession, g: SessionGene) -> None:
+        sid = s_obj.session_id
+        for st_id in s_obj.staff_ids:
+            staff_occ[(st_id, g.day)].pop(sid, None)
+            staff_weekly_mins[st_id] = max(0, staff_weekly_mins[st_id] - max(0, g.end_min - g.start_min))
+        room_occ[(g.room_id, g.day)].pop(sid, None)
+        for gk in s_obj.student_group_keys:
+            group_occ[(gk, g.day)].pop(sid, None)
+            if not s_obj.is_lab and group_day_lecture_counts[(gk, g.day)] > 0:
+                group_day_lecture_counts[(gk, g.day)] -= 1
+        sec_key = f"{s_obj.batch_id}::{s_obj.course_id}::{s_obj.base_section_code}"
+        if course_day_used[(sec_key, g.day)] > 0:
+            course_day_used[(sec_key, g.day)] -= 1
+
+    for sid, gene in chromo.genes.items():
+        s_obj = sess_by_id.get(sid)
+        if s_obj:
+            _register_gene(s_obj, gene)
+
+    def _violates_workload(s_obj: ScheduleSession, day: str, st_m: int, en_m: int) -> bool:
+        for st_id in s_obj.staff_ids:
+            inst_obj = inst_by_id.get(st_id) or {}
+            if enforce_weekly_hrs:
+                cap_h = float(inst_obj.get("max_weekly_hours") or inst_obj.get("maxWeeklyHours") or 50)
+                if (staff_weekly_mins[st_id] + (en_m - st_m)) / 60.0 > cap_h + 1e-6:
+                    return True
+            if enforce_daily_cls:
+                max_d = int(inst_obj.get("max_daily_classes") or inst_obj.get("maxLecturesPerDay") or 4)
+                if len(staff_occ[(st_id, day)]) >= max_d:
+                    return True
+            if enforce_consec_hrs and staff_occ[(st_id, day)]:
+                max_ch = inst_obj.get("max_consecutive_hours") or (float(c_cfg.get("max_continuous_minutes") or 240) / 60.0)
+                max_cm = max(30, int(float(max_ch) * 60))
+                cand_iv = sorted(list(staff_occ[(st_id, day)].values()) + [(st_m, en_m)])
+                day_breaks = list(time_config.get_day_breaks(day))
+                trans_b = time_config.friday_short_break if day == "Fri" else time_config.short_break_minutes
+                run_m = cand_iv[0][1] - cand_iv[0][0]
+                prev_e = cand_iv[0][1]
+                for cs, ce in cand_iv[1:]:
+                    gap_nb = _subtract_intervals(prev_e, cs, day_breaks)
+                    had_brk = (cs - prev_e) > (gap_nb + 10)
+                    if cs <= prev_e:
+                        run_m += max(0, ce - prev_e)
+                        prev_e = max(prev_e, ce)
+                    elif gap_nb <= trans_b + 5 and not had_brk:
+                        run_m += (ce - cs)
+                        prev_e = ce
+                    else:
+                        if run_m > max_cm:
+                            return True
+                        run_m = ce - cs
+                        prev_e = ce
+                if run_m > max_cm:
+                    return True
+        return False
+
+    def _find_direct_slot(s_obj: ScheduleSession) -> Optional[SessionGene]:
+        comp_rooms = comp_map.get(s_obj.session_id, [])
+        if not comp_rooms:
+            return None
+        days_list = eligible_days_true if (s_obj.friday_eligible or not enforce_friday_policy) else eligible_days_false
+        sec_key = f"{s_obj.batch_id}::{s_obj.course_id}::{s_obj.base_section_code}"
+        enforces_unique = enforce_same_day_dup and (not s_obj.is_lab) and (s_obj.duration_minutes < 95 or getattr(s_obj, "is_extended_lecture", False)) and s_obj.meetings_total <= max(1, len(days_list))
+        for day in days_list:
+            if enforces_unique and course_day_used[(sec_key, day)] > 0:
+                continue
+            if enforce_stu_daily and not s_obj.is_lab:
+                if any(group_day_lecture_counts[(gk, day)] >= default_max_stu_daily for gk in s_obj.student_group_keys):
+                    continue
+            for slot_idx in time_config.get_valid_start_slots_for_session(s_obj, day):
+                win = time_config.compute_session_window(day, slot_idx, s_obj.duration_minutes, s_obj.is_lab)
+                if win is None:
+                    continue
+                st_m, en_m, cov = win
+                if any(is_parsed_slot_blocked(p_unavail_inst.get(st_id), day, st_m, en_m, cov) for st_id in s_obj.staff_ids):
+                    continue
+                if any(st_m < e and s < en_m for st_id in s_obj.staff_ids for s, e in staff_occ[(st_id, day)].values()):
+                    continue
+                if _violates_workload(s_obj, day, st_m, en_m):
+                    continue
+                if any(st_m < e and s < en_m for gk in s_obj.student_group_keys for s, e in group_occ[(gk, day)].values()):
+                    continue
+                if p_unavail_cohort and any(is_parsed_slot_blocked(p_unavail_cohort.get(gk), day, st_m, en_m, cov) for gk in s_obj.student_group_keys):
+                    continue
+                for rm in comp_rooms:
+                    r_id = rm["id"]
+                    if is_parsed_slot_blocked(p_unavail_room.get(r_id), day, st_m, en_m, cov):
+                        continue
+                    if any(st_m < e and s < en_m for s, e in room_occ[(r_id, day)].values()):
+                        continue
+                    return SessionGene(
+                        session_id=s_obj.session_id,
+                        day=day,
+                        slot_index=slot_idx,
+                        room_id=r_id,
+                        duration_slots=len(cov),
+                        is_lab=s_obj.is_lab,
+                        is_locked=False,
+                        start_min=st_m,
+                        end_min=en_m,
+                        covered_slots=cov,
+                    )
+        return None
+
+    unplaced.sort(key=lambda s: (-s.duration_minutes, len(comp_map.get(s.session_id, [])), s.session_id))
+    rescued = 0
+
+    for u_sess in unplaced:
+        if u_sess.session_id in chromo.genes:
+            continue
+        if deadline is not None and time.perf_counter() >= deadline:
+            break
+
+        direct_gene = _find_direct_slot(u_sess)
+        if direct_gene is not None:
+            chromo.genes[u_sess.session_id] = direct_gene
+            _register_gene(u_sess, direct_gene)
+            rescued += 1
+            continue
+
+        comp_rooms = comp_map.get(u_sess.session_id, [])
+        if not comp_rooms:
+            continue
+        days_list = eligible_days_true if (u_sess.friday_eligible or not enforce_friday_policy) else eligible_days_false
+        sec_key = f"{u_sess.batch_id}::{u_sess.course_id}::{u_sess.base_section_code}"
+        enforces_unique = enforce_same_day_dup and (not u_sess.is_lab) and (u_sess.duration_minutes < 95 or getattr(u_sess, "is_extended_lecture", False)) and u_sess.meetings_total <= max(1, len(days_list))
+
+        candidates: List[Tuple[int, int, int, str, int, str, int, int, List[int], List[str]]] = []
+        for day in days_list:
+            if enforces_unique and course_day_used[(sec_key, day)] > 0:
+                continue
+            if enforce_stu_daily and not u_sess.is_lab:
+                if any(group_day_lecture_counts[(gk, day)] >= default_max_stu_daily for gk in u_sess.student_group_keys):
+                    continue
+            for slot_idx in time_config.get_valid_start_slots_for_session(u_sess, day):
+                win = time_config.compute_session_window(day, slot_idx, u_sess.duration_minutes, u_sess.is_lab)
+                if win is None:
+                    continue
+                st_m, en_m, cov = win
+                if any(is_parsed_slot_blocked(p_unavail_inst.get(st_id), day, st_m, en_m, cov) for st_id in u_sess.staff_ids):
+                    continue
+                if p_unavail_cohort and any(is_parsed_slot_blocked(p_unavail_cohort.get(gk), day, st_m, en_m, cov) for gk in u_sess.student_group_keys):
+                    continue
+                if enforce_weekly_hrs and any(
+                    (staff_weekly_mins[st_id] + (en_m - st_m)) / 60.0
+                    > float((inst_by_id.get(st_id) or {}).get("max_weekly_hours") or (inst_by_id.get(st_id) or {}).get("maxWeeklyHours") or 50) + 1e-6
+                    for st_id in u_sess.staff_ids
+                ):
+                    continue
+
+                slot_blockers: Set[str] = set()
+                for st_id in u_sess.staff_ids:
+                    for b_sid, (bs, be) in staff_occ[(st_id, day)].items():
+                        if st_m < be and bs < en_m:
+                            slot_blockers.add(b_sid)
+                for gk in u_sess.student_group_keys:
+                    for b_sid, (bs, be) in group_occ[(gk, day)].items():
+                        if st_m < be and bs < en_m:
+                            slot_blockers.add(b_sid)
+
+                if len(slot_blockers) > max_evictions:
+                    continue
+                if any(sess_by_id[b_sid].is_locked for b_sid in slot_blockers if b_sid in sess_by_id):
+                    continue
+
+                for r_idx, rm in enumerate(comp_rooms):
+                    r_id = rm["id"]
+                    if is_parsed_slot_blocked(p_unavail_room.get(r_id), day, st_m, en_m, cov):
+                        continue
+                    all_blockers = set(slot_blockers)
+                    for b_sid, (bs, be) in room_occ[(r_id, day)].items():
+                        if st_m < be and bs < en_m:
+                            all_blockers.add(b_sid)
+                    if not all_blockers or len(all_blockers) > max_evictions:
+                        continue
+                    if any(sess_by_id[b_sid].is_locked for b_sid in all_blockers if b_sid in sess_by_id):
+                        continue
+                    dur_sum = sum(sess_by_id[b_sid].duration_minutes for b_sid in all_blockers if b_sid in sess_by_id)
+                    candidates.append(
+                        (
+                            len(all_blockers),
+                            dur_sum,
+                            r_idx,
+                            day,
+                            slot_idx,
+                            r_id,
+                            st_m,
+                            en_m,
+                            cov,
+                            sorted(all_blockers),
+                        )
+                    )
+                    # First matching room per (day, slot_idx) is tightest-fit
+                    break
+
+        candidates.sort(key=lambda c: (c[0], c[1], c[2]))
+        for _, _, _, c_day, c_slot, c_room, c_st, c_en, c_cov, blocker_ids in candidates[:28]:
+            if deadline is not None and time.perf_counter() >= deadline:
+                break
+            saved_evicted: List[Tuple[ScheduleSession, SessionGene]] = []
+            for b_sid in blocker_ids:
+                b_sess = sess_by_id.get(b_sid)
+                b_gene = chromo.genes.pop(b_sid, None)
+                if b_sess and b_gene:
+                    _unregister_gene(b_sess, b_gene)
+                    saved_evicted.append((b_sess, b_gene))
+
+            # Verify u_sess itself passes workload constraints after blockers are evicted
+            if _violates_workload(u_sess, c_day, c_st, c_en):
+                for b_sess, b_gene in saved_evicted:
+                    chromo.genes[b_sess.session_id] = b_gene
+                    _register_gene(b_sess, b_gene)
+                continue
+
+            u_gene = SessionGene(
+                session_id=u_sess.session_id,
+                day=c_day,
+                slot_index=c_slot,
+                room_id=c_room,
+                duration_slots=len(c_cov),
+                is_lab=u_sess.is_lab,
+                is_locked=False,
+                start_min=c_st,
+                end_min=c_en,
+                covered_slots=c_cov,
+            )
+            chromo.genes[u_sess.session_id] = u_gene
+            _register_gene(u_sess, u_gene)
+
+            re_placed: List[Tuple[ScheduleSession, SessionGene]] = []
+            ok_all = True
+            for b_sess, _ in sorted(saved_evicted, key=lambda pair: (-pair[0].duration_minutes, pair[0].session_id)):
+                new_b_gene = _find_direct_slot(b_sess)
+                if new_b_gene is None:
+                    ok_all = False
+                    break
+                chromo.genes[b_sess.session_id] = new_b_gene
+                _register_gene(b_sess, new_b_gene)
+                re_placed.append((b_sess, new_b_gene))
+
+            if ok_all:
+                rescued += 1
+                break
+
+            # Roll back u_sess and partial re-placements, restore original blockers
+            chromo.genes.pop(u_sess.session_id, None)
+            _unregister_gene(u_sess, u_gene)
+            for b_sess, new_b_gene in re_placed:
+                chromo.genes.pop(b_sess.session_id, None)
+                _unregister_gene(b_sess, new_b_gene)
+            for b_sess, orig_b_gene in saved_evicted:
+                chromo.genes[b_sess.session_id] = orig_b_gene
+                _register_gene(b_sess, orig_b_gene)
+
+    return rescued
 
 
 def run_dsatur_initial_schedule(

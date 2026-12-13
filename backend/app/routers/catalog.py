@@ -36,6 +36,7 @@ from app.deps import (
     write_audit_log,
 )
 from app.services.assignment_validation import (
+    _course_credit_profile,
     diagnose_course_offering_resolution,
     load_institution_assignment_context,
     materialize_missing_offerings,
@@ -1549,17 +1550,7 @@ def list_courses(request: Request) -> Dict[str, Any]:
     enriched = []
     for r in rows:
         sess = sess_by_course.get(r["id"], {})
-        lec_hrs = int(r.get("lecture_hours_per_week") or 0)
-        lab_hrs = int(r.get("lab_hours_per_week") or 0)
-        lec_cr = int(r.get("lecture_credit_hours") if r.get("lecture_credit_hours") is not None else lec_hrs)
-        lab_cr = int(r.get("lab_credit_hours") if r.get("lab_credit_hours") is not None else (round(lab_hrs / 3) if lab_hrs > 0 else 0))
-        ct = str(r.get("course_type") or "").lower()
-        if ct in ("extended_lecture", "extended lecture", "extended", "ext_lecture"):
-            ct = "extended_lecture"
-            lec_cr = max(1, lec_cr or int(r.get("credit_hours") or 1))
-            lab_cr = 0
-        elif ct not in ("lecture", "lab", "lecture_lab"):
-            ct = "lecture_lab" if (lec_cr > 0 and lab_cr > 0) else ("lab" if lab_cr > 0 else "lecture")
+        ct, lec_cr, lab_cr, lec_hrs, lab_hrs = _course_credit_profile(r)
         is_ext = ct == "extended_lecture"
         is_lab = (not is_ext) and (ct == "lab")
         ctype = sess.get("session_type") or ("Extended Lecture" if is_ext else ("Lab" if is_lab else "Theory"))
@@ -1576,9 +1567,11 @@ def list_courses(request: Request) -> Dict[str, Any]:
                 "course_type": ct,
                 "lecture_credit_hours": lec_cr,
                 "lab_credit_hours": lab_cr,
+                "lecture_hours_per_week": lec_hrs,
+                "lab_hours_per_week": lab_hrs,
                 "lab_session_mode": r.get("lab_session_mode") or "continuous",
                 "type": ctype,
-                "hours_per_week": (lec_cr * 3) if is_ext else (lec_cr + (lab_cr * 3)),
+                "hours_per_week": lec_hrs + lab_hrs,
                 "student_count": sess.get("expected_students") or 60,
                 "required_room_type": eff_room_t,
                 "required_equipment": r.get("required_equipment") or [],
@@ -1641,8 +1634,8 @@ async def create_course(request: Request) -> Dict[str, Any]:
     else:
         course_type = "lecture"
 
-    lec_hours = int(body.get("lectureHours") or (lec_cr * 3 if course_type == "extended_lecture" else lec_cr))
-    lab_hours = 0 if course_type == "extended_lecture" else int(body.get("labHours") or (lab_cr * 3))
+    lec_hours = (lec_cr * 3) if course_type == "extended_lecture" else lec_cr
+    lab_hours = 0 if course_type == "extended_lecture" else (lab_cr * 3)
     total_credits = max(1, lec_cr + lab_cr)
     student_count = int(body.get("studentCount") or 60)
     raw_room_type = str(body.get("requiredRoomType") or ("lab" if course_type == "lab" else "lecture")).strip().lower()
@@ -1790,21 +1783,70 @@ async def update_course(courseId: str, request: Request) -> Dict[str, Any]:
             patch["program_id"] = body["programId"] or None
         if "subDepartment" in body:
             patch["sub_department"] = str(body["subDepartment"] or "") or None
-        eff_ct = str(body.get("courseType") or existing.get("course_type") or "lecture").strip().lower()
-        if "courseType" in body:
+        raw_ct_in = str(body.get("courseType") or existing.get("course_type") or "lecture").strip().lower()
+        if raw_ct_in in ("extended_lecture", "extended lecture", "extended", "ext_lecture"):
+            eff_ct = "extended_lecture"
+        elif raw_ct_in in ("theory", "lecture"):
+            eff_ct = "lecture"
+        elif raw_ct_in == "lab":
+            eff_ct = "lab"
+        elif raw_ct_in in ("lecture_lab", "lecture+lab", "both"):
+            eff_ct = "lecture_lab"
+        else:
+            eff_ct = "lecture"
+
+        credit_fields_touched = any(k in body for k in ("courseType", "creditHours", "lectureCredits", "labCredits"))
+        if credit_fields_touched:
+            _, ex_lec_cr, ex_lab_cr, _, _ = _course_credit_profile(existing)
+            if eff_ct == "extended_lecture":
+                lec_cr_val = max(
+                    1,
+                    int(body.get("lectureCredits") if body.get("lectureCredits") is not None else (body.get("creditHours") if "creditHours" in body else (ex_lec_cr or 1))),
+                )
+                lab_cr_val = 0
+            elif "lectureCredits" in body or "labCredits" in body:
+                lec_cr_val = max(0, int(body.get("lectureCredits") if body.get("lectureCredits") is not None else ex_lec_cr))
+                lab_cr_val = max(0, int(body.get("labCredits") if body.get("labCredits") is not None else ex_lab_cr))
+                if eff_ct == "lab" and "lectureCredits" not in body:
+                    lec_cr_val = 0
+                elif eff_ct == "lecture" and "labCredits" not in body:
+                    lab_cr_val = 0
+            elif "creditHours" in body:
+                cr_in = max(1, int(body["creditHours"]))
+                if eff_ct == "lab":
+                    lec_cr_val, lab_cr_val = 0, cr_in
+                elif eff_ct == "lecture_lab":
+                    lab_cr_val = max(1, ex_lab_cr or 1)
+                    lec_cr_val = max(1, cr_in - lab_cr_val)
+                else:
+                    lec_cr_val, lab_cr_val = cr_in, 0
+            else:
+                # Only courseType changed
+                if eff_ct == "lab":
+                    lec_cr_val = 0
+                    lab_cr_val = max(1, ex_lab_cr or ex_lec_cr or 1)
+                elif eff_ct == "lecture":
+                    lec_cr_val = max(1, ex_lec_cr or int(existing.get("credit_hours") or 3))
+                    lab_cr_val = 0
+                else:
+                    lec_cr_val = max(1, ex_lec_cr or 2)
+                    lab_cr_val = max(1, ex_lab_cr or 1)
+
+            if eff_ct != "extended_lecture":
+                if lec_cr_val > 0 and lab_cr_val > 0:
+                    eff_ct = "lecture_lab"
+                elif lab_cr_val > 0 and lec_cr_val == 0:
+                    eff_ct = "lab"
+                else:
+                    eff_ct = "lecture"
+
             patch["course_type"] = eff_ct
-        if "creditHours" in body:
-            patch["credit_hours"] = max(1, int(body["creditHours"]))
-        if "lectureCredits" in body:
-            lec_cr_val = max(0, int(body["lectureCredits"]))
             patch["lecture_credit_hours"] = lec_cr_val
-            patch["lecture_hours_per_week"] = max(
-                0,
-                int(body.get("lectureHours", lec_cr_val * 3 if eff_ct == "extended_lecture" else lec_cr_val)),
-            )
-        if "labCredits" in body:
-            patch["lab_credit_hours"] = 0 if eff_ct == "extended_lecture" else max(0, int(body["labCredits"]))
-            patch["lab_hours_per_week"] = 0 if eff_ct == "extended_lecture" else max(0, int(body.get("labHours", int(body["labCredits"]) * 3)))
+            patch["lab_credit_hours"] = lab_cr_val
+            patch["credit_hours"] = max(1, lec_cr_val + lab_cr_val)
+            patch["lecture_hours_per_week"] = (lec_cr_val * 3) if eff_ct == "extended_lecture" else lec_cr_val
+            patch["lab_hours_per_week"] = 0 if eff_ct == "extended_lecture" else (lab_cr_val * 3)
+
         if "requiredRoomType" in body:
             rt_val = str(body["requiredRoomType"]).strip().lower()
             patch["required_room_type"] = ("seminar" if rt_val == "seminar" else "lecture") if eff_ct == "extended_lecture" else rt_val
@@ -1830,6 +1872,57 @@ async def update_course(courseId: str, request: Request) -> Dict[str, Any]:
 
         updated = client.update("courses", {"id": f"eq.{courseId}"}, patch) if patch else [existing]
         eff_course = updated[0] if updated else existing
+        if credit_fields_touched:
+            existing_course_sessions = client.select(
+                "course_sessions",
+                filters={"institution_id": f"eq.{existing['institution_id']}", "course_id": f"eq.{courseId}"},
+            )
+            eff_ctype, eff_lec_cr, eff_lab_cr, _, _ = _course_credit_profile(eff_course)
+            for cs_row in existing_course_sessions:
+                cs_comp = str(cs_row.get("component_type") or "").lower()
+                cs_stype = str(cs_row.get("session_type") or "").lower()
+                cs_is_lab = cs_comp == "lab" or cs_stype == "lab"
+                if eff_ctype == "extended_lecture" and not cs_is_lab:
+                    client.update(
+                        "course_sessions",
+                        {"id": f"eq.{cs_row['id']}"},
+                        {
+                            "session_type": "Extended Lecture",
+                            "component_type": "extended_lecture",
+                            "sessions_per_week": max(1, min(12, eff_lec_cr)),
+                            "duration_minutes": 180,
+                            "span_slots": 3,
+                            "is_atomic_session": False,
+                            "lab_engineer_id": None,
+                            "assigned_lab_id": None,
+                        },
+                    )
+                elif (not cs_is_lab) and eff_lec_cr > 0:
+                    client.update(
+                        "course_sessions",
+                        {"id": f"eq.{cs_row['id']}"},
+                        {
+                            "session_type": "Theory",
+                            "component_type": "lecture",
+                            "sessions_per_week": max(1, min(6, eff_lec_cr)),
+                            "duration_minutes": 50,
+                            "span_slots": 1,
+                            "is_atomic_session": False,
+                        },
+                    )
+                elif cs_is_lab and eff_lab_cr > 0 and eff_ctype != "extended_lecture":
+                    client.update(
+                        "course_sessions",
+                        {"id": f"eq.{cs_row['id']}"},
+                        {
+                            "session_type": "Lab",
+                            "component_type": "lab",
+                            "sessions_per_week": max(1, min(6, eff_lab_cr)),
+                            "duration_minutes": 180,
+                            "span_slots": 3,
+                            "is_atomic_session": True,
+                        },
+                    )
         eff_is_elective = (
             bool(eff_course.get("is_elective"))
             if eff_course.get("is_elective") is not None
@@ -2468,8 +2561,10 @@ async def create_section(request: Request) -> Dict[str, Any]:
             assert_department_access(auth_user, resolve_batch_department_id(batch_row, depts_chk, progs_chk), "course sections")
         sems = client.select("semesters", filters={"institution_id": f"eq.{uni_id}"}, select="id")
         clean_term_id = sanitize_term_id(body.get("termId"), {s["id"] for s in sems if s.get("id")})
+        _, crs_lec_cr, crs_lab_cr, _, _ = _course_credit_profile(course_row)
+        default_spw = max(1, crs_lab_cr or 1) if is_lab else (max(1, crs_lec_cr or 1) if is_ext else max(1, crs_lec_cr or 3))
         dur_mins = max(30, min(300, int(body.get("durationMinutes") or (180 if (is_lab or is_ext) else 50))))
-        spw_cnt = max(1, min(12, int(body.get("sessionsPerWeek") or (1 if (is_lab or is_ext) else 3))))
+        spw_cnt = max(1, min(12, int(body.get("sessionsPerWeek") or default_spw)))
         inserted = client.insert(
             "course_sessions",
             {

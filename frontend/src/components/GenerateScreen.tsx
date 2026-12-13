@@ -1174,6 +1174,34 @@ export const GenerateScreen: React.FC<GenerateScreenProps> = ({
           if (Array.isArray(onb.missingRequirements) && onb.missingRequirements.length > 0) {
             setGenerationBlockers(onb.missingRequirements);
           }
+        } else {
+          const extraBlockers: string[] = [];
+          const valRep = err.data?.validationReport as
+            | { violations?: Array<{ message?: string; severity?: string }> }
+            | undefined;
+          if (valRep && Array.isArray(valRep.violations)) {
+            valRep.violations
+              .filter(v => !v.severity || v.severity === 'hard')
+              .slice(0, 20)
+              .forEach(v => {
+                if (v.message) extraBlockers.push(v.message);
+              });
+          }
+          const unpDiags = err.data?.unplacedDiagnostics as
+            | Array<{ courseCode?: string; sectionCode?: string; summary?: string }>
+            | undefined;
+          if (Array.isArray(unpDiags)) {
+            unpDiags.slice(0, 20).forEach(d => {
+              extraBlockers.push(
+                `${d.courseCode || 'Course'} (${d.sectionCode || 'A'}): ${
+                  d.summary || 'Unable to place without hard conflicts'
+                }`
+              );
+            });
+          }
+          if (extraBlockers.length > 0) {
+            setGenerationBlockers(extraBlockers);
+          }
         }
       }
 

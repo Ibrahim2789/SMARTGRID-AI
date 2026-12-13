@@ -22,8 +22,10 @@ from app.deps import (
     DEPARTMENT_SCOPED_MANAGER_ROLES,
     ONBOARDING_STAGES,
     SYSTEM_META_KEYS,
+    _canonical_course_credit_split,
     build_component_instructor_resolver,
     compute_onboarding_status,
+    deduplicate_extended_lecture_sessions,
     get_bearer_token,
     get_header,
     get_institution_meta,
@@ -468,22 +470,10 @@ def _build_workspace_payload(
 
     mapped_courses = []
     for c in courses:
-        c_sessions = sessions_by_course.get(c["id"], [])
-        first_lec = next((s for s in c_sessions if str(s.get("session_type") or "").lower() != "lab"), None)
-        first_lab = next((s for s in c_sessions if str(s.get("session_type") or "").lower() == "lab"), None)
-        lec_h = int(c.get("lecture_hours_per_week") if c.get("lecture_hours_per_week") is not None else (c.get("lecture_credit_hours") or 0))
-        lab_h = int(c.get("lab_hours_per_week") if c.get("lab_hours_per_week") is not None else ((c.get("lab_credit_hours") or 0) * 3))
-        lec_cr = int(c.get("lecture_credit_hours") if c.get("lecture_credit_hours") is not None else lec_h)
-        lab_cr = int(c.get("lab_credit_hours") if c.get("lab_credit_hours") is not None else (round(lab_h / 3) if lab_h else 0))
-        raw_ct = str(c.get("course_type") or "").strip().lower()
-        if raw_ct in ("lecture", "lab", "lecture_lab", "extended_lecture"):
-            ct = raw_ct
-        elif lec_h > 0 and lab_h > 0:
-            ct = "lecture_lab"
-        elif lab_h > 0:
-            ct = "lab"
-        else:
-            ct = "lecture"
+        ct, lec_cr, lab_cr = _canonical_course_credit_split(c)
+        is_ext = ct == "extended_lecture"
+        lec_h = (lec_cr * 3) if is_ext else lec_cr
+        lab_h = 0 if is_ext else (lab_cr * 3)
         mapped_courses.append(
             {
                 "id": c["id"],
@@ -712,8 +702,9 @@ def _build_workspace_payload(
         )
 
     inst_resolver = build_component_instructor_resolver(courses, sessions, elective_groups_rows)
+    deduped_sessions = deduplicate_extended_lecture_sessions(sessions, course_by_id_map, eg_by_id)
     mapped_sections = []
-    for s in sessions:
+    for s in deduped_sessions:
         slot_json = safe_json_loads(s.get("assigned_slot_json"), None)
         if not slot_json and s.get("assigned_day") and s.get("assigned_start_time") and s.get("assigned_room_id"):
             slot_json = {
@@ -735,6 +726,21 @@ def _build_workspace_payload(
             # Hide unenrolled elective group sections from student/BR payloads
             continue
         resolved_s_inst = resolve_session_or_entry_instructor_id(s, inst_resolver, term_id=active_term_id)
+        crs_for_sec = course_by_id_map.get(str(s.get("course_id") or ""), {})
+        _, sec_lec_cr, sec_lab_cr = _canonical_course_credit_split(crs_for_sec) if crs_for_sec else ("lecture", 0, 0)
+        resolved_spw = (
+            max(1, sec_lec_cr or 1)
+            if s_is_ext
+            else (
+                max(1, sec_lab_cr or int(s.get("sessions_per_week") or 1))
+                if s_is_lab
+                else (
+                    max(1, sec_lec_cr)
+                    if (sec_lec_cr > 0 and not bool(s.get("is_atomic_session", False)))
+                    else int(s.get("sessions_per_week") or (sec_lec_cr or 3))
+                )
+            )
+        )
         sec_payload = {
             "id": s["id"],
             "courseId": s["course_id"],
@@ -753,7 +759,7 @@ def _build_workspace_payload(
             "componentType": s.get("component_type") or ("extended_lecture" if s_is_ext else ("lab" if s_is_lab else "lecture")),
             "isAtomicSession": bool(s.get("is_atomic_session", s_is_lab)),
             "spanSlots": int(s.get("span_slots") or (3 if (s_is_lab or s_is_ext) else 1)),
-            "sessionsPerWeek": int(s.get("sessions_per_week") or (1 if (s_is_lab or s_is_ext) else 3)),
+            "sessionsPerWeek": resolved_spw,
             "assignedSlot": slot_json,
             "isLocked": bool(s.get("is_locked", False)),
         }

@@ -39,11 +39,12 @@ from app.optimization.constraints import (
     diagnose_unplaceable_session,
     expand_sections_to_sessions,
     format_minutes_24h,
+    normalize_base_section_code,
     normalize_rooms_input,
     parse_time_to_minutes,
 )
 from app.optimization.fitness import _coerce_slot_dict
-from app.optimization.validator import validate_timetable_assignments
+from app.optimization.validator import ConstraintViolation, validate_timetable_assignments
 from database import now_iso
 from fastapi_compat import APIRouter, HTTPException, Request
 
@@ -1394,6 +1395,41 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
             )
             updated_entries = post_fetch["entries"]
             opt_runs = post_fetch["opt_runs"]
+            val_rep = _generate_and_store_validation_report(client, target_uni_id, versionId)
+
+            if moved_sim_indices:
+                moved_sec_prefixes = {
+                    strip_synthetic_session_suffix(op["sec_id"])
+                    for op in planned_ops
+                    if op.get("sec_id")
+                }
+                moved_entry_id_set = {
+                    str(op["target_entry_id"])
+                    for op in planned_ops
+                    if op.get("target_entry_id")
+                }
+                rep_violations = ((val_rep.get("report_data") or {}).get("violations") or []) if isinstance(val_rep, dict) else []
+                moved_hard_msgs: List[str] = []
+                for rv in rep_violations:
+                    if not isinstance(rv, dict) or str(rv.get("severity") or "hard").lower() != "hard":
+                        continue
+                    rv_sids = [str(x or "") for x in (rv.get("sessionIds") or [])]
+                    if any(
+                        x in moved_entry_id_set or strip_synthetic_session_suffix(x) in moved_sec_prefixes
+                        for x in rv_sids
+                    ):
+                        moved_hard_msgs.append(str(rv.get("message") or rv.get("type") or "Hard constraint violation"))
+                if moved_hard_msgs:
+                    _rollback_patch_mutations()
+                    _generate_and_store_validation_report(client, target_uni_id, versionId)
+                    raise HTTPException(
+                        status_code=422,
+                        detail={
+                            "error": moved_hard_msgs[0],
+                            "conflicts": [{"type": "hard_constraint_violation", "message": m} for m in moved_hard_msgs[:10]],
+                        },
+                    )
+
             for run in opt_runs:
                 snap = run.get("assignments_snapshot")
                 if isinstance(snap, list):
@@ -1422,7 +1458,6 @@ async def update_timetable_version_entries(versionId: str, request: Request) -> 
                     ]
                     client.update("optimization_runs", {"id": f"eq.{run['id']}"}, {"assignments_snapshot": canonical_snap})
 
-            val_rep = _generate_and_store_validation_report(client, target_uni_id, versionId)
             hard_rep = int(val_rep.get("total_hard_violations", existing.get("hard_violations_count") or 0) or 0)
             client.update(
                 "timetable_versions",
@@ -1504,6 +1539,7 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
         allow_payload_overrides=False,
         exclude_version_id=version_id,
     )
+    effective_scope = dict(inputs.get("scope") or version_scope)
     norm_rooms = normalize_rooms_input(inputs["rooms_raw"])
     sessions = expand_sections_to_sessions(
         courses=inputs["courses"],
@@ -1513,19 +1549,134 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
         time_config=inputs["time_config"],
     )
 
-    entries_by_sid: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    for e in entries:
-        sid = str(e.get("course_session_id") or "").strip()
-        if sid:
-            entries_by_sid[sid].append(e)
-    for sid_entries in entries_by_sid.values():
-        sid_entries.sort(
-            key=lambda item: (
-                int(item.get("meeting_index")) if item.get("meeting_index") is not None else 9999,
-                str(item.get("day_of_week") or ""),
-                str(item.get("start_time") or ""),
-            )
+    def _norm_comp_kind(comp_raw: Any, sess_raw: Any) -> str:
+        c_tok = str(comp_raw or "").strip().lower()
+        s_tok = str(sess_raw or "").strip().lower()
+        if c_tok == "extended_lecture" or "extended" in s_tok:
+            return "extended_lecture"
+        if c_tok == "lab" or s_tok == "lab" or "lab" in s_tok:
+            return "lab"
+        if c_tok == "tutorial" or "tutorial" in s_tok:
+            return "tutorial"
+        return "lecture"
+
+    raw_db_sessions_by_id: Dict[str, Dict[str, Any]] = dict(inputs.get("raw_course_sessions_by_id") or {})
+    raw_courses_by_id: Dict[str, Dict[str, Any]] = dict(inputs.get("raw_courses_by_id") or {})
+    if not raw_courses_by_id:
+        raw_courses_by_id = {str(c["id"]): c for c in (inputs.get("courses") or []) if c.get("id")}
+    courses_by_code: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for c_obj in raw_courses_by_id.values():
+        c_code_u = str(c_obj.get("code") or "").strip().upper()
+        if c_code_u:
+            courses_by_code[c_code_u].append(c_obj)
+
+    active_section_ids: set[str] = {str(s.section_id) for s in sessions if getattr(s, "section_id", None)}
+    sessions_by_offering: Dict[Tuple[str, str, str, str], List[Any]] = defaultdict(list)
+    for s in sessions:
+        off_k = (
+            str(s.course_id or ""),
+            str(s.batch_id or ""),
+            s.base_section_code,
+            str(s.component_type or "lecture"),
         )
+        sessions_by_offering[off_k].append(s)
+
+    version_term_default = str(
+        version_row.get("semester_id")
+        or version_scope.get("primaryTermId")
+        or ""
+    ).strip()
+
+    def _resolve_entry_identity(e: Dict[str, Any]) -> Dict[str, Any]:
+        raw_sid = str(e.get("course_session_id") or "").strip()
+        norm_sid = strip_synthetic_session_suffix(raw_sid) if raw_sid else ""
+        if not norm_sid:
+            raw_mcode = str(e.get("meeting_code") or "").strip()
+            if raw_mcode:
+                norm_sid = strip_synthetic_session_suffix(raw_mcode)
+        db_sess = raw_db_sessions_by_id.get(norm_sid) if norm_sid else None
+
+        e_eg = str(e.get("elective_group_id") or e.get("electiveGroupId") or "").strip()
+        if not e_eg and db_sess:
+            e_eg = str(db_sess.get("elective_group_id") or "").strip()
+        raw_batch = str(e.get("batch_id") or "").strip()
+        if not e_eg and raw_batch.startswith("eg::"):
+            e_eg = raw_batch[4:].strip()
+        if not raw_batch and db_sess:
+            raw_batch = str(db_sess.get("batch_id") or "").strip()
+        e_group_key = f"eg::{e_eg}" if e_eg else raw_batch
+
+        e_sec = normalize_base_section_code(
+            str(e.get("section_code") or (db_sess or {}).get("section_code") or "A")
+        )
+        e_comp = _norm_comp_kind(
+            e.get("component_type") or (db_sess or {}).get("component_type"),
+            e.get("session_type") or (db_sess or {}).get("session_type"),
+        )
+        e_term = str(
+            e.get("term_id")
+            or (db_sess or {}).get("term_id")
+            or version_term_default
+            or ""
+        ).strip()
+
+        e_course_id = str(e.get("course_id") or (db_sess or {}).get("course_id") or "").strip()
+        e_code_u = str(e.get("course_code") or "").strip().upper()
+        if not e_course_id and e_code_u:
+            cands = courses_by_code.get(e_code_u, [])
+            if len(cands) == 1:
+                e_course_id = str(cands[0].get("id") or "")
+            elif len(cands) > 1:
+                e_dept = str(e.get("department_id") or "").strip()
+                dept_cands = [c for c in cands if str(c.get("department_id") or "").strip() == e_dept] if e_dept else []
+                if len(dept_cands) == 1:
+                    e_course_id = str(dept_cands[0].get("id") or "")
+                else:
+                    off_cands = [
+                        c for c in cands
+                        if (str(c.get("id") or ""), e_group_key, e_sec, e_comp) in sessions_by_offering
+                    ]
+                    if len(off_cands) == 1:
+                        e_course_id = str(off_cands[0].get("id") or "")
+
+        return {
+            "raw_sid": raw_sid,
+            "norm_sid": norm_sid,
+            "course_id": e_course_id,
+            "group_key": e_group_key,
+            "base_section": e_sec,
+            "component": e_comp,
+            "term_id": e_term,
+            "db_sess": db_sess,
+        }
+
+    def _entry_sort_key(pair: Tuple[int, Dict[str, Any]]) -> Tuple[int, str, str, str]:
+        _, e = pair
+        return (
+            int(e.get("meeting_index")) if e.get("meeting_index") is not None else 9999,
+            str(e.get("day_of_week") or ""),
+            str(e.get("start_time") or ""),
+            str(e.get("id") or ""),
+        )
+
+    entry_identities: List[Dict[str, Any]] = [_resolve_entry_identity(e) for e in entries]
+    indexed_entries_by_raw_sid: Dict[str, List[Tuple[int, Dict[str, Any]]]] = defaultdict(list)
+    indexed_entries_by_norm_sid: Dict[str, List[Tuple[int, Dict[str, Any]]]] = defaultdict(list)
+    indexed_entries_by_offering: Dict[Tuple[str, str, str, str], List[Tuple[int, Dict[str, Any]]]] = defaultdict(list)
+
+    for idx_e, e in enumerate(entries):
+        ident = entry_identities[idx_e]
+        if ident["raw_sid"]:
+            indexed_entries_by_raw_sid[ident["raw_sid"]].append((idx_e, e))
+        if ident["norm_sid"]:
+            indexed_entries_by_norm_sid[ident["norm_sid"]].append((idx_e, e))
+        if ident["course_id"] and ident["group_key"]:
+            off_k = (ident["course_id"], ident["group_key"], ident["base_section"], ident["component"])
+            indexed_entries_by_offering[off_k].append((idx_e, e))
+
+    for grp in (indexed_entries_by_raw_sid, indexed_entries_by_norm_sid, indexed_entries_by_offering):
+        for lst in grp.values():
+            lst.sort(key=_entry_sort_key)
 
     sessions_by_section: Dict[str, List[Any]] = defaultdict(list)
     for sess in sessions:
@@ -1535,37 +1686,127 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
 
     candidate_assignments: Dict[str, Any] = {}
     entry_metadata: Dict[str, Dict[str, Any]] = {}
+    consumed_entry_indices: set[int] = set()
+    matched_by_pass: Dict[str, int] = {
+        "exact_id": 0,
+        "suffix_stripped_id": 0,
+        "merged_sibling_id": 0,
+        "offering_identity": 0,
+    }
+
+    def _consume_match(sess: Any, e_idx: int, e: Dict[str, Any], pass_name: str) -> None:
+        consumed_entry_indices.add(e_idx)
+        resolved_room = e.get("classroom_id") or e.get("laboratory_id") or e.get("room_id")
+        candidate_assignments[sess.session_id] = (
+            e.get("day_of_week"),
+            e.get("start_time"),
+            resolved_room,
+        )
+        entry_metadata[sess.session_id] = e
+        matched_by_pass[pass_name] += 1
+
+    def _pick_pair_for_session(
+        sess: Any,
+        candidate_pairs: List[Tuple[int, Dict[str, Any]]],
+        *,
+        require_exact_meeting_idx: bool,
+    ) -> Optional[Tuple[int, Dict[str, Any]]]:
+        avail = [(e_idx, e) for e_idx, e in candidate_pairs if e_idx not in consumed_entry_indices]
+        if not avail:
+            return None
+        s_idx = int(getattr(sess, "meeting_index", 0))
+        for e_idx, e in avail:
+            m_raw = e.get("meeting_index")
+            if m_raw is not None:
+                try:
+                    if int(m_raw) == s_idx:
+                        return e_idx, e
+                except (TypeError, ValueError):
+                    pass
+        if require_exact_meeting_idx:
+            return None
+        return avail[0]
+
+    # Pass 1: Exact raw course_session_id matching (exact meeting_index first, then positional unconsumed)
     for sec_id, sec_sessions in sessions_by_section.items():
-        matched_entries = list(entries_by_sid.get(sec_id, []))
-        if matched_entries:
-            by_m_idx = {
-                int(e["meeting_index"]): e
-                for e in matched_entries
-                if e.get("meeting_index") is not None
-            }
-            for idx, sess in enumerate(sec_sessions):
-                s_idx = int(getattr(sess, "meeting_index", idx))
-                e = by_m_idx.get(s_idx) if s_idx in by_m_idx else (matched_entries[idx] if idx < len(matched_entries) else None)
-                if e is not None:
-                    resolved_room = e.get("classroom_id") or e.get("laboratory_id") or e.get("room_id")
-                    candidate_assignments[sess.session_id] = (
-                        e.get("day_of_week"),
-                        e.get("start_time"),
-                        resolved_room,
-                    )
-                    entry_metadata[sess.session_id] = e
-        else:
+        sec_pairs = indexed_entries_by_raw_sid.get(sec_id, [])
+        for exact_only in (True, False):
             for sess in sec_sessions:
-                direct = entries_by_sid.get(sess.session_id)
-                if direct:
-                    e = direct[0]
-                    resolved_room = e.get("classroom_id") or e.get("laboratory_id") or e.get("room_id")
-                    candidate_assignments[sess.session_id] = (
-                        e.get("day_of_week"),
-                        e.get("start_time"),
-                        resolved_room,
-                    )
-                    entry_metadata[sess.session_id] = e
+                if sess.session_id in candidate_assignments:
+                    continue
+                pool = indexed_entries_by_raw_sid.get(sess.session_id, []) or sec_pairs
+                picked = _pick_pair_for_session(sess, pool, require_exact_meeting_idx=exact_only)
+                if picked is not None:
+                    _consume_match(sess, picked[0], picked[1], "exact_id")
+
+    # Pass 2: Synthetic-suffix-stripped course_session_id matching
+    for sec_id, sec_sessions in sessions_by_section.items():
+        norm_pairs = indexed_entries_by_norm_sid.get(sec_id, [])
+        if not norm_pairs:
+            continue
+        for exact_only in (True, False):
+            for sess in sec_sessions:
+                if sess.session_id in candidate_assignments:
+                    continue
+                picked = _pick_pair_for_session(sess, norm_pairs, require_exact_meeting_idx=exact_only)
+                if picked is not None:
+                    _consume_match(sess, picked[0], picked[1], "suffix_stripped_id")
+
+    # Pass 3: Canonical deduplicated sibling course_session_id matching
+    for sec_id, sec_sessions in sessions_by_section.items():
+        sibling_pairs: List[Tuple[int, Dict[str, Any]]] = []
+        seen_eidx: set[int] = set()
+        for sess in sec_sessions:
+            for msid in getattr(sess, "merged_source_session_ids", []) or []:
+                if not msid or msid == sec_id:
+                    continue
+                for e_idx, e in indexed_entries_by_norm_sid.get(msid, []):
+                    if e_idx not in seen_eidx:
+                        seen_eidx.add(e_idx)
+                        sibling_pairs.append((e_idx, e))
+        if not sibling_pairs:
+            continue
+        sibling_pairs.sort(key=_entry_sort_key)
+        for exact_only in (True, False):
+            for sess in sec_sessions:
+                if sess.session_id in candidate_assignments:
+                    continue
+                picked = _pick_pair_for_session(sess, sibling_pairs, require_exact_meeting_idx=exact_only)
+                if picked is not None:
+                    _consume_match(sess, picked[0], picked[1], "merged_sibling_id")
+
+    # Pass 4: Authoritative offering-identity fallback (term + course_id + batch/elective_group + section + component)
+    for exact_only in (True, False):
+        for sess in sessions:
+            if sess.session_id in candidate_assignments:
+                continue
+            off_k = (
+                str(sess.course_id or ""),
+                str(sess.batch_id or ""),
+                sess.base_section_code,
+                str(sess.component_type or "lecture"),
+            )
+            if not off_k[0] or not off_k[1]:
+                continue
+            raw_off_pairs = indexed_entries_by_offering.get(off_k, [])
+            if not raw_off_pairs:
+                continue
+            s_term = str(getattr(sess, "term_id", "") or "").strip()
+            eligible_pairs: List[Tuple[int, Dict[str, Any]]] = []
+            for e_idx, e in raw_off_pairs:
+                if e_idx in consumed_entry_indices:
+                    continue
+                ident = entry_identities[e_idx]
+                e_term = ident["term_id"]
+                if s_term and e_term and e_term != s_term:
+                    continue
+                # Never steal an entry explicitly bound to a different active section_id
+                if ident["norm_sid"] and ident["norm_sid"] in active_section_ids and ident["norm_sid"] != str(sess.section_id):
+                    continue
+                eligible_pairs.append((e_idx, e))
+            picked = _pick_pair_for_session(sess, eligible_pairs, require_exact_meeting_idx=exact_only)
+            if picked is not None:
+                _consume_match(sess, picked[0], picked[1], "offering_identity")
 
     unavail_inst_dict = _coerce_slot_dict(inputs["unavailable_instructor_slots"])
     unavail_room_dict = _coerce_slot_dict(inputs["unavailable_room_slots"])
@@ -1581,14 +1822,245 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
         constraints_config=inputs.get("constraints_config"),
     )
 
+    unmapped_indices = [idx_e for idx_e in range(len(entries)) if idx_e not in consumed_entry_indices]
+    orphaned_diagnostics: List[Dict[str, Any]] = []
+    orphaned_category_counts: Dict[str, int] = {
+        "A_genuine_duplicate_or_over_credit": 0,
+        "B_valid_session_lookup_mismatch": 0,
+        "C_outdated_or_inactive_session": 0,
+        "D_missing_or_invalid_offering_relationship": 0,
+        "E_other": 0,
+    }
+    if unmapped_indices:
+        ov_ctx = _load_elective_overlap_context(client, uni_id)
+        scoped_term_set = {str(t) for t in (effective_scope.get("termIds") or []) if t}
+        scoped_batch_set = {str(b) for b in (effective_scope.get("batchIds") or []) if b}
+        consumed_by_sid: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        consumed_by_off: Dict[Tuple[str, str, str, str], List[Dict[str, Any]]] = defaultdict(list)
+        for c_idx in consumed_entry_indices:
+            c_ident = entry_identities[c_idx]
+            ce = entries[c_idx]
+            if c_ident["norm_sid"]:
+                consumed_by_sid[c_ident["norm_sid"]].append(ce)
+            if c_ident["course_id"] and c_ident["group_key"]:
+                consumed_by_off[(c_ident["course_id"], c_ident["group_key"], c_ident["base_section"], c_ident["component"])].append(ce)
+
+        seen_raw_pairs: set[Tuple[str, int, int]] = set()
+        for u_idx in unmapped_indices:
+            ue = entries[u_idx]
+            u_ident = entry_identities[u_idx]
+            u_sid = str(ue.get("course_session_id") or ue.get("id") or f"entry-{u_idx}")
+            u_norm_sid = u_ident["norm_sid"]
+            u_code = str(ue.get("course_code") or "Course")
+            u_sec = str(ue.get("section_code") or "A")
+            u_comp = u_ident["component"]
+            u_off_k = (u_ident["course_id"], u_ident["group_key"], u_ident["base_section"], u_comp)
+            u_active_for_sid = len(sessions_by_section.get(u_norm_sid, [])) if u_norm_sid else 0
+            u_active_for_off = len(sessions_by_offering.get(u_off_k, [])) if (u_off_k[0] and u_off_k[1]) else 0
+            u_unmatched_off = [
+                s for s in sessions_by_offering.get(u_off_k, [])
+                if s.session_id not in candidate_assignments
+            ] if (u_off_k[0] and u_off_k[1]) else []
+
+            if u_unmatched_off:
+                category = "B_valid_session_lookup_mismatch"
+                sub_reason = "active_offering_unmatched"
+                diag_reason = (
+                    f"Active session exists for offering ({u_code} {u_sec} {u_comp}) but could not bind to entry {ue.get('id') or u_sid}."
+                )
+            elif u_active_for_sid > 0 or u_active_for_off > 0:
+                category = "A_genuine_duplicate_or_over_credit"
+                expected_cnt = u_active_for_sid or u_active_for_off
+                sib_consumed = consumed_by_sid.get(u_norm_sid, []) or consumed_by_off.get(u_off_k, [])
+                u_m_idx = ue.get("meeting_index")
+                same_slot = any(
+                    str(ce.get("day_of_week") or "")[:3] == str(ue.get("day_of_week") or "")[:3]
+                    and str(ce.get("start_time") or "") == str(ue.get("start_time") or "")
+                    for ce in sib_consumed
+                )
+                same_midx = u_m_idx is not None and any(
+                    ce.get("meeting_index") is not None and int(ce["meeting_index"]) == int(u_m_idx)
+                    for ce in sib_consumed
+                )
+                if same_slot or same_midx:
+                    sub_reason = "duplicate_entry"
+                    diag_reason = (
+                        f"Duplicate timetable entry for {u_code} ({u_sec}, {u_comp}); "
+                        f"offering requires {expected_cnt} weekly meeting(s) which are already scheduled."
+                    )
+                else:
+                    sub_reason = "extra_meetings_exceed_credit_hours"
+                    diag_reason = (
+                        f"Entry meeting #{u_m_idx if u_m_idx is not None else '?'} on {ue.get('day_of_week')} {ue.get('start_time')} "
+                        f"exceeds the {expected_cnt} active weekly meeting(s) for {u_code} ({u_sec}, {u_comp})."
+                    )
+            elif u_norm_sid and u_ident["db_sess"] is not None:
+                category = "C_outdated_or_inactive_session"
+                db_s = u_ident["db_sess"]
+                s_term = str(db_s.get("term_id") or "").strip()
+                s_batch = str(db_s.get("batch_id") or "").strip()
+                if scoped_term_set and s_term and s_term not in scoped_term_set:
+                    sub_reason = "term_mismatch"
+                    diag_reason = f"Backing course_session '{u_norm_sid}' belongs to a different academic term ({s_term})."
+                elif scoped_batch_set and s_batch and not db_s.get("elective_group_id") and s_batch not in scoped_batch_set:
+                    sub_reason = "batch_outside_version_scope"
+                    diag_reason = f"Backing course_session '{u_norm_sid}' batch ({s_batch}) is outside this timetable version's scope."
+                else:
+                    sub_reason = "superseded_or_disabled_component"
+                    diag_reason = f"Backing course_session '{u_norm_sid}' ({u_comp}) is inactive or superseded by current course credit structure."
+            elif u_norm_sid:
+                category = "C_outdated_or_inactive_session"
+                sub_reason = "deleted_course_session"
+                diag_reason = f"Referenced course_session_id '{u_norm_sid}' no longer exists in course_sessions and no active replacement offering exists."
+            elif not u_ident["course_id"] or not u_ident["group_key"]:
+                category = "D_missing_or_invalid_offering_relationship"
+                sub_reason = "missing_offering_keys"
+                diag_reason = "Entry has no course_session_id and is missing a resolvable course_id or batch/elective_group relationship."
+            else:
+                category = "E_other"
+                sub_reason = "unclassified"
+                diag_reason = "Timetable entry has no matching active scheduled session."
+
+            orphaned_category_counts[category] = orphaned_category_counts.get(category, 0) + 1
+            orphaned_diagnostics.append(
+                {
+                    "entryId": str(ue.get("id") or ""),
+                    "timetableVersionId": version_id,
+                    "courseSessionId": str(ue.get("course_session_id") or "") or None,
+                    "normalizedCourseSessionId": u_norm_sid or None,
+                    "courseId": u_ident["course_id"] or None,
+                    "courseCode": u_code,
+                    "sectionCode": u_sec,
+                    "batchId": u_ident["group_key"] or None,
+                    "componentType": u_comp,
+                    "meetingIndex": ue.get("meeting_index"),
+                    "day": ue.get("day_of_week"),
+                    "startTime": ue.get("start_time"),
+                    "category": category,
+                    "subReason": sub_reason,
+                    "reason": diag_reason,
+                }
+            )
+            report.violations.append(
+                ConstraintViolation(
+                    violation_type="orphaned_timetable_entry",
+                    severity="hard",
+                    session_ids=[u_sid],
+                    message=(
+                        f"[{category}] Orphaned or duplicate timetable entry '{u_code}' ({u_sec}, {u_comp}, "
+                        f"{ue.get('day_of_week') or '?'} {ue.get('start_time') or '?'}): {diag_reason}"
+                    ),
+                )
+            )
+            u_iv = _entry_interval(ue)
+            if not u_iv:
+                continue
+            u_day, u_s, u_e = u_iv
+            u_room = str(ue.get("classroom_id") or ue.get("laboratory_id") or ue.get("room_id") or "").strip()
+            u_inst = str(ue.get("instructor_id") or "").strip()
+            u_eng = str(ue.get("lab_engineer_id") or "").strip()
+            u_batch = str(ue.get("batch_id") or "").strip()
+            u_eg = _resolve_entry_eg_id(ue, ov_ctx)
+            u_stu = _resolve_entry_student_ids(ue, ov_ctx)
+            for j_idx, oe in enumerate(entries):
+                if j_idx == u_idx:
+                    continue
+                o_iv = _entry_interval(oe)
+                if not o_iv or o_iv[0] != u_day:
+                    continue
+                o_s, o_e = o_iv[1], o_iv[2]
+                if not (u_s < o_e and o_s < u_e):
+                    continue
+                pair_lo, pair_hi = (u_idx, j_idx) if u_idx < j_idx else (j_idx, u_idx)
+                o_sid = str(oe.get("course_session_id") or oe.get("id") or f"entry-{j_idx}")
+                o_code = str(oe.get("course_code") or "Course")
+                o_room = str(oe.get("classroom_id") or oe.get("laboratory_id") or oe.get("room_id") or "").strip()
+                if u_room and u_room == o_room and ("room", pair_lo, pair_hi) not in seen_raw_pairs:
+                    seen_raw_pairs.add(("room", pair_lo, pair_hi))
+                    report.violations.append(
+                        ConstraintViolation(
+                            violation_type="room_conflict",
+                            severity="hard",
+                            session_ids=[u_sid, o_sid],
+                            message=f"Room {u_room} double-booked on {u_day} at {ue.get('start_time')}: {u_code} overlaps {o_code}.",
+                        )
+                    )
+                o_inst = str(oe.get("instructor_id") or "").strip()
+                if u_inst and u_inst == o_inst and ("inst", pair_lo, pair_hi) not in seen_raw_pairs:
+                    seen_raw_pairs.add(("inst", pair_lo, pair_hi))
+                    report.violations.append(
+                        ConstraintViolation(
+                            violation_type="instructor_conflict",
+                            severity="hard",
+                            session_ids=[u_sid, o_sid],
+                            message=f"Instructor {u_inst} double-booked on {u_day} at {ue.get('start_time')}: {u_code} overlaps {o_code}.",
+                        )
+                    )
+                o_eng = str(oe.get("lab_engineer_id") or "").strip()
+                if u_eng and u_eng == o_eng and ("eng", pair_lo, pair_hi) not in seen_raw_pairs:
+                    seen_raw_pairs.add(("eng", pair_lo, pair_hi))
+                    report.violations.append(
+                        ConstraintViolation(
+                            violation_type="lab_engineer_conflict",
+                            severity="hard",
+                            session_ids=[u_sid, o_sid],
+                            message=f"Lab Engineer {u_eng} double-booked on {u_day} at {ue.get('start_time')}: {u_code} overlaps {o_code}.",
+                        )
+                    )
+                o_batch = str(oe.get("batch_id") or "").strip()
+                o_sec = str(oe.get("section_code") or "A")
+                o_eg = _resolve_entry_eg_id(oe, ov_ctx)
+                if u_batch and u_batch == o_batch and (not u_sec or not o_sec or u_sec == o_sec) and ("coh", pair_lo, pair_hi) not in seen_raw_pairs:
+                    seen_raw_pairs.add(("coh", pair_lo, pair_hi))
+                    report.violations.append(
+                        ConstraintViolation(
+                            violation_type="student_group_conflict",
+                            severity="hard",
+                            session_ids=[u_sid, o_sid],
+                            message=f"Cohort {u_batch} ({u_sec}) has overlapping classes on {u_day} at {ue.get('start_time')}: {u_code} and {o_code}.",
+                        )
+                    )
+                elif u_eg and u_eg == o_eg and ("eg", pair_lo, pair_hi) not in seen_raw_pairs:
+                    seen_raw_pairs.add(("eg", pair_lo, pair_hi))
+                    report.violations.append(
+                        ConstraintViolation(
+                            violation_type="student_group_conflict",
+                            severity="hard",
+                            session_ids=[u_sid, o_sid],
+                            message=f"Elective group {u_eg} has overlapping classes on {u_day} at {ue.get('start_time')}: {u_code} and {o_code}.",
+                        )
+                    )
+                elif u_stu:
+                    o_stu = _resolve_entry_student_ids(oe, ov_ctx)
+                    shared_stu = u_stu & o_stu
+                    if shared_stu and ("stu", pair_lo, pair_hi) not in seen_raw_pairs:
+                        seen_raw_pairs.add(("stu", pair_lo, pair_hi))
+                        report.violations.append(
+                            ConstraintViolation(
+                                violation_type="student_elective_conflict",
+                                severity="hard",
+                                session_ids=[u_sid, o_sid],
+                                message=f"{len(shared_stu)} enrolled elective student(s) clash between {u_code} and {o_code} on {u_day} at {ue.get('start_time')}.",
+                            )
+                        )
+        report.hard_violation_count = sum(1 for v in report.violations if str(v.severity).lower() == "hard")
+
     total_req = len(sessions) if sessions else len(entries)
     total_sch = len(candidate_assignments) if sessions else len(entries)
     total_unsched = max(0, total_req - total_sch)
     hard_count = report.hard_violation_count
+    report.is_valid = hard_count == 0 and total_unsched == 0
 
     sec_conf = sum(
         1 for v in report.violations
-        if "group" in v.violation_type or "section" in v.violation_type or "same_course" in v.violation_type or "same_day" in v.violation_type
+        if (
+            "group" in v.violation_type
+            or "section" in v.violation_type
+            or "same_course" in v.violation_type
+            or "same_day" in v.violation_type
+            or "orphaned" in v.violation_type
+            or "elective" in v.violation_type
+        )
     )
     inst_conf = sum(
         1 for v in report.violations
@@ -1658,14 +2130,20 @@ def _generate_and_store_validation_report(client: Any, uni_id: str, version_id: 
     ]
 
     report_dict = report.to_dict()
-    report_dict["scope"] = version_scope
+    report_dict["scope"] = effective_scope
     report_dict["scopeSource"] = scope_source
     report_dict["unplacedDiagnostics"] = unplaced_diagnostics
+    report_dict["matchingSummary"] = matched_by_pass
+    report_dict["orphanedDiagnostics"] = {
+        "totalOrphaned": len(orphaned_diagnostics),
+        "byCategory": orphaned_category_counts,
+        "entries": orphaned_diagnostics,
+    }
     db_row = {
         "id": report_id,
         "institution_id": uni_id,
         "timetable_version_id": version_id,
-        "academic_term_id": version_scope.get("primaryTermId"),
+        "academic_term_id": effective_scope.get("primaryTermId"),
         "validation_status": status,
         "total_required_sessions": total_req,
         "total_scheduled_sessions": total_sch,

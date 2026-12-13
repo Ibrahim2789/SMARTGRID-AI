@@ -298,7 +298,10 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
       ? egDisplayName
       : sharedGroups.length > 0
       ? `${group?.code || 'Cohort'} + ${sharedGroups.map(g => g.code).join(', ')}`
-      : group?.code || 'All-STEM';
+      : group?.code ||
+        (sec.studentGroupId?.startsWith('orphaned::')
+          ? `Unassigned Cohort (${sec.sectionNumber || 'A'})`
+          : 'Unassigned Cohort');
 
     const effectiveDaySlot = getEffectiveSlotDisplayForDay(day, timeSlot, computedTiming);
     const baseSlotMeta = computedTiming.slots.find(s => s.period === timeSlot);
@@ -483,6 +486,9 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
       const allGroupIds = Array.from(new Set([sec.studentGroupId, ...(sec.sharedGroupIds || [])].filter(Boolean)));
       allGroupIds.forEach(gid => {
         const grp = store.studentGroups.find(g => g.id === gid);
+        const grpLabel =
+          grp?.code ||
+          (gid.startsWith('orphaned::') ? `${code} (${sec.sectionNumber || 'A'})` : gid);
         const cohortKeys = getSectionCohortKeys(gid, sec.sectionNumber);
         const secLabelSuffix =
           cohortKeys.length === 1 && cohortKeys[0].includes('::sec::')
@@ -493,8 +499,8 @@ export function buildMatrixSchedule(store: InstitutionalDataStore): {
             checkAndRecord(
               groupIntervals,
               `${day}__${ck}`,
-              { secId: sec.id, code, startMinutes, endMinutes, label: `${grp?.code || gid}${secLabelSuffix}` },
-              other => `Cohort ${grp?.code || gid}${secLabelSuffix} has overlapping classes on ${day} (${startTime24}–${endTime24}): ${code} and ${other.code}`,
+              { secId: sec.id, code, startMinutes, endMinutes, label: `${grpLabel}${secLabelSuffix}` },
+              other => `Cohort ${grpLabel}${secLabelSuffix} has overlapping classes on ${day} (${startTime24}–${endTime24}): ${code} and ${other.code}`,
               'cohort',
               day,
               effectiveDisplayTime

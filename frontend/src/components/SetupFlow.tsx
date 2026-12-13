@@ -789,11 +789,13 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
       const inferredLecCr = isExtCourse
         ? (course.lectureCredits ?? (course.creditHours || 1))
         : (course.lectureCredits ??
-          (course.lectureHours && course.lectureHours > 0
-            ? course.lectureHours
-            : isPureLab
-              ? 0
-              : Math.max(0, (course.creditHours || 3) - inferredLabCr)));
+          (isPureLab
+            ? 0
+            : course.creditHours > 0
+              ? Math.max(0, course.creditHours - inferredLabCr)
+              : course.lectureHours && course.lectureHours > 0
+                ? course.lectureHours
+                : 3));
       const inferredType: CourseType =
         course.courseType ||
         (inferredLecCr > 0 && inferredLabCr > 0
@@ -2937,13 +2939,16 @@ export const SetupFlow: React.FC<SetupFlowProps> = ({
                                 : isPureLab
                                   ? course.creditHours || 1
                                   : 0));
+                          const canonicalWeeklyHours = isExtCourse
+                            ? lecCr * 3
+                            : lecCr + labCr * 3;
                           const creditSplitLabel = isExtCourse
                             ? `${lecCr} Ext Lec Cr (${lecCr * 3}h/wk · Classroom)`
                             : lecCr > 0 && labCr > 0
                               ? `${lecCr} Lec + ${labCr} Lab Cr (${lecCr}h + ${labCr * 3}h Lab)`
                               : labCr > 0
                                 ? `${labCr} Lab Cr (${labCr * 3}h/wk Lab)`
-                                : `${course.creditHours} Lec Cr (${course.weeklyContactHours}h/wk)`;
+                                : `${lecCr || course.creditHours} Lec Cr (${canonicalWeeklyHours}h/wk)`;
 
                           return (
                             <tr

@@ -66,60 +66,62 @@ def _elective_course_profile(course: Dict[str, Any]) -> Tuple[str, int, int, int
     """Return (courseType, lecCredits, labCredits, lecHours, labHours, requiresLab)."""
     raw_ct = str(course.get("course_type") or course.get("courseType") or "").strip().lower()
     is_ext = raw_ct in ("extended_lecture", "extended lecture", "extended", "ext_lecture")
-    lec_cr = int(
-        course.get("lecture_credit_hours")
-        if course.get("lecture_credit_hours") is not None
-        else (course.get("lecture_hours_per_week") or 0)
-    )
-    lab_cr = (
-        0
-        if is_ext
-        else int(
-            course.get("lab_credit_hours")
-            if course.get("lab_credit_hours") is not None
-            else (
-                round(int(course.get("lab_hours_per_week") or 0) / 3)
-                if course.get("lab_hours_per_week")
-                else 0
-            )
-        )
-    )
+    lec_cr_raw = course.get("lecture_credit_hours") if course.get("lecture_credit_hours") is not None else course.get("lectureCredits")
+    lab_cr_raw = course.get("lab_credit_hours") if course.get("lab_credit_hours") is not None else course.get("labCredits")
+    lec_h_raw = int(course.get("lecture_hours_per_week") or course.get("lectureHours") or 0)
+    lab_h_raw = int(course.get("lab_hours_per_week") or course.get("labHours") or 0)
+    cr_total = int(course.get("credit_hours") or course.get("creditHours") or 0)
 
     if is_ext:
-        lec_cr = max(1, lec_cr or int(course.get("credit_hours") or 1))
-        lec_hrs = max(3, int(course.get("lecture_hours_per_week") or (lec_cr * 3)))
-        return "extended_lecture", lec_cr, 0, lec_hrs, 0, False
+        lec_cr = max(
+            1,
+            int(lec_cr_raw)
+            if (lec_cr_raw is not None and int(lec_cr_raw) > 0)
+            else (cr_total or (round(lec_h_raw / 3) if lec_h_raw > 0 else 1)),
+        )
+        return "extended_lecture", lec_cr, 0, lec_cr * 3, 0, False
 
-    lec_hrs = int(
-        course.get("lecture_hours_per_week")
-        if course.get("lecture_hours_per_week") is not None
-        else lec_cr
-    )
-    lab_hrs = int(
-        course.get("lab_hours_per_week")
-        if course.get("lab_hours_per_week") is not None
-        else (lab_cr * 3)
-    )
+    if lab_cr_raw is not None:
+        lab_cr = max(0, int(lab_cr_raw))
+    elif raw_ct == "lab":
+        lab_cr = max(1, cr_total or (round(lab_h_raw / 3) if lab_h_raw > 0 else 1))
+    elif lab_h_raw > 0:
+        lab_cr = max(1, round(lab_h_raw / 3))
+    elif raw_ct == "lecture_lab":
+        lab_cr = 1
+    else:
+        lab_cr = 0
 
-    if lec_cr == 0 and lab_cr == 0 and lec_hrs == 0 and lab_hrs == 0:
-        cr = max(1, int(course.get("credit_hours") or 3))
+    if raw_ct == "lab" and lec_cr_raw is None:
+        lec_cr = 0
+    elif lec_cr_raw is not None:
+        lec_cr = max(0, int(lec_cr_raw))
+    elif cr_total > 0:
+        lec_cr = max(0, cr_total - lab_cr)
+    elif lec_h_raw > 0:
+        lec_cr = lec_h_raw
+    else:
+        lec_cr = 0
+
+    if lec_cr == 0 and lab_cr == 0:
+        cr = max(1, cr_total or 3)
         if raw_ct == "lab":
             lab_cr = cr
-            lab_hrs = cr * 3
         else:
             lec_cr = cr
-            lec_hrs = cr
 
     if raw_ct in ("lecture", "lab", "lecture_lab"):
         ctype = raw_ct
     elif lec_cr > 0 and lab_cr > 0:
         ctype = "lecture_lab"
-    elif lab_cr > 0 or lab_hrs > 0:
+    elif lab_cr > 0:
         ctype = "lab"
     else:
         ctype = "lecture"
 
-    requires_lab = ctype in ("lab", "lecture_lab") or lab_cr > 0 or lab_hrs > 0
+    lec_hrs = lec_cr
+    lab_hrs = lab_cr * 3
+    requires_lab = ctype in ("lab", "lecture_lab") or lab_cr > 0
     return ctype, lec_cr, lab_cr, lec_hrs, lab_hrs, requires_lab
 
 
@@ -634,7 +636,7 @@ def sync_elective_group_course_sessions(
                     {
                         "session_type": "Theory",
                         "component_type": "lecture",
-                        "sessions_per_week": max(1, min(6, lec_cr or 3)),
+                        "sessions_per_week": max(1, min(6, lec_cr if lec_cr > 0 else 1)),
                         "duration_minutes": 50,
                         "required_room_type": course.get("required_room_type") if course.get("required_room_type") in ("lecture", "seminar") else "lecture",
                         "is_atomic_session": False,
